@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -191,7 +192,7 @@ func (r *childArchitectRig) drain() {
 			r.t.Fatalf("run the outbox: %v", err)
 		}
 		for _, m := range r.sup.supervised() {
-			m.Wait()
+			testwait.Returns(r.t, "the decisions in flight of "+string(m.Claim().Token)+"'s machine to end", m.Wait)
 		}
 	}
 }

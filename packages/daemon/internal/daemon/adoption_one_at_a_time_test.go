@@ -355,19 +355,19 @@ func TestASuspensionDuringAnAdoptionLeavesTheCloneFree(t *testing.T) {
 				}
 			}
 			close(gate.release)
-			planning.Wait()
+			testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
 
 			if err := implementing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "build the rows", ID: "outbox:2",
 				Phase: phase.Implementing, Generation: 1, Branch: "legion/LEGION-210.rows"}); err != nil {
 				t.Fatalf("SETUP: deliver the implementer's task: %v", err)
 			}
-			implementing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", implementing.Wait)
 			if len(implementerConn.Prompts()) == 0 {
 				// One retry, as the next sweep makes.
 				if err := implementing.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: implementer}); err != nil {
 					t.Fatalf("SETUP: retry the implementer's task: %v", err)
 				}
-				implementing.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end after the retry", implementing.Wait)
 			}
 			if sent := len(implementerConn.Prompts()); sent != 1 {
 				t.Fatalf("the implementer of LEGION-210 was sent %d prompts after the planner's adoption ended and one retry, want 1: the clone's slot is still held", sent)
