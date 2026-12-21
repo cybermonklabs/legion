@@ -55,7 +55,7 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		leases := sweepLeases(t, &store.Store{Pool: pool})
 		recorders = append(recorders, recorder)
 		runSweep(t, func(ctx context.Context) {
-			runMaintenanceSweepOn(ctx, fake, pool, MaintenanceSweepInterval, leases, resume)
+			runMaintenanceSweepOn(ctx, fake, pool, MaintenanceSweepInterval, leases, resume, nil)
 		})
 	}
 

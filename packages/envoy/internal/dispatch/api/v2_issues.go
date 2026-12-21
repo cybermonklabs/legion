@@ -1245,11 +1245,11 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	actor, _, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	actor, step, ok := s.subscriptionRemover(w, r, issueOwner(key), v2Body[actorInput](r).Actor)
 	if !ok {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
+	s.unsubscribeSession(w, r, actor, step, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
 // requireResultV2 answers whether the check result id names exists, and where it does not writes

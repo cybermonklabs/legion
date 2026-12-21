@@ -15,7 +15,8 @@ import (
 // OwnerLockNamespace is the first key of every owner lock ("OWNR"). Postgres keeps the two-key
 // advisory key space apart from the single-key one, and within it the other namespaces of this
 // module are the owner lock gate's (OwnerLockGateNamespace, "OWNG"), the native removal step's
-// gate's (NativeRemovalGateNamespace, "NRMG"), the copy locks' (docs.copiedAsksLockNamespace,
+// gate's (NativeRemovalGateNamespace, "NRMG"), a follow removal's legacy lock's
+// (FollowRemovalLockNamespace, "FRML"), the copy locks' (docs.copiedAsksLockNamespace,
 // "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test hooks'
 // (api.testHookLockNamespace, "HOOK"), the API's person marks locks' (api.personMarksLockNamespace,

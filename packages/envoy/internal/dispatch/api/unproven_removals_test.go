@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -264,7 +265,7 @@ func TestEverySubscriberRemovalRouteRefusesAnUnprovenSessionWhereTheStepIsOn(t *
 			writeTurnOnRecord(t, database)
 		}
 		envoyURL, listener := newFakeListener(t, nil, nil)
-		rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL, store: database})
+		rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL, store: database, nativeRemoval: &fakeRemoval{}})
 		fixture := seedProject(t, rig, brokerTestProject, "Unproven removals")
 		read := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.document, nil)
 		if read.Code != http.StatusOK {
@@ -337,7 +338,7 @@ func TestAPersonScopedRemovalOfANamedSessionRecordsAskerPerson(t *testing.T) {
 		if stepOn {
 			writeTurnOnRecord(t, database)
 		}
-		frame := newLatchFrame(t, database, database)
+		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real()), &fakeRemoval{})
 		person := personalTokenHolding(t, database, model.ScopePerson)
 
 		for _, version := range []string{"v1", "v2"} {

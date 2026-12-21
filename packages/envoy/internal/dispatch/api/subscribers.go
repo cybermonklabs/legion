@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -342,7 +340,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	actor, _, ok := s.subscriptionRemoverV1(w, r)
+	actor, step, ok := s.subscriptionRemoverV1(w, r, issueOwner(key))
 	if !ok {
 		return
 	}
@@ -352,7 +350,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
+	s.unsubscribeSession(w, r, actor, step, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
 // unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id}: the
@@ -364,11 +362,11 @@ func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	actor, _, ok := s.subscriptionRemoverV1(w, r)
+	actor, step, ok := s.subscriptionRemoverV1(w, r, documentOwner(artifact.ID))
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	s.unsubscribeSession(w, r, actor, step, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
 // unsubscribeOfAnotherSessionRefusal is subscriptionRemover's refusal of a credential that holds
@@ -403,7 +401,9 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 // answers 503 ENVOY_UNAVAILABLE and does nothing more. Where the step is on, every credential that
 // proves no session and holds no person scope is then refused 403 OAUTH_SCOPE_REQUIRED naming the
 // person scope, before any removal record or Envoy call: only the session's own broker-issued
-// credential or a person removes a follow there. Otherwise, as at main, the session every other
+// credential or a person removes a follow there. Before that answer, each pending removal record of
+// the path's session's follow of own whose stored actor maps to no asker is ended
+// (endUnprovenRemovals), as the sweep would end it. Otherwise, as at main, the session every other
 // credential acts as - the one a broker-issued token proved, else the one named names
 // (bearerSessionActor) - removes its own subscription, recorded as that session, with no scope:
 // the act is its own and no person's. Removing another session's is the person's act: a credential
@@ -411,11 +411,11 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 // refused 403 OAUTH_SCOPE_REQUIRED naming the person scope. A credential that holds no person scope
 // and names no session, or names one other than the session it proved, is told that first, as
 // bearerSessionActor answers it (400 ACTOR_KIND, 403 ACTOR_SESSION_MISMATCH).
-func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, TurnOnState, bool) {
+func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, own owner, named *model.Actor) (model.Actor, TurnOnState, bool) {
 	step, err := s.deps.Latch.ReadStep(r.Context(), s.deps.Store.Pool)
 	if err != nil {
 		s.log().Warn("dispatch: a subscriber DELETE could not read the native removal step's turn-on record", "error", err)
-		writeError(w, r, apicode.EnvoyUnavailable, "the native removal step's turn-on record could not be read, so nothing was removed; ask again")
+		writeRemovalNotRecorded(w, r, "the native removal step's turn-on record could not be read")
 		return model.Actor{}, TurnOnState{}, false
 	}
 	caller, human, err := s.optionalActor(r)
@@ -441,6 +441,10 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 			}
 		}
 		if step.On() {
+			if err := s.endUnprovenRemovals(r.Context(), own, r.PathValue("session_id")); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, TurnOnState{}, false
+			}
 			refuseUnprovenRemoval(w, r)
 			return model.Actor{}, TurnOnState{}, false
 		}
@@ -480,23 +484,32 @@ func (s *server) removingPerson(w http.ResponseWriter, r *http.Request, named *m
 // their optional body actorInput here (decodeOptionalJSON) after the caller's resolution and,
 // where the route makes one, the object check (subscriptionRemover names each). A person at a
 // browser's body is not read: subscriptionRemover records them as themselves whatever it names.
-func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, TurnOnState, bool) {
+func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request, own owner) (model.Actor, TurnOnState, bool) {
 	var input actorInput
 	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
 		return model.Actor{}, TurnOnState{}, false
 	}
-	return s.subscriptionRemover(w, r, input.Actor)
+	return s.subscriptionRemover(w, r, own, input.Actor)
 }
 
 // subscriptionRemovedPayload is the durable unsubscribe command. Pending is true
 // until the listener removal succeeds; the outbox skips pending commands so the
 // removed session is never notified before its Envoy interest is gone.
+// subscription.remove_requested carries NoLegacyFollow where the session held no legacy follow of
+// the owner, so the removal asks catch-up alone. subscription.removed carries the native removal
+// step's mark at either value of the step, and the asker, the change id and catch-up's seq where
+// catch-up's part ran.
 type subscriptionRemovedPayload struct {
-	SessionID      string      `json:"session_id"`
-	By             model.Actor `json:"by"`
-	Topics         []string    `json:"topics"`
-	Pending        bool        `json:"pending"`
-	RequestEventID int64       `json:"request_event_id,omitempty"`
+	SessionID             string        `json:"session_id"`
+	By                    model.Actor   `json:"by"`
+	Topics                []string      `json:"topics"`
+	Pending               bool          `json:"pending"`
+	RequestEventID        int64         `json:"request_event_id,omitempty"`
+	NoLegacyFollow        bool          `json:"no_legacy_follow,omitempty"`
+	Asker                 *removalAsker `json:"asker,omitempty"`
+	Change                string        `json:"change,omitempty"`
+	Seq                   *uint64       `json:"seq,omitempty"`
+	NativeRemovalProtocol int           `json:"native_removal_protocol,omitempty"`
 }
 
 // subscriptionOwnerColumn is the events column a subscription removal's owner
@@ -512,13 +525,18 @@ func subscriptionOwnerColumn(own owner) (column string, value any, err error) {
 	}
 }
 
-func (s *server) pendingSubscriptionRemoval(
+// pendingSubscriptionRemovals are sessionID's pending removal records of own, newest first: each
+// subscription.remove_requested that neither subscription.removed nor subscription.remove_refused
+// names by request_event_id. Where topics is not nil, a record's topics must hold the same topics,
+// matched as a set by JSON containment both ways, so a retry that lists them in another order, and a
+// record an older build wrote, still match.
+func (s *server) pendingSubscriptionRemovals(
 	ctx context.Context,
 	q queryer,
 	own owner,
 	sessionID string,
 	topics []string,
-) (*int64, error) {
+) ([]pendingRemoval, error) {
 	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
 		return nil, err
@@ -530,12 +548,11 @@ func (s *server) pendingSubscriptionRemoval(
 		if err != nil {
 			return nil, err
 		}
-		predicate += " and e.payload -> 'topics' = $3::jsonb"
+		predicate += " and e.payload -> 'topics' @> $3::jsonb and e.payload -> 'topics' <@ $3::jsonb"
 		arguments = append(arguments, string(encoded))
 	}
-	var requestID int64
-	err = q.QueryRow(ctx, `
-		select e.id
+	rows, err := q.Query(ctx, `
+		select `+pendingRemovalColumns+`
 		from events e
 		where `+predicate+`
 		  and e.type = 'subscription.remove_requested'
@@ -543,115 +560,283 @@ func (s *server) pendingSubscriptionRemoval(
 		  and coalesce(e.payload ->> 'pending', 'false') = 'true'
 		  and not exists (
 			select 1
-			from events completed
-			where completed.type = 'subscription.removed'
-			  and (completed.payload ->> 'request_event_id')::bigint = e.id
+			from events ending
+			where ending.type in ('subscription.removed', 'subscription.remove_refused')
+			  and (ending.payload ->> 'request_event_id')::bigint = e.id
 		  )
 		order by e.id desc
-		limit 1
-	`, arguments...).Scan(&requestID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+	`, arguments...)
 	if err != nil {
 		return nil, err
 	}
-	return &requestID, nil
+	defer rows.Close()
+	var records []pendingRemoval
+	for rows.Next() {
+		record, err := scanPendingRemoval(rows)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
 }
 
+// completeSubscriptionRemoval ends record with subscription.removed, as completer, in one
+// transaction under the owner's lock: it reads the turn-on record there, and where step, the
+// attempt's own read, found the native removal step off and this read finds the record, it writes
+// nothing and leaves the record pending, so the next attempt runs with the step on. It writes nothing
+// either where subscription.removed or subscription.remove_refused already answers the request, and
+// answers that end. The event carries the step's mark, and, from native where catch-up's part ran,
+// the asker, the change id and catch-up's seq; the transaction deletes the record's attempt row. A
+// test's hook runs before the transaction (removalHooks.beforeCompletion).
 func (s *server) completeSubscriptionRemoval(
 	ctx context.Context,
-	own owner,
-	sessionID string,
-	requestID int64,
-	actor model.Actor,
-) (*model.Event, error) {
-	column, value, err := subscriptionOwnerColumn(own)
-	if err != nil {
-		return nil, err
+	record pendingRemoval,
+	completer model.Actor,
+	step TurnOnState,
+	native *nativeCompletion,
+) (removalOutcome, error) {
+	if hook := s.removalHooks.beforeCompletion; hook != nil {
+		hook(ctx, record)
 	}
-	arguments := []any{value, sessionID, requestID}
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return nil, err
+		return removalOutcome{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
-		return nil, err
+	if err := s.deps.Events.LockOwners(ctx, tx, record.Owner.event("", completer, nil)); err != nil {
+		return removalOutcome{}, err
 	}
-
-	// The pending request, unless a subscription.removed already answers it: then there is
-	// nothing left to complete.
-	var payloadJSON []byte
-	err = tx.QueryRow(ctx, `
-		select payload from events
-		where `+column+` = $1
-		  and id = $3
-		  and type = 'subscription.remove_requested'
-		  and payload ->> 'session_id' = $2
-		  and coalesce(payload ->> 'pending', 'false') = 'true'
-		  and not exists (
-			select 1 from events completed
-			where completed.`+column+` = $1
-			  and completed.type = 'subscription.removed'
-			  and completed.payload ->> 'session_id' = $2
-			  and (completed.payload ->> 'request_event_id')::bigint = $3
-		  )
-	`, arguments...).Scan(&payloadJSON)
+	now, err := ReadTurnOnRecord(ctx, tx)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			if err := tx.Commit(ctx); err != nil {
-				return nil, err
-			}
-			return nil, nil
-		}
-		return nil, err
+		return removalOutcome{}, err
+	}
+	if !step.On() && now.On() {
+		return pendingOutcome(removalCauseStepTurnedOn), nil
+	}
+	ending, err := readRemovalEnding(ctx, tx, record.RequestID)
+	if err != nil {
+		return removalOutcome{}, err
+	}
+	if ending.ended {
+		return endedOutcome(ending), tx.Commit(ctx)
+	}
+	var payloadJSON []byte
+	if err := tx.QueryRow(ctx, `select payload from events where id = $1`, record.RequestID).Scan(&payloadJSON); err != nil {
+		return removalOutcome{}, fmt.Errorf("read removal %d: %w", record.RequestID, err)
 	}
 	var payload subscriptionRemovedPayload
 	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
-		return nil, err
+		return removalOutcome{}, err
 	}
 	payload.Pending = false
-	payload.RequestEventID = requestID
-	event, err := s.appendEvent(ctx, tx, own.event("subscription.removed", actor, payload))
+	payload.RequestEventID = record.RequestID
+	payload.NativeRemovalProtocol = nativeRemovalProtocolMark
+	if native != nil {
+		payload.Asker = &removalAsker{Kind: native.asker.Kind.Wire(), ID: native.asker.ID}
+		payload.Change = native.change
+		payload.Seq = native.seq
+	}
+	event, err := s.appendEvent(ctx, tx, record.Owner.event("subscription.removed", completer, payload))
 	if err != nil {
-		return nil, err
+		return removalOutcome{}, err
+	}
+	if err := deleteRemovalAttempt(ctx, tx, record.RequestID); err != nil {
+		return removalOutcome{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return removalOutcome{}, err
 	}
-	return &event, nil
+	return removalOutcome{end: removalCompleted, event: &event}, nil
 }
 
-// finishPendingRemoval completes a removal the session's Envoy interest no
-// longer holds (the interest is gone, or none of its topics match this owner):
-// 404 SUBSCRIBER_NOT_FOUND when no request is pending, otherwise the
-// subscription.removed event and 204.
-func (s *server) finishPendingRemoval(w http.ResponseWriter, r *http.Request, own owner, sessionID string, actor model.Actor) {
-	requestID, recordErr := s.pendingSubscriptionRemoval(r.Context(), s.deps.Store.Pool, own, sessionID, nil)
-	if recordErr != nil {
-		s.writeHandlerError(w, r, recordErr)
+// endUnprovenRemovals ends each of sessionID's pending removal records of own whose stored actor
+// maps to no asker with subscription.remove_refused under OAUTH_SCOPE_REQUIRED, written as that
+// stored actor, as the sweep ends such a record where the native removal step is on: a retry of the
+// DELETE by a credential that proves no session, which the route refuses 403 where the step is on,
+// ends them before that answer.
+func (s *server) endUnprovenRemovals(ctx context.Context, own owner, sessionID string) error {
+	records, err := s.pendingSubscriptionRemovals(ctx, s.deps.Store.Pool, own, sessionID, nil)
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if _, asks := askerOf(record.By, record.SessionID); asks {
+			continue
+		}
+		if _, err := s.refuseRemoval(ctx, record, record.By, apicode.OAuthScopeRequired.Name(),
+			"a retry of the removal by a credential that proves no session, where the native removal step is on"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finishPendingRemoval answers a removal whose session holds no legacy follow of own: the
+// interest is gone, or none of its topics matches own's bases. With the step off it completes the
+// session's pending record, as main does, with no listener call, and answers 404
+// SUBSCRIBER_NOT_FOUND where none is pending. With the step on no path completes a removal from the
+// legacy follow's absence: the pending record, or a record it commits with every form of own's topic
+// and its legacy part done at once, takes its next attempt (advanceRemoval).
+func (s *server) finishPendingRemoval(
+	w http.ResponseWriter, r *http.Request, own owner, sessionID string, actor model.Actor, step TurnOnState, bases ...string,
+) {
+	if step.On() {
+		topics := make([]string, 0, 2*len(bases))
+		for _, base := range bases {
+			topics = append(topics, base, base+".>")
+		}
+		record, recordStep, ok := s.commitRemovalRequest(w, r, own, sessionID, actor, step, nil, topics)
+		if !ok {
+			return
+		}
+		s.advanceRequestRemoval(w, r, recordStep, record, actor)
 		return
 	}
-	if requestID == nil {
+	records, err := s.pendingSubscriptionRemovals(r.Context(), s.deps.Store.Pool, own, sessionID, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if len(records) == 0 {
 		writeError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
 		return
 	}
-	event, completeErr := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
-	if completeErr != nil {
-		s.writeHandlerError(w, r, completeErr)
+	if err := s.markRemovalAttempt(r.Context(), records[0].RequestID); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if event != nil {
-		s.publish(r.Context(), *event)
+	outcome, err := s.completeSubscriptionRemoval(r.Context(), records[0], actor, step, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	s.writeRemovalOutcome(w, r, records[0], outcome)
 }
 
+// commitRemovalRequest commits the removal record of sessionID's follow of own in one transaction
+// under the owner's lock, which reads the turn-on record again: the pending record whose topics are
+// matched's, or, where matched is nil, any pending record of the session, else a new
+// subscription.remove_requested of matched, or, where matched is nil, of noLegacy, every form of
+// own's topic, with no_legacy_follow and its subscription.remove_legacy_done appended at once. Where
+// that read finds the native removal step on, a pending record whose stored actor maps to no asker
+// is not taken, and once the transaction has committed it is ended with subscription.remove_refused
+// (refuseRemoval); and the request binds its record as its key's recovery point (removalRecovery).
+// The same transaction upserts the record's attempt row. It answers the record and the step that
+// read found; ok is false once it has written the refusal, 503 ENVOY_UNAVAILABLE saying nothing was
+// recorded where that read failed.
+func (s *server) commitRemovalRequest(
+	w http.ResponseWriter, r *http.Request, own owner, sessionID string, actor model.Actor, step TurnOnState,
+	matched, noLegacy []string,
+) (pendingRemoval, TurnOnState, bool) {
+	ctx := r.Context()
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	defer tx.Rollback(ctx)
+	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	recordStep, err := ReadTurnOnRecord(ctx, tx)
+	if err != nil {
+		s.log().Warn("dispatch: a subscriber DELETE could not read the native removal step's turn-on record before its removal record", "error", err)
+		writeRemovalNotRecorded(w, r, "the native removal step's turn-on record could not be read")
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	records, err := s.pendingSubscriptionRemovals(ctx, tx, own, sessionID, matched)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	var unproven []pendingRemoval
+	var record *pendingRemoval
+	for _, candidate := range records {
+		if _, asks := askerOf(candidate.By, candidate.SessionID); !asks && recordStep.On() {
+			unproven = append(unproven, candidate)
+			continue
+		}
+		record = &candidate
+		break
+	}
+	if record == nil {
+		topics := matched
+		if topics == nil {
+			topics = noLegacy
+		}
+		request, err := s.appendEvent(ctx, tx, own.event("subscription.remove_requested", actor, subscriptionRemovedPayload{
+			SessionID: sessionID, By: actor, Topics: topics, Pending: true, NoLegacyFollow: matched == nil,
+		}))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return pendingRemoval{}, TurnOnState{}, false
+		}
+		record = &pendingRemoval{
+			RequestID: request.ID, CreatedAt: request.CreatedAt, Owner: own, SessionID: sessionID, Topics: topics, By: actor,
+			NoLegacyFollow: matched == nil,
+		}
+		if record.NoLegacyFollow {
+			if _, err := s.appendEvent(ctx, tx, own.event("subscription.remove_legacy_done", actor,
+				subscriptionRemoveLegacyDonePayload{RequestEventID: request.ID})); err != nil {
+				s.writeHandlerError(w, r, err)
+				return pendingRemoval{}, TurnOnState{}, false
+			}
+		}
+	}
+	if err := upsertRemovalAttempt(ctx, tx, record.RequestID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	if recordStep.On() {
+		if err := bindRequestKeyRecovery(ctx, tx, removalRecovery{Request: record.RequestID}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return pendingRemoval{}, TurnOnState{}, false
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	for _, ended := range unproven {
+		if _, err := s.refuseRemoval(ctx, ended, actor, apicode.OAuthScopeRequired.Name(),
+			"a later removal of the same follow, where the native removal step is on"); err != nil {
+			s.log().Warn("dispatch: a removal whose stored actor proves no session stays pending for the sweep to end",
+				"request_event_id", ended.RequestID, "error", err)
+		}
+	}
+	if !step.On() && recordStep.On() {
+		s.writeRemovalOutcome(w, r, *record, pendingOutcome(removalCauseStepTurnedOn))
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	return *record, recordStep, true
+}
+
+// advanceRequestRemoval runs a subscriber DELETE's attempt of record where the native removal step
+// is on (advanceRemoval, with the request's bounds), and answers by its outcome.
+func (s *server) advanceRequestRemoval(w http.ResponseWriter, r *http.Request, step TurnOnState, record pendingRemoval, actor model.Actor) {
+	outcome, err := s.advanceRemoval(r.Context(), step, record, actor, removalRequestBounds)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeRemovalOutcome(w, r, record, outcome)
+}
+
+// unsubscribeSession removes the follow of own by the session the path names, as actor, where step
+// is the request's one read of the turn-on record. A session whose follow matches only a broader
+// topic keeps main's 409 NOT_REMOVABLE, at either value, before any record. With the step off it
+// answers as main does: it commits the record, calls the listener itself with no legacy lock, and
+// completes the record, answering 502 with the record pending where the listener refuses, and 503
+// pending where the completion's read finds the turn-on record. With the step on the record takes its
+// attempt (advanceRemoval), and a failed read of the listener's follow answers 503 saying nothing was
+// recorded.
 func (s *server) unsubscribeSession(
 	w http.ResponseWriter,
 	r *http.Request,
 	actor model.Actor,
+	step TurnOnState,
 	own owner,
 	bases ...string,
 ) {
@@ -661,17 +846,21 @@ func (s *server) unsubscribeSession(
 	}
 	sessionID := r.PathValue("session_id")
 	interest, err := s.deps.Envoy.Interest(r.Context(), sessionID)
-	if err != nil {
-		if errors.Is(err, envoy.ErrNotFound) {
-			s.finishPendingRemoval(w, r, own, sessionID, actor)
+	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
+		if !step.On() {
+			s.writeEnvoyError(w, r, err)
 			return
 		}
-		s.writeEnvoyError(w, r, err)
+		s.log().Warn("dispatch: a subscriber DELETE could not read the session's follow at the listener", "error", err)
+		writeRemovalNotRecorded(w, r, "the session's follow could not be read at the listener")
 		return
 	}
-	matched := matchingTopics(interest.Topics, bases...)
+	var matched []string
+	if err == nil {
+		matched = matchingTopics(interest.Topics, bases...)
+	}
 	if len(matched) == 0 {
-		s.finishPendingRemoval(w, r, own, sessionID, actor)
+		s.finishPendingRemoval(w, r, own, sessionID, actor, step, bases...)
 		return
 	}
 	// Only a topic scoped exactly to this owner is safe to remove: a broader
@@ -686,51 +875,24 @@ func (s *server) unsubscribeSession(
 		)
 		return
 	}
-
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	record, recordStep, ok := s.commitRemovalRequest(w, r, own, sessionID, actor, step, exact, nil)
+	if !ok {
 		return
 	}
-	defer tx.Rollback(r.Context())
-	if err := s.deps.Events.LockOwners(r.Context(), tx, own.event("", actor, nil)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	requestID, err := s.pendingSubscriptionRemoval(r.Context(), tx, own, sessionID, exact)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if requestID == nil {
-		request, err := s.appendEvent(r.Context(), tx, own.event(
-			"subscription.remove_requested",
-			actor,
-			subscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: exact, Pending: true},
-		))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		requestID = &request.ID
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+	if step.On() {
+		s.advanceRequestRemoval(w, r, recordStep, record, actor)
 		return
 	}
 	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
 		writeError(w, r, apicode.EnvoyUnsubscribeFailed, err.Error())
 		return
 	}
-	event, err := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
+	outcome, err := s.completeSubscriptionRemoval(r.Context(), record, actor, step, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if event != nil {
-		s.publish(r.Context(), *event)
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.writeRemovalOutcome(w, r, record, outcome)
 }
 
 // writeEnvoyError answers a listener failure: the listener's refilling answer as 503

@@ -49,11 +49,14 @@ func envoyListenerRefusals(more ...apicode.Refusal) []apicode.Refusal {
 // unsubscribeRefusals are the refusals of the unsubscription of a session from an owner's topics
 // (unsubscribeSession), after more, the route's own: the listener's (envoyListenerRefusals), a
 // credential that proves no session and holds no person scope where the native removal step is on
-// (subscriptionRemover), an unsubscription the listener does not take, a topic only a broader one
-// matches, and a session that holds none.
+// (subscriptionRemover), a removal that stays pending until catch-up confirms it and one catch-up
+// refused, where the step is on (writeRemovalOutcome), an unsubscription the listener does not take,
+// a topic only a broader one matches, and a session that holds none.
 func unsubscribeRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return envoyListenerRefusals(append(more,
 		apicode.Refusal{Condition: apicode.RemovalByUnprovenSession, Code: apicode.OAuthScopeRequired},
+		apicode.Refusal{Condition: apicode.RemovalPending, Code: apicode.EnvoyUnavailable},
+		apicode.Refusal{Condition: apicode.RemovalRefusedByCatchUp, Code: apicode.EnvoyUnsubscribeFailed},
 		apicode.Refusal{Condition: apicode.EnvoyUnsubscribeRefused, Code: apicode.EnvoyUnsubscribeFailed},
 		apicode.Refusal{Condition: apicode.TopicNotRemovable, Code: apicode.NotRemovable},
 		apicode.Refusal{Condition: apicode.SessionNotSubscribed, Code: apicode.SubscriberNotFound},

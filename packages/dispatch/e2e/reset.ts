@@ -281,6 +281,12 @@ const tables = [
   // start row reads as none, as before a first start, and the server's next start writes it again.
   "unproven_session_removals",
   "unproven_session_removals_since",
+  // Each pending follow removal's attempts (migration 20261221123003_subscription_removal_attempts)
+  // and the transfer bucket's sighting (migration 20261221123002_envoy_transfers_sighting). No
+  // foreign key reaches either: an attempt row a scenario left would order and count a later
+  // scenario's sweep, and a sighting would route its removals as after the bucket was seen.
+  "subscription_removal_attempts",
+  "envoy_transfers_sighting",
 ];
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and

@@ -118,6 +118,15 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // ConnectionsPerProcess with it.
 const sharedPoolSize = 64
 
+// FollowRemovalLockConnections is the most connections of the shared pool that the follow
+// removals' legacy locks (FollowRemovalLockNamespace, WithSessionKeyPair) hold at once in one
+// process, the request path's and the maintenance sweep's together. Each such lock holds a
+// connection for the whole listener call of its legacy part, so a burst of subscriber DELETEs
+// could otherwise hold every connection of the shared pool while the listener answers slowly; an
+// eighth of sharedPoolSize leaves the rest to every other request. A removal past it answers 503 at
+// once, and the sweep skips the record for that pass.
+const FollowRemovalLockConnections = sharedPoolSize / 8
+
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
 // finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
 // concurrently. Measured on the real server, eight cold rooms loading at once are no faster at

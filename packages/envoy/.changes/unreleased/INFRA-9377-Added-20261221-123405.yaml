@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  Where the native removal step is on, a subscriber DELETE completes only once catch-up has removed
+  the session's native contexts for the removed topics (`api.NativeRemoval`, which no process
+  builds yet, so such a removal answers 503 and stays pending), as well as its legacy follow, or
+  once the session's transfer read `activated`; it answers 503 `ENVOY_UNAVAILABLE` with
+  `Retry-After` while pending, and the maintenance sweep's last step finishes it, the oldest last
+  attempt first, stopping at its first timeout and starting no removal past 20 s. A removal sends
+  one change id on every attempt and names its asker from its stored actor; a stored actor that
+  proves no session ends it with `subscription.remove_refused` under `OAUTH_SCOPE_REQUIRED`, and
+  catch-up's final refusal ends it with its code and a 502. A keyed `/api/v2` repeat resumes the
+  record and answers it as it stands, never 409 `KEY_COMMITTED`. Every `subscription.removed` carries
+  `native_removal_protocol` 1, and while the turn-on record exists a trigger on `events` refuses one
+  without it. The broker settles `subscription.remove_legacy_done` and `subscription.remove_refused`
+  at insert, so no outbox owes either, and the keyword fill's rules name both. New tables
+  `subscription_removal_attempts` and `envoy_transfers_sighting`, two concurrent partial indexes on
+  `events`, and the counters `envoy_dispatch_follow_removal_unavailable_total`,
+  `envoy_dispatch_follow_removals_overdue_total` and `envoy_dispatch_follow_removals_refused_total`,
+  each event also logged through the server's log under a fixed message that a log-match alert
+  matches whole: the refusal at ERROR with its code, once its append has committed, and the other
+  two at WARN.
+time: 2026-12-21T12:34:05Z
+custom:
+  Issue: INFRA-9377

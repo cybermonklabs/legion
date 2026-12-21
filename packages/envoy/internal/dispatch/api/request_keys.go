@@ -1874,7 +1874,8 @@ func outlivingTheClient(r *http.Request) context.Context {
 
 // recoveryPoint is every value a keyed write commits as its key's recovery point: the message a
 // send to one session or an issue message made, the broadcast, the comment whose mentions deliver
-// it, an upload's stored version, a Define's definition, and the progress of a status change. A
+// it, an upload's stored version, a Define's definition, the progress of a status change, and the
+// record of a follow removal whose attempt ran with the native removal step on. A
 // route binds one (bindRequestKeyRecovery), and its keyedReplay reads the same type back
 // (replayRecovered), so the two cannot disagree about the point's shape. A status change's point is
 // a head on the key's row - the ids of the events and the asks its steps made, then the mark and
@@ -1887,7 +1888,8 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery |
+		removalRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

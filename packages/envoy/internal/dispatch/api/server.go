@@ -430,6 +430,11 @@ type Deps struct {
 	// (Latch.ReadStep) before it branches. Nil is a process whose setting is off, as every server a
 	// test builds without one runs.
 	Latch *Latch
+	// NativeRemoval is how a follow removal reaches catch-up and the sessions' transfer states where
+	// the native removal step is on (NativeRemoval). Nil is a process that builds none: there a
+	// removal whose step reads on answers 503 ENVOY_UNAVAILABLE and stays pending, with no listener
+	// call and no request to catch-up, and never takes main's path.
+	NativeRemoval NativeRemoval
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
 	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
@@ -609,6 +614,8 @@ type DepsInput struct {
 	ParentStatusRule ParentStatusRule
 	// Latch is the process's latch of the native removal step; see Deps.Latch.
 	Latch *Latch
+	// NativeRemoval is how a follow removal reaches catch-up; see Deps.NativeRemoval.
+	NativeRemoval NativeRemoval
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
@@ -740,6 +747,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
 		Latch:                    input.Latch,
+		NativeRemoval:            input.NativeRemoval,
 		Logger:                   input.Logger,
 
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
@@ -808,6 +816,7 @@ type server struct {
 	serverResultsState
 	serverQuestionsState
 	serverIssueMapsState
+	serverRemovalState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -904,6 +913,7 @@ func (s *server) background() Background {
 		Wait:                      s.waitBackground,
 		ArmExit:                   s.natsExit.arm,
 		ResumeDeliveries:          s.resumeOwedDeliveries,
+		ResumePendingRemovals:     s.resumePendingRemovals,
 		EventHead:                 s.eventFeedHead,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
@@ -928,6 +938,10 @@ type Background struct {
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep).
 	ResumeDeliveries func(context.Context) error
+	// ResumePendingRemovals is one pass of the pending-removal step (resumePendingRemovals): every
+	// follow removal still pending takes its next attempt, the oldest last attempt first. The
+	// maintenance loop runs it last (RunMaintenanceSweep).
+	ResumePendingRemovals func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
@@ -1184,6 +1198,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
+	s.removalLocks = semaphore.NewWeighted(store.FollowRemovalLockConnections)
+	s.removalMarks = registerRemovalMarks(deps.Metrics)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)

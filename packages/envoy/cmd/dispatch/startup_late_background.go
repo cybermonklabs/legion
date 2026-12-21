@@ -49,17 +49,18 @@ func (state *startupState) startLateBackgroundLoops() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
-	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
-	// timer and not a woken loop because no commit announces either, and it starts here because
-	// it resumes those deliveries through the API server prepareServer builds (routes.New) just
-	// before this stage.
+	// The Idempotency-Keys past their 24 hours, the deliveries a process that died left owed and,
+	// last, the follow removals still pending, once a minute across the processes under the
+	// suggestion-outcomes lease. It is a timer and not a woken loop because no commit announces
+	// any of them, and it starts here because it resumes those deliveries and removals through the
+	// API server prepareServer builds (routes.New) just before this stage.
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	// Timer that stays.
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases,
+		background.ResumeDeliveries, background.ResumePendingRemovals)
 	// The native removal step's minute tick (api.Latch.Run), which makes no pass before this
 	// process serves and comes due by the clock alone: no commit announces it.
 	// Timer that stays.

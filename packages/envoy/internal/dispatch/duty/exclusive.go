@@ -38,7 +38,8 @@ type trackedLeases interface {
 // to. Within the two-key space the other namespaces are the copy locks'
 // (docs.copiedAsksLockNamespace, "COPY"), the owner locks' (store.OwnerLockNamespace, "OWNR"),
 // the owner lock gate's (store.OwnerLockGateNamespace, "OWNG"), the native removal step's gate's
-// (store.NativeRemovalGateNamespace, "NRMG", key zero), the test hooks' (the api
+// (store.NativeRemovalGateNamespace, "NRMG", key zero), a follow removal's legacy lock's
+// (store.FollowRemovalLockNamespace, "FRML"), the test hooks' (the api
 // package's testHookLockNamespace, "HOOK", taken only under
 // DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // a conditional edit's admission's

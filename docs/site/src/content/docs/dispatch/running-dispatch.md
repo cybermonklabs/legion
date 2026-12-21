@@ -676,6 +676,20 @@ last one of its kind, which `/healthz` reports as `native_removal.unproven_sessi
 where that time cannot be stored, the `DELETE` answers `503 ENVOY_UNAVAILABLE`, saying that
 nothing was recorded, and removes nothing.
 
+Where the step is on, a follow removal completes only once catch-up has removed the session's
+native contexts for the removed topics, as well as the listener's follow, or the session's transfer
+state read `activated`. Until then the `DELETE` answers `503 ENVOY_UNAVAILABLE` with a
+`Retry-After`, catch-up's retry interval where it gave one, else 60 seconds, and a message that the
+removal is recorded and finishes by itself; the removal stays pending, and each pass of the
+maintenance sweep tries it again, the oldest last attempt first, under the same change id. A
+repeat of the `DELETE` under the same `Idempotency-Key` on `/api/v2` answers the removal as it
+stands then, and never `409 KEY_COMMITTED`. Catch-up's final refusal ends the removal with
+`subscription.remove_refused` and answers `502 ENVOY_UNSUBSCRIBE_FAILED`; a new `DELETE` records a
+new removal. A pending removal recorded with the step off whose credential proved no session is
+ended the same way, under `OAUTH_SCOPE_REQUIRED`, by the next sweep pass or by a retry of its
+`DELETE`, and catch-up is never asked for it. A server that builds no catch-up removal call
+answers every removal `503` while the record exists, and its removals stay pending.
+
 A server writes the record's `started_at` once the registry admits it and before it serves, unless
 one is there; each server's minute tick writes the heartbeat, and a heartbeat that finds the last
 one more than 10 minutes old starts a new span. Two things a reader of `/healthz` may not expect:
@@ -768,6 +782,22 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+Three counters count the follow removals that wait for catch-up, each series declared at 0 when
+the server starts. `envoy_dispatch_follow_removal_unavailable_total{cause="no_responders"}` counts
+each subscriber `DELETE` answered `503` because catch-up's removal found no responders; a `503` of
+any other cause is logged with its cause and not counted.
+`envoy_dispatch_follow_removals_overdue_total` counts each removal still pending one sweep interval
+after its first answer, once, after its own attempt in the sweep's pass, whichever server holds the
+sweep, at either value of the step; a removal that pass completes is not counted.
+`envoy_dispatch_follow_removals_refused_total` counts each `subscription.remove_refused`, labelled
+`code`. Each of the three events also writes one line through the server's log, whose message
+names its event, so a log-match alert that matches the message whole finds it with no scrape: each
+no-responders `503` logs `dispatch: follow removal unavailable: catch-up found no responders for the
+removal` at WARN, each overdue count logs `dispatch: follow removal overdue: still pending one sweep
+interval after its first answer` at WARN, and each `subscription.remove_refused`, once its append has
+committed, logs `dispatch: follow removal refused: subscription.remove_refused recorded` at ERROR,
+with its `code`.
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -154,8 +153,7 @@ func refuseUnprovenRemoval(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeUnprovenRemovalUnrecorded answers a subscriber DELETE whose time could not be stored:
-// 503 ENVOY_UNAVAILABLE, with nothing recorded and nothing removed.
+// 503 ENVOY_UNAVAILABLE, with nothing recorded and nothing removed (writeRemovalNotRecorded).
 func writeUnprovenRemovalUnrecorded(w http.ResponseWriter, r *http.Request) {
-	writeError(w, r, apicode.EnvoyUnavailable,
-		"the time of this removal by a credential that proves no session could not be stored, so nothing was recorded; ask again")
+	writeRemovalNotRecorded(w, r, "the time of this removal by a credential that proves no session could not be stored")
 }

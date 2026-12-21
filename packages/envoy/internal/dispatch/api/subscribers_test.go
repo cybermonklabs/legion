@@ -89,6 +89,9 @@ type fakeListener struct {
 	// refuseInterest, when set, answers a read of one session's interest in place of its row when
 	// it returns true.
 	refuseInterest func(w http.ResponseWriter) bool
+	// holdUnsubscribe, when set, runs at the start of each unsubscribe call, outside the listener's
+	// lock, so a test holds the call there until it returns.
+	holdUnsubscribe func()
 }
 
 type unsubscribeCall struct {
@@ -115,6 +118,12 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		state.mu.Lock()
+		hold := state.holdUnsubscribe
+		state.mu.Unlock()
+		if hold != nil {
+			hold()
 		}
 		state.mu.Lock()
 		if state.failUnsubscribe {
@@ -205,12 +214,15 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 // creating it.
 func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
 	t.Helper()
-	return newSubscribersHandlerWith(t, database, envoyURL, nil)
+	handler, _ := newSubscribersHandlerWith(t, database, envoyURL, nil, nil)
+	return handler
 }
 
 // newSubscribersHandlerWith is newSubscribersHandler with latch as the server's latch of the
-// native removal step (Deps.Latch); nil is a process whose setting is off.
-func newSubscribersHandlerWith(t *testing.T, database *store.Store, envoyURL string, latch *Latch) http.Handler {
+// native removal step (Deps.Latch), nil a process whose setting is off, and remover as its
+// Deps.NativeRemoval, nil a process that builds none. It answers the server too, so a test sets its
+// removal hooks.
+func newSubscribersHandlerWith(t *testing.T, database *store.Store, envoyURL string, latch *Latch, remover NativeRemoval) (http.Handler, *server) {
 	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
@@ -218,21 +230,23 @@ func newSubscribersHandlerWith(t *testing.T, database *store.Store, envoyURL str
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
-		Identity:    headerIdentity(database),
-		AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL:   "https://dispatch.example",
-		Docs:        documentService,
-		Events:      broker,
-		EnvoyURL:    envoyURL,
-		Latch:       latch,
+		Store:         database,
+		Identity:      headerIdentity(database),
+		AgentTokens:   sharedAgentTokens(t, "agent-token"),
+		ServerURL:     "https://dispatch.example",
+		Docs:          documentService,
+		Events:        broker,
+		EnvoyURL:      envoyURL,
+		Latch:         latch,
+		NativeRemoval: remover,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
-	return mux
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, served.background().Wait)
+	return mux, served
 }
 
 func createTestIssue(t *testing.T, handler http.Handler, project, title string) string {
@@ -1165,16 +1179,17 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		t.Fatalf("take the issue's owner lock: %v", err)
 	}
 	type completion struct {
-		event *model.Event
-		err   error
+		outcome removalOutcome
+		err     error
 	}
+	record := pendingRemoval{RequestID: request.ID, CreatedAt: request.CreatedAt, Owner: own, SessionID: session, Topics: topics, By: actor}
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
-		completed <- completion{event: event, err: err}
+		outcome, err := served.completeSubscriptionRemoval(ctx, record, actor, TurnOnState{}, nil)
+		completed <- completion{outcome: outcome, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {
-		t.Fatalf("the completion answered (%v, %v) while this test held the issue's owner lock", early.event, early.err)
+		t.Fatalf("the completion answered (%+v, %v) while this test held the issue's owner lock", early.outcome, early.err)
 	} else if holdingXid != 0 {
 		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
 	}

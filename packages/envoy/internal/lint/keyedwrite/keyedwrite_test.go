@@ -132,6 +132,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(8, "the rule finds no function api.mentionSender.serve, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.recordUnprovenRemoval, which a census of keyedwrite names"),
+		api(8, "the rule finds no function api.server.runLegacyPart, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.writeComment, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.writeUnprovenRemovalsHeartbeat, which a census of keyedwrite names"),
 		api(105, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),

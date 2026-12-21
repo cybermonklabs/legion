@@ -410,6 +410,11 @@ type testServerOptions struct {
 	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
 	// none, as every test that reads no gauge leaves it.
 	metrics *metrics.Registry
+	// nativeRemoval is Deps.NativeRemoval, a test's stand-in for catch-up and the transfer reads;
+	// nil is a process that builds none. removalHooks are the server's hooks of a removal's attempt
+	// (removalHooks); the zero value runs none.
+	nativeRemoval NativeRemoval
+	removalHooks  removalHooks
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
@@ -700,6 +705,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
 		Logger:                   options.logger,
+		NativeRemoval:            options.nativeRemoval,
 		CIRecords:                options.ciRecords,
 
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
@@ -735,6 +741,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.removalHooks = options.removalHooks
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

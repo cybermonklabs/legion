@@ -32,7 +32,7 @@ func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 		t.Fatalf("control: queued owners = %d, error %v; want 1", pending, err)
 	}
 
-	maintenancePass(ctx, database.Pool, nil)
+	maintenancePass(ctx, database.Pool, nil, nil)
 
 	var newRows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where project_key='MVFROM'), count(*) filter (where project_key='MVTO') from meaning_vectors where kind='issue' and id='MVFROM-1'`).Scan(&oldRows, &newRows); err != nil || oldRows != 0 || newRows != 1 {
@@ -53,12 +53,12 @@ func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 	ctx := context.Background()
 	seedExec(t, database, "101 queued owners", `insert into meaning_vectors_owner_repairs (kind, owner_id)
 		select 'issue', 'missing-' || n from generate_series(1, 101) n`)
-	maintenancePass(ctx, database.Pool, nil)
+	maintenancePass(ctx, database.Pool, nil, nil)
 	var pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("after one pass: queued owners = %d, error %v; want 1", pending, err)
 	}
-	maintenancePass(ctx, database.Pool, nil)
+	maintenancePass(ctx, database.Pool, nil, nil)
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("after two passes: queued owners = %d, error %v; want 0", pending, err)
 	}
@@ -73,7 +73,7 @@ func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	ageSearchRecord(t, database, records[0], "90 days 1 second")
 	seedExec(t, database, "make repair queue unavailable", `alter table meaning_vectors_owner_repairs rename to meaning_vectors_owner_repairs_unavailable`)
 	resumed := false
-	maintenancePass(context.Background(), database.Pool, func(context.Context) error { resumed = true; return nil })
+	maintenancePass(context.Background(), database.Pool, func(context.Context) error { resumed = true; return nil }, nil)
 	if left := searchRecordsLeft(t, database); len(left) != 0 {
 		t.Fatalf("search sweep did not run after repair failed: %v", left)
 	}
@@ -106,7 +106,7 @@ func TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable(t *testing.T) {
 	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})
 	ageSearchRecord(t, database, records[0], "90 days 1 second")
 	resumed := false
-	maintenancePass(ctx, database.Pool, func(context.Context) error { resumed = true; return nil })
+	maintenancePass(ctx, database.Pool, func(context.Context) error { resumed = true; return nil }, nil)
 	if left := searchRecordsLeft(t, database); len(left) != 0 || !resumed {
 		t.Fatalf("other maintenance after unavailable statistics: search records %v, deliveries resumed %t", left, resumed)
 	}

@@ -171,6 +171,13 @@ var Allowed = []Exception{
 	// one tick now. It sets heartbeat_at to the database's now() and moves span_started_at only
 	// after a 10-minute gap, so a repeat after a takeover writes nothing a reader tells apart.
 	{Function: Function{"internal/dispatch/api/unproven_removals.go", "writeUnprovenRemovalsHeartbeat"}, Reason: "the latch tick's heartbeat, reached by a keyed request only through the tick's test hook"},
+	// A follow removal's legacy part (api's runLegacyPart): it reads the record's events and appends
+	// subscription.remove_legacy_done in a transaction begun on the connection that holds the
+	// record's legacy lock, a session advisory lock, after the listener call that no transaction may
+	// hold, so the pool is asked for no second connection while the lock holds one. The request's
+	// own write, the removal record, committed before it and marked the key; the append records
+	// only that the legacy part succeeded, which a repeat after a takeover reads and does not repeat.
+	{Function: Function{"internal/dispatch/api/subscription_removal.go", "server.runLegacyPart"}, Reason: "records the legacy part's success on the connection holding the record's lock, after the record marked the key"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations

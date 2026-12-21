@@ -356,6 +356,19 @@
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
 //
+// envoy_dispatch_follow_removal_unavailable_total{cause} counts each subscriber DELETE answered 503
+// because catch-up's removal found no responders, under its one cause, no_responders; each logs
+// "dispatch: follow removal unavailable: catch-up found no responders for the removal" at WARN.
+// envoy_dispatch_follow_removals_overdue_total counts each follow removal once, still pending one
+// sweep interval after its first answer, after its own attempt in the maintenance sweep's pass,
+// marked in subscription_removal_attempts so no process counts it twice; each logs "dispatch:
+// follow removal overdue: still pending one sweep interval after its first answer" at WARN.
+// envoy_dispatch_follow_removals_refused_total{code} counts each subscription.remove_refused by its
+// code once its append has committed; each logs "dispatch: follow removal refused:
+// subscription.remove_refused recorded" at ERROR with the code. Each series is declared at 0 when
+// the server starts, and each line goes through the server's log (api.Deps.Logger), whose message a
+// deployment's log-match alert matches whole.
+//
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
 // format is csp-report or reports+json. The labels are bounded even though anyone reaching the

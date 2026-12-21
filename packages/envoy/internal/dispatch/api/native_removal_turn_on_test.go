@@ -236,7 +236,7 @@ type turnOnFrame struct {
 func newTurnOnFrame(t *testing.T, database, served *store.Store, options latchOptions) turnOnFrame {
 	t.Helper()
 	serving := startLatchWith(t, served, options)
-	return turnOnFrame{latchFrame: newLatchFrameWith(t, database, served, serving.latch), database: database, serving: serving}
+	return turnOnFrame{latchFrame: newLatchFrameWith(t, database, served, serving.latch, nil), database: database, serving: serving}
 }
 
 // held is the latch of a server whose setting is on and whose DISPATCH_INBOX_PREFIX is set.

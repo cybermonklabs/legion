@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,9 +30,10 @@ const turnOnRecordCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // latchFrame is a removal test's server of the native removal step: an issue, a session that
 // follows it at the listener (a legacy follow, the listener's interest), and a server with its
-// latch.
+// latch, which served is, for a test that sets its removal hooks.
 type latchFrame struct {
 	handler  http.Handler
+	served   *server
 	latch    *Latch
 	key      string
 	session  string
@@ -39,22 +42,24 @@ type latchFrame struct {
 
 // newLatchFrame builds the frame's issue through database and its server on served, a store on
 // database's own database that may be one of a database user with fewer grants, whose latch holds
-// the setting off.
+// the setting off, and which builds no NativeRemoval.
 func newLatchFrame(t *testing.T, database, served *store.Store) latchFrame {
 	t.Helper()
-	return newLatchFrameWith(t, database, served, NewLatch(served.Pool, false, false, "", clock.Real()))
+	return newLatchFrameWith(t, database, served, NewLatch(served.Pool, false, false, "", clock.Real()), nil)
 }
 
-// newLatchFrameWith is newLatchFrame with latch as the server's latch.
-func newLatchFrameWith(t *testing.T, database, served *store.Store, latch *Latch) latchFrame {
+// newLatchFrameWith is newLatchFrame with latch as the server's latch and remover as its
+// NativeRemoval.
+func newLatchFrameWith(t *testing.T, database, served *store.Store, latch *Latch, remover NativeRemoval) latchFrame {
 	t.Helper()
 	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
 	const session = "planner"
 	envoyURL, listener := newFakeListener(t, map[string][]string{
 		session: {"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"},
 	}, nil)
+	handler, server := newSubscribersHandlerWith(t, served, envoyURL, latch, remover)
 	return latchFrame{
-		handler: newSubscribersHandlerWith(t, served, envoyURL, latch), latch: latch,
+		handler: handler, served: server, latch: latch,
 		key: key, session: session, listener: listener,
 	}
 }
@@ -174,7 +179,8 @@ func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 // the record that fails answers 503 ENVOY_UNAVAILABLE and never falls back to the setting: a server
 // whose setting is off, whose database user may not read the record's table while every other read
 // and write answers, refuses a person's subscriber DELETE of a session's legacy follow on both
-// versions, asks the listener nothing and records no event of it.
+// versions, asks the listener nothing and records no event of it. Its sweep cannot read the record
+// for a pending removal's attempt either, so the removal stays pending, with no listener call.
 func TestARemovalWhoseRecordReadFailsAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -198,6 +204,49 @@ func TestARemovalWhoseRecordReadFailsAnswers503(t *testing.T) {
 	}
 	if recorded != 0 {
 		t.Fatalf("the store holds %d subscription events, want none", recorded)
+	}
+
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the pending removal: %v", err)
+	}
+	actor := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	if _, err := frame.served.appendEvent(ctx, tx, issueOwner(frame.key).event("subscription.remove_requested", actor,
+		subscriptionRemovedPayload{SessionID: frame.session, By: actor, Topics: []string{issueSubscriberBase(frame.key) + ".>"}, Pending: true})); err != nil {
+		t.Fatalf("append the pending removal: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the pending removal: %v", err)
+	}
+	maintenancePass(ctx, database.Pool, nil, frame.served.resumePendingRemovals)
+	requireRemovalPending(t, frame, database)
+	if calls := frame.listener.unsubscribeCalls(); len(calls) != 0 {
+		t.Fatalf("the sweep made listener calls %#v, want none", calls)
+	}
+}
+
+// requireRemovalPending requires the frame's session to hold one pending removal of the frame's
+// issue in database, and the store to hold no subscription.removed.
+func requireRemovalPending(t *testing.T, frame latchFrame, database *store.Store) {
+	t.Helper()
+	records, err := frame.served.pendingSubscriptionRemovals(t.Context(), database.Pool, issueOwner(frame.key), frame.session, nil)
+	if err != nil {
+		t.Fatalf("read the pending removals: %v", err)
+	}
+	if removed := countEventsOfType(t, database, "subscription.removed"); len(records) != 1 || removed != 0 {
+		t.Fatalf("%d removals pending and %d subscription.removed, want the removal pending and none", len(records), removed)
+	}
+}
+
+// requireNothingRecorded requires response to be the 503 ENVOY_UNAVAILABLE of a subscriber DELETE
+// that recorded nothing, with its Retry-After.
+func requireNothingRecorded(t *testing.T, what string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if response.Code != http.StatusServiceUnavailable || responseCode(t, response) != apicode.EnvoyUnavailable.Name() ||
+		!strings.Contains(response.Body.String(), "nothing was recorded; ask again") || response.Header().Get("Retry-After") == "" {
+		t.Fatalf("%s: status=%d Retry-After=%q body=%s, want 503 ENVOY_UNAVAILABLE saying nothing was recorded",
+			what, response.Code, response.Header().Get("Retry-After"), response.Body.String())
 	}
 }
 
@@ -288,6 +337,100 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		if calls := frame.listener.unsubscribeCalls(); len(calls) != 0 {
 			t.Fatalf("listener unsubscribe calls = %#v, want none", calls)
 		}
+	})
+
+	// The record exists and the server builds no catch-up removal call: a person's removal of the
+	// session's legacy follow answers 503 ENVOY_UNAVAILABLE, stays pending, and the store holds no
+	// subscription.removed. It never takes main's path.
+	t.Run("row_03", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		writeTurnOnRecord(t, database)
+		frame := newLatchFrame(t, database, database)
+		response := dispatchRequest(t, frame.handler, http.MethodDelete, "/api/v1/issues/"+frame.key+"/subscribers/"+frame.session, nil, "alice")
+		if response.Code != http.StatusServiceUnavailable || responseCode(t, response) != apicode.EnvoyUnavailable.Name() {
+			t.Fatalf("DELETE with no catch-up removal call: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+		}
+		requireRemovalPending(t, frame, database)
+	})
+
+	// The setting is off and no record exists: a removal of the session's legacy follow runs main's
+	// path, and the record is written after its listener call and before its completion's
+	// transaction. The completion reads the record under the owner's lock, writes no
+	// subscription.removed, and the request answers 503 ENVOY_UNAVAILABLE with the removal pending.
+	t.Run("row_05", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		frame := newLatchFrame(t, database, database)
+		frame.served.removalHooks.beforeCompletion = func(context.Context, pendingRemoval) {
+			if len(frame.listener.unsubscribeCalls()) == 1 {
+				writeTurnOnRecord(t, database)
+			}
+		}
+		response := dispatchRequest(t, frame.handler, http.MethodDelete, "/api/v1/issues/"+frame.key+"/subscribers/"+frame.session, nil, "alice")
+		if response.Code != http.StatusServiceUnavailable || responseCode(t, response) != apicode.EnvoyUnavailable.Name() {
+			t.Fatalf("DELETE whose completion finds the record: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+		}
+		requireRemovalPending(t, frame, database)
+	})
+
+	// The first read of the record fails, for a database user without select on its table: the
+	// DELETE answers 503 ENVOY_UNAVAILABLE saying nothing was recorded and to ask again, and the
+	// store holds no subscription.remove_requested. A failed read of the listener's follow, where the
+	// step is on, gives the same body and records nothing.
+	t.Run("row_10", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		unread := newLatchFrame(t, database, storeOfRoleWithout(t, database, "select on native_removal_latch"))
+		response := dispatchRequest(t, unread.handler, http.MethodDelete, "/api/v1/issues/"+unread.key+"/subscribers/"+unread.session, nil, "alice")
+		requireNothingRecorded(t, "the DELETE whose first read failed", response)
+
+		stepOn := storetest.Open(t)
+		writeTurnOnRecord(t, stepOn)
+		frame := newLatchFrameWith(t, stepOn, stepOn, NewLatch(stepOn.Pool, false, false, "", clock.Real()), &fakeRemoval{})
+		frame.listener.mu.Lock()
+		frame.listener.refuseInterest = func(w http.ResponseWriter) bool {
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+		frame.listener.mu.Unlock()
+		response = dispatchRequest(t, frame.handler, http.MethodDelete, "/api/v1/issues/"+frame.key+"/subscribers/"+frame.session, nil, "alice")
+		requireNothingRecorded(t, "the DELETE whose read of the follow failed", response)
+		for _, held := range []*store.Store{database, stepOn} {
+			if recorded := countEventsOfType(t, held, "subscription.remove_requested"); recorded != 0 {
+				t.Fatalf("the store holds %d subscription.remove_requested, want none", recorded)
+			}
+		}
+	})
+
+	// The setting is off and no record exists; a removal is pending with its legacy part not done.
+	// One pass of maintenancePass runs its pending-removal step, and the record is written after the
+	// pass's listener call and before its completion's transaction: the pass writes no
+	// subscription.removed, and the removal stays pending.
+	t.Run("row_13", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		frame := newLatchFrame(t, database, database)
+		frame.listener.mu.Lock()
+		frame.listener.failUnsubscribe = true
+		frame.listener.mu.Unlock()
+		response := dispatchRequest(t, frame.handler, http.MethodDelete, "/api/v1/issues/"+frame.key+"/subscribers/"+frame.session, nil, "alice")
+		if response.Code != http.StatusBadGateway {
+			t.Fatalf("the DELETE the listener refuses: status=%d body=%s, want main's 502", response.Code, response.Body.String())
+		}
+		frame.listener.mu.Lock()
+		frame.listener.failUnsubscribe = false
+		frame.listener.mu.Unlock()
+		frame.served.removalHooks.beforeCompletion = func(context.Context, pendingRemoval) {
+			if len(frame.listener.unsubscribeCalls()) == 1 {
+				writeTurnOnRecord(t, database)
+			}
+		}
+		maintenancePass(context.Background(), database.Pool, nil, frame.served.resumePendingRemovals)
+		if calls := frame.listener.unsubscribeCalls(); len(calls) != 1 {
+			t.Fatalf("the pass made listener calls %v, want its legacy part's one", calls)
+		}
+		requireRemovalPending(t, frame, database)
 	})
 
 	// The setting is off and no record exists. A keyed /api/v2 DELETE by the shared agent token,

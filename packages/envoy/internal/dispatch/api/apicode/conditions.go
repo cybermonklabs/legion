@@ -186,6 +186,12 @@ var (
 	// RemovalByUnprovenSession is the unsubscription of a session, where the native removal step
 	// is on, from a credential that proves no session and does not hold the person scope.
 	RemovalByUnprovenSession = Condition{"unsubscription by a credential that proves no session while the native removal step is on"}
+	// RemovalPending is an unsubscription recorded where the native removal step is on that
+	// catch-up has not yet confirmed: it stays pending, and the maintenance sweep finishes it.
+	RemovalPending = Condition{"unsubscription pending until catch-up confirms it"}
+	// RemovalRefusedByCatchUp is an unsubscription that catch-up refused for good where the native
+	// removal step is on: subscription.remove_refused ends its record.
+	RemovalRefusedByCatchUp = Condition{"unsubscription refused by catch-up"}
 )
 
 // The conditions of a request body's members.

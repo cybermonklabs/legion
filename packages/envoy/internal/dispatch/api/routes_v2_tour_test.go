@@ -411,11 +411,12 @@ func TestV2RouteTour(t *testing.T) {
 				events := tour.eventCount(t, "", "")
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if route.Replay != nil || route.Reread != nil {
+				if (route.Replay != nil || route.Reread != nil) && first.Body.Len() > 0 {
 					// A route with a Replay or a Reread answers a repeat with the resource as it
 					// stands now (writeRefreshed), re-encoded, so its members may come back in
 					// another order, and those the step names as moving since may hold what they
-					// hold now.
+					// hold now. An answer with no body, a subscriber DELETE's 204, is replayed with
+					// none, which the byte comparison holds.
 					sameAnswer = jsonEqual(t, withoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(withoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}

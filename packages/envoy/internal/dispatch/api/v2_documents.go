@@ -1058,11 +1058,11 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	actor, _, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	actor, step, ok := s.subscriptionRemover(w, r, documentOwner(artifact.ID), v2Body[actorInput](r).Actor)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	s.unsubscribeSession(w, r, actor, step, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
 // artifactVersionsV2Query is GET /api/v2/artifacts/{id}/versions's query.

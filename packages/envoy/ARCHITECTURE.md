@@ -31,6 +31,9 @@ The three share one module, which pins their dependency versions, and one image;
   Every removal decides its path from a read of the record, and the record's triggers refuse an update, a delete and a truncate of it, so only a person's approved hand edit turns the step off.
   Dispatch writes the record only once its own facts hold, among them that no live process is of a build below the step's protocol, in one transaction under the registry's lock and the step's gate; while the record exists, the database refuses every registration below that protocol, so no build before the step registers beside it.
 
+- A follow removal completes only once its legacy part succeeded, or its transfer read was `activated`, and, where the stack's native removal step is on, once catch-up's removal succeeded or catch-up answered that the session cannot be native (`internal/dispatch/api/subscription_removal.go`).
+  Until then it stays pending, and the maintenance sweep finishes it with no call of the client; while the turn-on record exists, the database refuses a `subscription.removed` without the step's mark, so a build before the step completes no removal.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.
