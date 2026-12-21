@@ -181,11 +181,9 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds on each leg
 
-go-daemon keys on the Go version. Its fill sets Go up from packages/daemon/go.mod, and
-[its readers](#the-go-families-their-readers-and-their-runners) take go.work's version from the
-step that reads it (`.github/actions/setup-bazel/go-version.sh`). One leg per runner, because the
-key carries the runner's architecture. Each push fills it again from its newest entry
-(.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
+go-daemon keys on the Go version. Its fill sets Go up from packages/daemon/go.mod. One leg per
+runner, because the key carries the runner's architecture. Each push fills it again from its newest
+entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
 Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build the readers'
 host-go tests load the daemon module against. The darwin vet is left out: its darwin

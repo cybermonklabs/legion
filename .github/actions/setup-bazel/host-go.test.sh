@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Exercise setup-bazel's host go (host-go.sh) with a stand-in bazel and a stand-in Go SDK under a
 # stand-in output base, and the Go version the jobs' cache keys read (go-version.sh). The SDK that
-# rules_go's
-# go_host_compatible_sdk_label names exists only once the stand-in fetched it, and becomes the host
-# go: GOTOOLCHAIN=local, GOROOT as its repository's path under the output base (also where that
-# path is a link into a repository contents cache), and its bin and the GOPATH bin on PATH. A map
-# printed with spaces and line breaks reads the same. Every Bazel command is a `mod`, `fetch` or
-# `info`, which analyse no target, with no startup option of its own. Each broken copy fails naming
-# what it found: a repository map that fails or names no repository it should, a fetch or an info
-# that fails, a missing defs.bzl or one that names no SDK, a missing SDK, a go of another version, a
-# go env GOROOT or GOPATH that fails, a GOROOT whose go is another one, and a go.work with no
-# version or one with no patch number.
+# rules_go's go_host_compatible_sdk_label names exists only once the stand-in fetched it, and
+# becomes the host go: GOTOOLCHAIN=local, GOROOT as its repository's path under the output base
+# (also where that path is a link into a repository contents cache), and its bin and the GOPATH bin
+# on PATH. A map printed with spaces and line breaks reads the same. Every Bazel command is a `mod`,
+# `fetch` or `info`, which analyse no target, with no startup option of its own. Each broken copy
+# fails naming what it found: a repository map that fails or names no repository it should, a fetch
+# or an info that fails, a missing defs.bzl or one that names no SDK, a missing SDK, a go of another
+# version, a go env GOROOT or GOPATH that fails, a GOROOT whose go is another one, and a go.work
+# with no version or one with no patch number.
 set -euo pipefail
 shopt -s inherit_errexit
 
