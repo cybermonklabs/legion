@@ -18,6 +18,7 @@ import {
   inboxOpenEnd,
   inboxOpenInView,
   inboxOpenLatestInsertion,
+  inboxOpenPaintedAt,
   isInboxOpenIdentifier,
 } from "./inbox-open-end";
 import {
@@ -495,7 +496,7 @@ function judged(
 ): InboxEntryCheck {
   if (!open.offeredOwn.has(entry)) return INBOX_ENTRY_CHECK.unjudged;
   const inserted = entry.element === null ? undefined : open.latestInsertion(entry.element, moment);
-  if (inserted !== undefined && (entry.paintTime ?? entry.renderTime) <= inserted) {
+  if (inserted !== undefined && inboxOpenPaintedAt(entry) <= inserted) {
     return INBOX_ENTRY_CHECK.beforeInsertion;
   }
   if (paintedOutOfView(entry)) {
@@ -551,8 +552,9 @@ function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
     const at = paintedOut.get(element);
     if (at === undefined) continue;
     const inserted = open.latestInsertion(element, last.at);
-    if (inserted !== undefined && (entry.paintTime ?? entry.renderTime) <= inserted) continue;
-    if (entry.renderTime > at) paintedOut.set(element, entry.renderTime);
+    const paintedAt = inboxOpenPaintedAt(entry);
+    if (inserted !== undefined && paintedAt <= inserted) continue;
+    if (paintedAt > at) paintedOut.set(element, paintedAt);
   }
   type Kept<A> = { readonly act: A; readonly beforePaint: boolean };
   const keep = <A extends { readonly at: number }>(
