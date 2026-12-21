@@ -15,29 +15,6 @@ the order the Go struct declares them. Go's `internal/core/leancodec` writes and
 
 namespace Codec
 
-/-- `@[nospecialize]`: the compiler calls each function generic in a `Wire` through the instance
-rather than copying it for every type it reaches. The copies made each `Link` module megabytes of C,
-which clang compiled for up to 111 s of a cold CI leg. -/
-@[nospecialize]
-class Wire (α : Type) where
-  put : α → List UInt8 → List UInt8
-  get : List UInt8 → Option (α × List UInt8)
-  get_put : ∀ a rest, get (put a rest) = some (a, rest)
-
-attribute [simp] Wire.get_put
-
-/-- The whole encoding of `a`. -/
-def encode [Wire α] (a : α) : ByteArray := ⟨(Wire.put a []).toArray⟩
-
-/-- `a` when `b` is exactly one encoding. -/
-def decode [Wire α] (b : ByteArray) : Option α :=
-  match Wire.get (α := α) b.data.toList with
-  | some (a, []) => some a
-  | _ => none
-
-theorem decode_encode [Wire α] (a : α) : decode (encode a) = some a := by
-  simp [decode, encode]
-
 /-! ## Counts -/
 
 def putCount (n : Nat) (rest : List UInt8) : List UInt8 :=
@@ -46,32 +23,110 @@ def putCount (n : Nat) (rest : List UInt8) : List UInt8 :=
 termination_by n
 decreasing_by omega
 
-def getCount : List UInt8 → Option (Nat × List UInt8)
+private def readCount (fuel : Option Nat) : List UInt8 → Option (Nat × List UInt8)
   | [] => none
   | b :: rest =>
-    if b < 128 then some (b.toNat, rest)
+    if fuel == some 0 then none
+    else if b < 128 then some (b.toNat, rest)
     else
-      match getCount rest with
+      match readCount (fuel.map (· - 1)) rest with
       | some (m, rest') => some (b.toNat - 128 + 128 * m, rest')
       | none => none
 
-theorem getCount_putCount (n : Nat) (rest : List UInt8) :
-    getCount (putCount n rest) = some (n, rest) := by
+private theorem readCount_putCount (n : Nat) (rest : List UInt8) :
+    readCount none (putCount n rest) = some (n, rest) := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     rw [putCount]
     by_cases h : n < 128
     · have : (UInt8.ofNat n).toNat = n := by simp only [UInt8.toNat_ofNat']; omega
-      simp [h, getCount, UInt8.lt_iff_toNat_lt, this]
+      simp [h, readCount, UInt8.lt_iff_toNat_lt, this]
     · have hb : (UInt8.ofNat (n % 128 + 128)).toNat = n % 128 + 128 := by
         simp only [UInt8.toNat_ofNat']; omega
       have hr := ih (n / 128) (by omega)
       have h128 : ¬ (n % 128 + 128 < UInt8.toNat 128) := by
         rw [show UInt8.toNat 128 = 128 from rfl]; omega
-      rw [ite_eq_right_iff.mpr (absurd · h), getCount]
-      simp only [Nat.toUInt8_eq, UInt8.lt_iff_toNat_lt, hb, hr, ite_eq_right_iff.mpr (absurd · h128),
+      rw [ite_eq_right_iff.mpr (absurd · h), readCount]
+      simp only [Nat.toUInt8_eq, UInt8.lt_iff_toNat_lt, hb, Option.map_none, hr,
+        reduceBEq, Bool.false_eq_true, ite_false, ite_eq_right_iff.mpr (absurd · h128),
         Option.some.injEq, Prod.mk.injEq, and_true]
       omega
+
+/-- The byte format used by Go's `binary.Uvarint`: at most ten bytes and a 64-bit value. -/
+def getCount (bs : List UInt8) : Option (Nat × List UInt8) := do
+  let (n, rest) ← readCount (some 10) bs
+  if n < 2^64 then some (n, rest) else none
+
+private theorem readCountFuel_putCount (fuel n : Nat) (rest : List UInt8)
+    (hfit : n < 128^(fuel+1)) :
+    readCount (some (fuel+1)) (putCount n rest) = some (n, rest) := by
+  induction fuel generalizing n with
+  | zero =>
+    have h : n < 128 := by simpa using hfit
+    have hb : (UInt8.ofNat n).toNat = n := by simp only [UInt8.toNat_ofNat']; omega
+    rw [putCount]
+    simp [h, readCount, UInt8.lt_iff_toNat_lt, hb]
+  | succ fuel ih =>
+    rw [putCount]
+    by_cases h : n < 128
+    · have hb : (UInt8.ofNat n).toNat = n := by simp only [UInt8.toNat_ofNat']; omega
+      simp [h, readCount, UInt8.lt_iff_toNat_lt, hb]
+    · have hb : (UInt8.ofNat (n % 128 + 128)).toNat = n % 128 + 128 := by
+        simp only [UInt8.toNat_ofNat']; omega
+      have hdiv : n / 128 < 128^(fuel+1) := (Nat.div_lt_iff_lt_mul (by decide)).2
+        (by simpa only [Nat.pow_succ] using hfit)
+      have h128 : ¬ (n % 128 + 128 < UInt8.toNat 128) := by
+        rw [show UInt8.toNat 128 = 128 from rfl]; omega
+      simp only [h, ite_false, readCount, Nat.toUInt8_eq, UInt8.lt_iff_toNat_lt, hb,
+        h128, Option.map_some, Nat.succ_sub_one, ih _ hdiv]
+      split
+      · simp_all
+      · simp only [Option.some.injEq, Prod.mk.injEq, and_true]
+        omega
+
+theorem getCount_putCount (n : Nat) (rest : List UInt8) (h : n < 2^64) :
+    getCount (putCount n rest) = some (n, rest) := by
+  have hb : n < 128^10 := by omega
+  simp [getCount, readCountFuel_putCount 9 _ _ hb, h, bind, Option.bind]
+
+example : getCount (List.replicate 10 128 ++ [0]) = none := by decide
+example : getCount (List.replicate 9 128 ++ [2]) = none := by decide
+example : getCount (List.replicate 9 128 ++ [0]) = some (0, []) := by decide
+
+class CountReader where
+  read : List UInt8 → Option (Nat × List UInt8)
+
+/-- A Lean list has a mathematical `Nat` length; the algebraic stream law covers all of them. -/
+instance mathematicalCounts : CountReader := ⟨readCount none⟩
+
+@[instance_reducible]
+def boundedCounts : CountReader := ⟨getCount⟩
+
+/-- `@[nospecialize]` keeps the compiler from copying a decoder for every type it reaches. -/
+@[nospecialize]
+class Wire (α : Type) where
+  put : α → List UInt8 → List UInt8
+  get : [CountReader] → List UInt8 → Option (α × List UInt8)
+  get_put : ∀ a rest, @get mathematicalCounts (put a rest) = some (a, rest)
+
+attribute [simp] Wire.get_put
+
+/-- The whole encoding of `a`. -/
+def encode [Wire α] (a : α) : ByteArray := ⟨(Wire.put a []).toArray⟩
+
+/-- Read exactly one value, refusing trailing bytes. -/
+def decodeWith (get : List UInt8 → Option (α × List UInt8)) (b : ByteArray) : Option α :=
+  match get b.data.toList with
+  | some (a, []) => some a
+  | _ => none
+
+/-- A standalone value from the Go wire, where counts are 64-bit. -/
+def decode [Wire α] (b : ByteArray) : Option α :=
+  letI := boundedCounts
+  decodeWith Wire.get b
+
+theorem decode_encode [Wire α] (a : α) : decodeWith Wire.get (encode a) = some a := by
+  simp [decodeWith, encode]
 
 /-! ## Primitives -/
 
@@ -117,7 +172,7 @@ same function borrowed. Lean 4.36 fixes the declaration (leanprover/lean4#15654)
 `TestLeanEncodeFreesStrings` fails on the leak. -/
 instance : Wire String where
   put s rest := putCount s.toUTF8.size (s.toUTF8.data.toList ++ rest)
-  get bs := match getCount bs with
+  get bs := match CountReader.read bs with
     | some (n, rest) =>
       let body := rest.take n
       if body.length = n then
@@ -128,12 +183,12 @@ instance : Wire String where
   get_put s rest := by
     have hlen : s.toByteArray.data.toList.length = s.toByteArray.size := rfl
     have hb : ByteArray.mk s.toByteArray.data.toList.toArray = s.toByteArray := rfl
-    simp only [String.toUTF8, getCount_putCount, List.take_left' hlen, List.drop_left' hlen, hlen,
+    simp only [String.toUTF8, CountReader.read, readCount_putCount, List.take_left' hlen, List.drop_left' hlen, hlen,
       ite_true, hb]
     rw [dite_eq_left_of_eq_true (eq_true s.isValidUTF8)]
     rfl
 
-def getList [Wire α] : Nat → List UInt8 → Option (List α × List UInt8)
+def getList [Wire α] [CountReader] : Nat → List UInt8 → Option (List α × List UInt8)
   | 0, rest => some ([], rest)
   | n + 1, rest =>
     match Wire.get (α := α) rest with
@@ -151,10 +206,10 @@ theorem getList_put [Wire α] (as : List α) (rest : List UInt8) :
 
 instance [Wire α] : Wire (List α) where
   put as rest := putCount as.length (as.foldr Wire.put rest)
-  get bs := match getCount bs with
+  get bs := match CountReader.read bs with
     | some (n, rest) => getList n rest
     | none => none
-  get_put as rest := by simp [getCount_putCount, getList_put]
+  get_put as rest := by simp [CountReader.read, readCount_putCount, getList_put]
 
 /-! ## `internal/core`'s effects -/
 

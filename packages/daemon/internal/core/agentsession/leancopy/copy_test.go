@@ -17,12 +17,14 @@ var (
 	entryFile = filepath.Join("..", "..", "lean", "entries", "step-agentsession.json")
 )
 
-// The eight properties the plan names, each of which the entry must register.
+// The properties the plan names, each of which the entry must register.
 var requiredTheorems = []string{
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
 	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning",
 	"AgentSession.noLostInput",
+	"AgentSession.rewindStopsTurn", "AgentSession.rewindOnlyWhenIdle",
+	"AgentSession.rewoundDropsAbandoned", "AgentSession.oneTurnEnds",
 }
 
 var (

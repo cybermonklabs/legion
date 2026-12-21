@@ -30,7 +30,9 @@ instance : Wire AcceptCase where
   get_put x rest := by simp [bind, Option.bind]
 
 @[export cores_agentsession_load]
-def load (b : ByteArray) : Option State := decode b
+def load (b : ByteArray) : Option State :=
+  letI := boundedCounts
+  decodeWith getCheckpointState b
 
 @[export cores_agentsession_step]
 def stepExport (s : State) (b : ByteArray) : Option (State × ByteArray) :=

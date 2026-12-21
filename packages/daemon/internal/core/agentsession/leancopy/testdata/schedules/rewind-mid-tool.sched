@@ -1,0 +1,16 @@
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "a" executor
+tool_planned 4 "a"
+tool_started 5 "a"
+input 6 wake
+rewind_requested 7 1
+cancel_applied 8 1 cancelled
+tool_result 9 "a" cancelled
+turn_ended 10 1 cancelled
+recovered live exited missing
+rewound 11 7 10 cleared 6 reappended
+input 12 wake
+turn_started 13 2
+reply 14 2 1 final none
+turn_ended 15 2 done
