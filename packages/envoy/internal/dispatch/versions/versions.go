@@ -614,6 +614,35 @@ const MatchStatement = `
 		       (select max(number) from artifact_versions where artifact_id = $1)
 	`
 
+// TableWrites is how many rows a transaction inserted, updated and deleted in one table.
+type TableWrites struct {
+	Table                      string
+	Inserted, Updated, Deleted int64
+}
+
+// TransactionWrites reads the rows q's transaction inserted, updated and deleted in each table that
+// holds versions, artifact_versions and the form rows' table, in order of the table's name, from
+// pg_stat_xact_user_tables. Each Insert adds one insert to each table, so a caller can hold a
+// transaction to the versions it wrote through Insert. The view counts the backend's writes not
+// yet sent to the statistics: the transaction's own, and any an earlier transaction on the same
+// connection left there, which can only raise a count.
+func TransactionWrites(ctx context.Context, q Querier) ([]TableWrites, error) {
+	rows, err := q.Query(ctx, `
+		select c.relname::text, coalesce(s.n_tup_ins, 0), coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0)
+		  from pg_class c
+		  left join pg_stat_xact_user_tables s on s.relid = c.oid
+		 where c.oid in ('public.artifact_versions'::regclass, 'public.artifact_version_forms'::regclass)
+		 order by c.relname`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TableWrites, error) {
+		var writes TableWrites
+		err := row.Scan(&writes.Table, &writes.Inserted, &writes.Updated, &writes.Deleted)
+		return writes, err
+	})
+}
+
 // InsertParams describes the insert of one document version stored whole. The caller names the
 // columns it writes and the SQL of each one's value, which reads the caller's own arguments as $1
 // to $n (Args). Insert adds what only this package names, the version's text (markdown) and the
