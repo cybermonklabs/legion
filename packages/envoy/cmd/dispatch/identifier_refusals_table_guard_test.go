@@ -1874,13 +1874,13 @@ func identifierEventHorizonRefusalViolations(before, after *identifierTableImage
 // (identifierOwnTimers) inserts, once per timer, so before holds no row of the timer; a row of it
 // that before held makes this insert a second one, and a later pass changes only the timer's own
 // rows (identifierOwnRowChanges). The first pass's statement, recordPass (duty/exclusive.go:176 at
-// W 6cece6d2, B 9021eea7 and H), inserts exactly the pair <name>/<period_ns> (passKey, :186 at all
-// three) and <name>, with one boundary and one period, and nothing else. Its boundary is
-// periodBoundary (:194 at all three) of the tick's due time: the start of the period the tick was
-// due in, at most one period before that time, which Exclusive reads before the pass runs
-// (periodServed, :359 at all three) and records after it (recordPassOn, :419 at all three). So a
-// pass in the window whose tick was due at most one period before it has its boundary in
-// window.Start minus two periods up to window.End.
+// W 6cece6d2, :175 at B da72fb0f and H), inserts exactly the pair <name>/<period_ns> (passKey, :186
+// at W, :185 at B and H) and <name>, with one boundary and one period, and nothing else. Its boundary
+// is periodBoundary (:194 at W, :193 at B and H) of the tick's due time: the start of the period the
+// tick was due in, at most one period before that time, which Exclusive reads before the pass runs
+// (periodServed, :359 at W, :358 at B and H) and records after it (recordPassOn, :419 at W, :418 at
+// B and H). So a pass in the window whose tick was due at most one period before it has its boundary
+// in window.Start minus two periods up to window.End.
 func identifierTimerFirstPass(key string, before, after map[string]map[string]any, window identifierTimeWindow) error {
 	timer, _, _ := strings.Cut(key, "/")
 	if !identifierOwnTimers[timer] {
@@ -2336,9 +2336,9 @@ const (
 )
 
 // r4LeasedPassesIn counts the passes of the leased loop lease that a process's own log, output,
-// records: duty.Exclusive writes one line naming the lease for each pass that ran and for each pass
-// a shutdown cut short (duty/exclusive.go:416 and :431 at W 6cece6d2, B 9021eea7 and H), and
-// another line for a tick it skipped, which is no pass.
+// records: duty.Exclusive writes one line naming the lease for each pass that ran and for each pass a
+// shutdown cut short (duty/exclusive.go:416 and :431 at W 6cece6d2, :415 and :430 at B da72fb0f and
+// H), and another line for a tick it skipped, which is no pass.
 func r4LeasedPassesIn(output, lease string) int {
 	passes := 0
 	for line := range strings.SplitSeq(output, "\n") {
@@ -2573,10 +2573,10 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 			default:
 				// No window.Start: a renewal the window sees committed after the before snapshot, but
 				// its now() is its statement's start, and one goroutine sends a hold's renewals in turn
-				// (duty/hold.go:269-299 at W 6cece6d2, B 9021eea7 and H), so a renewal whose statement
-				// waited, or that its context abandoned and that reached the database later (:115),
-				// stamps an instant before the window. The renewal before it, the before image's stamp,
-				// bounds it from below through the went-backwards check.
+				// (duty/hold.go:269-299 at W 6cece6d2, :286-316 at B da72fb0f and H), so a renewal whose
+				// statement waited, or that its context abandoned and that reached the database later
+				// (:129), stamps an instant before the window. The renewal before it, the before image's
+				// stamp, bounds it from below through the went-backwards check.
 				renewed(key, "expires_at", old["expires_at"], next["expires_at"], time.Time{}, window.End, ttl)
 			}
 		case "duty_passes":

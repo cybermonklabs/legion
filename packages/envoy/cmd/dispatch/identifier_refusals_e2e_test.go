@@ -6350,7 +6350,7 @@ func identifierSweepHeld(databaseURL string) bool {
 
 // identifierPGSweepLock holds the suggestion outcome sweep on one database: its connection's
 // transaction holds suggestion_outcome_cursor in EXCLUSIVE mode, which every pass's first lock, the
-// cursor's `select ... for update` (api/suggestion_outcomes.go:345 at W, B and H), waits behind,
+// cursor's `select ... for update` (api/suggestion_outcomes.go:345 at W, :346 at B and H), waits behind,
 // and which waits itself for a pass's page in progress to commit; a plain read of the table takes
 // ACCESS SHARE, which EXCLUSIVE does not block. tx is nil on a database without the table.
 type identifierPGSweepLock struct {
@@ -7159,8 +7159,8 @@ func identifierLegionFactsBusy(runs bool, position, newest int64) (string, bool)
 // a pass moves it over an event within the pass running when the event commits, one lease retry
 // (PassRetry, 10 s, and up to a tenth more) and its own pass, and over an event a write held back
 // within PassRetry of that write's end, inside the minute the loop allows a row to stand behind
-// its event (legionfacts.Freshness; legionfacts/consumer.go:29-58, :94, the same at W 6cece6d2, B
-// 9021eea7 and H).
+// its event (legionfacts.Freshness; legionfacts/consumer.go:29-58 and :94 at W 6cece6d2, :30-59 and
+// :96 at B da72fb0f and H).
 const identifierLegionFactsBound = time.Minute
 
 // identifierSpecVectorOwedSQL is whether the keyword spec vector pass has yet to mark the keyword

@@ -224,9 +224,9 @@ var identifierRouteWriteTables = map[string][][]string{
 	// :63 at B da72fb0f, :64 at H), whose message.delivery event names the message's issue and its
 	// session.
 	"POST /api/v2/messages/{id}/deliveries": {identifierSessionIssueWrites},
-	// The v2 record runs v1's (api's recordCheckResultFrom, api/results.go:169 at W 6cece6d2 and B
-	// 9021eea7, :170 at H): its result.recorded event (:692, :690, :693) and the display trees it
-	// stores (:202, :202, :203).
+	// The v2 record runs v1's (api's recordCheckResultFrom, api/results.go:169 at W 6cece6d2, :165 at B
+	// da72fb0f and :166 at H): its result.recorded event (:692, :686, :689) and the display trees it
+	// stores (:202, :198, :199).
 	"POST /api/v2/issues/{key}/results": {identifierSessionIssueWrites, identifierDisplayTreeWrites},
 	// The warning build marks the issue's project on each accepted holder publication (api's
 	// putIssueRoleHoldersFrom); later builds write no mark.

@@ -431,8 +431,8 @@ var identifierWindowSweeps = map[string]string{
 }
 
 // identifierSweepPass is one pass of a sweep of identifierWindowSweeps that a process's own log
-// records: duty.Exclusive writes "dispatch duty: leased pass ran" naming the lease once the pass
-// ends (duty/exclusive.go:431 at W 6cece6d2, B 9021eea7 and H), with the moment its tick was due,
+// records: duty.Exclusive writes "dispatch duty: leased pass ran" naming the lease once the pass ends
+// (duty/exclusive.go:431 at W 6cece6d2, :430 at B da72fb0f and H), with the moment its tick was due,
 // after which the pass starts (Due), and the aligned period it served; the maintenance sweep's
 // duty.RunLeasedOn runs each pass through it too (duty/ticker.go:155 at W, :164 at B and H). The
 // compaction sweep's only caller is the goroutine each process starts with its store loops
