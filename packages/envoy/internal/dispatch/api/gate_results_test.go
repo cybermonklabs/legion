@@ -341,6 +341,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
+	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
 }
 
 // Branch placement is independent of whether another pull request is open.
