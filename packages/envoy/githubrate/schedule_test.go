@@ -196,3 +196,39 @@ func TestAWindowKeepsItsMarkWhenItsHeldResetPasses(t *testing.T) {
 	resets.Read(snapshotWindows(counter, "77", githubrate.Core), x.Add(2*time.Minute), now)
 	wantUntried(t, &resets, now, "X, whose reset moved to x+2m, read again at x+30s")
 }
+
+// A reading whose own probe failed still takes every window its counter holds, beside the resets
+// held before: a line that read X, then an ordinary call that opened Y, then a line whose probe of
+// the counter failed. Y keeps its last-minute pass, and X its own; neither is dropped by the one
+// failed probe. A failed line in X's last minute marks X tried, and leaves Y untried.
+func TestAFailedProbeKeepsEveryWindowTheCounterHolds(t *testing.T) {
+	start := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC)
+	x, y := start.Add(15*time.Minute), start.Add(22*time.Minute)
+	now := start
+	counter := githubrate.NewCounterWithClock(func() time.Time { return now })
+	if _, err := counter.Observe("77", githubrate.GraphQL, githubrate.Bucket{Used: 10, Limit: 5000, Reset: x}); err != nil {
+		t.Fatal(err)
+	}
+	var resets githubrate.Resets
+	resets.Read(snapshotWindows(counter, "77", githubrate.GraphQL), x, start)
+	wantUntried(t, &resets, start, "the line that read X", x)
+
+	// An ordinary query opens Y; the next line's probe of the counter fails.
+	now = start.Add(5 * time.Minute)
+	if _, err := counter.Observe("77", githubrate.GraphQL, githubrate.Bucket{Used: 40, Limit: 5000, Reset: y}); err != nil {
+		t.Fatal(err)
+	}
+	resets.Read(snapshotWindows(counter, "77", githubrate.GraphQL), time.Time{}, now)
+	wantUntried(t, &resets, now, "a failed probe after Y opened", x, y)
+
+	inX := x.Add(-githubrate.BeforeReset)
+	now = inX
+	resets.Read(snapshotWindows(counter, "77", githubrate.GraphQL), time.Time{}, inX)
+	wantUntried(t, &resets, inX, "a failed probe in X's last minute", y)
+
+	// With no window the counter holds, a failed probe keeps the resets held before.
+	var bare githubrate.Resets
+	bare.Read(nil, y, start)
+	bare.Read(nil, time.Time{}, start.Add(time.Minute))
+	wantUntried(t, &bare, start.Add(time.Minute), "a failed probe with no window", y)
+}

@@ -40,6 +40,8 @@ body: |-
   a request written again waits for it too, and in the pass neither the age cut-offs nor the expiry
   of the head's CI record forget the wait. The cleanup of window rows that ended a day ago runs
   after the limit's record commits, so a cleanup that fails is logged and leaves the limit recorded.
+  An answer whose body was cut short teaches no route its window, and a reading whose probes
+  failed still keeps the last minute of every window the process's own calls hold.
 time: 2026-12-21T05:05:54Z
 custom:
   Issue: INFRA-3663

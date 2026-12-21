@@ -291,8 +291,9 @@ func (c *Counter) noteRoute(key routeKey, named routeWindow) {
 // X-RateLimit-Resource and its X-RateLimit-Reset. Only the final answer of a call to one of
 // installation's registered tokens that the Counter counted names one, where it names a window
 // (NamedWindow) and a used count above 0 with no secondary limit, or is GitHub's primary refusal
-// (ClassifyLimit), with or without a used count: an idle answer, a redirect's hop, a secondary limit, a 304 and
-// GET /rate_limit leave the route's window as it was, and ok is false for a route no such answer
+// (ClassifyLimit), with or without a used count: an idle answer, a redirect's hop, a secondary limit,
+// an answer whose body was not read whole (Incomplete), a 304 and GET /rate_limit leave the route's
+// window as it was, and ok is false for a route no such answer
 // has named since the Counter was made or since its memory was last cleared (routeMemory). A
 // call's final answer is credited to the route of its first request (WithRoute). GitHub names the
 // window an endpoint charges only in its answer, so this is all a caller can know before its next

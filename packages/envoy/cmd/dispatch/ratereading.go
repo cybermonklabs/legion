@@ -325,11 +325,9 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 // failure: the counter GitHub answered is the old hour's and the own counts the new one's.
 func (r *rateReading) readInstallation(ctx context.Context, line githubrate.Reading, installation int64, held *readingHeld) githubrate.Reading {
 	core, graphql, err := r.read(ctx, installation)
-	var coreWindows, graphQLWindows []githubrate.Window
-	var points, bound map[string]int
-	if !core.Reset.IsZero() || !graphql.Reset.IsZero() {
-		coreWindows, graphQLWindows, points, bound = r.client.RateSnapshot(installation)
-	}
+	// The windows are read whether or not a probe was answered: one an ordinary call opened since
+	// the last line keeps its last-minute pass when this reading's probes fail (Resets.Read).
+	coreWindows, graphQLWindows, points, bound := r.client.RateSnapshot(installation)
 	at := r.clock.Now()
 	held.resets.core.Read(coreWindows, core.Reset, at)
 	held.resets.graphql.Read(graphQLWindows, graphql.Reset, at)

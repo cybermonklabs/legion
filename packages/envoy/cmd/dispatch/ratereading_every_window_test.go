@@ -141,3 +141,41 @@ func wantWindows(t *testing.T, what string, line map[string]any, counter string,
 func rfc3339(at time.Time) string {
 	return at.UTC().Format(time.RFC3339)
 }
+
+// A reading that reads no counter still keeps the last minute of every window the process's own
+// calls hold. The API reads a pull request on window Y, five minutes after the start; GitHub then
+// refuses installation 101's token, so the first pass reads no counter and its line carries the
+// failure. The next pass is due in Y's last minute, 4 min 15 s on, not the interval later: the
+// counter's windows are read whether or not a probe was answered (githubrate.Resets.Read).
+func TestARateReadingThatReadsNoCounterKeepsTheWindowsItsCallsHold(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	x, y := start.Add(30*time.Minute), start.Add(5*time.Minute)
+	github, base := newRateReadingGitHub(t, x, start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 5076, coreLimit: 15000, graphQLUsed: 10, graphQLLimit: 5000,
+			tokenLife: time.Second})
+	github.mu.Lock()
+	github.secondReset, github.secondUsed = y, 803
+	github.mu.Unlock()
+	clock := &steppedClock{at: start, passes: 2}
+	client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().Now)))
+
+	api := githubrate.WithCaller(t.Context(), "api")
+	token, err := client.Token(api, 101)
+	if err != nil {
+		t.Fatalf("mint installation 101's token: %v", err)
+	}
+	if _, status, header, err := client.Read(api, token, "/repos/acme/widgets/pulls/1"); err != nil || status != http.StatusOK || header.Get("X-RateLimit-Reset") != fmt.Sprint(y.Unix()) {
+		t.Fatalf("the API's read of a pull request answered status %d, reset %q, %v; want 200 on window Y", status, header.Get("X-RateLimit-Reset"), err)
+	}
+	github.change(failing(101, mintRefused))
+
+	var written logtest.Buffer
+	lines := readPasses(t, client, &written, clock)
+	if len(lines) != 2 || lines[0]["error"] == nil {
+		t.Fatalf("got readings %v, want two, the first carrying the refused token's failure: %s", lines, written.String())
+	}
+	if want := 4*time.Minute + 15*time.Second; len(clock.waits) == 0 || clock.waits[0] != want {
+		t.Errorf("the waits after the passes are %v, want the first %s: Y's last minute", clock.waits, want)
+	}
+}

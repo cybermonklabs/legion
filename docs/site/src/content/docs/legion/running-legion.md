@@ -435,7 +435,8 @@ owner whose list fails in a last minute still has that minute's line; with none 
 list that names no installation (`GET /app/installations listed no installation of the App`), it
 has one line with `error` and no installation, so no pass is silent for an App. A failed reading
 or a refused list keeps the resets the installation's last readings read, a failed reading's own
-where it read the core counter before it failed, so the pass before them still runs; an
+where it read the core counter before it failed, and a failed reading takes those of every window
+the daemon's own calls hold, so the pass before them still runs; an
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
 rather than pass after pass. An installation that a secondary limit holds, because GitHub

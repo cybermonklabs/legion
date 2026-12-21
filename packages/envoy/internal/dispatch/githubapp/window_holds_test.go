@@ -612,3 +612,57 @@ func TestARefusalOffTheAPIsOriginHoldsNothing(t *testing.T) {
 		t.Fatalf("the installation's next read: %d, %v; want it sent and answered", status, err)
 	}
 }
+
+// An answer whose body was not read whole teaches its route no window. The issues route last
+// answered on X. GitHub's 403 on Y, with no requests remaining and Y's reset, is then cut short
+// before its wording: the cut could have taken a secondary limit's words with it, so the client
+// cannot tell a primary refusal on Y from a secondary limit, and its caller gets a read error, not
+// the answer. The route's last window stays X, and a hold recorded on Y holds none of its calls.
+func TestAnAnswerCutShortTeachesItsRouteNoWindow(t *testing.T) {
+	fake := startLimitGitHub(t)
+	now := time.Now().Truncate(time.Second)
+	x, y := now.Add(30*time.Minute), now.Add(50*time.Minute)
+	windows := githubratetest.NewRateWindows(func(*http.Request) string { return "X" }, nil,
+		map[string]githubratetest.RateWindow{"X": {Used: 100, Limit: 15000, Reset: x}})
+	cut := `{"message":"You have exc`
+	fake.mu.Lock()
+	fake.windows = windows
+	fake.limitPath = "/repos/acme/web/issues/2"
+	fake.limitAnswer = func(w http.ResponseWriter) {
+		w.Header().Set("X-RateLimit-Resource", githubrate.Core)
+		w.Header().Set("X-RateLimit-Limit", "15000")
+		w.Header().Set("X-RateLimit-Used", "15000")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(y.Unix(), 10))
+		w.Header().Set("Content-Length", strconv.Itoa(len(cut)+64))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(cut))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	fake.mu.Unlock()
+	database := storetest.Open(t)
+	counter := githubrate.NewCounter()
+	limits := ratelimit.New(database.Pool)
+	client := fake.newClient(t, WithLimits(limits), WithRateCounter(counter))
+	token, err := client.RepositoryToken(t.Context(), "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := githubrate.Route(http.MethodGet, "/repos/acme/web/issues/1")
+	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/1"); err != nil || status != http.StatusOK {
+		t.Fatalf("the read that names X: %d, %v", status, err)
+	}
+	if _, _, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/2"); err == nil {
+		t.Fatal("control: the cut-short 403 on Y was read whole, want a read error")
+	}
+	if resource, reset, ok := counter.LastWindow("7", route); !ok || resource != githubrate.Core || !reset.Equal(x) {
+		t.Fatalf("after the cut-short 403 on Y, LastWindow = %q, %s, %t; want core, X's %s", resource, reset, ok, x)
+	}
+	if err := limits.Record(t.Context(), WindowScope(InstallationScope(7), githubrate.Core, y), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/3"); err != nil || status != http.StatusOK {
+		t.Fatalf("the route's next read with Y held: %d, %v; want it sent and answered on X", status, err)
+	}
+}

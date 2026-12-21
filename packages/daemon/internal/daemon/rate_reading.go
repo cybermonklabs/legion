@@ -408,11 +408,9 @@ func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installa
 	ctx, cancel := context.WithTimeout(ctx, r.readBound)
 	defer cancel()
 	core, graphQL, err := r.readCounters(ctx, app, installation, state)
-	var coreWindows, graphQLWindows []githubrate.Window
-	var points, bound map[string]int
-	if !core.Reset.IsZero() || !graphQL.Reset.IsZero() {
-		coreWindows, graphQLWindows, points, bound = r.counter.Snapshot(installation.ID)
-	}
+	// The windows are read whether or not a probe was answered: one an ordinary call opened since
+	// the last line keeps its last-minute pass when this reading's probes fail (Resets.Read).
+	coreWindows, graphQLWindows, points, bound := r.counter.Snapshot(installation.ID)
 	at := r.now()
 	state.core.Read(coreWindows, core.Reset, at)
 	state.graphQL.Read(graphQLWindows, graphQL.Reset, at)

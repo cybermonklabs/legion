@@ -235,7 +235,8 @@ func TestRouteKeepsEachEndpointApart(t *testing.T) {
 
 // scriptedGitHub answers each request as its query asks: the status (200 where it names none), the
 // rate headers resource, used, remaining and reset (an epoch second) where it names them, a
-// Location, and the body.
+// Location, and the body; where it names cut, the body is cut short: the answer declares more
+// bytes than it sends, and the connection closes, so the reader meets an unexpected EOF.
 func scriptedGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -253,8 +254,16 @@ func scriptedGitHub(t *testing.T) *httptest.Server {
 		if named := query.Get("status"); named != "" {
 			status, _ = strconv.Atoi(named)
 		}
+		body := query.Get("body")
+		if query.Get("cut") != "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)+64))
+		}
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, query.Get("body"))
+		_, _ = io.WriteString(w, body)
+		if query.Get("cut") != "" {
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
 	}))
 	t.Cleanup(server.Close)
 	return server
@@ -393,6 +402,7 @@ func TestOnlyACallsFinalPrimaryAnswerTeachesItsRoute(t *testing.T) {
 		{"a 200 with no used count and no requests remaining that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, -1, y, "remaining", "0"), "ghs_77"},
 		{"a secondary limit's refusal that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, -1, y, "status", "403", "remaining", "0", "body", secondary), "ghs_77"},
 		{"a secondary limit's refusal with a used count that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, 9, y, "status", "403", "remaining", "12", "body", secondary), "ghs_77"},
+		{"a refusal with no requests remaining and a used count, cut short before its wording, that names Y", t.Context(), github.URL + "/repos/acme/web/issues/1?" + answering(githubrate.Core, 9, y, "status", "403", "remaining", "0", "body", secondary[:24], "cut", "1"), "ghs_77"},
 		{"a redirect that names Y to an answer that names none", asked, github.URL + "/repos/acme/old/issues/1?" + answering(githubrate.Core, 7, y, "status", "301", "location", "/repositories/9/issues/1"), "ghs_77"},
 		{"an answer that names Y to a call with no credential", asked, github.URL + "/repositories/9/issues/1?" + answering(githubrate.Core, 8, y), ""},
 		{"a call with no answer", asked, gone.URL + "/repos/acme/web/issues/1", "ghs_77"},

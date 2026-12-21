@@ -1809,3 +1809,36 @@ func TestDaemonRateReadingLinesNameEveryLiveWindow(t *testing.T) {
 		t.Errorf("the fifth line's core_windows = %+v, want the later window with the outbox's one call", passes[4][0].CoreWindows)
 	}
 }
+
+// A reading that reads no counter still keeps the last minute of every window the daemon's own
+// calls hold. Before the first pass the outbox reads acme's pull request 1, whose answer names a
+// core window five minutes on; GitHub then refuses the reading's token request, so the first pass
+// reads no counter and its line carries the failure. The second pass is due in that window's last
+// minute, not an Interval later: the counter's windows are read whether or not a probe was
+// answered, and a reading that read no counter keeps them (githubrate.Resets.Read).
+func TestADaemonReadingThatReadsNoCounterKeepsTheWindowsItsCallsHold(t *testing.T) {
+	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
+	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 30 * time.Minute,
+		pullsAhead: 5 * time.Minute, pullsUsed: 803, graphQLAhead: 2 * time.Hour}
+	github := rateStandIn(t, acme)
+	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+	outbox := githubrate.WithCaller(context.Background(), "outbox")
+	lease, err := rig.tokens.Token(outbox, appauth.Implement, "acme")
+	if err != nil {
+		t.Fatalf("mint acme's write token: %v", err)
+	}
+	if err := (githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(github.url, ghrepo.MustParse("acme/widgets"))}).Get(outbox, "/pulls/1", nil); err != nil {
+		t.Fatalf("read acme/widgets#1: %v", err)
+	}
+	refused := acme
+	refused.refused = true
+	github.list("1", refused)
+
+	dues, passes := rig.passes(t, 2, nil)
+
+	if len(passes[0]) != 1 || passes[0][0].Error == "" {
+		t.Fatalf("the first pass wrote %+v, want acme's one line with the refused token's failure", passes[0])
+	}
+	checkDueAt(t, "pass 2", dues[0], github.start.Add(acme.pullsAhead).Add(-githubrate.BeforeReset))
+}

@@ -278,8 +278,8 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // bound (Snapshot). The final answer of a call to a registered installation token that names a
 // window (NamedWindow) and either a used count above 0, and is no secondary limit, or is GitHub's
 // primary refusal (ClassifyLimit), is also the window its route last answered on (LastWindow),
-// credited to the route of the call's first request (WithRoute); a redirect's own answer names
-// none. Neither
+// credited to the route of the call's first request (WithRoute); a redirect's own answer, and an
+// answer whose body was not read whole (Incomplete), names none. Neither
 // GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs nothing, nor an answer of 304
 // Not Modified, which GitHub charges an authenticated request nothing for, is ever counted. It
 // also notes each secondary limit GitHub answers a registered installation token with
@@ -335,26 +335,45 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
 		if !free && !errors.Is(err, errReceiptStreamClosed) {
-			t.counter.count(request, 0, nil, took, NoLimit)
+			t.counter.count(request, 0, nil, took, NoLimit, false)
 		}
 		return response, err
 	}
 	kind := NoLimit
 	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests {
-		kind = t.counter.noteSecondary(request, response)
+		var whole bool
+		if kind, whole = t.counter.noteSecondary(request, response); !whole {
+			span.incomplete = true
+		}
 	}
 	if response.StatusCode != http.StatusNotModified && !free {
-		t.counter.count(request, response.StatusCode, response.Header, took, kind)
+		t.counter.count(request, response.StatusCode, response.Header, took, kind, span.incomplete)
 	}
 	return response, nil
 }
 
 // callSpan is where a ReceiptTransport marks, for the CountingTransport outside it, when it sent a
 // call and when the call's answer headers arrived, so neither a body that a layer between the two
-// reads nor the receipts' own writes count toward the call's duration.
-type callSpan struct{ sent, answered time.Time }
+// reads nor the receipts' own writes count toward the call's duration; and where any transport
+// between them marks the answer's body as not read whole (Incomplete).
+type callSpan struct {
+	sent, answered time.Time
+	incomplete     bool
+}
 
 type callSpanKey struct{}
+
+// Incomplete marks the call ctx carries, under a CountingTransport, as answered with a body that
+// was not read whole: a transport below the counter that read the body and met a read error, or
+// its own bound, calls it. The call still counts, by the answer's headers, but its answer teaches
+// its route no window (count): what the cut body would have said, a secondary limit's wording
+// among it, is lost, and the caller gets the read error, not the answer. A ctx no CountingTransport
+// marked is left as it is.
+func Incomplete(ctx context.Context) {
+	if span, _ := ctx.Value(callSpanKey{}).(*callSpan); span != nil {
+		span.incomplete = true
+	}
+}
 
 type receiptTransport struct {
 	counter *Counter
@@ -385,11 +404,12 @@ const limitPeek = 64 << 10
 
 // noteSecondary records the latest secondary limit answered to a registered token, leaving
 // the body available for the caller, and answers the kind of limit the answer is (ClassifyLimit),
-// NoLimit for an answer to any other token, which teaches no route either way (count).
-func (c *Counter) noteSecondary(request *http.Request, response *http.Response) LimitKind {
+// NoLimit for an answer to any other token, which teaches no route either way (count), and whether
+// the body it read for GitHub's wording was read whole (peekBody).
+func (c *Counter) noteSecondary(request *http.Request, response *http.Response) (LimitKind, bool) {
 	token, ok := bearer(request.Header.Get("Authorization"))
 	if !ok {
-		return NoLimit
+		return NoLimit, true
 	}
 	hash := sha256.Sum256([]byte(token))
 	c.mu.Lock()
@@ -397,11 +417,12 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	at := c.now()
 	c.mu.Unlock()
 	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
-		return NoLimit
+		return NoLimit, true
 	}
-	kind, wait := ClassifyLimit(response.StatusCode, response.Header, peekBody(response), at)
+	body, whole := peekBody(response)
+	kind, wait := ClassifyLimit(response.StatusCode, response.Header, body, at)
 	if kind != SecondaryLimit {
-		return kind
+		return kind, whole
 	}
 	until := at.Add(wait)
 	c.mu.Lock()
@@ -409,17 +430,19 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	if until.After(c.secondary[held.installation]) {
 		c.secondary[held.installation] = until
 	}
-	return kind
+	return kind, whole
 }
 
 // peekBody uses the answer already buffered by a transport when available. Otherwise it
-// reads the first limitPeek bytes and puts them and any read error back for the caller.
-func peekBody(response *http.Response) []byte {
+// reads the first limitPeek bytes and puts them and any read error back for the caller. It answers
+// whether its own read met no error; a transport that buffered the answer marks one it could not
+// read whole itself (Incomplete).
+func peekBody(response *http.Response) ([]byte, bool) {
 	if body, ok := response.Body.(interface{ Bytes() []byte }); ok {
-		return body.Bytes()
+		return body.Bytes(), true
 	}
 	if response.Body == nil {
-		return nil
+		return nil, true
 	}
 	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
 	var rest io.Reader = response.Body
@@ -433,9 +456,9 @@ func peekBody(response *http.Response) []byte {
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(head), rest), response.Body}
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return head
+	return head, true
 }
 
 type peekReadError struct{ err error }
@@ -454,17 +477,18 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 }
 
 // count counts one call to request that took took (Transport): an answer of status with headers,
-// of the limit kind ClassifyLimit read (noteSecondary), or no answer where headers is nil. The
-// call is the installation's of the registered installation token it carries (an App JWT that
-// RegisterApp registered, or a user token that RegisterUser registered, is none), else the App's
-// where the App's JWT signed it (WithApp), else None's. An answer to a registered installation
-// token moves one of that installation's windows of the counter it names (countWindow), and the
-// final answer of a call that names a window (NamedWindow) and a used count above 0 with no
-// secondary limit, or is a primary refusal, is the window the call's route last answered on
-// (routeOf, LastWindow); an answer to the App counts among the App's calls (AppJWT); no window is held for
-// the App or for None, so neither counts GraphQL points. The recorder is told of the call after
-// the lock is let go, so a slow recorder holds up no other call's count.
-func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration, kind LimitKind) {
+// of the limit kind ClassifyLimit read (noteSecondary), or no answer where headers is nil;
+// incomplete is an answer whose body was not read whole (Incomplete). The call is the
+// installation's of the registered installation token it carries (an App JWT that RegisterApp
+// registered, or a user token that RegisterUser registered, is none), else the App's where the
+// App's JWT signed it (WithApp), else None's. An answer to a registered installation token moves
+// one of that installation's windows of the counter it names (countWindow), and the final answer
+// of a call that names a window (NamedWindow) and a used count above 0 with no secondary limit, or
+// is a primary refusal, and whose body was read whole, is the window the call's route last
+// answered on (routeOf, LastWindow); an answer to the App counts among the App's calls (AppJWT); no
+// window is held for the App or for None, so neither counts GraphQL points. The recorder is told
+// of the call after the lock is let go, so a slow recorder holds up no other call's count.
+func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration, kind LimitKind, incomplete bool) {
 	ctx := request.Context()
 	if !Counted(ctx) {
 		return
@@ -489,10 +513,12 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 		// the window does, so it teaches its route that window though it carries no
 		// X-RateLimit-Used. A secondary limit's headers name the counter it happened to meet, not
 		// the limit, a redirect's the hop GitHub sent the call on from, and an answer with no used
-		// count above 0, an idle one among them, charged no window GitHub named.
+		// count above 0, an idle one among them, charged no window GitHub named. An answer whose
+		// body was cut short teaches nothing: the cut can take a secondary limit's wording with it,
+		// leaving a refusal that reads as primary.
 		var window bool
 		named.resource, named.reset, window = NamedWindow(headers)
-		names = window && (answer.Used > 0 && kind != SecondaryLimit || kind == PrimaryLimit) && !isRedirect(status, headers)
+		names = window && !incomplete && (answer.Used > 0 && kind != SecondaryLimit || kind == PrimaryLimit) && !isRedirect(status, headers)
 	}
 	app, _ := ctx.Value(appKey{}).(string)
 	// Hashed, and the route read, before the lock, so a count holds it for the map reads alone.

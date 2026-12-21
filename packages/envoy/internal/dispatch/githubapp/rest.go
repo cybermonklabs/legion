@@ -254,6 +254,9 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	answer.Reset(data)
 	response.Body = answer
 	if err != nil {
+		// The counter above reads this cut body, which can have lost GitHub's wording of a
+		// secondary limit: it counts the call and learns no window from it.
+		githubrate.Incomplete(req.Context())
 		call.readErr = err
 		if status/100 != 2 {
 			call.readErr = &ResponseReadError{Status: status, err: err}

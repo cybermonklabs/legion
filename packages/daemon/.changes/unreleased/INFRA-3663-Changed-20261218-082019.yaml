@@ -8,6 +8,7 @@ body: |-
   `core_used`, `core_limit` and `core_reset` are the window the reading's own answer named.
   The `github_rate_conflict` line is gone: an answer that named another window is that window's reading.
   The reading writes a line in the last minute before every live window's reset, and `before_reset` says a line is in the last minute of any live window.
+  A reading whose probes failed, a refused token request among them, still keeps the last minute of every window the daemon's own calls hold.
   Each outbox row the daemon defers behind a GitHub rate limit another row met now writes one INFO line, `outbox row deferred behind a GitHub rate limit`.
   It names the row, its kind and issue, the limit's `budget`, its end (`until`), the row that met it (`behind`), and the window the limit names (`resource`, `reset`; empty for a secondary limit or a limit that names no window).
 time: 2026-12-18T08:20:19Z

@@ -816,7 +816,9 @@ installation of the App`, or `listed only suspended installations` with the list
 that fails logs one line with its `error` for each installation the server holds from its last
 answered list, with that list's `owner`, `permissions` and `installations` and `before_reset` from
 the resets the server knows, or one line with no installation where it holds none. A reading that
-fails keeps the resets the server read before, so the reading before those resets is still taken.
+fails keeps the resets the server read before, and takes those of every window the server's own
+calls hold, so a window an ordinary call opened since the last line keeps its last-minute
+reading, and the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several

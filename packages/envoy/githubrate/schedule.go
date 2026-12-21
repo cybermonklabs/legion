@@ -39,20 +39,27 @@ func near(a, b time.Time) bool {
 // own, even where the reset held before has passed while the window's latest reset moved past it.
 // A reset with no identity keeps the nearest prior mark within ResetDrift of a reset held before
 // that has not passed: a window met after a reset has passed is a window of its own. Each whose
-// last minute holds at is marked tried. A zero own is a line that did not read the counter: the
-// resets held stay, each marked tried where at is in its last minute (Tried).
+// last minute holds at is marked tried. A zero own is a line that did not read the counter, a
+// failed probe's: the counter's windows are taken all the same, since an ordinary call may have
+// opened one since the last line, and the resets held before that no window holds stay beside
+// them, so one failed probe drops no reset the next wake needs; each whose last minute holds at is
+// marked tried, as Tried marks them.
 func (r *Resets) Read(windows []Window, own, at time.Time) {
-	if own.IsZero() {
-		r.Tried(at)
-		return
-	}
-	held := make([]heldReset, 0, len(windows)+1)
+	held := make([]heldReset, 0, len(windows)+len(r.held)+1)
 	for _, window := range windows {
 		if !window.Reset.IsZero() {
 			held = append(held, heldReset{at: window.Reset, first: window.first})
 		}
 	}
-	if !slices.ContainsFunc(held, func(reset heldReset) bool { return near(reset.at, own) }) {
+	if own.IsZero() {
+		for _, before := range r.held {
+			if !slices.ContainsFunc(held, func(reset heldReset) bool {
+				return near(reset.at, before.at) || (!before.first.IsZero() && reset.first.Equal(before.first))
+			}) {
+				held = append(held, heldReset{at: before.at, first: before.first})
+			}
+		}
+	} else if !slices.ContainsFunc(held, func(reset heldReset) bool { return near(reset.at, own) }) {
 		held = append(held, heldReset{at: own})
 	}
 	for i := range held {
