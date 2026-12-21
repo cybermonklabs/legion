@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +37,15 @@ import (
 // corresponding wrong text or decoder error; an unrelated nonzero exit never kills a control.
 func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	// Not parallel: the LEGION_TEST_PG_DSN fallback sets storetest's process-wide input.
-	for _, name := range []string{"bun", "python3", "bash", "curl", "jq", "git", "go"} {
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("could not run: standalone readers require bun: %v", err)
+	}
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		t.Fatalf("could not run: standalone readers require python3: %v", err)
+	}
+	for _, name := range []string{"bash", "curl", "jq", "git", "go"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Fatalf("could not run: standalone readers require %s: %v", name, err)
 		}
@@ -64,7 +73,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	})
 	checkout.requireTree(t, commit, "after building the standalone readers' server and loadgen")
 
-	proof := &standaloneReaderProof{root: checkout.root, work: t.TempDir(), evidence: evidenceDirectory(t)}
+	proof := &standaloneReaderProof{root: checkout.root, work: t.TempDir(), evidence: evidenceDirectory(t), bun: bun, python: python}
 	proof.keepJSON(t, "builds.json", map[string]any{
 		"commit": commit, "go": runtime.Version(),
 		"dispatch": proof.binary(t, binary), "loadgen": proof.binary(t, loadgen),
@@ -108,6 +117,8 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 
 type standaloneReaderProof struct {
 	root, work, evidence, token string
+	// bun and python are the bun and python3 the readers run under (hosttool.Path).
+	bun, python string
 }
 
 type standaloneReaderArm struct {
