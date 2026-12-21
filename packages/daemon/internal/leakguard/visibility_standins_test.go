@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The stand-ins and helpers the visibility tests share: visibility_graphql_test.go's reads of
@@ -254,4 +256,77 @@ func (c *deadlineOnceStarted) Err() error {
 	default:
 		return nil
 	}
+}
+
+// heldGhRead is a read of the guard whose gh REST read runs under a bound the test passes: the
+// guard's own bound on that read is a stand-in deadline (Guard.ghReadDeadline,
+// testwait.StandInDeadline), and the read runs in a goroutine of its own. So a test passes the
+// bound at a fact of the run, such as a mark the stand-in gh wrote, and never at a time a loaded
+// machine can reach before that fact. A test reads the bound the guard chose (heldBound.bound)
+// apart from the moment it passes.
+type heldGhRead struct {
+	bounds chan heldBound
+	done   chan struct{}
+	err    error
+}
+
+// heldBound is the guard's bound on one gh REST read: the bound ghReadContext chose, and the pass
+// of its stand-in deadline.
+type heldBound struct {
+	bound time.Duration
+	pass  func(cause error)
+}
+
+// holdGhRead makes g's bound on its gh REST read a stand-in deadline and starts read, which
+// answers the read's error.
+func holdGhRead(g *Guard, read func() error) *heldGhRead {
+	held := &heldGhRead{bounds: make(chan heldBound, 1), done: make(chan struct{})}
+	g.ghReadDeadline = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		ctx, pass, cancel := testwait.StandInDeadline(parent)
+		held.bounds <- heldBound{bound: bound, pass: pass}
+		return ctx, cancel
+	}
+	go func() {
+		defer close(held.done)
+		held.err = read()
+	}()
+	return held
+}
+
+// bound is the guard's bound on the read's gh REST read, once the guard made it. It fails the test
+// at once where the read answers before it made one.
+func (h *heldGhRead) bound(t *testing.T) heldBound {
+	t.Helper()
+	return testwait.Until(t, "the guard's bound on gh's REST read", func() (heldBound, bool) {
+		select {
+		case <-h.done:
+			t.Fatalf("the read answered %v before it made its bound on gh's REST read", h.err)
+		case got := <-h.bounds:
+			return got, true
+		default:
+		}
+		return heldBound{}, false
+	})
+}
+
+// written waits until the stand-in program has written the file at path, what it means. It fails
+// the test at once where the read answers first.
+func (h *heldGhRead) written(t *testing.T, path, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (error, bool) {
+		select {
+		case <-h.done:
+			t.Fatalf("the read answered %v before %s", h.err, what)
+		default:
+		}
+		_, err := os.Stat(path)
+		return err, err == nil
+	})
+}
+
+// answered is the read's error, once it answered, what the read is.
+func (h *heldGhRead) answered(t *testing.T, what string) error {
+	t.Helper()
+	testwait.Receive(t, what, h.done)
+	return h.err
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1033,46 +1034,62 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 // within the caller's bound, and gets what is left of it as its --max-time. The guard's bound is
 // ghReadBound inside a caller's 15 s (the bound `legion gh` gives the shared check's own read),
 // here shortened to 1 s; or the caller's deadline less curlReserve where that is sooner, here a
-// deadline of 12 s and a reserve of 9 s, so gh is stopped 3 s in. In that case ghReadBound is a
-// minute, longer than the caller's whole bound: only a reserve stops gh before the caller's
-// deadline. The package's own 5 s reserve would also stop gh before that deadline, so a third case
-// tells the guard's reserve from the package's: a deadline of 16 s and a reserve of 13 s, where a
-// guard that ignored its reserve for the package's 5 s would stop gh 11 s in and leave curl at
-// most 4.5 s, which the --max-time check below refuses.
+// deadline of 12 s and a reserve of 9 s, a bound of 3 s. In that case ghReadBound is a minute,
+// longer than the caller's whole bound: only a reserve stops gh before the caller's deadline. The
+// package's own 5 s reserve would also stop gh before that deadline, so a third case tells the
+// guard's reserve from the package's: a deadline of 16 s and a reserve of 13 s, where a guard that
+// ignored its reserve for the package's 5 s would bound gh at 11 s.
 //
-// What each case bounds is the product's: the call answers inside the caller's deadline. The time
-// between the stop and the answer is a stop of the hanging shell, a token read through the
-// stand-in gh and a run of the curl stand-in, and what that takes is the runner's to decide: with
-// the second case's deadline 3 s after its stop, a loaded daemon-go leg took 6.185 s of a 6 s
-// deadline, beside cmd/legion's tests on the same runner. So its deadline is 9 s after the stop,
-// about three times the longest post-stop time seen, and the stop stays at 3 s, which is what the
-// case is about: the --max-time check below reads the stop, and a guard that answered late would
-// still fail the deadline. curl's --max-time is what the caller's bound has left when curl starts,
-// less curlMargin: it must be less than what was left at gh's stop, and more than that less
-// curlMargin and postStopAllowance, about twice the longest time from a stop to curl's start seen,
-// so a guard that stopped gh late fails it.
+// The test reads each of these from what the guard did, never from how long the machine took to
+// do it. The bound the guard chose is the one its stand-in deadline (heldGhRead) was made with,
+// which the test passes once the stand-in gh has started, so the stop is a stop of a running gh.
+// curl's --max-time is the caller's deadline less the moment the guard ran curl, less curlMargin
+// (curlTime, said to a tenth of a second): the guard ran curl after the test passed the bound and
+// before the curl stand-in wrote its start, so --max-time lies between what the deadline left at
+// those two moments, each less curlMargin. A guard that read its curl time from its gh bound, or
+// ran curl with no regard to the caller's deadline, fails it however fast or slow the machine is.
+// What the call itself must do is the product's: answer inside the caller's deadline.
 func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// caller is the caller's bound; ghBound and reserve are ghReadBound and curlReserve for the
-		// case; stoppedAt is when the guard's bound stops gh.
-		caller, ghBound, reserve, stoppedAt time.Duration
+		// case.
+		caller, ghBound, reserve time.Duration
 	}{
-		{name: "the read's own cap", caller: 15 * time.Second, ghBound: time.Second, reserve: curlReserve, stoppedAt: time.Second},
-		{name: "the caller's deadline less the reserve", caller: 12 * time.Second, ghBound: time.Minute, reserve: 9 * time.Second, stoppedAt: 3 * time.Second},
-		{name: "the caller's deadline less a reserve longer than the package's", caller: 16 * time.Second, ghBound: time.Minute, reserve: 13 * time.Second, stoppedAt: 3 * time.Second},
+		{name: "the read's own cap", caller: 15 * time.Second, ghBound: time.Second, reserve: curlReserve},
+		{name: "the caller's deadline less the reserve", caller: 12 * time.Second, ghBound: time.Minute, reserve: 9 * time.Second},
+		{name: "the caller's deadline less a reserve longer than the package's", caller: 16 * time.Second, ghBound: time.Minute, reserve: 13 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newTransportRig(t, "sleep 30\n", noGraphQL, curlAnswers("private"), answersTheRefs)
+			dir := t.TempDir()
+			started, curlStarted := filepath.Join(dir, "started"), filepath.Join(dir, "curl-started")
+			rig := newTransportRig(t, ": >"+shQuote(started)+"\nexec sleep 30\n", noGraphQL,
+				"date +%s%N >"+shQuote(curlStarted)+"\n"+curlAnswers("private"), answersTheRefs)
 			rig.guard.ghReadBound, rig.guard.curlReserve = tc.ghBound, tc.reserve
 			ctx, cancel := context.WithTimeout(context.Background(), tc.caller)
 			t.Cleanup(cancel)
-			began := time.Now()
-			visibility, err := rig.guard.Visibility(ctx, theRepo)
-			if took := time.Since(began); took >= tc.caller {
-				t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), tc.caller)
+			deadline, _ := ctx.Deadline()
+			var visibility Visibility
+			held := holdGhRead(rig.guard, func() (err error) {
+				visibility, err = rig.guard.Visibility(ctx, theRepo)
+				return err
+			})
+			gh := held.bound(t)
+			if shortened := tc.caller - tc.reserve; shortened >= tc.ghBound {
+				if gh.bound != tc.ghBound {
+					t.Errorf("the guard bounded gh's REST read at %s, want its own %s", gh.bound, tc.ghBound)
+				}
+			} else if least := time.Until(deadline) - tc.reserve; gh.bound > shortened || gh.bound < least {
+				t.Errorf("the guard bounded gh's REST read at %s, want the caller's deadline less the reserve: at most %s, and at least the %s that deadline less the reserve left when the bound was made", gh.bound, shortened, least)
+			}
+			held.written(t, started, "the stand-in gh's start")
+			passedAt := time.Now()
+			gh.pass(nil)
+			err := held.answered(t, "the visibility read whose gh hangs")
+			if answeredAt := time.Now(); !answeredAt.Before(deadline) {
+				t.Errorf("the call answered %s after the caller's deadline, want within it", answeredAt.Sub(deadline).Round(time.Millisecond))
 			}
 			if err != nil || visibility != Private {
 				t.Fatalf("read %q, %v; want curl's private", visibility, err)
@@ -1093,35 +1110,62 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("curl ran with --max-time %q: %v", word, err)
 			}
-			if left := tc.caller - tc.stoppedAt; maxTime < curlLeast || maxTime >= left || maxTime <= left-curlMargin-postStopAllowance {
-				t.Errorf("curl ran with --max-time %s, want at least %s, less than the %s the caller's bound has left after gh's stop at %s, and more than that less %s and %s: a guard that stopped gh later left curl less",
-					maxTime, curlLeast, left, tc.stoppedAt, curlMargin, postStopAllowance)
+			leftAtPass, leftAtCurl := deadline.Sub(passedAt), deadline.Sub(startedAt(t, curlStarted))
+			const tenth = 50 * time.Millisecond // curlTime says --max-time to a tenth of a second
+			if maxTime < curlLeast || maxTime > leftAtPass-curlMargin+tenth || maxTime < leftAtCurl-curlMargin-tenth {
+				t.Errorf("curl ran with --max-time %s, want at least %s, and between the %s and the %s the caller's deadline left when curl started and when the test passed gh's bound, each less %s",
+					maxTime, curlLeast, leftAtCurl, leftAtPass, curlMargin)
 			}
 		})
 	}
 }
 
-// postStopAllowance is how long TestTransportBoundStopsAHangingGhAndCurlAnswers allows from the
-// guard's stop of gh to curl's start: about twice the post-stop time of the loaded leg its comment
-// names, so a runner that slow still passes and a guard that stopped gh seconds late does not.
-const postStopAllowance = 6 * time.Second
+// startedAt is the moment a stand-in wrote to path as `date +%s%N` does, the nanoseconds since the
+// Unix epoch.
+func startedAt(t *testing.T, path string) time.Time {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the stand-in wrote no start: %v", err)
+	}
+	ns, err := strconv.ParseInt(strings.TrimSpace(string(content)), 10, 64)
+	if err != nil {
+		t.Fatalf("the stand-in's start %q is not `date +%%s%%N`: %v", content, err)
+	}
+	return time.Unix(0, ns)
+}
 
 // A gh REST read that heard GitHub's status line and then hung is no transport failure when the
 // guard's own bound stops it: GitHub answered, so the call is refused as gh's stop, and neither
-// curl nor git runs. The guard's bound is shortened to 1 s inside the caller's minute.
+// curl nor git runs. That holds at ghReadBound itself, here 1 s inside the caller's minute: only
+// at that bound is such a gh refused (ghStoppedByItsBound), so the test reads that the guard chose
+// it. The bound is a stand-in deadline (heldGhRead) that the test passes once the stand-in gh has
+// printed GitHub's status line and the mark after it, so the stop comes after the line however
+// late a loaded machine starts gh, within the caller's minute.
 func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	t.Parallel()
-	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
+	heard := filepath.Join(t.TempDir(), "heard")
+	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\n: >"+shQuote(heard)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 	rig.guard.ghReadBound = time.Second
 	ctx := bound(t)
 	var visibility Visibility
-	var err error
-	answered(t, "the visibility read whose gh heard GitHub and then hung", func() { visibility, err = rig.guard.Visibility(ctx, theRepo) })
+	held := holdGhRead(rig.guard, func() (err error) {
+		visibility, err = rig.guard.Visibility(ctx, theRepo)
+		return err
+	})
+	gh := held.bound(t)
+	if gh.bound != rig.guard.ghReadBound {
+		t.Errorf("the guard bounded gh's REST read at %s, want its own %s, which no deadline of the caller's minute shortens", spoken(gh.bound), spoken(rig.guard.ghReadBound))
+	}
+	held.written(t, heard, "GitHub's status line from the stand-in gh")
+	gh.pass(nil)
+	err := held.answered(t, "the visibility read whose gh heard GitHub and then hung")
 	if err == nil {
 		t.Fatalf("read %q, want the call refused", visibility)
 	}
-	if got := stopBound(t, err); got > rig.guard.ghReadBound {
-		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(rig.guard.ghReadBound))
+	stopBound(t, err)
+	if ctx.Err() != nil {
+		t.Errorf("the caller's minute ended (%v) before the guard answered, want gh stopped by the guard's own bound", ctx.Err())
 	}
 	if _, graphql, curl, git := rig.runs(t); curl != 0 || graphql != 0 || git != 0 {
 		t.Errorf("curl ran %d times, GraphQL %d and git %d, want none", curl, graphql, git)
@@ -1140,30 +1184,46 @@ const ghUpdateNotice = "A new release of gh is available: 2.98.0 → 2.99.0"
 // GitHub's whether gh printed it alone or printed a line of its own before it, here
 // ghUpdateNotice on standard error, which the guard reads apart from gh's standard output, where
 // GitHub's status line is: that line is never quoted as GitHub's answer. The guard's whole bound
-// (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of 9 s
-// stops gh, 3 s in, and curl and git each run once.
+// (ghReadBound) is a minute here, so only the caller's deadline less a reserve stops gh: a
+// deadline of a minute and a reserve of 57 s, a bound of 3 s, which the test reads the guard
+// chose. That bound is a stand-in deadline (heldGhRead) that the test passes once the stand-in gh
+// has printed GitHub's status line and the mark after it, so the stop comes after the line
+// however late a loaded machine starts gh, within the caller's minute; curl and git then each run
+// once.
 func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
 	t.Parallel()
-	answers := "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n"
+	answers := "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\n"
 	for _, tc := range []struct {
 		name string
-		// rest is what the stand-in gh's REST read does.
-		rest string
+		// before is what the stand-in gh's REST read does before GitHub's status line.
+		before string
 	}{
-		{name: "gh printed GitHub's status line first", rest: answers},
-		{name: "gh printed a line of its own before GitHub's status line", rest: printsToStderr(ghUpdateNotice) + answers},
+		{name: "gh printed GitHub's status line first"},
+		{name: "gh printed a line of its own before GitHub's status line", before: printsToStderr(ghUpdateNotice)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			caller := 12 * time.Second
-			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, cannotConnect)
-			rig.guard.ghReadBound, rig.guard.curlReserve = time.Minute, 9*time.Second
+			caller, reserve := time.Minute, 57*time.Second
+			heard := filepath.Join(t.TempDir(), "heard")
+			rig := newTransportRig(t, tc.before+answers+": >"+shQuote(heard)+"\nexec sleep 30\n", noGraphQL, curlTimesOut, cannotConnect)
+			rig.guard.ghReadBound, rig.guard.curlReserve = time.Minute, reserve
 			ctx, cancel := context.WithTimeout(context.Background(), caller)
 			t.Cleanup(cancel)
-			began := time.Now()
-			visibility, err := rig.guard.Visibility(ctx, theRepo)
-			if took := time.Since(began); took >= caller {
-				t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), caller)
+			deadline, _ := ctx.Deadline()
+			var visibility Visibility
+			held := holdGhRead(rig.guard, func() (err error) {
+				visibility, err = rig.guard.Visibility(ctx, theRepo)
+				return err
+			})
+			gh := held.bound(t)
+			if most, least := caller-reserve, time.Until(deadline)-reserve; gh.bound > most || gh.bound < least {
+				t.Errorf("the guard bounded gh's REST read at %s, want the caller's deadline less the reserve: at most %s, and at least the %s that deadline less the reserve left when the bound was made", gh.bound, most, least)
+			}
+			held.written(t, heard, "GitHub's status line from the stand-in gh")
+			gh.pass(nil)
+			err := held.answered(t, "the visibility read whose gh heard GitHub and then hung")
+			if answeredAt := time.Now(); !answeredAt.Before(deadline) {
+				t.Errorf("the call answered %s after the caller's deadline, want within it", answeredAt.Sub(deadline).Round(time.Millisecond))
 			}
 			if err == nil {
 				t.Fatalf("read %q, want the call refused", visibility)
