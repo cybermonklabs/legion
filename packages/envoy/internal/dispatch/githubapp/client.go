@@ -1223,20 +1223,18 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		scopes = []string{graphQL}
 	}
 	budget, paced := c.limits.(GraphQLTime)
-	paced = paced && as.user == 0
 	var taken int64
+	if held := c.heldGraphQL(ctx, scopes); held != nil {
+		noteFailure(ctx, held)
+		return nil, 0, nil, held
+	}
 	for {
-		if held := c.heldGraphQL(ctx, scopes); held != nil {
-			noteFailure(ctx, held)
-			return nil, 0, nil, held
-		}
 		if !paced {
 			break
 		}
 		id, wait, err := c.takeGraphQLTime(ctx, budget)
 		if err != nil {
-			slog.Warn("dispatch githubapp: the shared GitHub GraphQL time was not read; the query is sent", "scope", GraphQLScope, "error", err)
-			break
+			return nil, 0, nil, err
 		}
 		if wait <= 0 {
 			taken = id

@@ -57,3 +57,26 @@ func TestARollupReadPacesByGitHubsTimeNotBySharedBudgetWait(t *testing.T) {
 		t.Errorf("the first pass sent GitHub %d GraphQL queries, want at least 2: the read's first query waited for the shared GraphQL time, then took GitHub 1s, and its next wait is 5s", queried)
 	}
 }
+
+func TestARollupQueryCanceledInTheBudgetWaitIsNotCounted(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	fake := clocktest.New(harnessStart)
+	h.reconciler.GitHub = h.github.client(ratelimit.New(h.pool), githubapp.WithRateLimitClock(budgetClock{fake}))
+	if _, err := h.pool.Exec(h.ctx, `insert into github_graphql_time (scope, sent_at, took) values ($1, $2, $3)`,
+		githubapp.GraphQLScope, fake.Now(), ratelimit.GraphQLBudget); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := fake.WithTimeout(h.ctx, time.Second)
+	defer cancel()
+	from := h.github.count()
+	var c counts
+	var read rollupRead
+	batch := []rollupHead{{owner: "acme", name: "widgets", sha: "head"}}
+	_, more := h.reconciler.queryRollups(ctx, "test-token", "", batch, &c, &read)
+	sent := len(h.github.sincePath(from, graphQLPath))
+	if ctx.Err() != context.DeadlineExceeded || more || sent != 0 || c.queries != 0 {
+		t.Fatalf("the budget wait ended with %v, continue=%t, %d client queries and %d GitHub requests; want deadline, stop, and no query sent or counted",
+			ctx.Err(), more, c.queries, sent)
+	}
+}
