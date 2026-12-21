@@ -354,6 +354,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 }
 
 func TestXidWindowControllerClosesALegionChild(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	tracer := xidwindowtest.NewXidTracer()
 	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, tracer: tracer})
 	requireTaken(t, "bind the status controller with P0 off", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
