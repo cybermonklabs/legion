@@ -161,8 +161,8 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	}
 	r.note("%s arm: Dispatch %s, its pods in namespace %s; the broker grants issue-create to the pod %s", arm.name, arm.dispatch, arm.namespace, in.controllerPod)
 
-	// The project's settings as production INFRA's: the design gate on the spec, proven sessions
-	// off, a default repository.
+	// The project's settings: the design gate on the spec, proven sessions off (Dispatch's
+	// default), a default repository.
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps", map[string]any{"steps": []string{"spec"}}, nil)
 	var projects json.RawMessage
@@ -277,14 +277,7 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	})
 	architectClaim, _ := firstMessageRecordedClaim(t, r, architect)
 	controllerClaim, _ := firstMessageRecordedClaim(t, r, controller)
-	if architectClaim.Locator != nil && architectClaim.Locator.Sandbox != nil && controllerClaim.Locator != nil && controllerClaim.Locator.Sandbox != nil {
-		r.note("the architect is session %s in pod %s/%s; the controller is session %s in pod %s/%s",
-			architectClaim.Session, architectClaim.Locator.Sandbox.Namespace, architectClaim.Locator.Sandbox.Name,
-			controllerClaim.Session, controllerClaim.Locator.Sandbox.Namespace, controllerClaim.Locator.Sandbox.Name)
-	}
-	if controllerClaim.Locator == nil || controllerClaim.Locator.Sandbox == nil || controllerClaim.Locator.Sandbox.Name != in.controllerPod {
-		t.Errorf("the controller ran at %+v, want the pod %s", controllerClaim.Locator, in.controllerPod)
-	}
+	issueCreatePods(t, r, client, arm.namespace, in.controllerPod, architectClaim, controllerClaim)
 
 	got := readIssueCreateResults(t, r, standin, front, architect, controller, controllerClaim.Session)
 	writeEvidenceJSON(t, filepath.Join(evidence, "probes.json"), got)
@@ -312,13 +305,56 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 		return
 	}
 	// The control holds only where the pre-scope Dispatch let the architect create the probe: the
-	// check's fail for that reason, and the probe issue it made, which the proof then closes.
-	if failed != "architect-create-refused" || got.ProbeKey == "" {
-		t.Fatalf("the control did not fail %s for its stated reason, the architect's create let through: it failed at %q and Dispatch holds the probe issue %q",
-			issueCreateCheck, failed, got.ProbeKey)
+	// check's fail for that reason, the architect's command exiting 0, Dispatch answering its create
+	// with a 2xx and holding the probe issue, which the proof then closes. A create that wrote and
+	// then answered an error is no let-through.
+	created := false
+	for _, call := range got.ArchitectCalls {
+		created = created || call.Status/100 == 2
+	}
+	if exit := exitOf(got.Architect["icp-architect-create"]); failed != "architect-create-refused" || exit != 0 || !created || got.ProbeKey == "" {
+		t.Fatalf("the control did not fail %s for its stated reason, the architect's create let through: it failed at %q, the architect's dispatch issue exited %d, Dispatch answered its create %s and holds the probe issue %q",
+			issueCreateCheck, failed, exit, describeIssueCreateCalls(got.ArchitectCalls), got.ProbeKey)
 	}
 	closed := closeIssueCreateProbe(t, r, got.ProbeKey)
 	fmt.Printf("ISSUE-CREATE control closed %s with --status done (%s): %s\n", got.ProbeKey, closed, issueCreateCloseReason)
+}
+
+// issueCreatePods reads the architect's and the controller's pods by the locators their claims
+// record, while both run, and fails t unless they are two pods of namespace, each the one its
+// locator names, the controller's named controllerPod, and both running as the worker account
+// (kindBrokerPodAccount): the one account BROKER_EXCHANGE_ISSUE_CREATE_PODS narrows to one pod.
+func issueCreatePods(t *testing.T, r *rig, client *kubernetes.Clientset, namespace, controllerPod string, architect, controller supervise.Claim) {
+	t.Helper()
+	read := func(c supervise.Claim) *corev1.Pod {
+		if c.Locator == nil || c.Locator.Sandbox == nil {
+			t.Errorf("%s records no pod: %+v", c.Token, c.Locator)
+			return nil
+		}
+		at := c.Locator.Sandbox
+		pod, err := client.CoreV1().Pods(at.Namespace).Get(testwait.Context(t), at.Name, metav1.GetOptions{})
+		switch {
+		case err != nil:
+			t.Errorf("read %s's pod %s/%s: %v", c.Token, at.Namespace, at.Name, err)
+			return nil
+		case string(pod.UID) != at.PodUID || pod.Namespace != namespace || pod.Status.Phase != corev1.PodRunning:
+			t.Errorf("%s's pod %s/%s is uid %s in phase %s, want the recorded uid %s running in %s", c.Token, pod.Namespace, pod.Name, pod.UID, pod.Status.Phase, at.PodUID, namespace)
+		case pod.Spec.ServiceAccountName != kindBrokerPodAccount:
+			t.Errorf("%s's pod %s runs as %q, want %q", c.Token, pod.Name, pod.Spec.ServiceAccountName, kindBrokerPodAccount)
+		}
+		r.note("%s is session %s in pod %s/%s (uid %s), running as %s", c.Token, c.Session, pod.Namespace, pod.Name, pod.UID, pod.Spec.ServiceAccountName)
+		return pod
+	}
+	architectPod, controllerPodRead := read(architect), read(controller)
+	if architectPod == nil || controllerPodRead == nil {
+		return
+	}
+	if controllerPodRead.Name != controllerPod {
+		t.Errorf("the controller runs in the pod %s, want %s", controllerPodRead.Name, controllerPod)
+	}
+	if architectPod.UID == controllerPodRead.UID || architectPod.Name == controllerPodRead.Name {
+		t.Errorf("the architect and the controller share the pod %s, want two pods", architectPod.Name)
+	}
 }
 
 // seedIssueCreateArchitect records the architect of issue's tree mid-launch, with its task queued,
@@ -564,7 +600,7 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 	}
 	printed := strings.Contains(create.Output, "ISSUE_CREATE_SCOPE_REQUIRED") && strings.Contains(create.Output, "issue-create")
 	got.Checks = append(got.Checks, issueCreateVerdict{Name: "architect-create-refused",
-		Pass: refused && printed && exitOf(create) != 0 && got.ProbeKey == "",
+		Pass: refused && printed && exitOf(create) > 0 && got.ProbeKey == "",
 		Detail: fmt.Sprintf("the architect's dispatch issue exited %d; Dispatch answered its create %s; it printed ISSUE_CREATE_SCOPE_REQUIRED naming issue-create: %t; Dispatch holds an issue titled %q: %q",
 			exitOf(create), describeIssueCreateCalls(got.ArchitectCalls), printed, issueCreateProbeTitle, got.ProbeKey)})
 

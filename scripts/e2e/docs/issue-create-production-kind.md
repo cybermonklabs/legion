@@ -10,7 +10,7 @@ The secrets broker is the real one, `packages/envoy`'s `cmd/cipherd` built from 
 It verifies every token against the cluster's own issuer.
 Its `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names the controller's pod for that account.
 Dispatch is a scratch server that reads every broker token back at that broker, with `DISPATCH_ISSUE_CREATE_SCOPE=on`.
-The project, `ICPROBE`, has the settings that production's INFRA project has: proven sessions off and the design gate on the spec.
+The project, `ICPROBE`, has proven sessions off and the design gate on the spec.
 
 The credential path is the real one at each step.
 The daemon logs in with its own ServiceAccount token and enrols each pod's key.
@@ -45,7 +45,8 @@ Its Dispatch is built from `54ed7d627a989ab343bead5a5b2dc527861b2267`.
 That commit is the parent of the commit that added `DISPATCH_ISSUE_CREATE_SCOPE` (`git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd/dispatch`).
 It is the last build before the setting, and it already serves the broker-token reads, the proof origins and the routes that this daemon calls.
 The script fails unless that tree reads no `DISPATCH_ISSUE_CREATE_SCOPE` and this checkout's does.
-There the architect's create succeeds, and the check must read `architect-create-refused FAIL`.
+There the check must read `architect-create-refused FAIL` because the architect's create went through: its command exits 0, Dispatch answers the create with a 2xx, and Dispatch holds the probe issue.
+A create that Dispatch wrote and then answered with an error does not count.
 The control then closes that probe issue with the real `dispatch issue-update --status done` and a reason that names the probe, and reads it back as done.
 A control that does not fail for that reason stops the run before the candidate.
 

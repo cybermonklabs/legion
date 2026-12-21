@@ -66,7 +66,7 @@ cleanup() {
     docker rm -f -v "$pg" >/dev/null || status=1
   fi
   # The kind volume and Go module cache contain root-owned or read-only entries.
-  if docker run --rm --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
+  if docker run --rm --network none --cpus 1 --memory 256m --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
     :

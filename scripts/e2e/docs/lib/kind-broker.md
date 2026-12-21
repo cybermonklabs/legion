@@ -8,7 +8,8 @@ The secrets broker of a kind proof, run in the proof's kind cluster over https u
 ```
 
 Each proof's daemon is on `dispatch_token_broker`, which boot requires beside `dispatch_url`.
-The daemon trades its own Dispatch token at its driver's broker, as every proof's daemon does.
+With the fake broker, the daemon trades its own Dispatch token at its driver's broker, as every proof's daemon does.
+With the real broker, the daemon trades its own Dispatch token at that broker, with the exchange identity `kind_broker_start_cipherd` writes (below).
 This broker is its `runtime.kubernetes.agent_secrets`, whose `exchange_audience` makes the daemon register each role's session for its pod (`POST /v1/oauth/exchange/pod-sessions`, and `.../release` when it frees the names) and makes each role trade its pod's exchange identity for its own token (`POST /v1/oauth/token`).
 The daemon also logs in with its own ServiceAccount token (`POST /v1/launcher-credentials/token`) and enrols each pod's key under that login (`POST /v1/enrollments`, `DELETE /v1/enrollments/{id}`, `POST /v1/enrollments/carried`); a pod renews and reads its enrolment (`POST /v1/enrollments/{id}/renew`, `GET /v1/enrollments/self`).
 `packages/dispatch/e2e/fake-broker-exchange.ts` and `packages/dispatch/e2e/fake-broker-launcher.ts` say what the fake reads and refuses on each of those routes, as the real broker does.
@@ -52,7 +53,8 @@ the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back onl
 
 3. It copies `BINARY`, `cmd/cipherd` built static, into the node and runs it on the worker image as the Deployment `broker` of `legion-broker`, behind the NodePort Service `broker` on port 30443.
    The broker serves plain http on the pod's loopback.
-   [`lib/kind-broker-front.ts`](../../lib/kind-broker-front.ts), on the image's `bun` in a second container of the pod, serves it over https under the run's certificate and sends each request on unchanged, as a deployment's load balancer does.
+   [`lib/kind-broker-front.ts`](../../lib/kind-broker-front.ts), on the image's `bun` in a second container of the pod, serves it over https under the run's certificate, as a deployment's load balancer does.
+   It sends each request on with its method, path, query, body and headers, the authorization and its DPoP proof among them; it drops `Host` and sets `Accept-Encoding: identity`, so each answer comes back as the broker wrote it.
    The broker trusts the cluster's CA (`kube-root-ca.crt`) for its reads of the issuer.
 
 4. Its settings reach it through the Secret `broker-settings`, made from a file only the run's user reads: the lib's own, then `SETTINGS`, the caller's own lines.
