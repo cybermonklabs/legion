@@ -309,7 +309,7 @@ type SendInput struct {
 	// every send of a message whose agents-route request asked for it. Unset, the field is left
 	// out of the body.
 	ConnectedOnly bool
-	DirectSend *listenerwire.DirectSend
+	DirectSend    *listenerwire.DirectSend
 	// Role is the role a send for a route to a role is sent for: the session TargetSession names
 	// held it when Dispatch resolved the route (resolveDeliveryTarget in internal/dispatch/api).
 	// The listener stores it on the envelope (contracts.Envelope.Role), so that a different session

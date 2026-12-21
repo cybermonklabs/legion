@@ -15,6 +15,7 @@
     "notifications.envoy.exceptions.>",
     "notifications.envoy.kept.>",
     "notifications.envoy.resume.>",
+    "envoy.private.direct_send.>",
     "notifications.envoy.takeover.>"
   ],
   "builders": [
@@ -245,6 +246,12 @@
       "ok": true
     },
     { "subject": "notifications.envoy.resume.ses_a", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "envoy.private.direct_send.origin.ses_a.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
     {
       "subject": "notifications.envoy.takeover.legion-priv-priv-1-architect.ses_a.0123",
       "project": "PRIV",

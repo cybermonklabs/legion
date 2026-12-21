@@ -28,12 +28,12 @@ const storedMessageWait = 10 * time.Second
 // published under (empty for one published under none). Keep holds the requested keep time
 // and the send's dedupe key (KeepOf). Readers use the default window when Keep is zero.
 type StoredMessage struct {
-	Sequence uint64
-	Subject  string
-	Time     time.Time
-	Data     []byte
-	MsgID    string
-	Keep     Keep
+	Sequence      uint64
+	Subject       string
+	Time          time.Time
+	Data          []byte
+	MsgID         string
+	Keep          Keep
 	serverWritten bool
 }
 

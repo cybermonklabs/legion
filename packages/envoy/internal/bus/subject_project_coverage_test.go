@@ -55,7 +55,7 @@ var subjectProjectCensus = map[string][]string{
 	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
-	DirectSendReceiptPrefix + ">":   {DirectSendReceiptPrefix + ">"},
+	DirectSendReceiptPrefix + ">":    {DirectSendReceiptPrefix + ">"},
 	// The role lanes and their exception twin, which travel over core NATS (roleLaneSubjects).
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},
