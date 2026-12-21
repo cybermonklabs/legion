@@ -48,11 +48,12 @@ where the last read that could read the workspace found a commit or a change tha
 A start of a claim of the issue, or a turn of one, after that read ends the hold, in whichever pod it ran, since the role can have pushed the work; the release then has the launcher read the disk before it deletes anything, and a read that finds the same work keeps the pod again.
 A start inside the idle period therefore finds the workspace as the stopped roles left it, in the pod that is still there, unless that pod was built before the starting role ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), and a start after the release provisions the workspace afresh from the issue's pushed branch, except on a kept volume, where it finds the workspace as the stopped roles left it.
 
-Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
+The daemon records these reasons for keeping an unowned pod past the idle period:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
 For the `unowned_workspace_no_reader` hold, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-A start that waits for its pod holds the pod by none of the five, so such a pod is released after its idle period and the role starts in the next pod, built with every role.
-A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed, which [Pausing a project](pausing-a-project.md#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
+The daemon also records `paused` and `verifying` for unowned pods.
+A start that waits for its pod is not itself a hold. Without another reason to keep the pod, the daemon releases it after the idle period and the role starts in a new pod.
+A project's pause also records `unowned_pause_held` while that pod is still needed, which [Pausing a project](pausing-a-project.md#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
 A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
 The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.

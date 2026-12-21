@@ -1268,7 +1268,8 @@ of the change, never from the implementer: the tester qualifies.
 A check whose `subject` is `production` or `graph` is decided by the current deploy of the program it reads, which Dispatch holds only where the deployment records that program's deploys there (`deploy.recorded`).
 So mark a check `production` or `graph` only for a program whose deploys the deployment records in Dispatch.
 A deployment whose delivery settings read `null` (`GET /api/v1/settings/delivery`) has set no deploy repository in Dispatch.
-A check marked for a program whose deploys nobody records reads `unknown` with the reason `no_deploy`, so the close waits for it, and the owning architect is told once a day.
+A check marked for a program whose deploys nobody records reads `unknown` with the reason `no_deploy`.
+The close still waits. The project controller reads that reason in Dispatch and asks a person if the wait passes its time limit.
 A check with no `subject` reads as `code`: a pass recorded at a commit of the merge's branch that holds the merge decides it, and no deploy does.
 
 Each look of the check reaches the deploy as your deployment instructions say (the merge commit

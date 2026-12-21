@@ -51,10 +51,28 @@ func (p closeWaitPods) ReleaseIssue(ctx context.Context, issue, pod string, auth
 
 func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		production claim.Role
+		unowned    bool
+	}{
+		{name: "only_the_owner_exits"},
+		{name: "no_live_claims", unowned: true},
+		{name: "production_check_ended", production: claim.RoleTester},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mergedIssueWaitsForCheck(t, tt.production, tt.unowned)
+		})
+	}
+}
+
+func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool) {
+	t.Helper()
 	clock := &closeWaitClock{}
 	ticks := make(chan time.Time)
 	var rig *doneByChecksRig
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{
+		production: production,
 		issues: []doneByChecksIssueSpec{
 			{title: "Widgets wait for their check", verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 			{title: "Gadgets wait for their check", verification: doneByChecksVerification, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
@@ -63,6 +81,7 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 			rig = r
 			r.clock = clock
 			r.cfg.Runtime = kubernetesConfig(t, r.cfg.EnvoyURL).Runtime
+			r.cfg.ProductionCheckBound = 90 * time.Minute
 			r.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
 			recordOutboxWrites(t, r.st.Pool())
 		},
@@ -78,8 +97,8 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 	})
 	ctx := testwait.Context(t)
 	pool := r.st.Pool()
-	// The board lane uses the wall clock. Make only immediate writes of this scenario runnable
-	// after a jump; do not expedite obligation points, scheduled rows, or retries.
+	// The outbox uses wall time. After a jump, bring forward only the listed first attempts
+	// whose due time the test clock has reached, never retries or obligation points.
 	bringDue := func(issue string, kinds ...string) {
 		if _, err := pool.Exec(ctx, `update outbox set next_at = now()
 			where issue = $1 and kind = any($2) and attempts = 0 and lease_token = ''
@@ -123,6 +142,34 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 	}
 	mAt := merge(m, doneByChecksPull, stepRecordsHead, doneByChecksMergeCommit)
 	nAt := merge(n, doneByChecksGadgetsPull, doneByChecksGadgetsHead, doneByChecksGadgetsMerge)
+	noticeMark := 0
+	if production != "" {
+		r.on(n)
+		checker := r.worker(production)
+		opened, lookID, _ := r.lookOf(checker, 1, stepRecordsWait)
+		r.reportLook(checker, opened, 1, lookID, "pass", nil)
+		checker.endTurn()
+
+		r.on(m)
+		checker = r.worker(production)
+		opened, lookID, _ = r.lookOf(checker, 1, stepRecordsWait)
+		check := readProductionCheck(t, pool, r.records, m)
+		r.reportLook(checker, opened, 1, lookID, "pending", &check.BoundAt)
+		checker.endTurn()
+		clock.pass(check.BoundAt.Sub(clock.Now()))
+		reportListener()
+		bringDue(m, string(record.OutboxKindCheckBound))
+		_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
+		endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
+		checker.endTurn()
+		if last := readProductionCheck(t, pool, r.records, m); last.Open() || last.Outcome != record.CheckNotRun {
+			t.Fatalf("%s's production check after its last look = %+v, want closed not_run", m, last)
+		}
+		bringDue(m, string(record.OutboxKindCloseRead))
+		r.awaitCloseRead(m, "production check end", endedAt, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
+		bringDue(m, string(record.OutboxKindNotice))
+		launchMark = len(r.rt.Calls())
+	}
 	owner := r.claims[r.tokenOf(m, claim.RoleArchitect)]
 	held := r.d.claim(owner.token)
 	if held.Session != owner.session || held.Locator == nil {
@@ -135,32 +182,45 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		}
 		return notices == 0
 	})
+	if production != "" {
+		noticeMark = len(writtenNotices(t, pool, m, ""))
+		if got := writtenNotices(t, pool, m, string(record.CloseWaitNoResultNotice)); len(got) != 1 {
+			t.Fatalf("%s's production-check-end notices = %+v, want one", m, got)
+		}
+		dispatchMessages = r.daemonMessages(m)
+	}
+	r.notices.mu.Lock()
+	messageMark := len(r.notices.accepted)
+	r.notices.mu.Unlock()
 	exit := claim.ExitRequest{ClaimToken: owner.token, SessionID: owner.session, Secret: owner.secret,
 		Generation: held.Generation, Reason: "The owner ended its session"}
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
 		t.Fatalf("the owner's exit = %d %s, want 204", status, body)
 	}
 	owner.disconnect()
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-		token := r.tokenOf(m, role)
-		held, found, err := r.st.ReadClaim(ctx, token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if found && held.Locator != nil {
-			theOperatorStops(t, r.d, token)
+	if unowned {
+		for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+			token := r.tokenOf(m, role)
+			held, found, err := r.st.ReadClaim(ctx, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found && held.Locator != nil {
+				theOperatorStops(t, r.d, token)
+			}
 		}
 	}
 	testwait.Eventually(t, "the owner of "+m+" to stop by its own exit", func() bool {
 		stopped := r.d.claim(owner.token)
 		return stopped.State == string(supervise.StateSuspended) && stopped.SuspendedBy == string(supervise.SuspendedByExit) && stopped.Locator == nil
 	})
-	testwait.Eventually(t, "the pod of "+m+" to have no live claim or process", func() bool {
+	testwait.Eventually(t, "the pod of "+m+" to have the expected claims after the owner's exit", func() bool {
 		var live int
 		if err := pool.QueryRow(ctx, `select count(*) from claims where issue = $1 and
 			(state not in ('failed', 'retired', 'suspended') or locator is not null)`, m).Scan(&live); err != nil {
+			t.Fatal(err)
 		}
-		return live == 0
+		return (live == 0) == unowned
 	})
 	pod, known := r.rt.IssuePod(m)
 	if !known || pod == "" {
@@ -201,8 +261,8 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 			t.Errorf("day %d: the controller's ordinary tick did not list %s under close_waits: %+v", day, m, held)
 		}
 		candidates, err := r.st.UnownedPods(ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
-		if err != nil || !slices.Contains(candidates, m) {
-			t.Errorf("day %d: unowned release candidates = %v, %v; want %s", day, candidates, err, m)
+		if err != nil || slices.Contains(candidates, m) != unowned {
+			t.Errorf("day %d: unowned release candidates = %v, %v; want %s included: %t", day, candidates, err, m, unowned)
 		}
 		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), at, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
 		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
@@ -230,16 +290,16 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
 			t.Errorf("day %d: daemon scheduled obligation points while %s waited: %d new rows", day, m, got-points)
 		}
-		for _, notice := range writtenNotices(t, pool, m, "") {
+		for _, notice := range writtenNotices(t, pool, m, "")[noticeMark:] {
 			if notice.Kind == "close-waits" || notice.Kind == "close-wait-no-result" || notice.Kind == "close-wait-standing" || strings.Contains(notice.Reason, doneByChecksCheck) {
 				t.Errorf("day %d: daemon queued a message about the passive wait for %s: %s: %s", day, m, notice.Kind, notice.Reason)
 			}
 		}
 		r.notices.mu.Lock()
-		messages := slices.Clone(r.notices.accepted)
+		messages := slices.Clone(r.notices.accepted[messageMark:])
 		r.notices.mu.Unlock()
 		for _, message := range messages {
-			if !strings.Contains(message.Message+message.Payload, m) || !strings.Contains(message.Message+message.Payload, doneByChecksCheck) {
+			if !strings.Contains(message.Message+message.Payload, m) {
 				continue
 			}
 			var notice record.Notice
@@ -258,7 +318,7 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		if t.Failed() {
 			return
 		}
-		testwait.Eventually(t, fmt.Sprintf("the day %d unowned pass to decide %s", day, m), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("the day %d idle pass to decide %s", day, m), func() bool {
 			if outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 {
 				return true
 			}

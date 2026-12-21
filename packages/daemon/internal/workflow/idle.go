@@ -97,10 +97,9 @@ const (
 	// and the roles go on in the same pod. It is one hold wherever the release read it, because
 	// it is one thing that happened (store.ReleaseCauseOvertaken).
 	IdleHoldOvertaken
-	// IdleHoldUnauthorized: the store no longer authorized the teardown when it asked — the run
-	// the release was taken against has moved on, the issue has left the workflow, its tree
-	// lingers or its cleanup is reserved — so the teardown cancelled the release instead of
-	// deleting the pod (store.ReleaseCauseUnauthorized).
+	// IdleHoldUnauthorized: the store withheld permission to tear down the pod. The issue
+	// started verifying, its run moved on, it left the workflow, its tree lingers, or its
+	// cleanup is reserved. The teardown cancelled the release (store.ReleaseCauseUnauthorized).
 	IdleHoldUnauthorized
 	// IdleHoldNoLiveClaim: the record holds the issue, and every claim of it has failed, been
 	// retired or been suspended, so this rule finds no live role to read the workspace through and no
@@ -211,7 +210,8 @@ const (
 	// (NoRoleDiskHold), where the act deletes the disk.
 	IdleHoldUnownedWorkspaceNoReader
 
-	// IdleHoldVerifying keeps an issue's pod while its close awaits verification, even with no live claim.
+	// IdleHoldVerifying is shared by the claimed and unowned rules. The issue keeps its pod
+	// while its close awaits verification, even with no live claim.
 	IdleHoldVerifying
 )
 
@@ -329,9 +329,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 // decision reports:
 //
 //   - the issue and its tree are live, or an open production check or a retro after a close
-//     still uses the pod (pods.InWorkflowNotLingering). An open check keeps its saved session,
-//     not idle compute. Every other pod outside the workflow is a close's to stop, and so is one
-//     outside the workflow whose check has a look open (LeftPodClose);
+//     still uses the pod (pods.InWorkflowNotLingering). Outside verifying an open check keeps
+//     its saved session, not idle compute. Other pods outside the workflow are for close
+//     cleanup (LeftPodClose), including an issue outside the workflow with an open look;
 //
 //   - the daemon's project is not paused (IdleHoldPaused), and no pause holds the pod
 //     (IdleHoldPauseHeld). A pause keeps every pod of its project and starts no release (decision
@@ -843,9 +843,6 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     claim row of the issue (view.QuietSince, compared as IdleRelease compares it)
 //     (IdleHoldUnownedNotIdle);
 //
-//   - the issue is not verifying (IdleHoldVerifying). The pod stays even though no live claim
-//     owns it;
-//
 //   - no decline of the issue's idle release says the disk of this pod holds work that no branch
 //     or tag on origin holds (pods.IdleDecline.HoldsUnpushedWork): the last read that could read
 //     the workspace found such work, the pod is the one that read was made in, and no claim of
@@ -865,11 +862,14 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //   - the daemon's project is not paused (pods.IdleView.Paused). The release's own transaction
 //     marks no release while the project is paused (store.Store.ReleaseIdleIssue, decision 12 of
 //     dispatch://INFRA-3759), so a pod this rule would otherwise release is kept, and the hold
-//     says what kept it (IdleHoldPaused).
+//     says what kept it (IdleHoldPaused);
+//
+//   - the issue is not verifying (IdleHoldVerifying). The pod stays even though no live claim
+//     owns it.
 //
 // The quiet conjunct comes before the verifying, disk and pause holds, so a pass records those
-// holds only for a pod that has stood past the idle period. The pause hold comes last, after
-// the rule has found no other reason to keep the pod.
+// holds only for a pod that has stood past the idle period. A verifying hold does not hide
+// a workspace problem or a pause that already keeps the pod.
 //
 // The decision names no roles. There is no live claim to suspend, so the release this answers
 // changes no claim at all: it takes the Sandbox, the pod and the disk, and every path that starts
@@ -915,14 +915,14 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
 	}
-	if view.Phase == phase.Verifying {
-		return IdleDecision{Hold: IdleHoldVerifying}
-	}
 	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}
 	}
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
+	}
+	if view.Phase == phase.Verifying {
+		return IdleDecision{Hold: IdleHoldVerifying}
 	}
 	return IdleDecision{Release: true, Read: !view.KeptVolume}
 }

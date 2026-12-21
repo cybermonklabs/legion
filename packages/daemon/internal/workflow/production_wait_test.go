@@ -465,6 +465,31 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	})
 }
 
+func TestAnEndedProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
+	rig.read(waitRoot, missing)
+	rig.lastLook(waitRoot)
+	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
+	rig.closedAs(record.CheckNotRun, 2)
+	rig.read(waitRoot, missing)
+	if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitNoResultNotice); len(told) != 1 {
+		t.Fatalf("production-check-end notices = %+v, want exactly one", told)
+	}
+	for day := 1; day <= 3; day++ {
+		rig.now = rig.now.Add(24 * time.Hour)
+		rig.read(waitRoot, missing)
+		rig.fact(intake.ControllerTick{})
+		rig.closedAs(record.CheckNotRun, 2)
+		rig.stands(waitRoot, phase.Verifying, "testing")
+	}
+	if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice); len(told) != 0 {
+		t.Fatalf("over three daily turns the architect got %d close-wait-standing notices for a wait only a result for c-after can end: %+v", len(told), told)
+	}
+}
+
 // lingerTree stands the rig's root in a tree that does not run: its linger runs a month out, so
 // the daemon starts nothing of it and a reason of it waits while the root lingers (D10).
 func lingerTree(t *testing.T, rig *waitRig) {
@@ -891,6 +916,12 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
 		if len(told) != 1 || !strings.Contains(told[0].Reason, "closed as not_run") || !strings.Contains(told[0].Reason, "Its way out is") {
 			t.Fatalf("the daily notice = %+v, want it to name the production check, not_run, and its way out", told)
+		}
+		rig.now = rig.now.Add(24 * time.Hour)
+		rig.fact(intake.ControllerTick{})
+		if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice); len(told) != 2 ||
+			!strings.Contains(told[1].Reason, "closed as not_run") {
+			t.Fatalf("the next day's notices = %+v, want another notice about the production check alone", told)
 		}
 	})
 	t.Run("no check of the issue's generation", func(t *testing.T) {

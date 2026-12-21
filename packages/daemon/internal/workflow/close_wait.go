@@ -1621,6 +1621,9 @@ func architectStandingTerms(stored record.StoredWait) []string {
 		terms = append(terms, fmt.Sprintf("Its pull request %s holds it (%s) since %s.", prName(held.Repo, held.Number), held.Hold, since(held.Since)))
 	}
 	for _, production := range stored.ProductionHolds() {
+		if production.Outcome == record.CheckNotRun && len(stored.Checks) > 0 {
+			continue
+		}
 		state := production.State
 		switch {
 		case production.Outcome != "":
