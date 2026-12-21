@@ -5,72 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
-
-// overlapFixture is a Quint model with one check in each of the test, simulate, exhaustive and
-// go-tests stages.
-func overlapFixture(t *testing.T) (*session, *manifest.Model) {
-	t.Helper()
-	s, m := searchFixture(t)
-	s.options.Jobs = 4
-	m.Depths["ci"].Exhaustive.Workers = "1"
-	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "agrees", Kind: "hold", GoTest: "comparison"}}
-	return s, m
-}
-
-// stageOf names the stage a checker command belongs to, or "" for a helper command.
-func stageOf(c checker.Command) string {
-	switch {
-	case isTLC(c):
-		return "exhaustive"
-	case isTranspile(c), c.Args[0] == "git":
-		return ""
-	case c.Args[0] == "go":
-		if c.Args[1] == "test" && slices.Contains(c.Args, "-json") {
-			return "go-tests"
-		}
-		return ""
-	case c.Args[1] == "test":
-		return "test"
-	case c.Args[1] == "run":
-		return "simulate"
-	}
-	return ""
-}
-
-func answer(c checker.Command) checker.Output {
-	out := reply(c)
-	out.Elapsed = new(time.Millisecond)
-	return out
-}
-
-func reply(c checker.Command) checker.Output {
-	switch {
-	case isTranspile(c):
-		return checker.Output{Text: transpiled}
-	case isTLC(c):
-		return checker.Output{Text: tlcOK}
-	case c.Args[0] == "go" && c.Args[1] == "list":
-		return checker.Output{Text: goPackage + "\n"}
-	case c.Args[0] == "go" && slices.Contains(c.Args, "-list"):
-		return checker.Output{Text: "TestComp\n"}
-	case c.Args[0] == "go":
-		return checker.Output{Text: goEvents("TestComp", "pass")}
-	case c.Args[1] == "test":
-		return checker.Output{Text: "1 passing (2ms)\n"}
-	}
-	return checker.Output{Text: simOK}
-}
 
 // Each stage logs a stamped line to stderr as it starts and ends, and the run keeps when each stage
 // and each check ran from the model's beginning, each check's CPU time (its checkers' own, the

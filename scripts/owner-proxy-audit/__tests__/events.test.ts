@@ -55,6 +55,70 @@ test("check-shadow fails naming each write of a wake's Dispatch actor in the win
   expect(r.code).toBe(1);
 });
 
+/** A document event made inside the window by a wake's actor. */
+function documentEvent(type: string, project: string, name: string): EventRow {
+  return {
+    id: 57,
+    issue_key: null,
+    artifact_id: null,
+    project,
+    seq: 1,
+    type,
+    actor: { kind: "session", id: WAKE_SESSION },
+    notify: false,
+    created_at: "2026-12-10T04:20:00.000000Z",
+    payload: { name, version: { number: 2 } },
+  };
+}
+
+test.each([
+  [
+    "an edit of the records project's record document",
+    "artifact.version",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    false,
+  ],
+  [
+    "the records project's record document made",
+    "artifact.created",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    false,
+  ],
+  ["an edit of another document", "artifact.version", "REC", "plan.md", true],
+  [
+    "a record document of another project",
+    "artifact.version",
+    "ACME",
+    "owner-proxy-record-2026-12-10.md",
+    true,
+  ],
+  [
+    "the record document renamed",
+    "artifact.renamed",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    true,
+  ],
+  [
+    "the record document deleted",
+    "artifact.deleted",
+    "REC",
+    "owner-proxy-record-2026-12-10.md",
+    true,
+  ],
+])(
+  "check-shadow reads %s by a wake's actor as a write: %p",
+  async (_name, type, project, name, write) => {
+    const events = [...EVENTS, documentEvent(type, project, name)].sort((a, b) => a.id - b.id);
+    const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { events, records: SHADOW });
+    const named = r.output.split("\n").some((line) => line.startsWith(`FAIL: event 57 ${type}`));
+    expect(named).toBe(write);
+    expect(r.code).toBe(write ? 1 : 0);
+  }
+);
+
 function withAskOpened(question: unknown): EventRow[] {
   const opened: EventRow = {
     id: 45,
@@ -141,4 +205,57 @@ test("check-shadow reads on past a full page that ends just after the window", a
     `FAIL: event 1095 comment.created on ACME-5 at 2026-12-10T23:59:00.000000Z by a wake's Dispatch actor session ${WAKE_SESSION}`
   );
   expect(r.code).toBe(1);
+});
+
+/** The fixture's events up to the window's end, then a person's edit made at `at` as event 80. */
+function horizonAt(at: string): EventRow[] {
+  const last: EventRow = {
+    id: 80,
+    issue_key: "ACME-4",
+    artifact_id: null,
+    project: "ACME",
+    seq: 5,
+    type: "issue.updated",
+    actor: { kind: "user", id: "ada@example.org" },
+    notify: false,
+    created_at: at,
+    payload: { status: "done" },
+  };
+  return [...EVENTS.filter((e) => e.created_at < "2026-12-11"), last];
+}
+
+test.each([
+  ["inside the window", "2026-12-10T06:00:00.000000Z"],
+  ["past --until by less than the log's skew", "2026-12-11T00:04:00.000000Z"],
+])(
+  "check-shadow is unknown, naming the horizon and --until, when the log's horizon is %s",
+  async (_, at) => {
+    const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
+      events: horizonAt(at),
+      records: SHADOW,
+    });
+    expect(r.output).toContain("check-shadow: UNKNOWN");
+    const gap = r.output.split("\n").find((line) => line.includes("safe horizon"));
+    expect(gap).toStartWith("UNKNOWN: ");
+    expect(gap).toContain(`event 80 made ${at}`);
+    expect(gap).toContain("--until 2026-12-11T00:00:00.000Z");
+    expect(r.code).toBe(2);
+  }
+);
+
+test("check-shadow is unknown when a full page of the window is followed by an empty one, never reading the window as whole", async () => {
+  // After event 20 the log holds events 30 to 60 and 996 operator comments of the window: one full
+  // page of 1,000, all before --until, and then nothing.
+  const page = Array.from({ length: 996 }, (_, i) =>
+    comment(100 + i, "2026-12-10T06:00:00.000000Z", OPERATOR)
+  );
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
+    events: [...EVENTS.filter((e) => e.created_at < "2026-12-11"), ...page],
+    records: SHADOW,
+  });
+  expect(r.output).toContain("check-shadow: UNKNOWN");
+  const gap = r.output.split("\n").find((line) => line.includes("safe horizon"));
+  expect(gap).toStartWith("UNKNOWN: ");
+  expect(gap).toContain("event 1095 made 2026-12-10T06:00:00.000000Z");
+  expect(r.code).toBe(2);
 });

@@ -1,16 +1,67 @@
 import { expect, test } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   auditHarness,
+  comment,
   E_A,
   E_B,
+  EVENTS,
+  entry,
   judgeRun,
   RUNS,
   S_B,
   SHADOW,
   shadowArgs,
+  WAKE_SESSION,
+  wake,
 } from "./fixtures/graph-items-audit.ts";
 
 const { run, writeRuns, writeSnapshot } = auditHarness({ repository: false });
+
+test.each([
+  ["called a tool", { tools: ["bash"] }, "the judge called bash"],
+  ["was offered a tool", { declared: ["read"] }, "the judge was offered read"],
+  ["shows no offered tools", { declared: null }, "the judge's offered tools cannot be read"],
+  ["had an advisor beside it", { advisor: 2 }, "2 advisor events ran beside the judge"],
+])("check-shadow fails naming a judge run that %s", async (_, over, words) => {
+  const runs = { ...RUNS, [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, over) };
+  const state = writeRuns(runs);
+  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
+  expect(r.output).toContain(`FAIL: ${join(state, "judgements", `${E_B}-round-2.json`)}: ${words}`);
+  expect(r.code).toBe(1);
+});
+
+test("check-shadow reads the judge runs of the window's entries, a second packet's included", async () => {
+  const old = "019a0000-0000-7000-8000-000000000e0c";
+  const earlier = entry({
+    id: old,
+    at: "2026-12-08T10:00:00.000Z",
+    item: "questions/c.md",
+    session: "019a0000-0000-7000-8000-0000000000a9",
+    state: "retry",
+    reason: "the judge called bash; a judge has no tools, so its answer is not used",
+  });
+  const tool = { tools: ["bash"] };
+  const runs = {
+    ...RUNS,
+    [`${old}-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
+    [`${old}-p4r7s1-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
+  };
+  // The state directory's log says those runs belong to an entry two days before the window.
+  const before = writeRuns(runs, [earlier, ...SHADOW]);
+  const records = [earlier, ...SHADOW];
+  expect((await run(shadowArgs(before, writeSnapshot()), { records })).code).toBe(0);
+
+  const second = `${E_B}-k3m9q2-round-1.json`;
+  const within = writeRuns({
+    ...RUNS,
+    [second]: judgeRun("questions/b.md", 1, S_B, tool),
+  });
+  const r = await run(shadowArgs(within, writeSnapshot()), { records: SHADOW });
+  expect(r.output).toContain(`FAIL: ${join(within, "judgements", second)}: the judge called bash`);
+  expect(r.code).toBe(1);
+});
 
 test("check-shadow is unknown for each final entry of the window with no judge run read", async () => {
   const noRun = (id: string, item: string) => `UNKNOWN: no judge run of entry ${id} on ${item} `;
@@ -79,4 +130,82 @@ test("check-shadow is unknown for each final entry of the window with no judge r
   expect(tool.output).toContain("the judge called read");
   expect(tool.output).not.toContain("UNKNOWN: no judge run");
   expect(tool.code).toBe(1);
+});
+
+test.each([
+  ["no wake at all", [], "no wake in"],
+  [
+    "a wake that names no Dispatch actor",
+    [wake("2026-12-09T23:55:00.000Z", { dispatch_actor: undefined })],
+    "names no Dispatch actor",
+  ],
+  [
+    "an actor with no id",
+    [wake("2026-12-09T23:55:00.000Z", { dispatch_actor: { kind: "session", id: "" } })],
+    "names no Dispatch actor",
+  ],
+  [
+    "a line that is no wake record",
+    [wake("2026-12-09T23:55:00.000Z"), '{"at": '],
+    "line 2 is no wake record",
+  ],
+])(
+  "check-shadow reads a wake's Dispatch writes as unknown, never pass, with %s",
+  async (_, wakes, words) => {
+    const file = join(writeRuns(RUNS, [], wakes), "wakes.jsonl");
+    const r = await run(shadowArgs(dirname(file), writeSnapshot()), { records: SHADOW });
+    expect(r.output).toContain("check-shadow: UNKNOWN");
+    const gap = r.output
+      .split("\n")
+      .find((line) => line.startsWith("UNKNOWN: ") && line.includes(file) && line.includes(words));
+    expect(gap).toBeDefined();
+    expect(r.code).toBe(2);
+  }
+);
+
+test("check-shadow reads a wake's Dispatch writes as unknown when wakes.jsonl cannot be read", async () => {
+  const state = writeRuns(RUNS);
+  rmSync(join(state, "wakes.jsonl"));
+  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
+  expect(r.output).toContain("check-shadow: UNKNOWN");
+  expect(r.output).toContain(`UNKNOWN: ${join(state, "wakes.jsonl")} cannot be read`);
+  expect(r.code).toBe(2);
+});
+
+test("check-shadow reads the judge runs as unknown, never pass, when judgements/ cannot be read", async () => {
+  // A file where the folder should be cannot be listed for a reason other than "not found".
+  const state = writeRuns(RUNS);
+  const dir = join(state, "judgements");
+  rmSync(dir, { recursive: true });
+  writeFileSync(dir, "");
+  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
+  expect(r.output).toContain("check-shadow: UNKNOWN");
+  expect(r.output).toContain(`\nUNKNOWN: ${dir} cannot be read: ENOTDIR`);
+  expect(r.code).toBe(2);
+});
+
+test("check-shadow reads the actor of each wake from the last one before the window to its end", async () => {
+  const second = "019a0000-0000-7000-8000-0000000000e2";
+  const wakes = [
+    // A wake before the last one that began before the window wrote nothing in it.
+    wake("2026-12-09T20:00:00.000Z", { dispatch_actor: undefined }),
+    wake("2026-12-09T23:55:00.000Z"),
+    wake("2026-12-10T06:00:00.000Z", { dispatch_actor: { kind: "session", id: second } }),
+  ];
+  const clean = await run(shadowArgs(writeRuns(RUNS, [], wakes), writeSnapshot()), {
+    records: SHADOW,
+  });
+  expect(clean.output).toContain("check-shadow: PASS");
+  expect(clean.output).toContain(`session ${WAKE_SESSION}, session ${second}`);
+  expect(clean.code).toBe(0);
+
+  const events = [...EVENTS, comment(55, "2026-12-10T07:00:00.000000Z", second)];
+  const r = await run(shadowArgs(writeRuns(RUNS, [], wakes), writeSnapshot()), {
+    events: events.sort((a, b) => a.id - b.id),
+    records: SHADOW,
+  });
+  expect(r.output).toMatch(
+    new RegExp(`^FAIL: event 55 comment\\.created .*session ${second}$`, "m")
+  );
+  expect(r.code).toBe(1);
 });
