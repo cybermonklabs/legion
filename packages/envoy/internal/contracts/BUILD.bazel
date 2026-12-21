@@ -4,6 +4,7 @@ go_library(
     name = "contracts",
     srcs = [
         "ci_lane.go",
+        "ci_lane_start.go",
         "ci_ok.go",
         "ci_repair.go",
         "dedupe.go",
