@@ -190,12 +190,17 @@ var countsGroups = func() []countsGroup {
 }()
 
 // staleIssueKeys answers, in key order, up to $2 keys of issues whose key sorts after $1 and whose
-// state row is missing or records other inputs than the issue's own now:
-// search_coverage_issue_inputs over issueSource, the issue's created_at and its embeddings row's id
-// and xmin, the one rendering the refresh records, so a write to any input with its triggers off
-// changes a value or a row's xmin and the comparison finds it (issueSource's comment names its one
-// theoretical miss). It only reads: it refreshes nothing and locks no row, and refreshIssueStates
-// refreshes the issues it answers (refreshIssues).
+// state row is missing, records other inputs than the issue's own now, or is keyed by a project
+// other than its issue's. The inputs are search_coverage_issue_inputs over issueSource, the
+// issue's created_at and its embeddings row's id and xmin, the one rendering the refresh records,
+// so a write to any input with its triggers off changes a value or a row's xmin and the comparison
+// finds it (issueSource's comment names its one theoretical miss). The key arm finds a row an
+// issue's move left on its old project: the move re-keys this table only where no embedding write
+// holds the row (issues_rekey_children, migration 20261217063010), and refreshIssueStates re-keys
+// such a row after refreshing it (rekeyIssueStates), since the refresh writes no row whose computed
+// values are unchanged. A row with no key yet is the key fill's (store.FillKeys), so the arm leaves
+// it to the fill rather than refresh every stored row in one recount. It only reads: it refreshes
+// nothing and locks no row, and refreshIssueStates refreshes the issues it answers (refreshIssues).
 //
 // The join to the state rows bounds their key at $1 as well, which changes no row it answers,
 // since i.key > $1 already holds: Postgres carries no range condition from one side of a join to
@@ -208,7 +213,8 @@ const staleIssueKeys = `
 	from ` + issueSourceFrom + `
 	left join search_coverage_issues s on s.key = i.key and s.key > $1
 	where i.key > $1
-	  and s.inputs is distinct from search_coverage_issue_inputs(` + issueSource + `, i.created_at, e.id, e.xmin)
+	  and (s.inputs is distinct from search_coverage_issue_inputs(` + issueSource + `, i.created_at, e.id, e.xmin)
+	    or (s.project_key is not null and s.project_key is distinct from i.project_key))
 	order by i.key
 	limit $2`
 
@@ -226,6 +232,18 @@ const goneIssueKeys = `
 // a sort of the array's keys, with no table to scan or join, so it costs its refreshes and little
 // else.
 const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
+
+// rekeyIssueStates sets the project_key of the state rows of the issues whose keys $1 holds to
+// their issue's, where it differs, in the transaction of refreshIssues and after it, so it takes
+// no row lock the refresh has not already taken. search_coverage_issue_refresh writes a row only
+// where a value it computes changed (migration 20261124011834), and an issue's move changes none
+// of them, so the refresh alone leaves a row a move skipped on its old project
+// (issues_rekey_children, migration 20261217063010, re-keys this table `skip locked`, since an
+// embedding write holds the row until it commits). A row with no key yet is the key fill's.
+const rekeyIssueStates = `update search_coverage_issues s set project_key = i.project_key
+	from issues i
+	where i.key = s.key and s.key = any($1::text[])
+	  and s.project_key is not null and s.project_key is distinct from i.project_key`
 
 // markFilled records that a fill has ended, in the transaction of the fill's last group.
 const markFilled = `insert into search_coverage_filled (done_at) values (now()) on conflict (id) do nothing`
@@ -309,8 +327,10 @@ const coverageRefreshBatch = 10
 // counted. It finds the stale issues (staleIssueKeys), then the state rows whose issue is gone
 // (goneIssueKeys), a page of coverageStatementRows keys at a time, each page found in a
 // transaction of its own that only reads, and refreshes each page's keys (refreshIssues) in
-// transactions of at most coverageRefreshBatch keys. None of them takes the counts lock: a refresh
-// writes state rows, and through their trigger delta rows, as any write does, and no base row.
+// transactions of at most coverageRefreshBatch keys, each of which then sets the key of a row an
+// issue's move left on its old project (rekeyIssueStates). None of them takes the counts lock: a
+// refresh writes state rows, and through their trigger delta rows, as any write does, and no base
+// row.
 //
 // A refresh computes its issue's row from the issue as it stands when it runs, so it is right
 // whatever ran between the find and it: an issue a trigger refreshed in between is refreshed to the
@@ -334,7 +354,10 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 			}
 			for batch := range slices.Chunk(keys, coverageRefreshBatch) {
 				if err := countsTransaction(ctx, c, deadline, database, false, func(tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, refreshIssues, batch)
+					if _, err := tx.Exec(ctx, refreshIssues, batch); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, rekeyIssueStates, batch)
 					return err
 				}); err != nil {
 					return fmt.Errorf("refresh the issues' coverage states: %w", err)

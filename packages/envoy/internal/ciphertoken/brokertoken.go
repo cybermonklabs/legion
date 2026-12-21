@@ -497,15 +497,36 @@ func Presented(r *http.Request) (string, bool) {
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
+	caller, _, err := v.VerifyMinted(ctx, r)
+	return caller, err
+}
+
+// VerifyMinted is Verify and the instant the broker says it minted the token: its 'iat', or the
+// zero time where the answer carries none, which is every answer of a broker built before
+// oauthwire.Introspection.IssuedAt. Dispatch orders one session's tokens by it
+// (api.recordSessionProject), so that the newest token's word is the one a session's row keeps;
+// where it is zero, that reader keeps what it already holds rather than guess, since a session's
+// two tokens may have unlike lifetimes and so cannot be ordered by their expiry.
+func (v *Verifier) VerifyMinted(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	token, answer, caller, err := v.live(ctx, r, true)
 	if err != nil {
-		return Caller{}, err
+		return Caller{}, time.Time{}, err
 	}
 	signed := v.atOrigin(r, v.originFor(r))
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
-		return Caller{}, v.refused(err, signed, answer.Thumbprint)
+		return Caller{}, time.Time{}, v.refused(err, signed, answer.Thumbprint)
 	}
-	return caller, nil
+	return caller, mintedAtOf(answer), nil
+}
+
+// mintedAtOf is the instant answer says the broker minted the token, or the zero time where it
+// names none. The answer carries seconds since the epoch to the millisecond
+// (oauthwire.Introspection.IssuedAt).
+func mintedAtOf(answer oauthwire.Introspection) time.Time {
+	if answer.IssuedAt == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(answer.IssuedAt * 1000)).UTC()
 }
 
 // Live is Verify without the proof check: the broker's answer alone, cached or fresh.

@@ -74,8 +74,14 @@ func (startup *startupState) startStoreLoops() {
 	// search items fill below make their passes through, says why the retry is written there and
 	// not taken from duty's loops). Each fill stops of its own accord, so its goroutine and lease
 	// connection go back for good once its pass is over.
+	//
+	// The key fill uses the same pool reservation after the embeddings fill stops, so
+	// adding it does not raise the number of lease connections a server reserves.
 	// Boot fill.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	go func() {
+		api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+		api.RunKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	}()
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
 	// remain paused for the backup even after the embeddings fill has completed.
 	// Boot fill.

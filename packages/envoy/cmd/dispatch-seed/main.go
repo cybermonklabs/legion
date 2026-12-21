@@ -21,7 +21,8 @@
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
 // and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
 // creates each project's partition after creating its projects and before writing vectors, so the
-// server's first partition pass has no seeded vectors to move or owners to repair. A server's
+// server's first partition pass has no seeded vectors to move or owners to repair, and it fails,
+// naming the project and the cause, where it cannot create one. A server's
 // first boot still runs the passes the seed does not settle - among them the session_titles fill,
 // the embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
 // fill - and none of them writes a document_search or search table row.

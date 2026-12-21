@@ -109,7 +109,11 @@ type installedCountingTrigger struct {
 }
 
 // installedCountingTriggers reads every trigger of the database whose name begins
-// search_coverage_, by table and name.
+// search_coverage_, by table and name, but a key trigger: the trigger <table>_keys that runs a
+// public.dispatch_keys_* function, which the key migrations put on every table they key
+// (search_coverage_issues_keys among them, by the table's own name) and which keeps no count.
+// Only the exact shape is left out, so a counting trigger named <table>_keys that runs any other
+// function is still read.
 func installedCountingTriggers(t *testing.T, database *store.Store) map[string]installedCountingTrigger {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -118,7 +122,9 @@ func installedCountingTriggers(t *testing.T, database *store.Store) map[string]i
 		              where a.attrelid = t.tgrelid and a.attnum = any(t.tgattr::int2[])
 		              order by a.attname)
 		  from pg_trigger t join pg_class c on c.oid = t.tgrelid
-		 where not t.tgisinternal and t.tgname like 'search\_coverage\_%'`)
+		 where not t.tgisinternal and t.tgname like 'search\_coverage\_%'
+		   and not (t.tgname::text = c.relname::text || '_keys'
+		            and (select p.proname::text from pg_proc p where p.oid = t.tgfoid) like 'dispatch\_keys\_%')`)
 	if err != nil {
 		t.Fatalf("read the counting triggers: %v", err)
 	}

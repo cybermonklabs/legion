@@ -97,6 +97,126 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestEachAttachedPartitionGetsRowSecurityAndItsParentsPolicies holds one pass of
+// EnsureMeaningVectorPartitions to giving every attached partition of meaning_vectors row security
+// and the three policies of its parent's class, EM, each with its command, its kind and its roles:
+// meaning_vectors_p_labl, which the pass's attach makes; meaning_vectors_p_mvbare, attached with
+// neither, as a release before this one attached a partition; and meaning_vectors_p_mvpart,
+// attached with row security, viewer and other_roles but no limited_reader, which the pass must
+// give limited_reader alone, since create policy refuses a name the table already holds.
+//
+// Negative controls: `return s.secureMeaningVectorPartitions(ctx)` replaced by `return nil` in
+// EnsureMeaningVectorPartitions fails the check after the pass, naming meaning_vectors_p_mvbare's
+// row security and each of its policies and meaning_vectors_p_mvpart's limited_reader, and nothing
+// else: the attach still gives meaning_vectors_p_labl all of them. `as restrictive` taken out of
+// limited_reader's clauses in meaningVectorPartitionPolicies fails the kind check of limited_reader
+// on all three partitions, which a check of the policy's name alone would pass.
+func TestEachAttachedPartitionGetsRowSecurityAndItsParentsPolicies(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values
+		('MVBARE','Bare','alice@example.test'), ('MVPART','Part','alice@example.test');
+		create table public.meaning_vectors_p_mvbare partition of public.meaning_vectors for values in ('MVBARE');
+		create table public.meaning_vectors_p_mvpart partition of public.meaning_vectors for values in ('MVPART');
+		alter table public.meaning_vectors_p_mvpart enable row level security;
+		create policy viewer on public.meaning_vectors_p_mvpart for all to dispatch_app
+			using (public.dispatch_rule_em(project_key, kind, id))
+			with check (public.dispatch_rule_em(project_key, kind, id));
+		create policy other_roles on public.meaning_vectors_p_mvpart for all to public
+			using (not public.dispatch_request_role())
+			with check (not public.dispatch_request_role())`); err != nil {
+		t.Fatal(err)
+	}
+	// policy is one row of pg_policy: its command (polcmd, * for all), whether it is permissive,
+	// its roles (public for PUBLIC) joined by commas in order, and its two expressions as
+	// pg_get_expr prints them, empty where it has none.
+	type policy struct {
+		command, roles   string
+		permissive       bool
+		using, withCheck string
+	}
+	read := func(t *testing.T, table string) (bool, map[string]policy) {
+		t.Helper()
+		var rowSecurity bool
+		if err := db.Pool.QueryRow(ctx, `select relrowsecurity from pg_class where oid = to_regclass($1)`,
+			"public."+table).Scan(&rowSecurity); err != nil {
+			t.Fatalf("read the row security of %s: %v", table, err)
+		}
+		rows, err := db.Pool.Query(ctx, `select p.polname::text, p.polcmd::text, p.polpermissive,
+			array_to_string(array(select case when r = 0 then 'public' else r::regrole::text end
+			  from unnest(p.polroles) as r order by 1), ','),
+			coalesce(pg_get_expr(p.polqual, p.polrelid), ''), coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')
+			from pg_policy p where p.polrelid = to_regclass($1)`, "public."+table)
+		if err != nil {
+			t.Fatalf("read the policies of %s: %v", table, err)
+		}
+		defer rows.Close()
+		policies := map[string]policy{}
+		for rows.Next() {
+			var name string
+			var p policy
+			if err := rows.Scan(&name, &p.command, &p.permissive, &p.roles, &p.using, &p.withCheck); err != nil {
+				t.Fatalf("scan a policy of %s: %v", table, err)
+			}
+			policies[name] = p
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the policies of %s: %v", table, err)
+		}
+		return rowSecurity, policies
+	}
+
+	// The state before the pass, which the check after it must see change.
+	if rowSecurity, policies := read(t, "meaning_vectors_p_mvbare"); rowSecurity || len(policies) != 0 {
+		t.Fatalf("control: before the pass meaning_vectors_p_mvbare has row security %t and policies %v, want neither", rowSecurity, policies)
+	}
+	if rowSecurity, policies := read(t, "meaning_vectors_p_mvpart"); !rowSecurity || len(policies) != 2 {
+		t.Fatalf("control: before the pass meaning_vectors_p_mvpart has row security %t and policies %v, want row security, viewer and other_roles", rowSecurity, policies)
+	} else if _, ok := policies["limited_reader"]; ok {
+		t.Fatal("control: before the pass meaning_vectors_p_mvpart holds limited_reader")
+	}
+
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each wanted expression is compared whole, after normalizedPredicate has taken away what
+	// pg_get_expr may add or leave out: the schema public before a dispatch_ function, the
+	// parentheses around the whole, white space but one space between two words, and the case of a
+	// keyword. So `dispatch_request_role()` without its `not`, or a wrapper's call followed by
+	// `and false`, fails here and is not read as a match.
+	want := map[string]policy{
+		"viewer":         {command: "*", roles: "dispatch_app", permissive: true, using: "dispatch_rule_em(project_key, kind, id)", withCheck: "dispatch_rule_em(project_key, kind, id)"},
+		"other_roles":    {command: "*", roles: "public", permissive: true, using: "not dispatch_request_role()", withCheck: "not dispatch_request_role()"},
+		"limited_reader": {command: "r", roles: LimitedReaderRole, permissive: false, using: "dispatch_limited_rule_em(project_key, kind, id)"},
+	}
+	for _, table := range []string{"meaning_vectors_p_labl", "meaning_vectors_p_mvbare", "meaning_vectors_p_mvpart"} {
+		rowSecurity, policies := read(t, table)
+		if !rowSecurity {
+			t.Errorf("%s has row security off after the pass", table)
+		}
+		for name, w := range want {
+			got, ok := policies[name]
+			switch {
+			case !ok:
+				t.Errorf("%s holds no policy %s after the pass", table, name)
+			case got.command != w.command || got.permissive != w.permissive || got.roles != w.roles:
+				t.Errorf("%s's policy %s is for command %s, permissive %t, to %s; want command %s, permissive %t, to %s",
+					table, name, got.command, got.permissive, got.roles, w.command, w.permissive, w.roles)
+			case normalizedPredicate(got.using) != normalizedPredicate(w.using) || normalizedPredicate(got.withCheck) != normalizedPredicate(w.withCheck):
+				t.Errorf("%s's policy %s uses %q and checks %q; want it to use %q and check %q",
+					table, name, got.using, got.withCheck, w.using, w.withCheck)
+			}
+		}
+		for name := range policies {
+			if _, ok := want[name]; !ok {
+				t.Errorf("%s holds a policy %s beside its parent's three", table, name)
+			}
+		}
+	}
+}
+
 func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

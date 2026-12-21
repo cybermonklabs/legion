@@ -340,6 +340,33 @@ func TestDispatchBootstrapNamesEachConnectRoleByItsIndex(t *testing.T) {
 	require.NotContains(t, script, `--set=dispatch_password=dispatch_password`)
 }
 
+// The bootstrap makes the two roles Dispatch's row security names, dispatch_app and
+// dispatch_row_limited, each only where it is missing, and grants dispatch_app to the login WITH
+// SET TRUE, INHERIT FALSE where the login cannot set it yet. The login is NOCREATEROLE, and
+// Postgres checks CREATEROLE before it checks whether a role exists, so Dispatch's migrations,
+// which make each role and the grant only where they are missing, find both made
+// (cmd/dispatch/README.md, "Database migrations").
+func TestDispatchBootstrapMakesTheRowSecurityRolesAndTheGrant(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	var containers []struct {
+		Command []string `json:"command"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(children["dispatch-bootstrap-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+	require.Len(t, containers, 1)
+	script := strings.Join(containers[0].Command, "\n")
+	for _, statement := range []string{
+		"SELECT 'CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT'\n" +
+			"WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dispatch_app') \\gexec\n",
+		"SELECT 'CREATE ROLE dispatch_row_limited NOLOGIN'\n" +
+			"WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dispatch_row_limited') \\gexec\n",
+		"SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_username')\n" +
+			"WHERE NOT pg_has_role(:'dispatch_username', 'dispatch_app', 'SET') \\gexec\n",
+	} {
+		require.Contains(t, script, statement, "the bootstrap makes what Dispatch's migrations, run as a login without CREATEROLE, cannot")
+	}
+}
+
 // With a namePrefix, which a deployment that names its own pieces sets, bucket names are exact.
 func TestDispatchBucketNamesAreExactUnderANamePrefix(t *testing.T) {
 	args := minimalDispatchArgs()

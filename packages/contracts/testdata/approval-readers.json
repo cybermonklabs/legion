@@ -386,6 +386,21 @@
       "later": []
     },
     {
+      "id": "G23",
+      "reads": "nothing of a review: the row-security class list (store.RowSecurityClasses, INFRA-6168) names artifact_reviews as a map key, with its class, its reason and the columns its policies pass to their rule wrapper; no statement outside a test is built from the name, and the table's rows are read by the readers this inventory already names",
+      "anchors": [
+        ["envoy/internal/dispatch/store/row_security_classes.go", "\"artifact_reviews\":"]
+      ],
+      "mode": "types only",
+      "held": [
+        [
+          "envoy/internal/dispatch/store/row_security_test.go",
+          "TestEveryTableIsClassedForRowSecurity"
+        ]
+      ],
+      "later": []
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [

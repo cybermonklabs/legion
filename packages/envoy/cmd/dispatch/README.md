@@ -89,6 +89,16 @@ The runner's rules are `pgmigrate`'s documentation, and each migration's note is
 
 ### [The records of a project's issues, for a reader outside Dispatch](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md#the-records-of-a-projects-issues-for-a-reader-outside-dispatch)
 
+### The key census
+
+Run `envoy-dispatch key-census` in a Dispatch pod to read the key fills as the table owner, without row security filtering the counts.
+It exits 0 only if every registered fill has finished and all its keys agree with their parents.
+Use `envoy-dispatch key-census --count <table>…` to count rows before releasing a key fill.
+The command writes nothing and refuses a database with migrations still to apply.
+
+A key migration that adds a foreign key to `issues` sets a 500 ms `lock_timeout` and takes `SHARE ROW EXCLUSIVE` on `issues` before locking the child.
+Requests take the two tables in either order. The shorter lock timeout makes the migration give up before PostgreSQL detects a deadlock, so the request can finish and the runner can retry.
+
 ### Pre-deploy census
 
 Dispatch has no pre-deploy migration census; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration.

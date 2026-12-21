@@ -4637,8 +4637,11 @@ an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted,
 only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
 an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic encrypted
 under a key of its own. The bootstrap task then makes Dispatch's database and login inside the
-server, whichever server it is. S3 bucket names are unique across the whole partition, so with no
-`namePrefix` each bucket's name ends in `-<account id>-<region>`
+server, whichever server it is, and the two roles Dispatch's row-security migrations name,
+`dispatch_app` and `dispatch_row_limited`, granting `dispatch_app` to the login WITH SET TRUE,
+INHERIT FALSE: the login is NOCREATEROLE, so the migrations create neither role themselves
+(`cmd/dispatch/README.md`, "Database migrations"). S3 bucket names are unique across the whole
+partition, so with no `namePrefix` each bucket's name ends in `-<account id>-<region>`
 (`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are exactly
 `<namePrefix><N>-<part>`.
 
@@ -4791,7 +4794,8 @@ role's boundary and path, the alarm topic and the metric namespaces. Build the r
 you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`. The
 test `TestDispatchReproducesTheOracle` holds the component to one such deployment's registrations,
 child by child, with what the component changes on purpose: `<N>-bootstrap-task`'s command, which
-refuses a changed `databaseUser`, names the psql variables of `connectRoles` by index and, on an RDS
+refuses a changed `databaseUser`, names the psql variables of `connectRoles` by index, makes
+`dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the login and, on an RDS
 endpoint, writes that region's RDS roots and verifies the server, and
 `<N>-database-bootstrap`'s triggers, which name the credentials' version. So the move's preview
 replaces `<N>-bootstrap-task` and
