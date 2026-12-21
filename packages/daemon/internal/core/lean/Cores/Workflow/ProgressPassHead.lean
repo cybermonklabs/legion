@@ -1373,7 +1373,7 @@ is at another head, or it is no pass. The check's last clause, an empty read hea
 theorem coverBad_eq {s : State} {X : Task} {p : Int64} {id : String} (h : PassReadHead s) :
     DoneOnly.coverBad s X p id =
       (!(evidenceOf s.evidence id X.id p).snd || (taskOf s.tasks id).fst.passedHead == "" ||
-        id != X.id && !stepsPassed (taskOf s.tasks id).fst ||
+        id != X.id && !inputPassed (taskOf s.tasks id).fst ||
         (evidenceOf s.evidence id X.id p).fst.sourceHead != (taskOf s.tasks id).fst.passedHead ||
         (evidenceOf s.evidence id X.id p).fst.verdict != VerdictPass) := by
   unfold DoneOnly.coverBad
