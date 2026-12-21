@@ -3165,9 +3165,9 @@ it serves, and an equal generation with other bytes fails its start; recover by 
 corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
 
 When a broker answers `503 POLICY_STALE` to a grant request or release, `agent-secrets` and
-Dispatch retry that operation. Dispatch also retries a replayable GitHub HTTP request if the
-airlock proxy says it did not forward the request. The clients log each retry, increase the
-delay between attempts, and wait at least as long as `Retry-After` asks.
+Dispatch retry that operation. Dispatch also retries a replayable GitHub HTTPS request if
+the airlock proxy says it did not forward the request. The clients log each retry and increase
+the delay between attempts with random variation. They wait at least as long as `Retry-After` asks.
 
 The retry budget is `5m` per operation. Set `CIPHER_POLICY_STALE_RETRY_BUDGET` in the client
 process's environment to a Go duration from `3m` to `1h`. An unset or invalid value uses `5m`.

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -110,10 +111,16 @@ func (c *Client) HTTPClient() *http.Client {
 
 type policyProxyTransport struct {
 	*http.Transport
-	log *slog.Logger
+	log       *slog.Logger
+	retryOnce sync.Once
+	fresh     *http.Transport
 }
 
 func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// The proxy does not rewrite the response markers of a plain HTTP upstream.
+	if req.URL.Scheme != "https" {
+		return t.Transport.RoundTrip(req)
+	}
 	retry := cipherclient.NewPolicyRetry()
 	resp, err := t.Transport.RoundTrip(req)
 	after, stale := proxyPolicyStale(resp, err)
@@ -126,9 +133,14 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 
 	ctx, cancel := retry.Context(req.Context())
+	t.retryOnce.Do(func() {
+		// A retry needs a new tunnel even if Go drained the stale response into its pool.
+		// Leave other grants' connections in the ordinary pool alone.
+		t.fresh = t.Transport.Clone()
+		t.fresh.DisableKeepAlives = true
+	})
 	for {
 		if resp != nil {
-			// Closing the refusal body unread keeps the stale HTTP/1.1 tunnel out of the pool.
 			_ = resp.Body.Close()
 		}
 		next := req.WithContext(ctx)
@@ -141,7 +153,7 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 			next.Body = body
 		}
 		if waitErr := retry.Wait(ctx, after, t.log, "send a request through the airlock proxy"); waitErr != nil {
-			if hasBody {
+			if hasBody && next.Body != nil {
 				_ = next.Body.Close()
 			}
 			cancel()
@@ -150,18 +162,18 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 			}
 			return nil, fmt.Errorf("airlock HTTP 503 POLICY_STALE: %w", waitErr)
 		}
-		resp, err = t.Transport.RoundTrip(next)
+		resp, err = t.fresh.RoundTrip(next)
 		after, stale = proxyPolicyStale(resp, err)
 		if stale {
 			continue
 		}
 		if err != nil {
-			cause := context.Cause(ctx)
-			retryEnded := ctx.Err() != nil && errors.Is(err, ctx.Err())
-			cancel()
-			if retryEnded {
+			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+				cause := context.Cause(ctx)
+				cancel()
 				return nil, fmt.Errorf("airlock HTTP 503 POLICY_STALE: %w", cause)
 			}
+			cancel()
 			return resp, err
 		}
 		resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
