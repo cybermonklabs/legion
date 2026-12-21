@@ -7,26 +7,11 @@
  */
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import {
-  type MouseEvent,
-  type ReactNode,
-  type RefObject,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import {
-  focusLost,
-  focusNoScroll,
-  keepFocusThroughRedraw,
-  pressOfWrite,
-} from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, Pill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -62,7 +47,6 @@ import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
 import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { PaneHead } from "./reading-view-slots";
 import { ThreadBody } from "./ThreadBody";
 import { AskThreadPane } from "./ThreadPane";
@@ -350,64 +334,32 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
 }
 
 /**
- * Where an ask's thread is dismissed, the column draws the ask's card while a change of its
- * answer is on and the thread in its place once the change ends (`AnsweredPane`). The reader's
- * Cancel or Save closes the form a commit before the change ends, and the card's own walk then
- * puts the focus on the card's Change answer, which the swap takes away. So in the commit that
- * draws the thread, while a press of the reader's is live and the focus is lost, the focus lands
- * on this ask's Change answer in the thread's card, else on the column's scroller, with no
- * scroll: the control now at the place of the one the swap took away.
- */
-function useChangeEndHandOff(
-  root: RefObject<HTMLDivElement | null>,
-  askId: string,
-  changeOn: boolean,
-  threadDrawn: boolean
-): void {
-  const changeWasOn = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const ended = changeWasOn.current === askId && !changeOn;
-    changeWasOn.current = changeOn ? askId : null;
-    if (!ended || !threadDrawn || !focusLost()) return;
-    const press = pressOfWrite();
-    const frame = root.current;
-    if (press === null || frame === null) return;
-    const id = CSS.escape(askId);
-    const target =
-      frame.querySelector<HTMLElement>(
-        `[data-ask-card="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}, [data-ask-record="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}`
-      ) ?? frame.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-    if (target !== null && focusNoScroll(target)) keepFocusThroughRedraw(press, target);
-  });
-}
-
-/**
  * The reading column of an answered ask: its head, then the ask, then the record under it. The
  * ask is its own card (`DoneAskCard`); while the reader has its thread dismissed it is that
  * thread as the thread column draws an ask's thread (`AskThreadPane`) - the card with its thread
  * and its read mark, or a decision block's ask inside its document - save while a press of
  * Change answer is on for it, when the card stands in its change form there instead. The card's
- * own Change answer is the column's one, and keeps the row's place (`useKeepPlaceOnChange`).
+ * own Change answer is the column's one, and keeps the row's place (`useKeepPlaceOnChange`). The
+ * swap that takes the change's card away as the change ends is the Inbox's own hand-off to land
+ * (`useInboxHandOff`): on the ask's Change answer in the thread's card, as the control now there.
  */
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
-  const root = useRef<HTMLDivElement>(null);
   const head = <AnsweredPaneHead answered={answered} />;
   const record = <DoneRecord answered={answered} />;
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  useChangeEndHandOff(root, answered.id, changeOn, thread?.kind === "ask" && !changeOn);
   // `contents`: the column's frame lays out as if the element that hears the press were not here.
   if (thread?.kind === "ask" && !changeOn) {
     return (
-      <div className="contents" onClickCapture={keepPlace} ref={root}>
+      <div className="contents" onClickCapture={keepPlace}>
         <AskThreadPane frame={{ after: record, head, label: PANE_LABEL }} thread={thread} />
       </div>
     );
   }
   return (
-    <div className="contents" onClickCapture={keepPlace} ref={root}>
+    <div className="contents" onClickCapture={keepPlace}>
       <PaneFrame head={head} label={PANE_LABEL}>
         <div data-inbox-pane-body="answered">
           <DoneAskCard answered={answered} />

@@ -648,7 +648,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[18] }),
   // The end of the Inbox's record of a Priority pick (`prioritizedHere`) once no drawn row or pane
   // holds its issue, or a current read lists it, draws, hides and re-keys no box: it decides only
-  // whether a later removal of that issue's item is the reader's own (`takenByReader`).
+  // whether a later removal of that issue's item is the reader's own (`readerTook`).
   ...answers("InboxBody | - | form | if (!drawn || listed)", { reason: REASONS[18] }),
   ...answers(
     'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
@@ -748,7 +748,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers(
-    "usePaneSelection | - | form | if (selectedId !== undefined && !leftByReader(selectedId))",
+    "usePaneSelection | - | form | if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId))",
     { reason: REASONS[13] }
   ),
   ...answers(
@@ -756,7 +756,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "usePaneSelection | - | form | if (selectedId !== undefined && !leftByReader(selectedId)) return …",
+    "usePaneSelection | - | form | if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) return …",
     { reason: REASONS[13] }
   ),
   ...answers("DismissedWindow | ThreadCardRow | form | (props.box === undefined) ? …", {

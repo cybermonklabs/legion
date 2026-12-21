@@ -1,11 +1,17 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { focusLost, scrollToNearest } from "../../components/focus-place";
+import {
+  focusLost,
+  pressOfWrite,
+  scrollToNearest,
+  type WritePress,
+} from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
 import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
+import { changedAskOf } from "./answer-changes";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
@@ -125,6 +131,10 @@ export interface PaneSelectionOptions {
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own. */
   leftByReader: (id: string) => boolean;
+  /** Whether the reader's act took the row with this id (`readerTook` in `Inbox.tsx`): the
+   *  Inbox's one answer, which the reading view reads beside `leftByReader` to hand the view on
+   *  rather than say the row left. */
+  readerTook: (id: string) => boolean;
   /** The list's root, where the selected row's own element is looked up. */
   listRef: RefObject<HTMLElement | null>;
   /** Below the column's width, the row with this id, which the reading view showed, left the list
@@ -203,6 +213,11 @@ export interface PaneSelection {
    */
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   retained: () => InboxListRow | undefined;
+  /** Where the column began keeping the row with this id past the list, the last time it did:
+   *  the press live at the commit the keep began, and the ask a change on the row changes
+   *  (`changedAskOf`). Undefined for a row the column has not kept since it last began keeping
+   *  another. Whether it keeps the row still is `retained`'s to say. */
+  keepBegun: (id: string) => KeepBegun | undefined;
   /** Whether the column keeps the row it shows past the list for the reader's writing - their
    *  unsent answer, or a reply under way in a thread's box (`paneRow`) - rather than for a send of
    *  theirs still settling. */
@@ -242,6 +257,12 @@ export interface PaneSelection {
   takeHandOff: () => LandingTarget | undefined;
 }
 
+/** The start of the column's keep of a row past the list (`PaneSelection.keepBegun`). */
+export interface KeepBegun {
+  readonly askId: string | undefined;
+  readonly press: WritePress;
+}
+
 /**
  * The Inbox reading column's selection: which row the column shows, how the keys and the
  * address move it, and what keeps it on a question whose row has gone.
@@ -267,6 +288,7 @@ export function usePaneSelection({
   filter,
   focusUndrawnRow,
   leftByReader,
+  readerTook,
   listRef,
   onOpenRowLeft,
   openFoldedBand,
@@ -300,6 +322,11 @@ export function usePaneSelection({
   const paneSubject = useRef<
     { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
   >(undefined);
+  /** The row the column last began keeping past the list, written in the commit the keep began
+   *  (`keepBegun`): the press live then is no act on a row the reader saw kept, so a reader's act
+   *  that ends the keep counts as theirs only under a later press (`readerTook` in `Inbox.tsx`).
+   *  It outlives the keep, since the commit that lets the row go is when it is read. */
+  const keepStart = useRef<(KeepBegun & { id: string; active: boolean }) | null>(null);
   // The rows the selected one stood between when the list last held it, either of them
   // undefined where it stood at that end: where it stood, rather than the one row the
   // selection would move to, because that one row cannot say where it stood. For the last row
@@ -813,9 +840,11 @@ export function usePaneSelection({
   };
 
   /** Below the column's width the address is the selection: no `?item=` is the list, and a row
-   *  the column picked by itself is not open either. An open row the reader's own write takes
-   *  out of the list hands the view to where it was heading; one that leaves on its own brings
-   *  the list back at its place, saying so; with nowhere to go the view gives way to the list. */
+   *  the column picked by itself is not open either. An open row the reader took out of the list
+   *  - by their own write, even one Dispatch refused (`leftByReader`), or by any act the Inbox
+   *  counts as theirs (`readerTook`) - hands the view to where it was heading; one that leaves on
+   *  its own brings the list back at its place, saying so; with nowhere to go the view gives way
+   *  to the list. */
   const settleReadingView = (): void => {
     // An address that names no row is the list with nothing open, whatever was open before: the
     // browser's Back, or the reading view's own Inbox control. Read before the rows are, since
@@ -835,7 +864,7 @@ export function usePaneSelection({
     // unless it is keeping that row for the reader's writing or send.
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
-        if (selectedId !== undefined && !leftByReader(selectedId)) {
+        if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
           dropStrandedCaret();
           onOpenRowLeft(selectedId);
         }
@@ -860,7 +889,7 @@ export function usePaneSelection({
     }
     // The list is hidden behind the view, so a row that left on its own is not swapped for one
     // the reader never opened: the list comes back at that place, and says the row left.
-    if (selectedId !== undefined && !leftByReader(selectedId)) {
+    if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
       dropStrandedCaret();
       onOpenRowLeft(selectedId);
       leaveView();
@@ -873,6 +902,25 @@ export function usePaneSelection({
     }
     leaveView();
   };
+
+  // The start of a keep, read after the commit that drew it and before the settling below, which
+  // can let the row go and read `readerTook` for it.
+  useLayoutEffect(() => {
+    const subject = paneSubject.current;
+    const start = keepStart.current;
+    if (subject?.kept !== true) {
+      if (start?.active === true) keepStart.current = { ...start, active: false };
+      return;
+    }
+    const id = rowId(subject.row);
+    if (start?.active === true && start.id === id) return;
+    keepStart.current = {
+      id,
+      askId: changedAskOf(subject.row),
+      press: pressOfWrite(),
+      active: true,
+    };
+  });
 
   // What the selection is, settled after each commit against the rows this list holds, by the
   // rule of the width the Inbox is at: one or the other, chosen once. Not before every row the
@@ -979,6 +1027,7 @@ export function usePaneSelection({
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     retained: () => paneSubject.current?.row,
+    keepBegun: (id) => (keepStart.current?.id === id ? keepStart.current : undefined),
     keptForWriting: () => paneSubject.current?.keptForWriting === true,
     // Below the column's width, nothing selected is the way back to the list.
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),

@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
 
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import type { InboxListRow } from "./list-row";
+
 /**
  * The asks whose recorded answer a form is changing - its Change answer open, whatever its words
  * or pick hold: writing under way, for which the Inbox keeps the ask's row on screen after it
@@ -29,6 +32,40 @@ export function markAnswerChange(askId: string, form: symbol, underWay: boolean)
 /** Whether a form is changing `askId`'s recorded answer. */
 export function answerChangeUnderWay(askId: string): boolean {
   return changing.has(askId);
+}
+
+/** The ask whose recorded answer a change on `row` changes: an answered row's ask in Done, an
+ *  ask's own row, or an ask's thread row in the Inbox. Undefined for a row no change is made on. */
+export function changedAskOf(row: InboxListRow): string | undefined {
+  if (row.kind === "answered") return row.answered.id;
+  if (row.kind === "ask") return row.ask.id;
+  return row.thread.kind === "ask" ? row.thread.thread_id : undefined;
+}
+
+/**
+ * The press of the reader's own act that last ended a change of each ask's answer: their
+ * Cancel, their Save that landed, a refusal of that Save that closes the change, or a kept
+ * Retry of it that landed or was refused so. Each act's own press - Cancel's, or the press the
+ * write began under, never whatever press is armed when Dispatch answers - and it counts only
+ * while that press is live. The Inbox reads it through its one answer to whether the reader took
+ * an item (`readerTook` in `Inbox.tsx`).
+ */
+const endedBy = new Map<string, WritePress>();
+
+/** Records `press` as the press of the reader's own act that ended a change of `askId`'s answer.
+ *  With no press it records nothing. */
+export function recordChangeEnd(askId: string, press: WritePress): void {
+  if (press !== null) endedBy.set(askId, press);
+}
+
+/** The press of the reader's own act that ended a change of `askId`'s answer while that press
+ *  is still live, else null. */
+export function changeEndPress(askId: string): WritePress {
+  const press = endedBy.get(askId);
+  if (press === undefined) return null;
+  if (press === pressOfWrite()) return press;
+  endedBy.delete(askId);
+  return null;
 }
 
 function subscribe(listener: () => void): () => void {

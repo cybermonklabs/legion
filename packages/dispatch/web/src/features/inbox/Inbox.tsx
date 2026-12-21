@@ -136,7 +136,12 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
-import { answerChangeUnderWay, useAnswerChanges } from "./answer-changes";
+import {
+  answerChangeUnderWay,
+  changedAskOf,
+  changeEndPress,
+  useAnswerChanges,
+} from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
@@ -2132,10 +2137,10 @@ function InboxBody({
    *  (`snoozeTakes`), an Assign to me, a hand-on, a question back or a Priority pick
    *  (`priorityTakes`) while it is out or once it landed, or a review from the column's head.
    *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row, so another
-   *  write's removal of that row is no act of the reader's. It is the one cause the hand-offs below
-   *  accept for a removal (`focusEmptyList`). Each landing's mark ends only after those hand-offs
-   *  have read each commit (below them), so the commit that lets a landed write's row go still
-   *  reads that landing. */
+   *  write's removal of that row is no act of the reader's. The writes' part of `readerTook`
+   *  below, which is what the hand-offs accept for a removal. Each landing's mark ends only after
+   *  those hand-offs have read each commit (below them), so the commit that lets a landed write's
+   *  row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) ||
     dismissWrite.pending.has(id) ||
@@ -2148,6 +2153,24 @@ function InboxBody({
     askBackLanded(id) ||
     priorityTakes(id) ||
     reviewedHere.current.has(id);
+  /** Whether the reader's act took the row with this id: a write of theirs took it
+   *  (`takenByReader`), or their own act ended the change the column kept the row for past the
+   *  list (`changeEndPress`), under a press made after the column began keeping it
+   *  (`keepBegun`), and the column keeps it no longer. A press of theirs that was live before the
+   *  keep began - a Save another tab's read overtook - takes nothing when its write ends the
+   *  change: the row left by that other write. The one cause every hand-off of the Inbox accepts
+   *  for a removal, and what the reading view reads to hand the view on (`usePaneSelection`). The
+   *  selection is read only after it is drawn: the hand-offs and the settling run after the
+   *  commit. */
+  const readerTook = (id: string): boolean => {
+    if (takenByReader(id)) return true;
+    const begun = paneSelection.keepBegun(id);
+    if (begun?.askId === undefined) return false;
+    const shown = paneSelection.retained();
+    if (shown !== undefined && rowId(shown) === id) return false;
+    const press = changeEndPress(begun.askId);
+    return press !== null && press !== begun.press;
+  };
   /** Whether Dispatch refused the Snooze that `name` (`snoozedHere`) keeps for the row with this
    *  id: the row's own write, or the bar's pick. Both `snoozeTakes` and the names' end read it. */
   const snoozeNameRefused = (id: string, name: SnoozeName): boolean =>
@@ -2167,12 +2190,10 @@ function InboxBody({
   // or lets go of the row it keeps for it (`changeUnderWay`). A change is made on the ask's own
   // row in the Inbox, on its thread row there, and on Done's answered row.
   useAnswerChanges();
-  const changeUnderWay = (row: InboxListRow): boolean =>
-    row.kind === "answered"
-      ? answerChangeUnderWay(row.answered.id)
-      : row.kind === "ask"
-        ? answerChangeUnderWay(row.ask.id)
-        : row.thread.kind === "ask" && answerChangeUnderWay(row.thread.thread_id);
+  const changeUnderWay = (row: InboxListRow): boolean => {
+    const askId = changedAskOf(row);
+    return askId !== undefined && answerChangeUnderWay(askId);
+  };
   const paneSelection = usePaneSelection({
     answerRecorded,
     bulkSnoozing,
@@ -2193,6 +2214,7 @@ function InboxBody({
       return true;
     },
     leftByReader,
+    readerTook,
     listRef,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
     // list's filter or section - a priority changed elsewhere, say - which is still there.
@@ -2408,7 +2430,7 @@ function InboxBody({
     reach,
     rowFocusPending: () => dismissedWindow.current?.focusTarget() !== undefined,
     rows,
-    takenByReader,
+    readerTook,
   });
   const step = (delta: 1 | -1, onFocus?: (id: string) => void) => {
     const current = rowAround(document.activeElement);
@@ -2675,7 +2697,7 @@ function InboxBody({
   /** Arms the column's own hand-off (below `paneScroller`) for a key of the reader's that acts
    *  with the focus in the column - `j`, `k` and `e` - as a press in the column arms it
    *  (`PaneFrame`'s `armOnPress`). The key's own record - the step (`readerStep`) or the dismissal
-   *  (`takenByReader`) - is what makes the commit that takes the question away a loss the reader
+   *  (`readerTook`) - is what makes the commit that takes the question away a loss the reader
    *  caused; the armed key (`armHandOff`, `pressMadeIn`) is needed beside it, never enough alone.
    *  A key from anywhere else arms nothing here. */
   const armPaneKey = () => {
@@ -2807,7 +2829,7 @@ function InboxBody({
   };
   // The column's own hand-off (`paneFocus`): at the commit that takes the noted element away it
   // reads the reader's records of the question the column showed - its own Send took the row
-  // (`ownSend.tookRow`), or another write of theirs is taking it or took it (`takenByReader`) -
+  // (`ownSend.tookRow`), or another act of theirs is taking it or took it (`readerTook`) -
   // and there, or at the commit that draws the next question's column where that one draws none,
   // it moves the lost focus to the column's stop for that Send, or for such a write or a step of
   // the reader's (`readerStep`) under a press or a key of theirs still armed in the column
@@ -2829,13 +2851,13 @@ function InboxBody({
     }
     noted.leave ??= {
       own: question !== undefined && ownSend.tookRow(question),
-      taken: question !== undefined && takenByReader(question),
+      taken: question !== undefined && readerTook(question),
     };
     const stop = lostFocusStop();
     if (stop === undefined) return;
     paneFocus.current = null;
     const ownLeave = noted.leave.own;
-    const taken = noted.leave.taken || (question !== undefined && takenByReader(question));
+    const taken = noted.leave.taken || (question !== undefined && readerTook(question));
     if (stop === null) {
       focusEmptyList(listScroller.current, ownLeave || taken);
       return;
@@ -2882,7 +2904,7 @@ function InboxBody({
       landWhereRowStood(list, rowFocusPlace.current, "rows");
     }
     if (noted?.isConnected === false && paneScroller() === null) {
-      focusEmptyList(list, leaves || (id !== undefined && takenByReader(id)));
+      focusEmptyList(list, leaves || (id !== undefined && readerTook(id)));
     }
     rowFocus.current = rowAround(document.activeElement);
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
