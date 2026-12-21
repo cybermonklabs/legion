@@ -32,10 +32,17 @@ head=$(cd -- "$2" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/harness-steps-pair.XXXXXX")
 work=$(cd -- "$work" && pwd -P)
 printf 'Pair logs and binaries: %s\n' "$work"
+mkdir "$work/barrier"
 e2e=internal/agentsession/e2e
 
 build_side() (
 	local side=$1 tree=$2 out=$work/$1
+	local rev dirty tracked=clean
+	rev=$(git -C "$tree" rev-parse HEAD)
+	dirty=$(git -C "$tree" status --porcelain --untracked-files=no)
+	[[ -z $dirty ]] || tracked=dirty
+	printf '%s tree: %s (HEAD %s, tracked files %s)\n' \
+		"$side" "$tree" "$rev" "$tracked"
 	cd -- "$tree/packages/daemon"
 	local -x TMPDIR=$out/tmp
 	mkdir -p "$TMPDIR"
@@ -58,16 +65,24 @@ snapshot() {
 }
 
 run_side() (
-	local tree=$1 out=$2 status=0
+	local side=$1 other=$2 tree=$3 out=$work/$1 status=0
+	trap ': >"$work/barrier/$side.done"' EXIT
 	cd -- "$tree/packages/daemon/$e2e"
 	export LEGION_HARNESS_E2E_LEGION=$out/legion
 	export LEGION_HARNESS_E2E_TOOLWRAP=$out/legion-toolwrap
 	export LEGION_HARNESS_E2E_MOCKMODEL=$out/mockmodel
 	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$out/historyfixture
+	export LEGION_HARNESS_E2E_PAIR_DIR=$work/barrier
+	export LEGION_HARNESS_E2E_PAIR_SIDE=$side
+	export LEGION_HARNESS_E2E_PAIR_OTHER=$other
 	snapshot >"$out/before.log"
 	TMPDIR=$out/tmp "$out/e2e.test" -test.run "^TestStepOverhead$/^$mode\$" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
 	if ((status == 0)) && ! grep -Eq "^ +--- PASS: TestStepOverhead/$mode " "$out/test.log"; then
 		printf 'No completed TestStepOverhead/%s reading\n' "$mode" >>"$out/test.log"
+		status=1
+	fi
+	if ((status == 0)) && [[ ! -f "$work/barrier/$side.deep" ]]; then
+		printf 'TestStepOverhead/%s did not use the paired workload barriers\n' "$mode" >>"$out/test.log"
 		status=1
 	fi
 	snapshot >"$out/after.log"
@@ -77,9 +92,9 @@ run_side() (
 build_side base "$base"
 build_side head "$head"
 
-run_side "$base" "$work/base" &
+run_side base head "$base" &
 base_pid=$!
-run_side "$head" "$work/head" &
+run_side head base "$head" &
 head_pid=$!
 status=0
 wait "$base_pid" || status=1
