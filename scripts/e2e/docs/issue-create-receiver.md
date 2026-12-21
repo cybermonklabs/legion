@@ -120,11 +120,12 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 | `unknown-off` | `ASSERT yes-refuses-before-serving: startup did not terminate within 15s` |
 | `no-person` | `ASSERT on-person-v1-root FAIL` |
 | `backfill` | `ASSERT migration-preserves-every-token-scope: before and after differ` |
-| `other-project` | `ASSERT on-controller-other-project-v1-root FAIL` |
-| `pod-name` | `ASSERT on-issue-pod-v1-root FAIL` |
+| `other-project` | `ASSERT on-controller-other-project-v1-root FAIL`, and its record with status 201 |
+| `pod-name` | `ASSERT on-issue-pod-v1-root FAIL`, and `ASSERT issue-pod-real-credential-scopes ok=false` with the scopes `["issue-create"]` |
 
-`other-project` removes the refusal of an `issue-create` credential that names another project than the create's.
-`pod-name` is a broker control: the broker grants `issue-create` to every pod of an account `BROKER_EXCHANGE_ISSUE_CREATE_PODS` lists, whatever the pod's name, so the issue pod creates.
+`other-project` removes the refusal of an `issue-create` credential that names another project than the create's, so the controller's create in `RCVO` succeeds.
+`pod-name` is a broker control: the broker grants `issue-create` to every pod of an account `BROKER_EXCHANGE_ISSUE_CREATE_PODS` lists, whatever the pod's name, so the issue pod holds the scope and creates.
+The second part of those two rows is the control's cause: it keeps a create that fails for another reason from counting.
 
 The v1-only patch is literal: it moves the refusal into the v1 handler, with no invented external bypass.
 The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.

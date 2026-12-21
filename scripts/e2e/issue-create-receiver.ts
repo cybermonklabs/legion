@@ -667,7 +667,7 @@ async function create(
   const untouched =
     JSON.stringify(beforeList) === JSON.stringify(afterList) &&
     JSON.stringify(beforeCounts) === JSON.stringify(afterCounts);
-  const namesRefusal = refusal === undefined ? null : reason.includes(refusal);
+  const namesRefusal = want === 403 && refusal !== undefined ? reason.includes(refusal) : null;
   const outcome =
     want === 201
       ? created.length === 1 && created[0]?.title === title && created[0]?.parent === parent

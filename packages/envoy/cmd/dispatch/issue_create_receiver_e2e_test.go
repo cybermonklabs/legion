@@ -443,6 +443,7 @@ type receiverClientConfig struct {
 	Setting               string `json:"setting,omitempty"`
 }
 
+// receiverPod is one pod of the shared worker account, by the name and uid its tokens carry.
 type receiverPod struct{ name, uid string }
 
 // receiverPodClaims is the kubernetes.io claim the Kubernetes API server writes into a token bound
