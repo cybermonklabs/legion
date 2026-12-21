@@ -62,6 +62,9 @@ func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error)
 		return schemaFleet{}, err
 	}
 	for _, process := range live {
+		if process.PredatesFleetColumns() {
+			continue
+		}
 		fleet.minVersion = min(fleet.minVersion, process.SchemaVersion)
 		fleet.maxCreatable = max(fleet.maxCreatable, process.SchemaCreatable)
 	}
