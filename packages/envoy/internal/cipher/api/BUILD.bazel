@@ -138,6 +138,7 @@ go_test(
         "person_pod_routes_test.go",
         "person_signins_test.go",
         "person_subjects_test.go",
+        "pod_child_sessions_test.go",
         "pod_registrars_test.go",
         "pod_sessions_test.go",
         "pod_slots_test.go",

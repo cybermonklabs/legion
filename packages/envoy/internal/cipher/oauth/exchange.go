@@ -876,6 +876,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	committed = true
 	logSessionClaim(session, taken, fixed)
+	logPodChild(session)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
@@ -2369,6 +2370,16 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // Each WARN line names the principal, the pod, the session and the registrar that wrote the
 // registration, and the line of a name another daemon holds names the holder too; the operator
 // reads them and the pod does not.
+//
+// A pod no live registration names for the session may still trade under it as a child session of
+// its own: an Oh My Pi its agent starts, a subagent's process or an `omp -p` review, which is a
+// session of its own under a fresh id that no registrar registered (oauthstore.Store.PodSessionChild
+// says which pod and which name). It is admitted under the registrar of the pod's one live
+// registration that names no key, a session pod's own session, so a declared handover matches it
+// as it matches that registration, and its token never gains issue-create. A name the
+// configuration fixes or reserves is no child's: the store is not asked, and the claim decides it
+// as it decides any. A trade the child rule does not admit keeps the refusal of a pod no
+// registration names.
 func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) error {
 	if session.Instance == "" {
 		return nil
@@ -2405,14 +2416,43 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	if registered == "" {
-		return refusedGrant(causePodNotRegistered, oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
-			WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
+		child, parent, first, childErr := p.podSessionChild(ctx, session.Instance, name)
+		if childErr != nil {
+			return oauth2.ErrServerError.WithWrap(childErr).WithDebugError(childErr)
+		}
+		if child == "" {
+			return refusedGrant(causePodNotRegistered, oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
+				WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
+		}
+		session.Registrar, session.ChildOf, session.ChildBound = child, parent, first
+		return nil
 	}
 	session.Registrar = registered
 	if keyBound && session.IssueCreateEligible {
 		request.GrantScope(oauthwire.ScopeIssueCreate)
 	}
 	return nil
+}
+
+// podSessionChild is oauthstore.Store.PodSessionChild for a name the configuration neither fixes
+// nor reserves (p.reservations), and "" for one it does.
+func (p *Provider) podSessionChild(ctx context.Context, pod, name string) (registrar, parent string, first bool, err error) {
+	if _, fixed := p.reservations[name]; fixed {
+		return "", "", false, nil
+	}
+	return p.store.PodSessionChild(ctx, pod, name)
+}
+
+// logPodChild logs a session pod's child session's first trade once it has committed: the one
+// record of the binding that trade wrote, naming the principal, the pod, the child session, the
+// session whose registration admitted it and that registration's registrar.
+func logPodChild(session *oauthstore.ExchangeSession) {
+	if !session.ChildBound {
+		return
+	}
+	slog.Info("broker: bound a session pod's child session name under its session's registration",
+		"principal", session.Principal, "pod", session.Instance, "session", session.Extra[ClaimSession],
+		"parent", session.ChildOf, "registrar", session.Registrar)
 }
 
 // audience refuses a subject token whose `aud` does not carry the audience its issuer is

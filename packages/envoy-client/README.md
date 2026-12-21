@@ -1503,7 +1503,9 @@ did not answer.
 A pod writes under a session name only once its deployment has registered that name for the pod,
 and its trade can reach the broker first. The broker refuses that trade with a description
 beginning `pod_session_not_registered:`, and that refusal is never final (`podSessionUnregistered`
-in `@legion/cipher-client/token-errors`).
+in `@legion/cipher-client/token-errors`). A session pod's child session, an Oh My Pi its agent
+starts under a fresh id, needs no registration of its own: the broker admits it under the pod's
+registration of its own session (`docs/site/src/content/docs/broker/operate.md`).
 
 The client trades through one retry loop per session (`BrokerTokenClient.token`), and no caller
 starts a second one or cuts its wait short, so the broker sees one trade per slot of the loop's

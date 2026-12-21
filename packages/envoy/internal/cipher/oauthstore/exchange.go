@@ -92,6 +92,13 @@ type ExchangeSession struct {
 	// is not stored.
 	Registrar string `json:"-"`
 
+	// ChildOf is the session whose registration admitted the pod's trade as a child session of
+	// its own (Store.PodSessionChild), empty for every other trade, and ChildBound says this trade
+	// bound the child's name, so the provider logs a child's first trade once it commits. Like
+	// Registrar neither is a claim of the token or stored.
+	ChildOf    string `json:"-"`
+	ChildBound bool   `json:"-"`
+
 	// DelegatingSession is set only by the checked registered-session trade. The library builds
 	// act from the account principal, but this profile attributes the act to the daemon session.
 	DelegatingSession string `json:"-"`
@@ -230,6 +237,8 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		Instance:            s.Instance,
 		IssueCreateEligible: s.IssueCreateEligible,
 		Registrar:           s.Registrar,
+		ChildOf:             s.ChildOf,
+		ChildBound:          s.ChildBound,
 		Fleet:               s.Fleet,
 		DelegatingSession:   s.DelegatingSession,
 		VerifiedIssuer:      s.VerifiedIssuer,
@@ -431,7 +440,10 @@ type PodEvidence struct {
 // in one statement, only when the transient write applies: both columns are written, or, for a
 // verified with no Issuer, both are cleared, so no earlier pod's evidence outlives a write of a
 // pod whose issuer the broker could not name. Old broker writers omit those columns and neither
-// require nor erase them.
+// require nor erase them. The same statement clears the binding's child pod and parent session
+// (PodSessionChild): a registrar's registration of a name a session pod's child bound makes it an
+// ordinary binding of that registrar's, so the registration alone decides which pods write under
+// it, and the child's own pod no longer does unless the registration is of that pod.
 func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
@@ -455,7 +467,8 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 		if verified.Issuer != "" {
 			account, issuer = &verified.Account, &verified.Issuer
 		}
-		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4
+		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4,
+			child_pod_uid = null, parent_session = null
 			where session_name = $1 and registrar = $2`, session, registrar, account, issuer)
 	}
 	if err == nil {
@@ -612,6 +625,115 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 		return "", false, &PodSessionBoundError{Bound: bound}
 	}
 	return registrar, bound != "", nil
+}
+
+// PodSessionChild answers the registrar and the parent session under which the pod podUID may
+// exchange under session as a child session of its own, or "" for both when it may not. A child
+// session is an Oh My Pi a session pod's agent starts, a subagent's process or an `omp -p` review:
+// a session of its own, whose id no registrar registered, since a registrar registers the pod's one
+// session at the pod's creation and knows nothing of what runs in it. PodSessionRegistered has
+// found no live registration of the pod for the name; this is the exchange's second reading, in
+// the exchange's own transaction.
+//
+// The parent is the pod's one live registration that its registrar has not released, that names
+// no key and whose registrar the name is bound to: the registration a session watch writes for a
+// session pod's one session (RegisterPodSession: "the pod's", admitting any key of the pod). A pod
+// with no such registration, or with two, has no parent: a role of a Legion issue pod is
+// registered with its key, and its sibling roles share the pod, so no role's registration admits a
+// child.
+//
+// A name whose binding (pod_session_registrars) records it as a child of this pod and this parent
+// is admitted under the parent's registrar. A name with any other binding is refused: it belongs to
+// the registrar that bound it, and only that registrar's registration of a pod admits the pod. A
+// name with no binding is admitted only when nothing has used it: no principal holds it, live or
+// lapsed (oauth_session_bindings, which a box's and every other trade's claim writes), and no pod
+// has a registration of it, which a broker of a build before registrars wrote without binding the
+// name. Its first trade then binds it to the parent's registrar as this pod's child, so it is that
+// pod's for good: another pod of the same account, which the claim reads as the same principal, is
+// refused it, and the pod trades under it only while its parent's registration is live. That
+// binding's insert conflicts, on the table's primary key, with any other write's first binding of
+// the name, so of two first trades of one name the second finds the first's binding and is
+// refused. A child writes no registration row: nothing renews one, and its parent's row is what
+// the registrar renews.
+//
+// first reports whether this trade wrote the name's binding, so the exchange logs a child's first
+// trade once it commits.
+//
+// The claim that follows in the same transaction (BindExchangeSession) still decides who the name
+// belongs to, so a name the configuration fixes or reserves is refused there; the provider asks
+// nothing of this for such a name.
+func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (registrar, parent string, first bool, err error) {
+	rows, err := s.db(ctx).Query(ctx, `select p.session, p.registrar
+		from oauth_pod_sessions p join pod_session_registrars b on b.session_name = p.session and b.registrar = p.registrar
+		where p.pod_uid = $1 and p.expires_at > now() and p.released_at is null and p.jkt is null and b.child_pod_uid is null`, podUID)
+	if err != nil {
+		return "", "", false, fmt.Errorf("read the pod's own session registration: %w", err)
+	}
+	var parents [][2]string
+	for rows.Next() {
+		var row [2]string
+		if err := rows.Scan(&row[0], &row[1]); err != nil {
+			rows.Close()
+			return "", "", false, fmt.Errorf("read the pod's own session registration: %w", err)
+		}
+		parents = append(parents, row)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", false, fmt.Errorf("read the pod's own session registration: %w", err)
+	}
+	if len(parents) != 1 || parents[0][0] == session {
+		return "", "", false, nil
+	}
+	parent, registrar = parents[0][0], parents[0][1]
+	ours := [2]string{podUID, parent}
+	bound, child, err := s.childBinding(ctx, session)
+	switch {
+	case err != nil:
+		return "", "", false, err
+	case bound == registrar && child == ours:
+		return registrar, parent, false, nil
+	case bound != "":
+		return "", "", false, nil
+	}
+	var used bool
+	if err := s.db(ctx).QueryRow(ctx, `select exists (select 1 from oauth_session_bindings where session = $1)
+		or exists (select 1 from oauth_pod_sessions where session = $1)`, session).Scan(&used); err != nil {
+		return "", "", false, fmt.Errorf("read whether the session name was used: %w", err)
+	}
+	if used {
+		return "", "", false, nil
+	}
+	inserted, err := s.db(ctx).Exec(ctx, `insert into pod_session_registrars (session_name, registrar, child_pod_uid, parent_session)
+		values ($1, $2, $3, $4) on conflict (session_name) do nothing`, session, registrar, podUID, parent)
+	if err != nil {
+		return "", "", false, fmt.Errorf("bind the child session name: %w", err)
+	}
+	if inserted.RowsAffected() == 1 {
+		return registrar, parent, true, nil
+	}
+	// Another trade bound the name after the read above: it is that trade's now, unless it was this
+	// pod's own trade of the same child.
+	if bound, child, err = s.childBinding(ctx, session); err != nil {
+		return "", "", false, err
+	}
+	if bound != registrar || child != ours {
+		return "", "", false, nil
+	}
+	return registrar, parent, false, nil
+}
+
+// childBinding reads the name's binding: the registrar it is bound to, "" for none, and the pod and
+// parent session it is a child of, both "" for a binding a registration wrote.
+func (s *Store) childBinding(ctx context.Context, session string) (registrar string, child [2]string, err error) {
+	err = s.db(ctx).QueryRow(ctx, `select registrar, coalesce(child_pod_uid, ''), coalesce(parent_session, '')
+		from pod_session_registrars where session_name = $1`, session).Scan(&registrar, &child[0], &child[1])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", [2]string{}, nil
+	}
+	if err != nil {
+		return "", [2]string{}, fmt.Errorf("read the session name's binding: %w", err)
+	}
+	return registrar, child, nil
 }
 
 // CredentialAccount is what a token minted from a credential records about it: the Google account
