@@ -507,7 +507,7 @@
 //     whose fail moved its task is a retry the runner answers (rule 1) or refused here: no fail
 //     leaves its task where it stands.
 //     10a. The resolved row's task and place name an acceptance: refuse 409 ACCEPTANCE_IS_SIGN_OFF;
-//     spent. Check the destination row, including where rule 10 took a late report to another task.
+//     spent. This includes a row resolved through the highest-entry run (ReportSiteOf).
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
 //  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
 //     meets a stopped step.

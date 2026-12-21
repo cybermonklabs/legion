@@ -354,16 +354,24 @@ func TestAWorkerReportCannotCompleteItsAcceptance(t *testing.T) {
 
 func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
 	t.Parallel()
-	s, report := workerAcceptanceReport()
-	// The reporting task has no place for this role. Its report resolves through the role's
-	// highest-entry run, on the other task's acceptance, not the task named in the report.
-	s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
-	report.Task = "b"
-	site, found := ReportSiteOf(s, report)
-	if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "a" || site.Row.Place != 3 {
-		t.Fatalf("report site = %+v, found %t; want task b with no role place, resolving to task a's acceptance", site, found)
+	for _, recordedPhase := range []Phase{Accepting, Reviewing} {
+		t.Run(string(recordedPhase), func(t *testing.T) {
+			s, report := workerAcceptanceReport()
+			// The prior run's phase can differ from the phase on the current line. Its role
+			// has no place on the reporting task, so the destination uses the other task.
+			s.Runs[1].Phase = recordedPhase
+			s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
+			report.Task = "b"
+			site, found := ReportSiteOf(s, report)
+			if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "a" || site.Row.Place != 3 {
+				t.Fatalf("report site = %+v, found %t; want task b with no role place, resolving to task a's acceptance", site, found)
+			}
+			if phase := reportedPhase(s, report, Implementing); phase != recordedPhase {
+				t.Fatalf("report reads phase %q, want the run's recorded %q", phase, recordedPhase)
+			}
+			checkAcceptanceReportRefused(t, s, report)
+		})
 	}
-	checkAcceptanceReportRefused(t, s, report)
 }
 
 func workerAcceptanceReport() (State, Report) {
