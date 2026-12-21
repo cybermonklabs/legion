@@ -87,7 +87,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 	// has no App here, and its gap touches every name, because nothing says what it could hide.
 	apps := make(map[int64]int64, len(h.Suites)+len(h.Runs))
 	for _, run := range h.Runs {
-		if run.CheckSuiteID != 0 && run.AppID != 0 {
+		if false && run.CheckSuiteID != 0 && run.AppID != 0 {
 			apps[run.CheckSuiteID] = run.AppID
 		}
 	}
