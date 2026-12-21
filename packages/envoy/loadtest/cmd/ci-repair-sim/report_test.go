@@ -100,11 +100,15 @@ func skewReadingOf(t *testing.T, r Report) Reading {
 }
 
 // Before Step 0b measures production, the report says why its readings are provisional: the skew
-// between related deliveries is drawn 0 to 2 minutes apart in either arrival order, not measured.
-// Where world.json names no drawn skew, it says the skew is UNKNOWN instead.
+// between related deliveries is drawn 0 to 2 minutes apart in either arrival order, not measured,
+// and the workflow run's completion arrives on the same side of the suite's as the last check
+// run's, so no check run arrives more than 2 minutes after a completion that proves it owed. Where
+// world.json names no drawn skew, it says the skew is UNKNOWN instead.
 func TestTheReportSaysTheSkewIsDrawnZeroToTwoMinutesInEitherOrder(t *testing.T) {
 	r := reportOf(t, worldJSON(drawnSkew(503, 119.9)))
-	for _, want := range []string{"drawn, not measured", "0 to 2 minutes apart", "in either order, half each", "Step 0b"} {
+	for _, want := range []string{"drawn, not measured", "0 to 2 minutes apart", "in either order, half each", "Step 0b",
+		"the workflow run's completion arrives on the same side of the suite's as the last check run's",
+		"no check run arrives more than 2 minutes after either completion"} {
 		if !strings.Contains(r.Provisional, want) {
 			t.Errorf("the provisional note %q does not say %q", r.Provisional, want)
 		}
