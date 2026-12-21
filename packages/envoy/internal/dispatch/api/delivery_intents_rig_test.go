@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -467,14 +468,10 @@ func awaitAttemptSettledStepping(
 	})
 }
 
-// relayOutOfItsRetries ages every pending delivery intent of the posts past the bounds the relay
-// tries a failure again within - the listener take-over window counted from the intent's first
-// try, and the day counted from its creation (intentShouldRetry) - makes it and its event due
-// now, and wakes the outbox's loops, so the relay's next try of it is its last and the attempt
-// settles on what the listener answered. A test whose listener never answers a send reads the
-// settled attempt that way: the base's sender gave every failure the take-over window and then
-// recorded the attempt failed, where the relay gives a transport failure the day the plan's
-// outcome table gives it (dispatch://INFRA-7343).
+// relayOutOfItsRetries makes a backed-off intent due and wakes the outbox. For "no live session",
+// it ages the first try past the listener take-over window but leaves the intent young enough
+// for another try. That try can queue the message if the session is still missing. For transport
+// failures it expires the intent, which records the last failure without trying again.
 //
 // It waits first until the relay has tried each of those intents and backed off, since the
 // take-over's bound is counted from that first try, and ages nothing for a post whose intents
@@ -521,14 +518,15 @@ func relayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 	if _, err := database.Pool.Exec(context.Background(), `
 		with aged as (
 			update delivery_intents
-			set created_at = created_at - interval '25 hours',
+			set created_at = case when starts_with(last_error, $2) then created_at
+			                      else created_at - interval '25 hours' end,
 			    first_tried_at = first_tried_at - interval '25 hours',
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[]) and state = 'pending'
 			returning event_id)
 		update events set next_attempt_at = now()
 		where id in (select event_id from aged) and published_at is null
-	`, posts); err != nil {
+	`, posts, contracts.NoLiveSession); err != nil {
 		t.Fatalf("age the pending delivery intents of %v past the relay's retries: %v", posts, err)
 	}
 	wakeTheRelay(t, database)

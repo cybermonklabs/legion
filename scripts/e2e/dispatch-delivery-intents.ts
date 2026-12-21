@@ -912,6 +912,7 @@ await runCase("message-direct-during-registration", async () => {
   const logStart = readFileSync(dispatchLogFile, "utf8").length;
   let create: Promise<PromiseSettledResult<unknown>[]> | undefined;
   let earlyRelay = false;
+  let releaseFailure: string | undefined;
   try {
     admission.stdin.write(`select pg_advisory_lock(${registryLock});\n`);
     await admission.stdin.flush();
@@ -925,9 +926,15 @@ await runCase("message-direct-during-registration", async () => {
     while (countOf(sessionA, pending) === 0 && Date.now() < deadline) await Bun.sleep(20);
     earlyRelay = countOf(sessionA, pending) !== 0;
   } finally {
-    await admission.stdin.end();
-    if ((await admission.exited) !== 0) throw new Error("psql did not release the registry lock");
+    try {
+      await admission.stdin.end();
+      if ((await admission.exited) !== 0) releaseFailure = "psql did not release the registry lock";
+    } catch (error) {
+      releaseFailure = `could not close the registry-lock session: ${String(error)}`;
+    }
+    if (releaseFailure) note(releaseFailure);
   }
+  if (releaseFailure) return releaseFailure;
   const [answer] = (await create) ?? [];
   if (answer?.status === "rejected") throw answer.reason;
   const state = deliveryState(answer?.value);

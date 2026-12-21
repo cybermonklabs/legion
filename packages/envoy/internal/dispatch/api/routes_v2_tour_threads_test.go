@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func init() { addTourSteps("threads", threadsTourSteps) }
@@ -358,9 +359,9 @@ func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
 	}
-	return decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created).ID
+	id := decodeBody[model.Message](t, created).ID
+	awaitAttemptSettled(t, tour.database, id, "", 1)
+	return id
 }
 
 // answeredMessage is targetedMessage with tourRecipient's reply to its first attempt, answering the
@@ -387,9 +388,9 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("send direct message: %d %s", created.Code, created.Body.String())
 	}
-	return decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created).ID
+	id := decodeBody[model.Message](t, created).ID
+	awaitAttemptSettled(t, tour.database, id, "", 1)
+	return id
 }
 
 // broadcast sends alice's broadcast to tourRecipient, answering its id once the delivery that runs

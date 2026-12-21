@@ -17,7 +17,9 @@ function finish(status: number, refuseDirectory = false) {
   writeFileSync(join(work, "logs", "dispatch.log"), "the server's log\n");
   if (refuseDirectory) writeFileSync(output, "not a directory\n");
   const run = Bun.spawnSync([
-    "bash", "-c", `set -euo pipefail
+    "bash",
+    "-c",
+    `set -euo pipefail
 . "$1"
 work=$2
 DELIVERY_INTENTS_E2E_EVIDENCE_DIR=$3
@@ -27,7 +29,12 @@ record_pid_file() { return 1; }
 stop_pid() { :; }
 ${cleanup}
 if [ "$4" -eq 0 ]; then run_end; fi
-cleanup "$4"`, "bash", verdict, work, output, String(status),
+cleanup "$4"`,
+    "bash",
+    verdict,
+    work,
+    output,
+    String(status),
   ]);
   return { code: run.exitCode, err: run.stderr.toString(), output };
 }
