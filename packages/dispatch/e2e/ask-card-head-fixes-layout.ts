@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
-import { INBOX_SPLIT_WIDTH } from "../web/src/features/shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, INBOX_SPLIT_WIDTH } from "../web/src/features/shell/useDialog";
 import {
   createAsk,
   createComment,
@@ -14,9 +14,10 @@ import {
   withOpenedAsk,
 } from "./api";
 import { type HeadSurface, STUB_HEAD_SURFACES } from "./ask-card-head-surfaces";
-import { indexedBlockAsk, setSheet } from "./editor";
+import { indexedBlockAsk } from "./editor";
 import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
+import { settledState } from "./settled";
 
 const writer = {
   actor: { id: "e2e-card-head-layout", kind: "session" as const },
@@ -216,12 +217,15 @@ async function openSurface(
   if (surface === "drawer") return openDrawer(page, seed, width);
   await page.setViewportSize({ width, height: 900 });
   const issue = `/issues/${seed.issueKey}`;
-  const card = page.locator(`[data-ask-card="${seed.askId}"]`).filter({ visible: true }).first();
+  const cardSelector = `[data-ask-card="${seed.askId}"]`;
   if (surface === "block") {
     if (seed.documentSlug === undefined) throw new Error("the seeded decision has no document");
     await page.goto(`${issue}/artifacts/${seed.documentSlug}`);
-    await expect(card, `${surface} at ${width}: hosted decision`).toBeVisible();
-    return page.locator(`[data-dispatch-ask-block="${BLOCK}"]`).filter({ has: card });
+    const frame = page.locator(`[data-dispatch-ask-block="${BLOCK}"]`);
+    const hosted = frame.locator(`:scope > [data-dispatch-ask-footer] > ${cardSelector}`);
+    await expect(hosted, `${surface} at ${width}: one hosted decision`).toHaveCount(1);
+    await expect(hosted, `${surface} at ${width}: hosted decision`).toBeVisible();
+    return frame;
   }
   const paths: Record<typeof surface, string> = {
     conversation: "conversation",
@@ -231,9 +235,30 @@ async function openSurface(
     threads: `threads/${seed.askId}?issue_page=new`,
   };
   await page.goto(`${issue}/${paths[surface]}`);
-  if (surface === "margin" && width < 768) await setSheet(page, "iphone", true);
-  const current =
-    surface === "margin" ? page.locator(`[data-margin-item="${seed.askId}"]`).locator(card) : card;
+  let current: Locator;
+  if (surface === "margin") {
+    const sheet = page.getByTestId("margin-sheet");
+    await expect(sheet, `${surface} at ${width}: review margin`).toBeVisible();
+    const compact = await page.evaluate(
+      (query) => matchMedia(query).matches,
+      COMPACT_VIEWPORT_QUERY
+    );
+    if (compact) {
+      const opened = sheet.and(page.getByRole("dialog", { name: "Review panel" }));
+      const toggle = sheet.getByRole("button", { name: /^Open review panel/ });
+      const state = await settledState("the document's review sheet", [
+        ["open", opened],
+        ["shut", toggle],
+      ]);
+      if (state === "shut") await toggle.click();
+      await expect(opened).toBeVisible();
+      await expect(sheet).toHaveAttribute("data-expanded", "true");
+    }
+    current = sheet.locator(`[data-margin-item="${seed.askId}"]`).locator(cardSelector);
+    await expect(current, `${surface} at ${width}: one margin card`).toHaveCount(1);
+  } else {
+    current = page.locator(cardSelector).filter({ visible: true }).first();
+  }
   await expect(current, `${surface} at ${width}: the card`).toBeVisible();
   return current;
 }
@@ -359,7 +384,12 @@ async function readKindOnce(
   await expect(kind, `${named}: one kind mark`).toHaveCount(1);
   await expect(kind, `${named}: kind mark visible`).toBeVisible();
   await expect(kind, `${named}: the ask's own kind`).toContainText(word);
-  const line = current.locator("[data-ask-byline]").first();
+  const line =
+    surface === "block"
+      ? current.locator(
+          ":scope > [data-dispatch-ask-header] > header[data-ask-header] > [data-ask-block-byline] > [data-ask-byline]"
+        )
+      : current.locator("[data-ask-byline]").first();
   const firstRow = line;
   await expect(firstRow, `${named}: the first line`).toBeVisible();
   await expect(line.locator("time"), `${named}: time`).toBeVisible();
@@ -414,11 +444,16 @@ async function readKindOnce(
   // The live row below reads the same byline and the decision's real editor content together.
   if (editorQuestion && !editorConnected) return;
   const first = await box(line, `${named}: byline`);
-  const blockContent = `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`;
+  const blockContent =
+    surface === "block"
+      ? ":scope > [data-proof-block-content]"
+      : `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`;
   const questionSelector = editorQuestion
     ? `${blockContent} > p:first-child`
     : "[data-ask-question]";
-  const questionPart = current.locator(questionSelector).first();
+  const questionPart = editorQuestion
+    ? current.locator(questionSelector)
+    : current.locator(questionSelector).first();
   const question = await box(questionPart, `${named}: question`);
   if (editorQuestion) {
     await expect(questionPart, `${named}: the editor draws the decision's question`).toHaveText(

@@ -90,11 +90,11 @@ interface HeaderParts {
 /** Pick the markup the host renders, not the first matching old or new element. */
 function headerParts(surface: Surface, readingPaneBoundary: boolean): HeaderParts {
   const block = surface === "decision block";
-  const blockHeader = ":scope > [data-dispatch-ask-header]";
+  const blockHeader = ":scope > [data-dispatch-ask-header] > header[data-ask-header]";
   const provenance = block
     ? `${blockHeader} > [data-ask-block-byline] > [data-ask-byline]`
     : "[data-ask-byline]";
-  const head = block ? `${blockHeader} [data-ask-card-head]` : "[data-ask-card-head]";
+  const head = block ? `${blockHeader} > div > [data-ask-card-head]` : "[data-ask-card-head]";
   return {
     copyInMenu: true,
     provenance,

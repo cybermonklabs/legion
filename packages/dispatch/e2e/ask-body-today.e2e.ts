@@ -989,7 +989,9 @@ test("the reading pane keeps its approval view and the block draws the body with
   }
   await selectRow(page, data.records.block);
   const decision = ask(pane, data.records.block);
-  const head = decision.locator(HEAD);
+  await expect(decision).toHaveAttribute("data-ask-card", data.records.block);
+  const head = decision.locator(`:scope > ${HEAD}`);
+  await expect(head).toHaveCount(1);
   const frame = block(decision);
   const question = frame.getByText(ASK_TODAY.blockQuestion, { exact: true });
   await expect(question).toBeVisible();
@@ -1010,7 +1012,9 @@ test("the reading pane keeps its approval view and the block draws the body with
 
   const copyName = `Copy reference dispatch://${data.key}/ask/${data.records.block}`;
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-  await head.locator("[data-ask-more]").click();
+  const paneMore = head.locator("[data-ask-more]");
+  await expect(paneMore).toHaveCount(1);
+  await paneMore.click();
   const paneCopy = head.getByRole("menuitem", { name: copyName, exact: true });
   await expect(
     decision.getByRole("menuitem", { name: copyName, exact: true }).or(button(decision, copyName))
@@ -1024,8 +1028,10 @@ test("the reading pane keeps its approval view and the block draws the body with
   const documentBlock = block(documentEditor(page));
   const documentBody = ask(documentBlock, data.records.block).locator(BODY);
   await expect(documentBlock.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  const documentHeader = documentBlock.locator(":scope > [data-dispatch-ask-header]");
-  const documentHead = documentHeader.locator(HEAD);
+  const documentHeader = documentBlock.locator(
+    ":scope > [data-dispatch-ask-header] > header[data-ask-header]"
+  );
+  const documentHead = documentHeader.locator(`:scope > div > ${HEAD}`);
   const documentByline = documentHeader.locator(`:scope > [data-ask-block-byline] > ${BYLINE}`);
   await expect(documentHead.locator("[data-ask-head-urgency]")).toHaveText("High");
   await expect(documentBody).toBeVisible();
@@ -1037,7 +1043,9 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(documentBody.locator(BYLINE)).toHaveCount(0);
   await expect(documentByline.getByText(data.plannerName, { exact: true })).toBeVisible();
   await expect(documentByline.locator("time")).toHaveAttribute("datetime", /.+/);
-  await documentHead.locator("[data-ask-more]").click();
+  const documentMore = documentHead.locator("[data-ask-more]");
+  await expect(documentMore).toHaveCount(1);
+  await documentMore.click();
   const blockCopy = documentHead.getByRole("menuitem", { name: copyName, exact: true });
   await expect(
     documentBlock
