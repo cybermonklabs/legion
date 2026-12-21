@@ -88,6 +88,12 @@ var prepareNamespaceScratch func() error
 // that run them again. Each test that starts such a copy asks helperCopyRefusal first, and
 // TestACopyStartedAsAMainHelperRunsAsTheHelper fails in such a build by name.
 func TestMain(m *testing.M) {
+	if prepareNamespaceScratch != nil {
+		if err := prepareNamespaceScratch(); err != nil {
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			os.Exit(1)
+		}
+	}
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
@@ -104,12 +110,6 @@ func TestMain(m *testing.M) {
 	for _, name := range helperChildVariables {
 		if os.Getenv(name) != "" {
 			os.Exit(m.Run())
-		}
-	}
-	if prepareNamespaceScratch != nil {
-		if err := prepareNamespaceScratch(); err != nil {
-			fmt.Fprintln(os.Stderr, "TestMain:", err)
-			os.Exit(1)
 		}
 	}
 	fixtureenv.MustGuard(guardKeep...)

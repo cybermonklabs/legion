@@ -126,7 +126,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-pulumi",
 	"Run ./.github/actions/install-tmux",
-	"Run ./.github/actions/install-uv",
 	"Run ./.github/actions/install-zsh",
 	"Run docker/setup-buildx-action",
 	"Hand the live tests the docker provider plugin",

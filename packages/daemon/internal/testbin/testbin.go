@@ -31,8 +31,7 @@ func Claude(t *testing.T) string {
 	return binary(t, "LEGION_TEST_CLAUDE", "Claude Code")
 }
 
-// UV is the uv the worker image ships, which LEGION_TEST_UV names (.github/actions/install-uv,
-// from worker.Dockerfile's ARG UV_VERSION and ARG UV_SHA256).
+// UV is the worker image's pinned uv. Bazel sets LEGION_TEST_UV from its declared uv tool.
 func UV(t *testing.T) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_UV", "uv")

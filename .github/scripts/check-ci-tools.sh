@@ -45,10 +45,9 @@
 #      that install fetches the right bytes and then fails to find the tool inside them. Where
 #      that is found depends on the side the member is written on. A stale `primary_member`
 #      breaks the install that reads the primary, which for the rows that name one is
-#      .github/actions/install-uv in each test-x86_64 leg of ci.yaml whose tests read
-#      LEGION_TEST_UV for uv, .github/actions/install-jj in every test leg of ci.yaml for the two
-#      jj rows, on every pull request, and bazel/ci_tools.bzl's ci_tools_archive for the two
-#      watchman rows, in every test that runs the watchman tool; a stale member on the second side
+#      bazel/ci_tools.bzl's ci_tools_archive and the tool-fallback install action for uv,
+#      .github/actions/install-jj in every test leg of ci.yaml for the two jj rows, and the
+#      Bazel watchman tool for the two watchman rows. A stale member on the second side
 #      is read only where that source is, which is the `tool-fallback` job
 #      (.github/workflows/tool-fallback.yaml), a job of about five minutes
 #      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it

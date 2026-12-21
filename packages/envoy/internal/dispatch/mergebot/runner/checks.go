@@ -208,7 +208,6 @@ var RequiredChecks = func() []Check {
 		"uses actions/setup-node",
 		"uses ./.github/actions/install-jj",
 		"uses ./.github/actions/install-tmux",
-		"uses ./.github/actions/install-uv",
 		"uses ./.github/actions/install-changie",
 		"uses ./.github/actions/install-helm",
 		"uses ./.github/actions/install-pulumi",

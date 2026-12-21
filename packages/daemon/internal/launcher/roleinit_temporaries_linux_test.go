@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,13 +19,21 @@ func init() {
 
 // enterNamespaceScratch re-enters the main Bazel test in a private mount namespace. The
 // sandbox's writable /tmp and /dev/shm are both hidden by role-init, and its TEST_TMPDIR is
-// too long for Unix sockets. A private tmpfs at /mnt is short, writable, and stays visible in
-// the nested role namespaces. Drop the mount capability before starting any test.
+// too long for Unix sockets. Use a short private mount that does not cover the Bazel files,
+// and drop the mount capability before starting any test.
 func enterNamespaceScratch() error {
 	const setupEnv = "LEGION_TEST_LAUNCHER_SANDBOX"
 	mode := os.Getenv(setupEnv)
 	if (mode != "1" && mode != "mount") || os.Getenv(namespaceScratchEnv) != "" {
 		return nil
+	}
+	if mode == "1" && os.Getenv("GITHUB_ACTIONS") != "true" {
+		probe := exec.Command("unshare", "--map-current-user", "--mount", "/bin/true")
+		if err := probe.Run(); err != nil {
+			// Keep the non-namespace tests runnable. The namespace rows check their own
+			// prerequisites and skip as usual on unsupported hosts.
+			return os.Setenv(namespaceScratchEnv, "/dev/shm")
+		}
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -34,7 +43,10 @@ func enterNamespaceScratch() error {
 	args := []string{"--map-current-user", "--mount", "--keep-caps"}
 	if mode == "mount" {
 		// Use the syscall: mount(8) requires uid 0, even with a mount capability in this namespace.
-		const scratch = "/mnt"
+		scratch, err := launcherScratchMount(self)
+		if err != nil {
+			return err
+		}
 		if err := mountTmpfs(scratch, "mode=0700"); err != nil {
 			return fmt.Errorf("mount launcher scratch at %s: %w", scratch, err)
 		}
@@ -52,6 +64,32 @@ func enterNamespaceScratch() error {
 	}
 	argv := append(append([]string{executable}, args...), self)
 	return syscall.Exec(executable, append(argv, os.Args[1:]...), os.Environ())
+}
+
+// launcherScratchMount finds a short directory outside the test's binary, runfiles, and
+// temporary directory. Bazel need not keep its output base under the runner's home.
+func launcherScratchMount(self string) (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	needed := []string{self, cwd, os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_TMPDIR"), os.TempDir()}
+	for i, path := range needed {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			needed[i] = resolved
+		}
+	}
+	for _, base := range []string{"/mnt", "/media", "/srv"} {
+		if slices.ContainsFunc(needed, func(path string) bool {
+			return path == base || strings.HasPrefix(path, base+"/")
+		}) {
+			continue
+		}
+		if info, err := os.Lstat(base); err == nil && info.IsDir() {
+			return base, nil
+		}
+	}
+	return "", fmt.Errorf("no short mount point outside the launcher test's files: %q", needed)
 }
 
 // ownTemporaries is what a role-init the package's role layout starts (useRoleLayout) does before

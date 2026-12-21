@@ -1827,28 +1827,18 @@ class EmptyLegs(unittest.TestCase):
         self.assertEqual([step.get("uses") for step in ran if not leg_own(step)], ["./.github/actions/install-pulumi"])
 
     def test_a_variable_tool_installs_only_where_restores_says_a_test_declares_it(self):
-        # ci-leg.sh restores writes <tool>=true where a test of the part declares the tool's
-        # variable in env_inherit; each install of such a tool runs on that output alone.
+        # ci-leg.sh restores writes docker-plugin=true only for a part that declares the plugin.
         document = load(CI_TEXT)
-        installs = {
-            "test-x86_64": {"uv": ["./.github/actions/install-uv"],
-                            "docker_plugin": ["./.github/actions/install-docker-plugin",
-                                              "Hand the live tests the docker provider plugin"]},
-        }
-        tools = ("uv", "docker_plugin")
-        for job, gated in installs.items():
-            for tool, names in gated.items():
-                with self.subTest(job=job, tool=tool):
-                    wanted = self.ran(document, job, 1, "false", **{name: "true" if name == tool else "false" for name in tools})
-                    unwanted = self.ran(document, job, 1, "false", **{name: "false" for name in tools})
-                    def named(steps):
-                        return [step.get("name") or step.get("uses") for step in steps]
-                    self.assertEqual([name for name in names if name not in named(wanted)], [])
-                    self.assertEqual([name for name in names if name in named(unwanted)], [])
-        # No test leg installs Oh My Pi (prepare lays it out from Bazel's repository), Claude Code or
-        # Codex (declared tools of the tests that run them, bazel/tools/defs.bzl).
+        names = ["./.github/actions/install-docker-plugin", "Hand the live tests the docker provider plugin"]
+        wanted = self.ran(document, "test-x86_64", 1, "false", docker_plugin="true")
+        unwanted = self.ran(document, "test-x86_64", 1, "false", docker_plugin="false")
+        def named(steps):
+            return [step.get("name") or step.get("uses") for step in steps]
+        self.assertEqual([name for name in names if name not in named(wanted)], [])
+        self.assertEqual([name for name in names if name in named(unwanted)], [])
+        # The other tools come from declared Bazel repositories, not install steps in the leg.
         for job in TEST_JOBS:
-            for action in ("install-omp", "install-claude-code", "install-codex"):
+            for action in ("install-omp", "install-claude-code", "install-codex", "install-uv"):
                 with self.subTest(job=job, action=action):
                     self.assertNotIn(f"./.github/actions/{action}",
                                      [str(step.get("uses", "")) for step in document["jobs"][job]["steps"]])
@@ -1856,10 +1846,10 @@ class EmptyLegs(unittest.TestCase):
     def test_a_variable_tool_install_gated_on_empty_alone_is_caught(self):
         document = load(CI_TEXT)
         install = next(step for step in document["jobs"]["test-x86_64"]["steps"]
-                       if str(step.get("uses", "")) == "./.github/actions/install-uv")
+                       if str(step.get("uses", "")) == "./.github/actions/install-docker-plugin")
         install["if"] = "steps.restores.outputs.empty != 'true'"
-        ran = self.ran(document, "test-x86_64", 1, "false", uv="false")
-        self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
+        ran = self.ran(document, "test-x86_64", 1, "false", docker_plugin="false")
+        self.assertIn("./.github/actions/install-docker-plugin", [step.get("uses") for step in ran])
 
     # The host Go caches, with the chmod before each restore that follows another, and the families
     # each test job restores on restores' host-go alone (ci-leg.sh writes false on a pull request).
