@@ -236,9 +236,10 @@ removed when the run passes, kept (without the binaries) and printed when it fai
 Every process the run started is stopped on any exit.
 
 **Bazel reports and selections.**
-The `target-row-*` cases run the report action's `plan` and `report` steps against the same Dispatch process, with a local GitHub Actions issuer and test-job metadata.
+The Bazel observation cases run the report action's `plan` and `report` steps against the same Dispatch process, with a local GitHub Actions issuer and test-job metadata.
 The reporter sends Bazel observations from a recorded invocation shape; the real `dispatch ci-targets` command reads the stored report before the test reads the check's decision.
 The selection cases distinguish an explicitly unselected target, which is not due, from a selected target that has no report.
+The `target-row-11-legacy-job-only` guard reads a completed GitHub check run by job name, checks the `dispatch results` output, and confirms that Dispatch refuses a manual result for that check.
 
 The `relay-row-*` cases verify that only `selection-report` can send the `targets` job's snapshot and that another run, attempt or job cannot substitute for that producer.
 Run each refusal case alone against a build with its corresponding condition removed. The case must fail because Dispatch stored the invalid selection, not because the fixture or action stopped before the report call:

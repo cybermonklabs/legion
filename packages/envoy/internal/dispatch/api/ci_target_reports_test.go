@@ -171,6 +171,57 @@ func TestTheStoredReportsOfATargetAtACommitAreRead(t *testing.T) {
 	assertReportRefusal(t, read(actionsPullHead, ""), http.StatusBadRequest, "RESULT_INPUT")
 }
 
+func TestTheTargetReportReadKeepsTheNewestSixtyFourRows(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	written := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath,
+		targetReportBody(actionsPullHead), ownTargetToken(t, rig)))
+	// Seed one row past the write bound directly so the route's read bound must act on its own.
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		with extra as (
+			insert into ci_target_reports (project_key,repository,commit_sha,job,unit,bazel_configuration,run_id,run_attempt,check_run_id,invocation,header,recorded_at)
+			select h.project_key,h.repository,h.commit_sha,h.job,'extra-'||n,h.bazel_configuration,h.run_id,
+				h.run_attempt,h.check_run_id,'extra-'||n,h.header,h.recorded_at + n * interval '1 second'
+			from ci_target_reports h cross join generate_series(1,64) n where h.id=$1
+			returning id
+		)
+		insert into ci_target_rows (report_id,target,records,summaries)
+		select e.id,r.target,r.records,r.summaries from extra e cross join ci_target_rows r where r.report_id=$1`, written); err != nil {
+		t.Fatal(err)
+	}
+	response := rig.asPerson(t, http.MethodGet, targetReportPath+"?"+url.Values{
+		"commit": {actionsPullHead}, "target": {reportedTarget},
+	}.Encode(), nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read reports: %d %s", response.Code, response.Body.String())
+	}
+	got := decodeBody[struct {
+		Reports []struct{ Unit string } `json:"reports"`
+	}](t, response).Reports
+	if len(got) != 64 {
+		t.Fatalf("read %d reports, want 64", len(got))
+	}
+	for i, report := range got {
+		if want := fmt.Sprintf("extra-%d", 64-i); report.Unit != want {
+			t.Fatalf("report %d has unit %q, want %q", i, report.Unit, want)
+		}
+	}
+}
+
+func TestTargetReportRefusesContradictingObservations(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := ownTargetToken(t, rig)
+	body := targetReportBody(actionsPullHead)
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token))
+	body["records"].([]any)[0].(map[string]any)["execution"] = "reused-local"
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token),
+		http.StatusBadRequest, "RESULT_CONTRADICTS")
+	if n := countRows(t, rig.database, `select count(*) from ci_target_rows`); n != 1 {
+		t.Fatalf("contradiction changed the number of stored rows to %d", n)
+	}
+}
+
 func TestTargetReportRefusesTheSixtyFifthRow(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -195,6 +246,17 @@ func TestAForkPullRequestRunsReportIsRefused(t *testing.T) {
 	assertReportRefusal(t, response, http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
 	if stored := countRows(t, rig.database, `select count(*) from ci_target_reports`); stored != 0 {
 		t.Fatalf("fork report wrote %d target headers", stored)
+	}
+}
+
+func TestPullRequestReportRefusesAnAttemptAtAnotherHead(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	rig.github.reportAttemptHead = actionsOtherCommit
+	response := agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsPullHead), ownTargetToken(t, rig))
+	assertReportRefusal(t, response, http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
+	if stored := countRows(t, rig.database, `select count(*) from ci_target_reports`); stored != 0 {
+		t.Fatalf("report of another attempt head wrote %d target headers", stored)
 	}
 }
 
