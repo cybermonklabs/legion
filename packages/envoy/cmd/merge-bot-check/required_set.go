@@ -148,9 +148,9 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 			rulesetChecks = append(rulesetChecks, rule.Parameters.RequiredChecks...)
 		}
 	}
-	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks)
+	checkCutoverSet(&out, "ruleset", rulesetChecks)
 	mainRequiresVerification := checkMainRules(&out, r.MainRules)
-	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification)
+	checkRulesetSettings(&out, r.Ruleset, mainRequiresVerification)
 	checkBypassActors(&out, r.Ruleset)
 	checkMainProtection(&out, r.MainProtection)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
