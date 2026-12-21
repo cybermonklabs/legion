@@ -165,11 +165,15 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-26", wtobWB26Answer, wtobWB26Observation},
 	{"WB-27", wtobWB27Answer, wtobWB27Observation},
 	{"WB-29", wtobWB29Answer, wtobWB29Observation},
+	{"WB-30", wtobWB30Answer, wtobWB30Observation},
+	{"WB-31", wtobWB31Answer, wtobWB31Observation},
+	{"WB-32", wtobWB32Answer, wtobWB32Observation},
 	{"WB-33", wtobWB33Answer, wtobWB33Observation},
 	{"WB-34", wtobWB34Answer, wtobWB34Observation},
 	{"WB-35", wtobWB35Answer, wtobWB35Observation},
 	{"WB-36", wtobWB36Answer, wtobWB36Observation},
 	{"WB-37", wtobWB37Answer, wtobWB37Observation},
+	{"WB-38", wtobWB38Answer, wtobWB38Observation},
 	{"WB-39", wtobWB39Answer, wtobWB39Observation},
 	{"WB-40", wtobWB40Answer, wtobWB40Observation},
 	{"WB-41", wtobWB41Answer, wtobWB41Observation},
@@ -560,8 +564,9 @@ const identifierKeyedAnswerKept = 1 << 20
 // identifierWToBRouteKey is a route by its method and pattern.
 type identifierWToBRouteKey struct{ Method, Pattern string }
 
-// The routes of the writes W refuses at its scope gate or router and B handles, by the entry that
-// names them: the object writes of WB-11a and WB-14a and the removals of WB-12b and WB-14b.
+// The routes of the writes W refuses at its scope gate, its router or its daemon check and B
+// handles, by the entry that names them: the object writes of WB-11a, WB-14a and WB-31, the
+// removals of WB-12b and WB-14b, and WB-30's step and commits writes.
 var (
 	identifierWB11aRoutes = []identifierWToBRouteKey{
 		{http.MethodPatch, "/api/v1/artifacts/{id}"}, {http.MethodPatch, "/api/v2/artifacts/{id}"},
@@ -578,23 +583,34 @@ var (
 	identifierWB14bRoutes = []identifierWToBRouteKey{
 		{http.MethodDelete, "/api/v1/artifacts/{id}"}, {http.MethodDelete, "/api/v2/artifacts/{id}"},
 	}
+	identifierWB30Routes = []identifierWToBRouteKey{
+		{http.MethodPut, "/api/v1/issues/{key}/steps/{id}"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}"},
+		{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/commit-set"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}/commit-set"},
+	}
+	identifierWB31Routes = []identifierWToBRouteKey{
+		{http.MethodPut, "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"},
+		{http.MethodPut, "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"},
+	}
 )
 
 // identifierWToBClassify sets c's coordinates in the keyed-answer table: Origin from the request's
 // key, Preference from its Prefer, and Shape from both answers. A recovered, lost-answer or resumed
 // repeat takes its row from the request. The table's first three rows take precedence, in the
-// caller states of WB-11a, WB-12b, WB-14a and WB-14b, where W refuses a write B handles: W's
-// scope gate refusing a credential without the person scope on the routes of WB-11a and WB-14b,
-// or an agent's removal of its own subscription on WB-12b's; and, on WB-14a's restores, which W
-// has no route for, a session actor without the person scope (a credential without it, the body's
-// actor of kind session) or a person token that holds it. A case whose request records no
-// credential cannot be placed on the routes of WB-12b and WB-14a, so it answers an error naming
-// the case. Row 3, a gap, comes first: a keyed 400 ACTOR_KIND in the states of WB-11a, WB-14a and
-// WB-14b. Row 1 is the route entry's (wtobShapeRefusedWrite), with no key or a fresh one: every
-// refusal B gives in those states and an object write of WB-11a or WB-14a, under either
-// preference, because a refusal returns before the preference is read and the preference does not
-// change an object answer (api/write_recipients.go:157-159,192-194 at B); and a 204 write of
-// WB-12b or WB-14b without the preference. Row 2, a gap, is that 204 write with the preference,
+// caller states of WB-11a, WB-12b, WB-14a, WB-14b, WB-30 and WB-31, where W refuses a write B
+// handles: W's scope gate refusing a credential without the person scope on the routes of WB-11a
+// and WB-14b, or an agent's removal of its own subscription on WB-12b's; on WB-14a's restores,
+// which W has no route for, a session actor without the person scope (a credential without it, the
+// body's actor of kind session) or a person token that holds it; on WB-31's attestations, which W
+// has no route for either, any caller; and on WB-30's step and commits writes, a credential that
+// holds the person scope, which W refuses as it refuses every writer but the issue's daemon. A case
+// whose request records no credential cannot be placed on the routes of WB-12b and WB-14a, so it
+// answers an error naming the case. Row 3, a gap, comes first: a keyed 400 ACTOR_KIND in the states
+// of WB-11a, WB-14a, WB-14b and WB-31. Row 1 is the route entry's (wtobShapeRefusedWrite), with no
+// key or a fresh one: every refusal B gives in those states and an object write of WB-11a, WB-14a,
+// WB-30 or WB-31, under either preference, because a refusal returns before the preference is read
+// and the preference does not change an object answer (api/write_recipients.go:157-159,192-194 at
+// B); and a 204 write of WB-12b or WB-14b without the preference. A refusal B gives in WB-30's
+// state is a refusal, since W refused it too. Row 2, a gap, is that 204 write with the preference,
 // which B answers with an envelope. W's gate or router refusal outside these states is in none of
 // the three rows: with a B refusal the case is a refusal, as a refusal both builds give is, and
 // otherwise, an earlier key included, a gap. Below the first three rows both answers must come
@@ -642,8 +658,8 @@ func identifierWToBClassify(c *identifierWToBCase) error {
 		}
 		gated := identifierWToBScopeRefusal(c.W) && (on(identifierWB11aRoutes) || ownRemoval || on(identifierWB14bRoutes))
 		sessionActor := (c.Request.Credential == credSharedAgent || c.Request.Credential == credPersonalRead) && identifierWToBBodyActorKind(c.Request.Body) == "session"
-		restore := identifierWToBRouterNotFound(c.W) && on(identifierWB14aRoutes) && (sessionActor || c.Request.Credential == credPersonalPerson)
-		objectWrite := on(identifierWB11aRoutes) || on(identifierWB14aRoutes)
+		restore := identifierWToBRouterNotFound(c.W) && (on(identifierWB14aRoutes) && (sessionActor || c.Request.Credential == credPersonalPerson) || on(identifierWB31Routes))
+		objectWrite := on(identifierWB11aRoutes) || on(identifierWB14aRoutes) || on(identifierWB31Routes)
 		removal := on(identifierWB12bRoutes) || on(identifierWB14bRoutes)
 		_, isObject := identifierDecodedBody(c.B).(map[string]any)
 		c.Shape = wtobShapeGap
@@ -656,6 +672,11 @@ func identifierWToBClassify(c *identifierWToBCase) error {
 		case refusal(c.B),
 			objectWrite && success(c.B) && isObject,
 			removal && c.B.Status == http.StatusNoContent && !c.Preference:
+			c.Shape = wtobShapeRefusedWrite
+		}
+	case wtobWB30Refuses(c) && success(c.B):
+		c.Shape = wtobShapeGap
+		if _, isObject := identifierDecodedBody(c.B).(map[string]any); isObject && (origin == wtobReplayNone || origin == wtobReplayFresh) {
 			c.Shape = wtobShapeRefusedWrite
 		}
 	case origin == wtobReplayFresh && len(c.B.Body) > identifierKeyedAnswerKept:
