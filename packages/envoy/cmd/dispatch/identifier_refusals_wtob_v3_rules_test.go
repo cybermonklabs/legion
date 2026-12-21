@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 // the same rules in a B-to-H comparison fail, and each near miss the entry does not name fails.
 func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
+	t.Run("WB-1-amendment", wtobV3TestWB1)
 	t.Run("WB-9d", wtobV3TestWB9d)
 	t.Run("WB-17-amendment", wtobV3TestWB17)
 	t.Run("WB-18-amendment", wtobV3TestWB18)
@@ -35,6 +37,158 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-40", wtobV3TestWB40)
 	t.Run("WB-41", wtobV3TestWB41)
 	t.Run("WB-42", wtobV3TestWB42)
+}
+
+func wtobV3TestWB1(t *testing.T) {
+	const role, holder = "r4-d32-outbox-role-ordinary", "OBXCTRL"
+	noRule := func(t *testing.T, c identifierWToBCase) {
+		t.Helper()
+		wtobTestClassify(t, &c, wtobShapeObject)
+		if res := wtobTestCompare(c.W, c.B, identifierWToBRules{}, compareWToB); res.Equal {
+			t.Fatal("the value with no rule must fail")
+		}
+	}
+	onlyWB1 := func(t *testing.T, c identifierWToBCase) {
+		t.Helper()
+		wtobTestClassify(t, &c, wtobShapeObject)
+		if _, _, err := wtobContractWant(&c, wtobCensus10Patterns); err == nil || errors.Is(err, errWtobGap) {
+			t.Fatalf("the census-10 patterns alone must not hold the value, got %v", err)
+		}
+	}
+
+	t.Run("kept-role", func(t *testing.T) {
+		// The route PATCH of r4/outputs/outbox-holder as OutputsHarness3's runs at B e8e1d26b
+		// recorded it: the issue's route becomes role:<name> before the case seeds any claim of the
+		// role, and B answers that the outbox will keep the issue.updated copy for the role.
+		route := wtobTestUnkeyed(http.MethodPatch, "/api/v1/issues/{key}", "/api/v1/issues/K-1").with(func(r *wtobTestRequest) {
+			r.cred, r.body = credPersonCookie, `{"route":"role:`+role+`"}`
+		})
+		issue := `{"key":"K-1","route":"role:` + role + `"`
+		w := wtobTestAnswer(0, 200, issue+"}\n", nil)
+		w.RequestEffects = wtobTestDelta(0, nil, nil)
+		event := func(issueKey string) r4TableRow {
+			return r4TableRow{Key: "id=3", Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"id": json.Number("3"), "type": "issue.updated", "issue_key": issueKey, "notify": true, "payload": map[string]any{"key": issueKey},
+				"published_destinations": []any{wtobTestSubjectKey, wtobTestSubjectProject},
+			}}}
+		}
+		b := func(recipients string, ev r4TableRow) identifierObservedAnswer {
+			a := wtobTestAnswer(1, 200, issue+`,"write_recipients":`+recipients+"}\n", nil)
+			a.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {ev}}, map[string][]map[string]any{
+				"listener": {wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject)},
+			})
+			return a
+		}
+		kept := `{"known":true,"items":[{"kind":"role","id":"` + role + `","state":"will_keep"}],"event_ids":[3]}`
+		routed := strings.Replace(kept, "will_keep", `routed","session_id":"`+holder, 1)
+		none := `{"known":true,"items":[],"event_ids":[3]}`
+		build := func(recipients, issueKey, claim string, routes bool) identifierWToBCase {
+			fixture := identifierWToBFixture{}
+			if routes {
+				fixture.RoleRoutes = map[string]identifierWToBRoleRoute{"setup:route": {Issue: "K-1", Role: role, Claim: claim}}
+			}
+			c := wtobTestCase(route, w, b(recipients, event(issueKey)), fixture)
+			c.Answer = "setup:route"
+			return c
+		}
+		recorded := build(kept, "K-1", wtobRoleUnclaimed, true)
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"the-recorded-kept-role", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"a-role-item-where-no-role-route-exists", build(kept, "K-1", wtobRoleUnclaimed, false), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-role-item-on-another-issue's-event", build(kept, "K-2", wtobRoleUnclaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-kept-state-where-the-case-held-a-claim", build(kept, "K-1", wtobRoleClaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-routed-state-where-the-case-held-no-claim", build(routed, "K-1", wtobRoleUnclaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-missing-role-item", build(none, "K-1", wtobRoleUnclaimed, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"another-claim-state", build(kept, "K-1", "lapsed", true), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		})
+		t.Run("no-rule", func(t *testing.T) { noRule(t, recorded) })
+		t.Run("only-wb-1-admits-it", func(t *testing.T) { onlyWB1(t, recorded) })
+	})
+
+	// The setup comments of r4/outputs/held and r4/outputs/outbox-holder are sent outside any
+	// window, so their values come from the fixture OutputsHarness3's cases build from their setup
+	// inputs, as OutputsHarness3's runs at B e8e1d26b recorded them.
+	comment := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments").with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonCookie, `{"body":"D32 outbox event on role-routed issue"}`
+	})
+	const body = `{"id":"c-1","issue_key":"K-1"`
+	commentW := wtobTestAnswer(0, 201, body+"}\n", nil)
+	commentCase := func(recipients string, fixture identifierWToBFixture) identifierWToBCase {
+		c := wtobTestCase(comment, commentW, wtobTestAnswer(1, 201, body+`,"write_recipients":`+recipients+"}\n", nil), fixture)
+		c.Answer = "setup:comment"
+		return c
+	}
+	session := func(id string) *string { return &id }
+
+	t.Run("pending-role", func(t *testing.T) {
+		pending := expectedRecipientItem{Kind: "role", ID: role, State: "pending", SessionID: session(holder)}
+		fixture := func(item expectedRecipientItem, claim, seeded string) identifierWToBFixture {
+			return identifierWToBFixture{
+				AnswerRecipients: map[string]expectedWriteRecipients{"setup:comment": {Known: true, EventIDs: []int64{9}, Items: []expectedRecipientItem{item}}},
+				RoleRoutes:       map[string]identifierWToBRoleRoute{"setup:comment": {Issue: "K-1", Role: role, Claim: claim, Holder: seeded}},
+			}
+		}
+		value := func(sessionID, extra string) string {
+			return `{"known":true,"items":[{"kind":"role","id":"` + role + `","state":"pending","session_id":"` + sessionID + `"` + extra + `}],"event_ids":[9]}`
+		}
+		recorded := commentCase(value(holder, ""), fixture(pending, wtobRoleClaimed, holder))
+		other := pending
+		other.SessionID = session("ses-other")
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"the-recorded-pending-role", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"a-session-id-other-than-the-seeded-holder", commentCase(value("ses-other", ""), fixture(pending, wtobRoleClaimed, holder)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"attempts-on-the-pending-role", commentCase(value(holder, `,"attempts":[{"item_id":"c-1","target":"role:`+role+`","state":"pending","delivery":"aside","session_id":"`+holder+`","kept":false,"attempt":1}]`),
+				fixture(pending, wtobRoleClaimed, holder)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"an-extra-item", commentCase(strings.Replace(value(holder, ""), `}],`, `},{"kind":"session","id":"ses-x","state":"routed"}],`, 1), fixture(pending, wtobRoleClaimed, holder)),
+				wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"a-fixture-holder-other-than-the-seeded-one", commentCase(value("ses-other", ""), fixture(other, wtobRoleClaimed, holder)), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+			{"a-pending-role-where-the-case-held-no-claim", commentCase(value(holder, ""), fixture(pending, wtobRoleUnclaimed, "")), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		})
+		t.Run("no-rule", func(t *testing.T) { noRule(t, recorded) })
+		t.Run("only-wb-1-admits-it", func(t *testing.T) { onlyWB1(t, recorded) })
+		t.Run("predicted-from-rows-where-no-attempt-was-written", func(t *testing.T) {
+			c := commentCase(value(holder, ""), identifierWToBFixture{RoleRoutes: fixture(pending, wtobRoleClaimed, holder).RoleRoutes, InboxPerson: map[int64][]string{9: {}}})
+			c.B.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {{Key: "id=9", Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"id": json.Number("9"), "type": "comment.created", "issue_key": "K-1", "notify": true, "payload": map[string]any{"id": "c-1"},
+				"published_destinations": []any{wtobTestSubjectKey},
+			}}}}}, nil)
+			wtobTestClassify(t, &c, wtobShapeObject)
+			want, pattern, err := wtobContractWant(&c, wtobWB1Patterns)
+			if err != nil || pattern != "pending role" || len(want.Items) != 1 || *want.Items[0].SessionID != holder {
+				t.Fatalf("items %+v pattern %q err %v, want the pending role of the seeded holder", want.Items, pattern, err)
+			}
+			c.B.RequestEffects.Tables["comment_deliveries"] = []r4TableRow{{Key: "comment_id=c-1", Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"comment_id": "c-1", "target": "role:" + role, "state": "pending", "delivery": "aside", "attempt": json.Number("1"), "session_id": holder,
+			}}}}
+			if _, pattern, err := wtobContractWant(&c, wtobWB1Patterns); pattern == "pending role" {
+				t.Fatalf("a window that wrote an attempt of the role must give no pending role, got %q %v", pattern, err)
+			}
+		})
+	})
+
+	t.Run("routed-then-attempted", func(t *testing.T) {
+		routedItem := expectedRecipientItem{Kind: "session", ID: "ses-creator", State: "routed"}
+		attemptedItem := expectedRecipientItem{Kind: "session", ID: "r4-d36-sess", State: "attempted", Attempts: []expectedRecipientAttempt{{
+			ItemID: "c-1", Target: "session:r4-d36-sess", SessionID: session("r4-d36-sess"), State: "pending", Kept: false, Attempt: 1, Delivery: "aside",
+		}}}
+		fixture := func(items ...expectedRecipientItem) identifierWToBFixture {
+			return identifierWToBFixture{AnswerRecipients: map[string]expectedWriteRecipients{"setup:comment": {Known: true, EventIDs: []int64{9}, Items: items}}}
+		}
+		routedJSON := `{"kind":"session","id":"ses-creator","state":"routed"}`
+		attemptedJSON := `{"kind":"session","id":"r4-d36-sess","state":"attempted","attempts":[{"item_id":"c-1","target":"session:r4-d36-sess","state":"pending","delivery":"aside","session_id":"r4-d36-sess","kept":false,"attempt":1}]}`
+		value := func(items ...string) string {
+			return `{"known":true,"items":[` + strings.Join(items, ",") + `],"event_ids":[9]}`
+		}
+		recorded := commentCase(value(routedJSON, attemptedJSON), fixture(routedItem, attemptedItem))
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"the-recorded-routed-then-attempted", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"the-order-swapped-on-b", commentCase(value(attemptedJSON, routedJSON), fixture(routedItem, attemptedItem)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"an-extra-item", commentCase(value(routedJSON, attemptedJSON, `{"kind":"session","id":"ses-x","state":"routed"}`), fixture(routedItem, attemptedItem)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"the-order-swapped-in-the-fixture", commentCase(value(attemptedJSON, routedJSON), fixture(attemptedItem, routedItem)), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		})
+		t.Run("no-rule", func(t *testing.T) { noRule(t, recorded) })
+		t.Run("only-wb-1-admits-it", func(t *testing.T) { onlyWB1(t, recorded) })
+	})
 }
 
 func wtobV3TestWB9d(t *testing.T) {
