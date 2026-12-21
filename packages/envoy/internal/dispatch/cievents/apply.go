@@ -220,12 +220,17 @@ func payloadKind(payload string) string {
 // repair answer that names its object records its read (RecordParkedRead). Any other error is the
 // whole batch's, which the caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
-	if err := lockBatch(ctx, tx, registry, batch); err != nil {
+	// Each message is decoded once, for the batch's locks and then for its apply.
+	messages := make([]decoded, len(batch))
+	for i, raw := range batch {
+		messages[i] = decodeRaw(raw)
+	}
+	if err := lockBatch(ctx, tx, registry, messages); err != nil {
 		return nil, err
 	}
 	results := make([]Result, 0, len(batch))
-	for _, raw := range batch {
-		result, err := applyOne(ctx, tx, registry, raw, false)
+	for _, d := range messages {
+		result, err := applyOne(ctx, tx, registry, d, false)
 		if err != nil {
 			return nil, err
 		}
@@ -234,17 +239,31 @@ func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw)
 	return results, nil
 }
 
+// decoded is one message of a batch with what Decode made of it.
+type decoded struct {
+	raw Raw
+	msg Message
+	err error
+}
+
+// decodeRaw is raw with Decode's message and error.
+func decodeRaw(raw Raw) decoded {
+	msg, err := Decode(raw)
+	return decoded{raw: raw, msg: msg, err: err}
+}
+
 // ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
 // parks it poison with the error text: it is a message the server has delivered so often that its
 // apply is taken to fail every time (D6, a message delivered 5 times). An error is returned only
 // where the park itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
-	return applyOne(ctx, tx, registry, raw, true)
+	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
 
-// applyOne applies raw under a savepoint of tx; parkAny parks it poison on any error of its apply.
-func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkAny bool) (Result, error) {
-	msg, err := Decode(raw)
+// applyOne applies d's message under a savepoint of tx; parkAny parks it poison on any error of
+// its apply.
+func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {
+	raw, msg, err := d.raw, d.msg, d.err
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
