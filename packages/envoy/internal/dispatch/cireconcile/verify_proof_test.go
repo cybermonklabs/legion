@@ -23,10 +23,13 @@ import (
 
 // proofWriter interposes at completed real reads and writes. Every operation still goes through
 // the real CI writer; the callbacks arrange another writer or a cancellation at that boundary.
+// afterLookup runs once a verify pass has looked up the request it answers (VerifyRequest), the
+// last read of the request before the answer's GitHub read.
 type proofWriter struct {
 	Writer
 	afterRuns     func()
 	afterRequests func()
+	afterLookup   func()
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
 	afterClear    func(bool)
@@ -46,6 +49,14 @@ func (w *proofWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyR
 		w.afterRequests()
 	}
 	return requests, err
+}
+
+func (w *proofWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, bool, error) {
+	request, held, err := w.Writer.VerifyRequest(head)
+	if err == nil && w.afterLookup != nil {
+		w.afterLookup()
+	}
+	return request, held, err
 }
 
 func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
@@ -252,6 +263,10 @@ func (h *harness) proofRequestObserver(number string) *nats.Subscription {
 	return sub
 }
 
+// requireProofReads counts the reads of the proof's evidence GitHub received. A conditional head
+// read is one GitHub answers too, 304 only where the answer its ETag names still stands
+// (githubapp's ConditionalReads), so the evidence is what GitHub held at each read; the named
+// pull read sends no ETag at all.
 func (h *harness) requireProofReads(whole, pulls int) {
 	h.t.Helper()
 	for path, want := range map[string]int{checkRunsPath: whole, checkSuitesPath: whole, namedPullPath: pulls} {
@@ -260,7 +275,7 @@ func (h *harness) requireProofReads(whole, pulls int) {
 		}
 	}
 	for _, request := range h.github.received() {
-		if request.ifNoneMatch != "" {
+		if request.route == pullRoute && request.ifNoneMatch != "" {
 			h.t.Errorf("proof evidence was read conditionally: %+v", request)
 		}
 	}
