@@ -308,6 +308,9 @@ async function copyRowSkills(
     }
     const target = join(into, name)
     await cp(dir, target, { recursive: true, dereference: true })
+    // The skill's own directory too: cp gives it the source's mode, which is read-only where the
+    // install is (a Bazel output, a remote executor's input), and readdir lists only what is in it.
+    await chmod(target, 0o755)
     for (const entry of await readdir(target, { recursive: true, withFileTypes: true })) {
       const path = join(entry.parentPath, entry.name)
       const executable = entry.isDirectory() || executables.has(relative(target, path))

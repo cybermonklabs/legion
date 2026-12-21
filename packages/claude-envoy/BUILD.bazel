@@ -211,8 +211,8 @@ bun_test(
 # read matched against scripts/build-inputs.txt with git in a scratch repository, run by the path
 # @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data). The
 # test refuses a read outside the repository's root, and the packages the bundles read are in the
-# install's store, so the store is inside the copy (store_in_copy). Where the sandbox's mounts
-# refuse the store's hard links, the runner copies the store.
+# install's store, so the store is inside the copy (store_in_copy): the runner extracts the
+# install's archive into it.
 bun_test(
     name = "bun_test_build_inputs",
     srcs = [_BUILD_INPUTS_TEST],

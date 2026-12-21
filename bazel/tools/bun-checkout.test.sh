@@ -5,7 +5,8 @@
 # entry, such as the .vite-temp directory, empty or holding a bundled config, that a Vite load
 # leaves in the nearest node_modules where it writes its bundle there. This repository's Vite writes
 # it outside the checkout (patches/vite@5.4.21.patch), so the check holds no exception for it. A
-# publication that fails partway leaves no staging directory beside the checkout.
+# publication that fails partway leaves no staging directory beside the checkout. And
+# bun-checkout.sh layout's split of an install with Bun's store links into bun_store's outputs.
 #
 # Run from anywhere: bash bazel/tools/bun-checkout.test.sh
 set -euo pipefail
@@ -67,6 +68,37 @@ printf 'export default {};\n' >"$root/packages/a/node_modules/.vite-temp/vite.co
 expect 2 "a bundled config held in a member's .vite-temp is refused"
 rm -rf -- "$root/packages/a/node_modules/.vite-temp"
 expect 0 "the install restored is verified"
+
+# layout: the largest directories that hold no link, the files outside them and every link,
+# depth-first with each directory's entries sorted by name, and a member with no link as one
+# directory.
+lay=$work/layout
+mkdir -p "$lay/node_modules/.bun/a@1/node_modules/a/lib" "$lay/node_modules/.bun/b@1/node_modules/b" \
+  "$lay/node_modules/.bin" "$lay/packages/w/node_modules"
+printf 'a\n' >"$lay/node_modules/.bun/a@1/node_modules/a/lib/index.js"
+printf 'b\n' >"$lay/node_modules/.bun/b@1/node_modules/b/index.js"
+printf 'tag\n' >"$lay/node_modules/.bun/marker"
+printf 'w\n' >"$lay/packages/w/node_modules/x.js"
+ln -s ../../b@1/node_modules/b "$lay/node_modules/.bun/a@1/node_modules/b"
+ln -s .bun/a@1/node_modules/a "$lay/node_modules/a"
+ln -s ../a/lib/index.js "$lay/node_modules/.bin/a"
+want=$(printf '%s\n' \
+  $'link\tnode_modules/.bin/a\t../a/lib/index.js' \
+  $'tree\tnode_modules/.bun/a@1/node_modules/a' \
+  $'link\tnode_modules/.bun/a@1/node_modules/b\t../../b@1/node_modules/b' \
+  $'tree\tnode_modules/.bun/b@1' \
+  $'file\tnode_modules/.bun/marker' \
+  $'link\tnode_modules/a\t.bun/a@1/node_modules/a' \
+  $'tree\tpackages/w/node_modules')
+cases=$((cases + 1))
+got=$(bash "$tool" layout "$lay" node_modules packages/w/node_modules 2>&1) || got="exit $?: $got"
+if [ "$got" = "$want" ]; then
+  echo "ok: layout splits the store's links from the directories that hold none"
+else
+  echo "FAIL: layout printed:"
+  printf '%s\n' "$got" | sed 's/^/  /'
+  failures=$((failures + 1))
+fi
 
 if [ "$cases" -eq 0 ]; then
   echo "UNKNOWN: no case ran"

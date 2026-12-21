@@ -162,11 +162,13 @@ harness_test(
 # Job test-x86_64: the worker image's CodeGraph text tests (docker/omp-plugins/codegraph-text.test.ts,
 # through docker/omp-plugins/codegraph-text-test.sh) against the plugin and CLI as the image's
 # plugin-deps stage installs them: @codegraph_plugin_deps and @codegraph_cli_deps install each from
-# its committed lockfile at Bazel's fetch (MODULE.bazel), the plugin with its patch. A plugin bump
-# that drops the patch, or a CLI bump that adds or changes an advice line, fails this target. Its
-# data hold the lockfiles and the patch as well as the installs' manifests, so a change to any of
-# them reruns it; nothing else does, and the run reads no network. x86_64: the image ships the
-# CLI's linux-x64 package. The image build runs none of these tests.
+# its committed lockfile at Bazel's fetch (MODULE.bazel), the plugin with its patch. The target
+# reads each from its build outputs (@codegraph_plugin_checkout//:store and
+# @codegraph_cli_checkout//:store, bazel/bun/store.bzl: one extraction of the install's archive per
+# build), which it holds with the members list beside them; it does not install the workspace's
+# dependencies. A plugin bump that drops the patch, or a CLI bump that adds or changes an advice
+# line, fails this target. The lockfiles and patch are data too. The run reads no network. x86_64:
+# the image ships the CLI's linux-x64 package. The image build runs none of these tests.
 # keep
 bun_script_test(
     name = "codegraph_text_test",
@@ -183,14 +185,16 @@ bun_script_test(
         "docker/omp-plugins/codegraph-text-forbidden.ts",
         "docker/omp-plugins/codegraph-text-test.sh",
         "docker/omp-plugins/package.json",
-        "@codegraph_cli_deps//:package.json",
-        "@codegraph_plugin_deps//:package.json",
+        "@codegraph_cli_checkout//:members.txt",
+        "@codegraph_cli_checkout//:store",
+        "@codegraph_plugin_checkout//:members.txt",
+        "@codegraph_plugin_checkout//:store",
     ] + glob(["docker/omp-plugins/patches/**"]),
     deadline = 900,
     env = {
         "BUN": "$(rlocationpath @bun//:bun)",
-        "CODEGRAPH_CLI_MANIFEST": "$(rlocationpath @codegraph_cli_deps//:package.json)",
-        "CODEGRAPH_PLUGIN_MANIFEST": "$(rlocationpath @codegraph_plugin_deps//:package.json)",
+        "CODEGRAPH_CLI_MEMBERS": "$(rlocationpath @codegraph_cli_checkout//:members.txt)",
+        "CODEGRAPH_PLUGIN_MEMBERS": "$(rlocationpath @codegraph_plugin_checkout//:members.txt)",
     },
     install = False,
     tags = ["x86_64"],

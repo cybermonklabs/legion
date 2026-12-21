@@ -5,7 +5,9 @@ import path from "node:path";
 // The rows of //bazel/bun:runner_test: runner.sh's copy of a target's files, run on a runfiles tree
 // this file builds. A BUN_RUNNER_RUNFILE_ONLY_ file stays out of the copy when --runfile-kinds
 // lists it as generated, and the runner refuses one it lists as a source file, or does not list,
-// however the tree holds it: the kind is Bazel's (File.is_source), not the file's place.
+// however the tree holds it: the kind is Bazel's (File.is_source), not the file's place. The
+// install the copy runs on is its declared outputs' (or, with --store-in-copy, its declared
+// archive's), never an undeclared tree beside them.
 
 const runner = path.join(import.meta.dir, "runner.sh");
 
@@ -118,4 +120,66 @@ test("runfile-only variables with no --runfile-kinds are refused", () => {
   const result = run(generated, []);
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no --runfile-kinds says what kind each is");
+});
+
+/** An install as @bun_checkout holds it. Its build outputs (bazel/bun/store.bzl) are at their real
+ * place, outputs/store, whose store says `declared`; the runfiles tree holds them under
+ * install_repo/store/ as a sandbox does, each file a link to its real place and each declared link
+ * as itself, with members.txt and install.tar, the same install archived, beside them. Beside those
+ * is a node_modules no target declares, whose store says `undeclared`, as the pinned install's own
+ * repository holds one. */
+function install() {
+  const { runfiles, temp } = tree();
+  const outputs = path.join(temp, "outputs", "store");
+  const repository = path.join(runfiles, "install_repo");
+  const store = path.join(repository, "store");
+  for (const root of [outputs, store, repository]) {
+    mkdirSync(path.join(root, "node_modules", ".bun", "pkg"), { recursive: true });
+    symlinkSync(".bun/pkg", path.join(root, "node_modules", "dep"));
+  }
+  for (const root of [outputs, store]) {
+    mkdirSync(path.join(root, "packages", "example", "node_modules"), { recursive: true });
+    symlinkSync("../../../node_modules/.bun/pkg", path.join(root, "packages", "example", "node_modules", "dep"));
+  }
+  writeFileSync(path.join(outputs, ".root"), "");
+  writeFileSync(path.join(outputs, "node_modules", ".bun", "pkg", "value"), "declared");
+  for (const file of [".root", "node_modules/.bun/pkg/value"]) symlinkSync(path.join(outputs, file), path.join(store, file));
+  writeFileSync(path.join(repository, "node_modules", ".bun", "pkg", "value"), "undeclared");
+  writeFileSync(path.join(repository, "members.txt"), "node_modules\npackages/example/node_modules\n");
+  writeFileSync(path.join(repository, "workspaces.txt"), "packages/example\n");
+  const packed = Bun.spawnSync(["tar", "-cf", path.join(repository, "install.tar"), "-C", outputs, "node_modules", "packages"]);
+  expect(packed.exitCode).toBe(0);
+  return { runfiles, temp, outputs };
+}
+
+function runInstalled(runfiles: string, temp: string, args: string[], check: string[]) {
+  const result = Bun.spawnSync(["bash", runner, "_main/unused-bun", ...args, "--", "bash", "-c", check.join(" && ")], {
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TEST_SRCDIR: runfiles, TEST_TMPDIR: temp },
+  });
+  return { code: result.exitCode, stderr: result.stderr.toString() };
+}
+
+const declaredValues = [
+  'test "$(cat node_modules/dep/value)" = declared',
+  'test "$(cat packages/example/node_modules/dep/value)" = declared',
+];
+
+test("the install links to its declared outputs where they really are, not to the undeclared tree beside them", () => {
+  const { runfiles, temp, outputs } = install();
+  const result = runInstalled(runfiles, temp, ["install_repo/members.txt", "."], [
+    ...declaredValues,
+    `test "$(readlink node_modules/.bun)" = '${outputs}/node_modules/.bun'`,
+  ]);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("store_in_copy extracts the declared archive into the copy", () => {
+  const { runfiles, temp } = install();
+  const result = runInstalled(runfiles, temp, ["install_repo/install.tar", ".", "--store-in-copy"], [
+    ...declaredValues,
+    'case "$(readlink -f node_modules/dep/value)" in "$TEST_TMPDIR/ws/"*) ;; *) exit 1 ;; esac',
+  ]);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
 });

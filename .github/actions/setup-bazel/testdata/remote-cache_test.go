@@ -498,6 +498,7 @@ func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 				"--experimental_remote_min_call_count_to_compute_failure_rate=10",
 				"--remote_max_connections=1",
 				"--remote_max_concurrency_per_connection=100",
+				"--modify_execution_info=BunStore=+no-remote-cache",
 			} {
 				if !strings.Contains(rc, "common "+option+"\n") {
 					t.Errorf("missing read/write, fallback or concurrency setting %s", option)

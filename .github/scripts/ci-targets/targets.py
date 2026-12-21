@@ -1153,7 +1153,7 @@ def select(args):
                 "labels": part,
                 "predicted_test_seconds": predicted[number - 1],
                 "expected_test_seconds": expected_loads[number - 1],
-                "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
+                "bun_checkout": any(item.endswith(BUN_CHECKOUT_INSTALL) for item in reached),
                 "playwright": PLAYWRIGHT_DATA in reached,
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),

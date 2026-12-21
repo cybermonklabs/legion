@@ -1496,6 +1496,20 @@ class Legs(unittest.TestCase):
     def leg_of(self, graph, job, label):
         return next(leg for leg in graph.selection()["legs"][job].values() if label in leg["labels"])
 
+    def test_an_install_output_does_not_request_checkout_publication(self):
+        for archive in ("@bun_checkout//:install.tar", "@@+_repo_rules+bun_checkout//:install.tar",
+                        "@bun_checkout//:store", "@bun_checkout//:members.txt"):
+            with self.subTest(archive=archive):
+                fixture = {
+                    "//a:archive_test": {"kind": "sh_test", "data": [archive]},
+                    "//x:checkout_test": {"kind": "sh_test", "tags": ["x86_64"],
+                                          "data": ["@bun_checkout//:install"]},
+                }
+                graph = Graph(graph=fixture)
+                self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+                self.assertFalse(self.leg_of(graph, "test-arm64", "//a:archive_test")["bun_checkout"])
+                self.assertTrue(self.leg_of(graph, "test-x86_64", "//x:checkout_test")["bun_checkout"])
+
     def test_flags_and_daily_follow_the_part(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)

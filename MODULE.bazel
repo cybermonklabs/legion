@@ -781,11 +781,23 @@ filegroup(
     urls = ["https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz"],
 )
 
-# The checkout install uses @bun_deps' existing public manifest, with its actual
-# dependency bytes archived as a runfile. Targets also hold //:bun_install_inputs.
+# Each checkout archives an existing frozen Bun install as a runfile, without following its
+# node_modules symlinks, and declares the archive's contents as the build outputs of :store
+# (bazel/bun/store.bzl), which the tests that run on the install hold. The workspace checkout's
+# targets also hold //:bun_install_inputs.
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
+
+bun_checkout(
+    name = "codegraph_plugin_checkout",
+    install = "@codegraph_plugin_deps//:package.json",
+)
+
+bun_checkout(
+    name = "codegraph_cli_checkout",
+    install = "@codegraph_cli_deps//:package.json",
+)
 
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")

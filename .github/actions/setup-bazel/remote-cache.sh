@@ -212,6 +212,14 @@ start() {
   # legs that swapped and lost their runner (.github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions).
   # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
   # withChannelFuture), so a call that waits for a slot does not time out on the wait.
+  # The Bun install's extraction (bazel/bun/store.bzl, mnemonic BunStore) runs here and is never
+  # looked up or stored in the cache: a test that runs here needs every one of its outputs, and in
+  # two pods with these settings and bazel-remote on its own disk, a download of them from a hit took
+  # 16 to 29 s of critical path (median 20 s, 4 runs) against 10 to 27 s to extract them again
+  # (median 14 s, 6 runs; #11372). A bucket only makes the download slower. A leg whose Bun tests
+  # are all hits still pays the extraction, since their keys need the outputs' digests, which a
+  # cached action would give without a download. Only this local-execution setup tags it: a remote
+  # executor keeps the action cached and run there.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
@@ -227,6 +235,7 @@ start() {
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
     echo "common --remote_max_connections=1"
     echo "common --remote_max_concurrency_per_connection=100"
+    echo "common --modify_execution_info=BunStore=+no-remote-cache"
   } >> "$HOME/.bazelrc"
   trap - EXIT
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the R2 bucket over HTTPS, zstd storage"
