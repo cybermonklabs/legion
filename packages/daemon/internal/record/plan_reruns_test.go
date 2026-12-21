@@ -6,7 +6,75 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
+
+// putOwnPullRequest records LEGION-208 at generation 1 and task a's own pull request #41 on the
+// issue's branch (the branch a one-task plan's task takes, StoredPlan.TaskOfBranch) in state, as
+// the carry reads it (keepOpenReruns): the pull request whose approval the task's reruns were owed
+// against.
+func putOwnPullRequest(t *testing.T, tx pgx.Tx, state PullRequestState) {
+	t.Helper()
+	ctx := context.Background()
+	issue := issueFixture(planIssue)
+	issue.Generation = 1
+	must(t, writeIssue(ctx, tx, NewStore(), issue))
+	must(t, NewStore().PutPullRequest(ctx, tx, PullRequest{Issue: planIssue, Repo: "acme/widgets", Number: 41,
+		Branch: claim.IssueBranch(planIssue), Base: "release/v7.1", HeadSHA: "head-41", Failing: []string{}, State: state}))
+}
+
+// A re-admission carries a task's reruns only where its own pull request stands open: the reruns
+// were owed against that pull request's approval, and the re-admission's clear deletes every row
+// of the issue that is not open (clearPullRequests), so a closed or merged one, or none, takes the
+// reruns with it (CarryPlan, keepOpenReruns). The open case is the control: its reruns are carried.
+// The fault it catches is a carry that copies the reruns whatever the own pull request's state, so
+// the new generation starts a stale step for a pull request the record no longer holds, told no
+// reason (the core's oweCarriedReruns reads the loaded pull request's ResetWhy).
+func TestACarriedTaskKeepsItsRerunsOnlyWhileItsOwnPullRequestIsOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	records := NewStore()
+	for _, tc := range []struct {
+		name  string
+		state PullRequestState
+		none  bool
+		want  []int64
+	}{
+		{name: "open", state: PullRequestOpen, want: []int64{2, 3}},
+		{name: "closed unmerged", state: PullRequestClosed},
+		{name: "merged", state: PullRequestMerged},
+		{name: "no pull request", none: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				putKeyedPlan(t, tx, 1, 1,
+					PlanStep{Role: "implementer", Type: "implementation", Agent: "implementer"},
+					PlanStep{Role: "tester", Type: "testing", Agent: "tester"},
+					PlanStep{Role: "reviewer", Type: "review", Agent: "reviewer"})
+				if tc.none {
+					issue := issueFixture(planIssue)
+					issue.Generation = 1
+					must(t, writeIssue(ctx, tx, records, issue))
+				} else {
+					putOwnPullRequest(t, tx, tc.state)
+				}
+				must(t, records.SetTaskReruns(ctx, tx, planIssue, 1, "a", []int64{2, 3}))
+				must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+				a, ok := readPlan(t, tx, planIssue, 2).TaskOf("a")
+				if !ok || !slices.Equal(a.Reruns, tc.want) {
+					t.Fatalf("task a carried to generation 2 with its own pull request %s reads the reruns %v (found %t), want %v",
+						tc.name, a.Reruns, ok, tc.want)
+				}
+				if old, _ := readPlan(t, tx, planIssue, 1).TaskOf("a"); !slices.Equal(old.Reruns, []int64{2, 3}) {
+					t.Fatalf("the carry changed the reruns of the generation it leaves to %v, want [2 3]", old.Reruns)
+				}
+			})
+		})
+	}
+}
 
 // Every rerun place of a stored task is a step of the task's line that is not its merge (CHECK's
 // premise for S3OnMain of 2026-12-20 18:34Z, the loader's ledger row): the record keeps a task's
@@ -15,7 +83,8 @@ import (
 // the task's plan_steps rows. The test reads the task back where the premise could break:
 //
 //   - (a) the core's write: reruns [2, 3] at the tester's and the reviewer's steps read back as written.
-//   - (b) a carried re-admission (CarryPlan, carried): the task of the next generation keeps them.
+//   - (b) a carried re-admission (CarryPlan, carried) while task a's own pull request stands open:
+//     the task of the next generation keeps them.
 //   - (c) a new version of the plan that drops the reviewer's step: the task keeps [2] alone, its
 //     order kept, so no rerun names a place the new line lacks.
 //
@@ -53,6 +122,7 @@ func TestATasksRerunsAreStepsOfItsLine(t *testing.T) {
 		if got := reruns(t, tx, "(a) after the core's write", 1); !slices.Equal(got, []int64{2, 3}) {
 			t.Fatalf("(a) task a reads back the reruns %v, want [2 3] as the core wrote them", got)
 		}
+		putOwnPullRequest(t, tx, PullRequestOpen)
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		if got := reruns(t, tx, "(b) after the carried re-admission", 2); !slices.Equal(got, []int64{2, 3}) {
 			t.Fatalf("(b) task a carried with its run reads the reruns %v, want [2 3]: a re-admission keeps the stale steps of the merge", got)
@@ -100,6 +170,7 @@ func TestATasksRerunsKeepLineOrder(t *testing.T) {
 		if got := reruns(t, tx, 1); !inLineOrder(got) || !slices.Equal(got, []int64{2, 3, 4}) {
 			t.Fatalf("after the core's write task a reads the reruns %v, want [2 3 4] in line order", got)
 		}
+		putOwnPullRequest(t, tx, PullRequestOpen)
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		if got := reruns(t, tx, 2); !inLineOrder(got) || !slices.Equal(got, []int64{2, 3, 4}) {
 			t.Fatalf("after the carried re-admission task a reads the reruns %v, want [2 3 4] in line order", got)
