@@ -64,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -334,28 +335,15 @@ func awaitRereadRate(t *testing.T, process *brokerProcess, replicas int) rereadR
 		})
 }
 
-// backstopReloads is how many whole-namespace policy loads process has taken so far: the
-// read="list" sample of broker_policy_store_reads_total on its own metrics port (storeReads).
-// After its boot's own, each is the five-minute backstop behind the fan-out (policyRefresh),
-// which reads every secret's tags again for its own reasons; a reread, the fan-out's included,
-// is a read="describe" and moves nothing here.
-func backstopReloads(t *testing.T, process *brokerProcess) int {
-	t.Helper()
-	return int(scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="list"`])
-}
-
-// requireNoBackstopReload fails t once process has taken more whole-namespace loads than before
-// (backstopReloads). A row that waits for what the fan-out did to a peer asks it on every turn
-// of the wait: the backstop does what the fan-out does and more, so once it has run, what the
-// peer serves no longer says that the fan-out reached it. It is what tells the fan-out's work
-// from the backstop's, which no span of the test's could: a span says only that the backstop
-// was probably not due yet.
-func requireNoBackstopReload(t *testing.T, process *brokerProcess, before int, waitingFor string) {
-	t.Helper()
-	if reloads := backstopReloads(t, process); reloads > before {
-		t.Fatalf("the process at %s took %d whole-namespace policy loads, %d before, while this row waited for %s: its backstop reload ran, which narrows the secret as the fan-out does, so the row can no longer say the fan-out reached it:\n%s",
-			process.Addr, reloads, before, waitingFor, process.Log())
-	}
+// fanOutRereads is how many rereads of secret a peer's notification drove on process, read from
+// its own log: each line it writes once it has run such a reread (reread.ReadMessage) naming
+// secret and the fan-out's cause. A row counts them before the call that fans out and waits for
+// one more, which is the fact that the fan-out reached the process. What the process serves or
+// how often it read the store cannot say that alone: its own whole-namespace loads (the boot's
+// two, and the five-minute reload behind the fan-out, policyRefresh) read and narrow the secret
+// too, and on a loaded machine one of them can run while the row waits.
+func fanOutRereads(process *brokerProcess, secret string) int {
+	return len(recordsWith(process.Log(), reread.ReadMessage, map[string]any{"secret": secret, "cause": reread.CauseFanOut}))
 }
 
 // awaitFleetRereadRate waits for every process of the fleet to count the whole fleet, logs the
@@ -850,10 +838,11 @@ func TestTwoBrokers(t *testing.T) {
 	// not the write, which both processes could see at any moment and neither reads until
 	// something makes it.
 	//
-	// The wait for B has no span of its own. The five-minute reload that is the fan-out's
-	// documented backstop would narrow the secret on B too, so every turn of the wait also reads
-	// B's whole-namespace loads (requireNoBackstopReload), and one taken while it waits fails the
-	// row: a pass here is the notification and nothing else.
+	// The fact that the notification reached B is B's own record of the reread it drove
+	// (fanOutRereads), counted before A is told to reread, so that no earlier row's fan-out of the
+	// same secret stands for it. B's answers cannot say it alone, since B's own whole-namespace
+	// loads narrow the secret as the fan-out does. B writes that record once the reread has
+	// merged what it read, so the one ask after it is B's answer under the retag.
 	//
 	// Every ask comes from a session enrolled for the first time. requests.Machine.Create hands
 	// a still-live grant back for an exact name-set match against the SAME enrollment before it
@@ -891,7 +880,7 @@ func TestTwoBrokers(t *testing.T) {
 
 		// A's reread is a session's, so its answer says what A now serves: one enrolled on A,
 		// under the machine login B approved, since the two share one database.
-		backstops := backstopReloads(t, pair.Processes[1])
+		fanOuts := fanOutRereads(pair.Processes[1], multiprocessSecret)
 		rereaderID, rereaderKey := a.EnrollSession(t, machineKey, credentialID, host+"-rereader")
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
 		signed, err := proof.Sign(rereaderKey, rereaderID, http.MethodPost, a.PublicURL+path, time.Now())
@@ -908,17 +897,15 @@ func TestTwoBrokers(t *testing.T) {
 		}
 		rereadAt := time.Now()
 
-		// Polled by asking again, which is the only observable there is: either B grants a
-		// fresh session the secret at once or it does not. Every turn is two real requests to
-		// B and a read of its whole-namespace loads.
-		answer := testwait.Until(t, fmt.Sprintf("B (%s) to stop granting %s to a freshly enrolled session once A (%s) reread it", b.Addr, multiprocessSecret, a.Addr),
-			func() (ciphertest.AgentSecretAnswer, bool) {
-				answer := ask()
-				requireNoBackstopReload(t, pair.Processes[1], backstops, "B to stop granting "+multiprocessSecret)
-				return answer, answer.State != "granted"
+		testwait.Until(t, fmt.Sprintf("B (%s) to log the reread of %s that the fan-out of A's (%s) reread drove", b.Addr, multiprocessSecret, a.Addr),
+			func() (string, bool) {
+				logged := fanOutRereads(pair.Processes[1], multiprocessSecret) - fanOuts
+				return fmt.Sprintf("B logged %d fan-out rereads of %s since A's call", logged, multiprocessSecret), logged > 0
 			})
-		t.Logf("B (%s) stopped granting %s %s after A was told to reread it, on ask %d: %d %s",
-			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), asks, answer.Status, answer.Body)
+		reached := time.Since(rereadAt)
+		answer := ask()
+		t.Logf("B (%s) reread %s on the fan-out %s after A was told to reread it, and then answered ask %d: %d %s",
+			b.Addr, multiprocessSecret, reached.Round(time.Millisecond), asks, answer.Status, answer.Body)
 
 		// What B answers instead is pinned, not merely "something other than granted": the
 		// secret is now another person's agent-tier secret, so the policy turns the ask into an
@@ -1212,7 +1199,7 @@ func TestTwoBrokers(t *testing.T) {
 				draining.Addr, status, body)
 		}
 
-		backstops := backstopReloads(t, draining)
+		fanOuts := fanOutRereads(draining, multiprocessSecret)
 		before := [2]int{storeReads(t, serving), storeReads(t, draining)}
 		status, body := stopping.Clients[0].Req(t, http.MethodPost, "/v1/secrets/"+multiprocessSecret+"/reread", nil, nil)
 		if status != http.StatusAccepted {
@@ -1221,14 +1208,14 @@ func TestTwoBrokers(t *testing.T) {
 		}
 		// A pod is still being sent requests for the whole of its drain, so a retag that narrows
 		// who may have the secret is unenforced on a draining pod that misses the fan-out until
-		// it stops accepting. The reading names both pods' reads since the call, so a wait that
+		// it stops accepting. The fact is the draining pod's own record of the reread the fan-out
+		// drove (fanOutRereads). The reading names both pods' reads since the call, so a wait that
 		// gives up says whether the process that served it read the store at all.
-		testwait.Until(t, fmt.Sprintf("the draining process %s to reread %s on the fan-out of %s's reread", draining.Addr, multiprocessSecret, stopping.Clients[0].Addr),
+		testwait.Until(t, fmt.Sprintf("the draining process %s to log the reread of %s that the fan-out of %s's reread drove", draining.Addr, multiprocessSecret, stopping.Clients[0].Addr),
 			func() (string, bool) {
 				servingReads, drainingReads := storeReads(t, serving), storeReads(t, draining)
-				requireNoBackstopReload(t, draining, backstops, "its peer's fan-out of "+multiprocessSecret)
 				return fmt.Sprintf("the serving process read the store %d times since the call, the draining one %d", servingReads-before[0], drainingReads-before[1]),
-					drainingReads != before[1]
+					fanOutRereads(draining, multiprocessSecret) > fanOuts
 			})
 		t.Logf("the draining process %s reread %s %s after its SIGTERM, told by %s",
 			draining.Addr, multiprocessSecret, time.Since(signalled).Round(time.Millisecond), stopping.Clients[0].Addr)
