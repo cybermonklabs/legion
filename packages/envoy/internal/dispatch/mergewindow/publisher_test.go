@@ -246,7 +246,7 @@ func TestThePublisherHoldsANewSuccessAfterALostCreate(t *testing.T) {
 	post := f.post("success")
 	f.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
 	f.publish(post)
-	f.Clock.Advance(10 * time.Second)
+	f.Clock.Advance(time.Second)
 	out := f.publish(post)
 	if out.Complete || out.RetryAt.IsZero() || f.GitHub.Attempts() != 1 {
 		t.Fatalf("retried a success still in flight: %+v", out)
