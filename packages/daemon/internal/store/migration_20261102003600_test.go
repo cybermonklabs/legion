@@ -41,8 +41,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"triage","personHandover":true}`},
 		{name: "a re-assert", issue: "LEGION-209", want: record.ReassertStatusRow,
 			payload: `{"status":"in_progress","observedStatus":"done","reassert":true}`},
-		{name: "a hand-over, a kind no release after the linger's removal writes", issue: "LEGION-210", want: record.StatusRowKind("hand-over"),
-			payload: `{"status":"todo","observedStatus":"in_progress","handOver":true,"handOverTree":"LEGION-200","handOverLinger":3}`},
 		{name: "an unmarked write", issue: "LEGION-211", want: record.OrdinaryStatusRow,
 			payload: `{"status":"testing","observedStatus":"in_progress"}`},
 		{name: "an unmarked re-assert, as the release before this one queued one", issue: "LEGION-212", want: record.ReassertStatusRow,
@@ -88,17 +86,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 		if write.Kind != row.want {
 			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
 		}
-	}
-	// The hand-over's fence is the one thing beside the kind that decides whether its row may
-	// write, so the migration must leave it where it was.
-	var tree string
-	var linger int64
-	if err := store.Pool().QueryRow(ctx,
-		"select payload->>'handOverTree', (payload->>'handOverLinger')::bigint from outbox where issue = 'LEGION-210'").Scan(&tree, &linger); err != nil {
-		t.Fatalf("read the migrated hand-over's fence: %v", err)
-	}
-	if tree != "LEGION-200" || linger != 3 {
-		t.Fatalf("the migrated hand-over is fenced on %s at linger %d, want LEGION-200 at 3", tree, linger)
 	}
 	var old int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status'

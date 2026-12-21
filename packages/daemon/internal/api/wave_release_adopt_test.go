@@ -446,11 +446,12 @@ func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 
 // A child the release cannot adopt is refused with the reason, naming the child, and nothing is
 // written: a root that ran as a tree of its own, one the operator runs a tree under, one carrying
-// a run handed over to it, a child of another live tree, in backlog or past admitted, and a member
-// of a parked tree still in its linger. A child at work in another live tree that Dispatch shows
-// in progress is refused as already released. In a wave, one such child refuses the whole wave:
-// an adoptable child beside it stays queued where it was, takes no slot that stands free, and no
-// Dispatch write is made.
+// a run handed over to it, and a child of another live tree, in backlog or past admitted. A child
+// at work in another live tree that Dispatch shows in progress is refused as already released. A
+// member of a parked tree is adopted instead, since its tree closed at its root's leave
+// (TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt). In a wave, one such child refuses
+// the whole wave: an adoptable child beside it stays queued where it was, takes no slot that
+// stands free, and no Dispatch write is made.
 func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 	const other, otherChild = "LEGION-300", "LEGION-301"
 	project, err := claim.ProjectToken(testProject)
@@ -549,15 +550,6 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 					return a.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
 				})
 				a.shows(otherChild, "in_progress", adoptionTree, 2, false)
-			}},
-		{name: "a member of a parked tree still in its linger", child: otherChild, code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of " + other + ", not " + adoptionTree,
-			seed: func(a *adoptionHarness) {
-				parent := other
-				a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: other,
-					Phase: phase.Done, Generation: 2, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1})
-				a.recordIssue(record.Issue{Key: otherChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: otherChild,
-					Parent: &parent, Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "D", LastDispatchSeq: 1})
-				a.shows(otherChild, "backlog", adoptionTree, 2, false)
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
