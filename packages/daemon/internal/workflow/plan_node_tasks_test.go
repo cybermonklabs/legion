@@ -289,6 +289,44 @@ func recreateTask(t *testing.T, c recreation) {
 	})
 }
 
+// The daemon's default plan gives its one task, default, a block ID of its own (defaultRows). An
+// owner's version that keeps the task default, here with new text while it runs, keeps that ID, so
+// the pass given on it stays its own, and so does a later version, whose run of `default` Dispatch
+// dates from the owner's first version. Its control: givenRows writing the owner's block ID over a
+// default plan's, under which the pass reads as another task's.
+func TestAnOwnersPlanKeepsTheDefaultTasksBlock(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedDefaultPlan(t, pool, root.Key, root.Generation)
+	own := "default:" + PlanID(root.Key, root.Generation)
+	execSQL(t, pool, `update plan_tasks set block_id = $2, state = 'running', running_kind = 'step', position = 2
+		where issue = $1 and task = 'default'`, root.Key, own)
+	standAsRows(t, pool, root.Key)
+	records := record.NewStore()
+	evidence := record.Attestation{Issue: root.Key, Generation: root.Generation, Task: "default", Attester: "default", Position: 3,
+		Entry: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		return records.PutAttestation(ctx, tx, evidence)
+	})
+	apply := applyFacts(t, pool, engine)
+	owned := plan.Task{ID: "default", BlockID: root.Key + "/plan-md#default@1"}
+	for version, text := range []string{"Build the widget.", "Build the widget, and test it."} {
+		owned.Text = text
+		mustTake(t, "the owner's version", apply(planID(root.Key, root.Generation, version+1), laterVersion(t, root.Key, root.Generation, version+1, owned)))
+		if task := tasksOf(t, pool, engine, root.Key)["default"]; task.BlockID != own {
+			t.Fatalf("version %d left task default on block %q, want the daemon's %s", version+1, task.BlockID, own)
+		}
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			kept, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
+			if err != nil || len(kept) != 1 || kept[0].Verdict != "pass" || kept[0].TaskBlockID != own || kept[0].AttesterBlockID != own {
+				t.Fatalf("version %d left the evidence %+v (%v), want the pass on default under %s", version+1, kept, err, own)
+			}
+			return nil
+		})
+	}
+}
+
 // taskRun is one run of a task as step_starts keeps it: the id of the record its start kept and the
 // block of the task it started on.
 type taskRun struct{ id, block string }

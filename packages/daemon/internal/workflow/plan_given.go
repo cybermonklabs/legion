@@ -964,7 +964,9 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 // task the version leaves as it was keeps its stored steps; any other task takes the steps its
 // block names (StepsOf), or, for a block that names none, defaults, the project's default steps
 // (Config.DefaultSteps), each with the type its role has among the roles of d, the engine's
-// deployment, and of the version (plan.RolesOf, planSteps).
+// deployment, and of the version (plan.RolesOf, planSteps). A task of a default plan in force keeps
+// the block ID the daemon gave it (defaultRows) under a version that keeps its id, so the verdicts
+// given on it stay its own.
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
 		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given, fact.Plan)}
@@ -973,7 +975,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		blockID := task.BlockID
-		if given.source == record.PlanSourceDefault {
+		if given.stored != nil && (given.source == record.PlanSourceDefault || given.stored.Version.Source == record.PlanSourceDefault) {
 			if held, ok := given.stored.TaskOf(task.ID); ok {
 				blockID = held.BlockID
 			}
