@@ -336,7 +336,8 @@ func TestAListingPageGitHubFailsEndsTheListingWithTheSuitesStatus(t *testing.T) 
 }
 
 // A page shorter than 100 is the listing's last, whatever total_count said; a total_count of 0
-// reads one page; and a listing reads at most 30 pages.
+// reads one page and answers the suite's read, 200 with no body, so the read is recorded; and a
+// listing reads at most 30 pages.
 func TestTheSuiteRunsListingStopsAtAShortPageAndAtThirtyPages(t *testing.T) {
 	t.Run("short page", func(t *testing.T) {
 		rig := newReaderRig(t, suiteRunsPages(t, 250, func(page int) int { return map[int]int{1: 100, 2: 60}[page] }, noSuiteRunsPageFails))
@@ -350,8 +351,9 @@ func TestTheSuiteRunsListingStopsAtAShortPageAndAtThirtyPages(t *testing.T) {
 		rig := newReaderRig(t, suiteRunsPages(t, 0, func(int) int { return 0 }, noSuiteRunsPageFails))
 		answers := listSuiteRuns(t, rig)
 		checkSuiteRunsListing(t, rig, answers, 0, 1)
-		if len(answers) != 0 {
-			t.Fatalf("the listing answered %+v, want none", answers)
+		want := []lanerepair.Answer{{Kind: contracts.GithubCheckSuite, ID: 9001, Status: http.StatusOK, Phase: contracts.RepairPhaseObject}}
+		if !reflect.DeepEqual(answers, want) {
+			t.Fatalf("the listing answered %+v, want the suite's read %+v", answers, want)
 		}
 	})
 	t.Run("thirty pages", func(t *testing.T) {
