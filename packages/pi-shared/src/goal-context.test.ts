@@ -116,6 +116,29 @@ test("renders the holder's waiting and removed item before 199 longer items and 
   expect(snapshot?.text).toContain("dispatch goal read");
 });
 
+test("shows removed items with their last state even when it was terminal", async () => {
+  const dispatch = fixture();
+  const removed = "2026-11-10T12:00:00Z";
+  dispatch.serve(
+    [
+      item(1, { state: "done", removed_at: removed, holder_session: sessionId }),
+      item(2, { state: "dropped", removed_at: removed }),
+      item(3, { state: "done" }),
+      item(4, { state: "dropped" }),
+    ],
+    { done: 2, dropped: 2 }
+  );
+  const snapshot = await goalContext({
+    client: dispatch.client(),
+    sessionId,
+    cacheDir: await scratch(),
+  });
+  expect(snapshot?.text).toMatch(/block-1.*done, removed.*my-session/);
+  expect(snapshot?.text).toMatch(/block-2.*dropped, removed/);
+  expect(snapshot?.text).not.toMatch(/block-[34]/);
+  expect(snapshot?.text).toContain("2 done, 2 dropped");
+});
+
 test("retains only the last successful content for the same session after a server failure", async () => {
   const dispatch = fixture();
   const cacheDir = await scratch();

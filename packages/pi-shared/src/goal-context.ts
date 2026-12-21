@@ -117,8 +117,12 @@ function render(
     dropped += data.closed.dropped;
     for (const item of data.items ?? []) {
       const state = item.state || item.task_state;
-      if (state === "done" || state === "dropped" || state === "stopped" || state === "left")
+      if (
+        !item.removed_at &&
+        (state === "done" || state === "dropped" || state === "stopped" || state === "left")
+      ) {
         continue;
+      }
       const lines = item.holder_session === sessionId ? own : others;
       lines.push(itemLine(item, snapshots.length > 1 ? goal.issue : undefined));
     }
