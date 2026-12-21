@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ambient_linux.go",
         "ambient_other.go",
+        "gate.go",
         "record.go",
         "toolwrap.go",
     ],

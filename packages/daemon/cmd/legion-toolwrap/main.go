@@ -6,9 +6,13 @@ package main
 import (
 	"os"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
 func main() {
+	if code, ok := toolwrap.RunHeld(os.Args[1:], filetool.Main); ok {
+		os.Exit(code)
+	}
 	os.Exit(toolwrap.Main(os.Stdin, os.Stdout))
 }

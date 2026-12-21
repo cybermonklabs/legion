@@ -1,7 +1,7 @@
-// Package toolwrap is the supervisor of one harness tool process, the program
-// `legion-toolwrap` (cmd/legion-toolwrap), and the record it shares with the executor. It imports
-// no other package of the harness, so the binary an executor starts for every tool call is small
-// and starts fast.
+// Package toolwrap supervises a harness tool and keeps the record it shares with the executor.
+// The supervisor starts its own binary as a child held on fd 3 until the executor commits
+// tool_started. The child then execs the tool or runs a built-in file tool in its own process.
+// It imports no other harness package, so the program stays small enough to start for every call.
 package toolwrap
 
 import (
@@ -29,7 +29,7 @@ type Identity struct {
 }
 
 // Spec is what the executor hands `legion-toolwrap` as the first line of its standard input: the
-// call, the files of its record and output, and the process to run.
+// call, the files of its record and output, and exactly one of Argv and File to run.
 type Spec struct {
 	Session  uuid.UUID `json:"session"`
 	Call     string    `json:"call"`
@@ -38,6 +38,7 @@ type Spec struct {
 	Output   string    `json:"output"`
 	Stdin    string    `json:"stdin,omitempty"`
 	Argv     []string  `json:"argv"`
+	File     string    `json:"file,omitempty"`
 	Env      []string  `json:"env"`
 	Dir      string    `json:"dir,omitempty"`
 	User     *Identity `json:"user,omitempty"`
@@ -58,12 +59,12 @@ type Ready struct {
 // ending before it is the abort: the tool never runs.
 const GoLine = "go\n"
 
-// gateScript holds the tool's process before its exec, so its pid and process group exist before
-// the fenced tool_started is written and the tool itself runs only after that write commits. It
-// reads one line from fd 3, which toolwrap writes once the executor says go; toolwrap's death
-// closes fd 3 first, and read then fails, so the tool cannot run without its supervisor. The exec
-// keeps the pid, the process group and the start time the record holds.
-const gateScript = `read -r go <&3 || exit 125; exec 3<&-; exec "$@"`
+// Modes of the held child. FlagUnprivileged asks the child to refuse to run with capabilities.
+const (
+	ModeExec         = "exec"
+	ModeFile         = "file"
+	FlagUnprivileged = "-u"
+)
 
 // KillBound is how long a stop waits for the group to go after its SIGKILL.
 const KillBound = 5 * time.Second
@@ -75,9 +76,20 @@ const KillBound = 5 * time.Second
 // is how the executor's Kill reaches it. It writes nothing to out after the release: toolwrap
 // outlives the executor that reads it. The answer is toolwrap's exit status.
 func Main(in io.Reader, out io.Writer) int {
-	signal.Ignore(syscall.SIGPIPE, syscall.SIGHUP, syscall.SIGINT)
+	// Catch and discard these signals rather than ignoring them across the child's exec.
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGPIPE, syscall.SIGHUP, syscall.SIGINT)
+	defer func() {
+		signal.Stop(caught)
+		close(caught)
+	}()
+	go func() {
+		for range caught {
+		}
+	}()
 	terms := make(chan os.Signal, 1)
 	signal.Notify(terms, syscall.SIGTERM)
+	defer signal.Stop(terms)
 	lines := bufio.NewReader(in)
 	answer := func(r Ready) {
 		line, _ := json.Marshal(r)
@@ -117,8 +129,11 @@ func readSpec(lines *bufio.Reader) (*Spec, error) {
 	if err := json.Unmarshal(line, &spec); err != nil {
 		return nil, fmt.Errorf("toolwrap: spec: %w", err)
 	}
-	if len(spec.Argv) == 0 || spec.Record == "" || spec.Output == "" {
-		return nil, errors.New("toolwrap: spec names no argv, record or output")
+	if (len(spec.Argv) == 0) == (spec.File == "") {
+		return nil, errors.New("toolwrap: spec must name exactly one of argv or a file tool")
+	}
+	if spec.Record == "" || spec.Output == "" {
+		return nil, errors.New("toolwrap: spec must name a record and output")
 	}
 	return &spec, nil
 }
@@ -131,8 +146,7 @@ type wrapped struct {
 	rec  Record
 }
 
-// startHeld starts the tool held at the gate (gateScript), with its output file on stdout and
-// stderr, and writes the starting record that names it.
+// startHeld starts the held child and writes the starting record that names its process group.
 func startHeld(spec *Spec) (*wrapped, error) {
 	output, err := os.OpenFile(spec.Output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -151,7 +165,18 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		return nil, fmt.Errorf("toolwrap: gate: %w", err)
 	}
 	defer held.Close()
-	cmd := exec.Command("/bin/sh", append([]string{"-c", gateScript, "toolwrap-gate"}, spec.Argv...)...)
+	mode, argv := ModeExec, spec.Argv
+	if spec.File != "" {
+		mode, argv = ModeFile, []string{spec.File}
+	}
+	args := make([]string, 1, 2+len(argv))
+	args[0] = mode
+	if spec.User != nil {
+		args = append(args, FlagUnprivileged)
+	}
+	// Use the supervisor's running image even if its executable has been replaced on disk.
+	cmd := exec.Command("/proc/self/exe", append(args, argv...)...)
+	cmd.Args[0] = "legion-toolwrap"
 	cmd.Env, cmd.Dir = spec.Env, spec.Dir
 	cmd.Stdout, cmd.Stderr = output, output
 	if stdin != nil {
@@ -181,8 +206,8 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	return w, nil
 }
 
-// abort ends a tool that never got the go line: closing the gate makes its read fail before any
-// exec. The record stays, exited as not started, so a call some driver was told is live gets the
+// abort ends a tool that never got the go line: closing the gate makes its read fail.
+// The record stays, exited as not started, so a call some driver was told is live gets the
 // outcome that its tool never ran; an executor whose own fenced write failed removes the record.
 func (w *wrapped) abort() {
 	_ = w.gate.Close()

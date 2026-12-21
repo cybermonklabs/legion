@@ -4,7 +4,6 @@ go_library(
     name = "tools",
     srcs = [
         "driver.go",
-        "patch.go",
         "tools.go",
         "workspace.go",
     ],
@@ -13,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/filetool",
         "//packages/envoy/agentloop",
         "@com_github_google_uuid//:uuid",
     ],

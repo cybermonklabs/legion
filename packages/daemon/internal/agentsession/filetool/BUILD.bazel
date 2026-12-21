@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "filetool",
+    srcs = [
+        "filetool.go",
+        "patch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/filetool",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "filetool_test",
+    srcs = ["filetool_test.go"],
+    embed = [":filetool"],
+)

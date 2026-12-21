@@ -1,7 +1,6 @@
 // Package tools holds the harness's tools: the built-in ones and any compiled-in Go tool a driver
-// adds, in one Registry. The workspace tools (bash, read, write, edit and apply_patch) run in the
-// executor beside the workspace, each as a process under toolwrap: bash as `bash -c`, the file
-// tools as `legion harness tool <name>`, so they act as the tool user. The log tools (task, notes
+// adds, in one Registry. The workspace tools run as the tool user: a held child of
+// legion-toolwrap execs bash or runs the built-in file tool itself. The log tools (task, notes
 // and history) and every compiled-in tool run in the driver, which holds the session's log.
 package tools
 
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
 )
 
 // Tool is one tool as the model is offered it, and where it runs.
@@ -36,10 +36,10 @@ type Tool struct {
 // The built-in tools' names.
 const (
 	Bash       = "bash"
-	Read       = "read"
-	Write      = "write"
-	Edit       = "edit"
-	ApplyPatch = "apply_patch"
+	Read       = filetool.Read
+	Write      = filetool.Write
+	Edit       = filetool.Edit
+	ApplyPatch = filetool.ApplyPatch
 	Task       = "task"
 	Notes      = "notes"
 	History    = "history"
@@ -241,32 +241,15 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 	}
 	switch t.Name {
 	case Bash:
-		a, err := decode[bashArgs](args)
+		a, err := checkBash(args)
 		if err != nil {
 			return 0, err
-		}
-		if a.Timeout < 0 || a.Timeout > 3600 {
-			return 0, fmt.Errorf("timeout %d is outside 1 to 3600 seconds", a.Timeout)
 		}
 		if a.Timeout > 0 {
 			return time.Duration(a.Timeout) * time.Second, nil
 		}
-	case Read:
-		_, err := decode[readArgs](args)
-		return t.Deadline, err
-	case Write:
-		_, err := decode[writeArgs](args)
-		return t.Deadline, err
-	case Edit:
-		_, err := decode[editArgs](args)
-		return t.Deadline, err
-	case ApplyPatch:
-		a, err := decode[patchArgs](args)
-		if err != nil {
-			return 0, err
-		}
-		_, err = parsePatch(a.Input)
-		return t.Deadline, err
+	case Read, Write, Edit, ApplyPatch:
+		return t.Deadline, filetool.Check(t.Name, args)
 	case Task:
 		_, err := decode[taskArgs](args)
 		return 0, err
