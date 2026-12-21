@@ -742,6 +742,27 @@ test("j, k and the arrows step through thread rows, o opens them, y copies only 
   }
 });
 
+test("on a phone o follows the focused thread's page without opening the Inbox reading view @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const thread = await seedCommentThread(issue.key, "How far back?", "One hour.");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    const row = inboxList(page).locator(`[data-inbox-row="${replyRowId(thread)}"]`);
+    await row.focus();
+    await expect(row).toBeFocused();
+    await expect(page.getByTestId("inbox-reading-view")).toHaveCount(0);
+    await page.keyboard.press("o");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/comments/${thread}$`));
+  } finally {
+    await context.close();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // The reading pane's own keyboard: `l` into the pane, the browser's scrolling keys
 // there, and Escape back to the row `l` was pressed on. The pane is drawn from the split width, which
