@@ -75,7 +75,9 @@ const (
 
 // identifierTreeGenerated is a column, "table.column", whose values each run mints, and the code
 // that mints them. A time the code mints at an offset from its clock names the offsets: both sides'
-// values then lie in their windows at one same offset.
+// values then lie in their windows at one same offset. A time the code writes as a member of each
+// object of a JSON array column is named "table.column[].member": it binds at that member of each
+// element as a column's time does, and the rows pair with it set aside.
 type identifierTreeGenerated struct {
 	Column  string
 	Kind    identifierTreeGeneratedKind
@@ -204,11 +206,26 @@ func compareIdentifierTreeDumps(b, h identifierTreeSide, cfg identifierTreeCompa
 	}
 
 	ids, times := identifierTreeColumns{}, identifierTreeColumns{}
+	elementTimes := map[string]map[string]map[string]identifierTreeGenerated{}
 	for _, side := range sides {
 		identifierTreeSchemaGenerated(side.Dump, ids, times)
 	}
 	for _, g := range cfg.Generated {
 		table, column, _ := strings.Cut(g.Column, ".")
+		if array, member, element := strings.Cut(column, "[]."); element {
+			if g.Kind == identifierTreeGeneratedID {
+				pre = append(pre, fmt.Sprintf("generated %s: an id binds as a whole column, not as a member of an array's elements", g.Column))
+				continue
+			}
+			if elementTimes[table] == nil {
+				elementTimes[table] = map[string]map[string]identifierTreeGenerated{}
+			}
+			if elementTimes[table][array] == nil {
+				elementTimes[table][array] = map[string]identifierTreeGenerated{}
+			}
+			elementTimes[table][array][member] = g
+			continue
+		}
 		if g.Kind == identifierTreeGeneratedID {
 			ids.add(table, column, g)
 		} else {
@@ -242,6 +259,13 @@ func compareIdentifierTreeDumps(b, h identifierTreeSide, cfg identifierTreeCompa
 		_, id := ids[table][column]
 		_, generatedTime := times[table][column]
 		return id || generatedTime || references[table][column] != "" || tokens[table][column]
+	}
+	elementMembers := map[string]map[string][]string{}
+	for table, arrays := range elementTimes {
+		elementMembers[table] = map[string][]string{}
+		for array, members := range arrays {
+			elementMembers[table][array] = slices.Sorted(maps.Keys(members))
+		}
 	}
 
 	taken := map[string][2][]bool{}
@@ -280,7 +304,7 @@ func compareIdentifierTreeDumps(b, h identifierTreeSide, cfg identifierTreeCompa
 			if !ok {
 				continue
 			}
-			found := identifierTreePairRows(l.rows, r.rows, taken[name], func(column string) bool { return masked(name, column) }, loneCR[name], ids[name], binder)
+			found := identifierTreePairRows(l.rows, r.rows, taken[name], func(column string) bool { return masked(name, column) }, elementMembers[name], loneCR[name], ids[name], binder)
 			for _, p := range found {
 				bind(name, p)
 			}
@@ -375,6 +399,25 @@ func compareIdentifierTreeDumps(b, h identifierTreeSide, cfg identifierTreeCompa
 	for table, columns := range times {
 		for column, g := range columns {
 			timestamps[table+"."+column] = identifierTimestampBinding{SourceColumn: g.Source, Derived: identifierTreeTimeBinding(g, windows)}
+		}
+	}
+	for table, arrays := range elementTimes {
+		for array, members := range arrays {
+			longest := 0
+			for _, side := range tables {
+				if t := side[table]; t != nil {
+					for _, row := range t.rows {
+						if elements, ok := row.Columns[array].([]any); ok {
+							longest = max(longest, len(elements))
+						}
+					}
+				}
+			}
+			for member, g := range members {
+				for i := range longest {
+					timestamps[fmt.Sprintf("%s.%s[%d].%s", table, array, i, member)] = identifierTimestampBinding{SourceColumn: g.Source, Derived: identifierTreeTimeBinding(g, windows)}
+				}
+			}
 		}
 	}
 	for _, g := range cfg.RequestTimes {
@@ -567,16 +610,20 @@ func identifierTreeSchemaGenerated(dump storetest.DatabaseDump, ids, times ident
 }
 
 // identifierTreePairRows pairs the rows of one table of each side that taken does not hold yet,
-// and marks each pair taken. Rows pair by their contents, with masked columns set aside, each lone
-// CR of a loneCR column read as a line feed and each id of a left row that the binder pairs read as
-// its right partner; rows alike pair in the order of their generated ids, and a group the two sides
+// and marks each pair taken. Rows pair by their contents, with masked columns set aside, each
+// member elementMembers names set aside from each object of its array column, each lone CR of a
+// loneCR column read as a line feed and each id of a left row that the binder pairs read as its
+// right partner; rows alike pair in the order of their generated ids, and a group the two sides
 // hold unequally many of pairs as far as the smaller goes.
-func identifierTreePairRows(left, right []r4TableRow, taken [2][]bool, masked func(string) bool, loneCR map[string]bool, ids map[string]identifierTreeGenerated, binder *identifierIDBinder) [][2]int {
+func identifierTreePairRows(left, right []r4TableRow, taken [2][]bool, masked func(string) bool, elementMembers map[string][]string, loneCR map[string]bool, ids map[string]identifierTreeGenerated, binder *identifierIDBinder) [][2]int {
 	signature := func(row r4TableRow, rewrite bool) string {
 		kept := make(map[string]any, len(row.Columns))
 		for column, value := range row.Columns {
 			if masked(column) {
 				continue
+			}
+			if members := elementMembers[column]; len(members) > 0 {
+				value = identifierTreeWithoutElementMembers(value, members)
 			}
 			if rewrite {
 				value = identifierTreeRewritten(binder, value)
@@ -620,6 +667,23 @@ func identifierTreePairRows(left, right []r4TableRow, taken [2][]bool, masked fu
 		}
 	}
 	return pairs
+}
+
+// identifierTreeWithoutElementMembers is value, a JSON array, with members taken out of each of
+// its objects; any other value is value as it is.
+func identifierTreeWithoutElementMembers(value any, members []string) any {
+	elements, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	out := make([]any, len(elements))
+	for i, element := range elements {
+		if object, ok := element.(map[string]any); ok {
+			element = wtobWithout(object, members...)
+		}
+		out[i] = element
+	}
+	return out
 }
 
 // identifierTreeRewritten is value with each whole id token of its strings that the binder pairs
@@ -993,7 +1057,10 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "design_gate_publications.published_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a design gate publication (api/issue_design_gates.go:313)"},
 	{Column: "merge_bot_groups.pass_at", Kind: identifierTreeGeneratedTime, Source: "select now() of the staging rig's group (mergebot/staging_test.go recordGroup)"},
 	{Column: "merge_bot_merges.posted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a success post (mergebot/mergebotstore/landing.go:60)"},
-	{Column: "merge_bot_merges.confirmed_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a confirmed merge (mergebot/mergebotstore/landing.go:93)"},
+	{Column: "merge_bot_merges.confirmed_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a confirmed merge (mergebot/mergebotstore/landing.go:94)"},
+	{Column: "merge_bot_merges.refused_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a merge's first recorded refusal (mergebot/mergebotstore/landing.go:114)"},
+	{Column: "merge_bot_merges.failure_posted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a merge's first recorded failure post (mergebot/mergebotstore/landing.go:128)"},
+	{Column: "merge_bot_merges.layers[].landed_at", Kind: identifierTreeGeneratedTime, Source: "a layer's merged_at, or its squash commit's committer date, as the run's GitHub stand-in answers it (mergebot/landing.go:166,377,645)"},
 	{Column: "merge_bot_queue_reads.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:391)"},
 	{Column: "merge_window_queues.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:342)"},
 	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the repository read's start (delivery/window_reconcile.go:873)"},
@@ -1437,7 +1504,13 @@ func identifierTreeRunCauseOutsideWindow(_, h *identifierTreeSide) bool {
 // comparison fail, naming what changed. A control no equal pair can take is a failure.
 func runIdentifierTreeControls(t *testing.T, names []string, pair func(name string) ([2]identifierTreeSide, error)) {
 	t.Helper()
-	for _, control := range identifierTreeControls {
+	runIdentifierTreeControlList(t, identifierTreeControls, names, pair)
+}
+
+// runIdentifierTreeControlList is runIdentifierTreeControls over controls.
+func runIdentifierTreeControlList(t *testing.T, controls []identifierTreeControl, names []string, pair func(name string) ([2]identifierTreeSide, error)) {
+	t.Helper()
+	for _, control := range controls {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
 			for _, name := range names {
@@ -1468,7 +1541,8 @@ func runIdentifierTreeControls(t *testing.T, names []string, pair func(name stri
 
 // Each control's change of a synthetic owner dump that compares equal to the other side's makes
 // the comparison fail, naming what changed. The dumps are written here, so the controls need no
-// owner test's run; TestIdentifierTreeDumpsCompareBToH runs them on the owner tests' dumps.
+// owner test's run; TestIdentifierTreeDumpsCompareBToH runs them on the owner tests' dumps. The
+// merge journal's controls run on the synthetic journal alone.
 func TestIdentifierTreeComparisonControls(t *testing.T) {
 	t.Parallel()
 	pairs := identifierTreeSyntheticPairs(t)
@@ -1486,12 +1560,77 @@ func TestIdentifierTreeComparisonControls(t *testing.T) {
 		}
 	}
 	runIdentifierTreeControls(t, names, func(name string) ([2]identifierTreeSide, error) { return pairs[name], nil })
+	runIdentifierTreeControlList(t, identifierTreeMergeJournalControls, []string{identifierTreeSyntheticMergeJournal},
+		func(name string) ([2]identifierTreeSide, error) { return pairs[name], nil })
 }
 
-// identifierTreeSyntheticPairs are B's and H's dumps of two owner tests, B's run an hour before
+// identifierTreeSyntheticMergeJournal names the synthetic pair of the merge journal: a merge the
+// bot refused and posted the failure of, and a stack of two layers it confirmed, each time minted
+// in its own side's run.
+const identifierTreeSyntheticMergeJournal = "synthetic/merge-journal"
+
+// identifierTreeMergeJournalControls move one of the journal's minted times of H's run out of
+// H's run window, or give H's layer a landing time B's lacks: each must fail, naming the place.
+var identifierTreeMergeJournalControls = []identifierTreeControl{
+	{name: "a refusal's time outside H's run window", want: ".refused_at generated times", apply: identifierTreeMergeTimeOutsideWindow("refused_at")},
+	{name: "a failure post's time outside H's run window", want: ".failure_posted_at generated times", apply: identifierTreeMergeTimeOutsideWindow("failure_posted_at")},
+	{name: "a layer's landing time outside H's run window", want: ".layers[0].landed_at generated times", apply: identifierTreeLandedAt(func(h *identifierTreeSide, layer map[string]any) bool {
+		if _, ok := layer["landed_at"]; !ok {
+			return false
+		}
+		layer["landed_at"] = h.Dump.WindowStart.Add(-time.Hour).Format(time.RFC3339Nano)
+		return true
+	})},
+	{name: "a landing time on H's layer alone", want: ".layers[0].landed_at", apply: identifierTreeLandedAt(func(h *identifierTreeSide, layer map[string]any) bool {
+		if _, ok := layer["landed_at"]; ok {
+			return false
+		}
+		layer["landed_at"] = h.Dump.WindowStart.Add(time.Minute).Format(time.RFC3339Nano)
+		return true
+	})},
+}
+
+// identifierTreeMergeTimeOutsideWindow moves column of a merge_bot_merges row of H's that holds
+// one to an hour before H's run window.
+func identifierTreeMergeTimeOutsideWindow(column string) func(_, h *identifierTreeSide) bool {
+	return func(_, h *identifierTreeSide) bool {
+		before := h.Dump.WindowStart.Add(-time.Hour).Format(time.RFC3339Nano)
+		return identifierTreeEditRows(h, "merge_bot_merges", func(rows []map[string]any) ([]map[string]any, bool) {
+			for _, row := range rows {
+				if _, ok := row[column].(string); ok {
+					row[column] = before
+					return rows, true
+				}
+			}
+			return rows, false
+		})
+	}
+}
+
+// identifierTreeLandedAt lets edit change the first layer of a merge_bot_merges row of H's, and
+// reports whether it did.
+func identifierTreeLandedAt(edit func(h *identifierTreeSide, layer map[string]any) bool) func(_, h *identifierTreeSide) bool {
+	return func(_, h *identifierTreeSide) bool {
+		return identifierTreeEditRows(h, "merge_bot_merges", func(rows []map[string]any) ([]map[string]any, bool) {
+			for _, row := range rows {
+				layers, _ := row["layers"].([]any)
+				if len(layers) == 0 {
+					continue
+				}
+				if layer, ok := layers[0].(map[string]any); ok && edit(h, layer) {
+					return rows, true
+				}
+			}
+			return rows, false
+		})
+	}
+}
+
+// identifierTreeSyntheticPairs are B's and H's dumps of three owner tests, B's run an hour before
 // H's, each pair equal under the owner comparison: one whose rows and stand-in exchanges hold run
-// times, a token mint and its expiry, and a stored text whose lone CR H keeps as a line feed; and
-// the window head repair's guard row, where B writes #44's facts once more than H.
+// times, a token mint and its expiry, and a stored text whose lone CR H keeps as a line feed; the
+// window head repair's guard row, where B writes #44's facts once more than H; and the merge
+// journal, whose refusal, failure post and layer landing times each run mints.
 func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide {
 	t.Helper()
 	text := storetest.DatabaseColumn{Type: "text"}
@@ -1569,8 +1708,33 @@ func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide
 		}
 	}
 
+	mergeJournal := func(role string) identifierTreeSide {
+		layer := func(number int, head, commit string, landed time.Duration) map[string]any {
+			out := map[string]any{"number": number, "head": head, "commit": commit}
+			if landed > 0 {
+				out["landed_at"] = at(role, landed)
+			}
+			return out
+		}
+		return identifierTreeSide{
+			Role: role,
+			Dump: dump(role, map[string]storetest.DatabaseTable{
+				"merge_bot_merges": table([]string{"id"},
+					map[string]storetest.DatabaseColumn{"id": {Type: "bigint", Identity: "a"}, "action": text, "refused_kind": text, "refused_reason": text,
+						"confirmed_at": timestamptz, "refused_at": timestamptz, "failure_posted_at": timestamptz, "layers": jsonb},
+					map[string]any{"id": 1, "action": "failure_posted", "refused_kind": "github_refused", "refused_reason": "GitHub refused the merge of #7: 405 Base branch was modified",
+						"confirmed_at": nil, "refused_at": at(role, 2*time.Minute), "failure_posted_at": at(role, 3*time.Minute), "layers": []any{layer(7, "4f2c1e0", "", 0)}},
+					map[string]any{"id": 2, "action": "confirmed", "refused_kind": "", "refused_reason": "", "confirmed_at": at(role, 4*time.Minute+2*time.Second),
+						"refused_at": nil, "failure_posted_at": nil,
+						"layers": []any{layer(8, "9b0d3a7", "1e4f0a2", 4*time.Minute), layer(9, "77c1d05", "2b6e9c4", 4*time.Minute+time.Second)}},
+				),
+			}),
+		}
+	}
+
 	return map[string][2]identifierTreeSide{
 		"synthetic/owner-rows": {ownerRows("B"), ownerRows("H")},
 		"synthetic/TestWindowReconcileRecordsAndLogsEachUnreadCause" + identifierTreeGuardSkipRow: {guardRow("B"), guardRow("H")},
+		identifierTreeSyntheticMergeJournal: {mergeJournal("B"), mergeJournal("H")},
 	}
 }
