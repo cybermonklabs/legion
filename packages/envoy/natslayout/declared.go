@@ -51,9 +51,10 @@ type store struct {
 	today       bool
 }
 
-// stores are every stream and bucket that bus, topology's table, consumernames, natsgrant's hold
-// barrier and listenerwire/native name, in the order the store accounts list them. The intake
-// receiver's two stores are no ordinary principal's: only INTAKE's crossings reach them.
+// stores are every stream and bucket that bus, topology's table and names, consumernames,
+// natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
+// them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
+// them; nor are catch-up's three, which only CATCHUP_STORE's reach.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},
@@ -89,6 +90,9 @@ func stores() []store {
 	bucket(native.ContextRecordsBucket, StoreAccount, false)
 	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
+	for _, stream := range catchupStores() {
+		rows = append(rows, store{stream, StoreAccount, false})
+	}
 	return rows
 }
 
@@ -245,7 +249,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		for _, st := range table {
-			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies {
+			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies && !slices.Contains(catchupStores(), st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
 			if st.today {
@@ -337,6 +341,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 	// stored-message delete.
 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+
+	// CATCHUP_STORE: each of catch-up's storage calls, same-name from the account that holds the
+	// store it targets, a durable's stream for a durable.
+	targets := catchupTargets()
+	for _, c := range in.CatchupStorageCalls {
+		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+	}
 
 	var disjoint []DisjointPair
 	if step == StepContainment {
@@ -594,8 +605,8 @@ func (b *builder) stream(from, to, subject string) {
 // checkInputs refuses an input a declaration cannot take, naming it: an edge machine id that the
 // edge refuses, since its inbox prefix would be no one subject token or could spell another
 // machine's, or that is named twice; a malformed context-source row; a reader that is no
-// provisioned reader of the presence or position bucket named by one durable token; and an empty
-// live subject.
+// provisioned reader of the presence or position bucket named by one durable token; an empty
+// live subject; and catch-up's storage calls and stream subjects checkCatchupStorage refuses.
 func checkInputs(in Inputs) error {
 	for i, id := range in.EdgeMachines {
 		if !natsgrant.MachineIDToken(id) {
@@ -632,7 +643,7 @@ func checkInputs(in Inputs) error {
 			return errors.New("natslayout: a catch-up live subject is empty")
 		}
 	}
-	return nil
+	return checkCatchupStorage(in)
 }
 
 // checkContextService refuses a context-source service row with no subject, no local subject or

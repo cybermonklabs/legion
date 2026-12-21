@@ -117,6 +117,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legiontasks",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",

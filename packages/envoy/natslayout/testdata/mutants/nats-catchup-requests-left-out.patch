@@ -1,0 +1,18 @@
+# nats-catchup-requests-left-out: the store table leaves ENVOY_CATCHUP_REQUESTS out of every step.
+# package: ./natslayout/
+# must fail: TestOnlyStoreAccountsHoldJetStream
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -90,7 +90,7 @@
+ 	bucket(native.ContextRecordsBucket, StoreAccount, false)
+ 	deliveries, bodies, _ := intakeStores()
+ 	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
+-	for _, stream := range catchupStores() {
++	for _, stream := range catchupStores()[1:] {
+ 		rows = append(rows, store{stream, StoreAccount, false})
+ 	}
+ 	return rows

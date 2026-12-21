@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/natslayout/verify"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var updateStepGoldens = flag.Bool("update-step-goldens", false, "rewrite the step renders' goldens in testdata")
@@ -635,6 +636,68 @@ func TestTheContainmentRenderPassesItsVerifierWithContextRows(t *testing.T) {
 		l.Disjoint[0].ClientDeny = []string{meet}
 		_, err := core.RenderLayout(a, l)
 		require.NoError(t, err, "a deny that covers only what both imports match is refused")
+	})
+}
+
+// The catch-up storage input adds imports to CATCHUP_STORE alone. Rendered through the verified
+// path at each step with the fixture calls (catchupInputs) and with none, the verifier passes
+// both; in the parsed render with the calls, CATCHUP_STORE imports exactly each call, same-name
+// from the account that holds its target's stream, and $JS.API.INFO from JETSTREAM, and each
+// call's export carries a stream response for a pull and no response type, nats-server's one
+// answer, for every other call; every other account imports the same as in the render with none.
+// refused-row: a row of the role service's dead letters, which the family table gives the role
+// account alone, is refused by the verifier's classification.
+func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
+	t.Parallel()
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			a := stepRenderInput(t, step)
+			in := catchupInputs(t, a.EdgeMachines)
+			with, err := core.RenderStep(a, in)
+			require.NoError(t, err, "the render with catch-up's storage calls")
+			without, err := core.RenderStep(a, productionInputs(t, a.EdgeMachines))
+			require.NoError(t, err, "the render with none")
+			got, bare := renderedAccounts(t, with), renderedAccounts(t, without)
+
+			l := declaredStep(t, step, in)
+			holder := func(stream string) string {
+				i := slices.IndexFunc(l.Accounts, func(a natslayout.Account) bool {
+					return a.JetStream != nil && slices.Contains(a.JetStream.Streams, stream)
+				})
+				require.GreaterOrEqual(t, i, 0, "%s holds no %s", step, stream)
+				return l.Accounts[i].Name
+			}
+			info := "$JS.API.INFO"
+			want := []renderedImport{{service: true, from: natslayout.JetStreamAccount, subject: info, local: info}}
+			for _, c := range in.CatchupStorageCalls {
+				from := holder(catchupStream(c.Target))
+				want = append(want, renderedImport{service: true, from: from, subject: c.Call, local: c.Call})
+				response := ""
+				if c.Response == topology.ResponseStream {
+					response = "stream"
+				}
+				require.Equal(t, response, got[from].serviceExports[c.Call], "the response type of %s's export of %s", from, c.Call)
+			}
+			require.ElementsMatch(t, want, got[natslayout.CatchupStoreAccount].imports)
+			require.Len(t, got, len(bare))
+			for name, account := range bare {
+				if name != natslayout.CatchupStoreAccount {
+					require.ElementsMatch(t, account.imports, got[name].imports, "%s's imports", name)
+				}
+			}
+		})
+	}
+
+	t.Run("refused-row", func(t *testing.T) {
+		t.Parallel()
+		const roleDeadLetters = "notifications.envoy.deadletter.r.*.*"
+		a := stepRenderInput(t, natslayout.StepFirstHold)
+		in := catchupInputs(t, a.EdgeMachines)
+		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], roleDeadLetters)
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: topology.ResponseSingleton})
+		_, err := core.RenderStep(a, in)
+		requireRenderRefusal(t, err, verify.RuleClassification, roleDeadLetters)
 	})
 }
 

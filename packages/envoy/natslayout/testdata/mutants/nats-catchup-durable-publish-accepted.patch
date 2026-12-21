@@ -1,0 +1,14 @@
+# nats-catchup-durable-publish-accepted: a put or stored publish targeted at a durable is judged by its stream's captures, so a publish aimed at catchup-retirements is declared.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/publish-on-a-durable
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -119,7 +119,7 @@
+ 			}
+ 			continue
+ 		}
+-		if target.durable != "" || !slices.ContainsFunc(captures[target.stream], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
++		if !slices.ContainsFunc(captures[target.stream], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s lies in no capture of its target %s", c.Call, c.Target)
+ 		}
+ 	}

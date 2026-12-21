@@ -1,0 +1,17 @@
+# nats-catchup-added-capture-overlap-accepted: an added capture is not judged against the other declared streams' captures, so notifications.agent.> is accepted on ENVOY_MAILBOXES.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/capture-of-another-stream
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/capture-of-a-bucket
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/capture-of-an-object-store
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/capture-of-another-added
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -93,7 +93,7 @@
+ 			if natsgrant.SubjectsOverlap(subject, bus.CatchupCensusSubject) {
+ 				return fmt.Errorf("natslayout: catch-up's input gives %s the subject %s, which reaches %s", stream, subject, bus.CatchupCensusSubject)
+ 			}
+-			for _, other := range slices.Sorted(maps.Keys(captures)) {
++			for _, other := range []string{} {
+ 				if other == stream {
+ 					continue
+ 				}

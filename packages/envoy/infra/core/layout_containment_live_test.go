@@ -17,10 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscensus"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The containment render's Dispatch grant keeps main's _INBOX.> subscribe, and a Dispatch client's
@@ -460,6 +462,195 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 					want = 1
 				}
 				require.Len(t, answers(t, clients.Conn, "$JS.API.STREAM.INFO."+stream, nil), want, "a CLIENTS info of %s", stream)
+			}
+		})
+	}
+}
+
+// requireNoResponders requires conn's request on subject with body to be refused with no
+// responders: no import of conn's account carries it.
+func requireNoResponders(t *testing.T, conn *natsgo.Conn, subject string, body []byte) {
+	t.Helper()
+	_, err := conn.Request(subject, body, testwait.UntilGiveUp(t))
+	require.ErrorIs(t, err, natsgo.ErrNoResponders, "%s", subject)
+}
+
+// answerOf is the first answer to conn's request on subject with body, which the test requires.
+func answerOf(t *testing.T, conn *natsgo.Conn, subject string, body []byte) string {
+	t.Helper()
+	msg, err := conn.Request(subject, body, testwait.UntilGiveUp(t))
+	require.NoError(t, err, "no answer to %s", subject)
+	return string(msg.Data)
+}
+
+// accountStreams is the stream count of the account info answer data holds.
+func accountStreams(t *testing.T, data []byte) int {
+	t.Helper()
+	var info struct {
+		Streams int `json:"streams"`
+		Error   any `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(data, &info))
+	require.Nil(t, info.Error, "the account info answers an error: %s", data)
+	return info.Streams
+}
+
+// The catch-up storage account, rendered from the fixture input (catchupInputs): at each step
+// CATCHUP_STORE holds no JetStream and catch-up's storage alone, and catch-up's three stores sit in
+// JETSTREAM at the first hold and in STORE at the containment cut. A static user in CATCHUP_STORE
+// under a grant that allows the input's calls makes each through the account's same-name imports,
+// from the account that holds its store: each stored publish and put gets a PubAck that names its
+// stream and is stored, each direct get returns the stored value, each info names its stream or
+// durable with no error code, each pull for two messages returns both, and each acknowledgement
+// takes its message from the durable's num_ack_pending; its $JS.API.INFO is JETSTREAM's. A static
+// user in SERVING under the same grant gets no responders on each request of the input, so none of
+// its publishes or puts gets a PubAck or stores anything, and its acknowledgement, judged while two
+// messages are pulled and unacknowledged, leaves num_ack_pending at two.
+func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
+	t.Parallel()
+	in := catchupInputs(t, nil)
+	allow := []string{"$JS.API.INFO"}
+	for _, c := range in.CatchupStorageCalls {
+		allow = append(allow, c.Call)
+	}
+	grant := natsgrant.Permissions{Publish: allow, Subscribe: []string{"_INBOX.>"}}
+	requests := []string{strings.TrimSuffix(catchupRequestsFixture, ">") + "r1", strings.TrimSuffix(catchupRequestsFixture, ">") + "r2"}
+	publishes := map[string]string{
+		"notifications.envoy.catchup.visibility": bus.Stream,
+		"notifications.envoy.deadletter.s1.c1":   bus.Stream,
+		requests[0]:                              topology.CatchupRequestsStream,
+		requests[1]:                              topology.CatchupRequestsStream,
+	}
+	for _, stream := range catchupBuckets {
+		publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+	}
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			l := declaredStep(t, step, in)
+			catchupAccount, ok := l.Account(natslayout.CatchupStoreAccount)
+			require.True(t, ok, "%s declares no CATCHUP_STORE", step)
+			require.Nil(t, catchupAccount.JetStream, "CATCHUP_STORE holds JetStream")
+			for _, p := range l.Placements {
+				if p.Account == natslayout.CatchupStoreAccount {
+					require.Equal(t, natsgrant.KindCatchupStore, p.Kind, "CATCHUP_STORE holds %s/%s", p.Kind, p.User)
+				}
+			}
+			stores := natslayout.JetStreamAccount
+			if step == natslayout.StepContainment {
+				stores = natslayout.StoreAccount
+			}
+			for _, stream := range []string{topology.CatchupRequestsStream, "KV_" + native.TransfersBucket, "KV_" + topology.SenderBudgetBucket} {
+				require.Equal(t, stores, holderOf(t, l, stream), "the holder of %s", stream)
+			}
+
+			sides, added := storeSides(t, l, catchupStoreStreams()...)
+			catchup := &rigStatic{name: "fixture-catchup-store", account: natslayout.CatchupStoreAccount, grant: grant}
+			serving := &rigStatic{name: "fixture-catchup-serving", account: natslayout.ServingAccount, grant: grant}
+			r := startStepRig(t, step, &in, nil, "", append(added, catchup, serving)...)
+			conns := map[string]*natsgo.Conn{}
+			side := func(stream string) *natsgo.Conn {
+				admin := sides[stream]
+				if conns[admin.name] == nil {
+					conns[admin.name] = static(t, r.s.url, admin.name, admin.seed).Conn
+				}
+				return conns[admin.name]
+			}
+			streams := map[string]jetstream.Stream{
+				native.MailboxStream:           createIn(t, side(native.MailboxStream), native.MailboxStream, mailboxTestFamily),
+				bus.Stream:                     createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCarriedSubjects(), catchupFamilies, []string{catchupRetirements})...),
+				topology.CatchupRequestsStream: createIn(t, side(topology.CatchupRequestsStream), topology.CatchupRequestsStream, catchupRequestsFixture),
+			}
+			for _, stream := range catchupBuckets {
+				streams[stream] = createIn(t, side(stream), stream, "$KV."+strings.TrimPrefix(stream, "KV_")+".>")
+			}
+			consumers := map[string]jetstream.Consumer{}
+			for _, d := range catchupDurables {
+				config := jetstream.ConsumerConfig{Durable: d.name, AckPolicy: jetstream.AckExplicitPolicy}
+				if d.stream == bus.Stream {
+					config.FilterSubject = catchupRetirements
+				}
+				consumer, err := rigJetStream(t, side(d.stream)).CreateOrUpdateConsumer(rigContext(t), d.stream, config)
+				require.NoError(t, err)
+				consumers[d.name] = consumer
+			}
+			for _, partition := range []string{"p1", "p2"} {
+				storeOn(t, side(bus.Stream), strings.TrimSuffix(catchupRetirements, "*")+partition, "retire")
+			}
+			held := func() map[string]uint64 {
+				counts := map[string]uint64{}
+				for stream, s := range streams {
+					counts[stream] = streamMsgs(t, s)
+				}
+				return counts
+			}
+			c := connectStatic(t, r.s.url, catchup)
+			sv := connectStatic(t, r.s.url, serving)
+
+			before := held()
+			for subject := range publishes {
+				requireNoResponders(t, sv.Conn, subject, []byte("serving"))
+			}
+			for _, call := range in.CatchupStorageCalls {
+				if strings.HasPrefix(call.Call, "$JS.API.") {
+					requireNoResponders(t, sv.Conn, instance(call.Call), nil)
+				}
+			}
+			require.Equal(t, before, held(), "a SERVING publish or put was stored")
+
+			for subject, stream := range publishes {
+				count := streamMsgs(t, streams[stream])
+				ack := answerOf(t, c.Conn, subject, []byte("stored "+subject))
+				require.Contains(t, ack, `"stream":"`+stream+`"`, "the PubAck of %s", subject)
+				require.NotContains(t, ack, `"error"`, "the PubAck of %s", subject)
+				require.Equal(t, count+1, streamMsgs(t, streams[stream]), "%s was not stored in %s", subject, stream)
+			}
+			for _, stream := range catchupBuckets {
+				key := "$KV." + strings.TrimPrefix(stream, "KV_") + ".k1"
+				require.Equal(t, "stored "+key, answerOf(t, c.Conn, "$JS.API.DIRECT.GET."+stream+"."+key, nil), "the direct get of %s", key)
+			}
+			for _, stream := range catchupStoreStreams() {
+				info := answerOf(t, c.Conn, "$JS.API.STREAM.INFO."+stream, nil)
+				require.Contains(t, info, `"name":"`+stream+`"`, "the info of %s", stream)
+				require.NotContains(t, info, `"error"`, "the info of %s", stream)
+			}
+			own := accountStreams(t, []byte(answerOf(t, side(bus.Stream), "$JS.API.INFO", nil)))
+			require.Equal(t, own, accountStreams(t, []byte(answerOf(t, c.Conn, "$JS.API.INFO", nil))), "CATCHUP_STORE's account info is not JETSTREAM's")
+
+			for _, d := range catchupDurables {
+				consumer := d.stream + "." + d.name
+				t.Run(d.name, func(t *testing.T) {
+					info := answerOf(t, c.Conn, "$JS.API.CONSUMER.INFO."+consumer, nil)
+					require.Contains(t, info, `"name":"`+d.name+`"`, "the info of %s", consumer)
+					require.Contains(t, info, `"stream_name":"`+d.stream+`"`, "the info of %s", consumer)
+					require.NotContains(t, info, `"error"`, "the info of %s", consumer)
+
+					var pulled []string
+					for _, msg := range answers(t, c.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":2,"expires":5000000000}`)) {
+						if strings.HasPrefix(msg.Reply, "$JS.ACK."+consumer+".") {
+							pulled = append(pulled, msg.Reply)
+						}
+					}
+					require.Len(t, pulled, 2, "the pull for two messages of %s", consumer)
+					pending := func() int {
+						info, err := consumers[d.name].Info(rigContext(t))
+						require.NoError(t, err)
+						return info.NumAckPending
+					}
+					require.Equal(t, 2, pending(), "%s's num_ack_pending after the pull", consumer)
+
+					requireNoResponders(t, sv.Conn, pulled[0], []byte("+ACK"))
+					require.NoError(t, sv.Publish(pulled[1], []byte("+ACK")))
+					require.NoError(t, sv.Flush())
+					testwait.Span(t, noAnswer, "an acknowledgement that crosses nowhere changes nothing, so the test listens for the wait before it reads the durable")
+					require.Equal(t, 2, pending(), "a SERVING acknowledgement changed %s's num_ack_pending", consumer)
+
+					for k, reply := range pulled {
+						_, err := c.Request(reply, []byte("+ACK"), testwait.UntilGiveUp(t))
+						require.NoError(t, err, "the acknowledgement of %s", reply)
+						require.Equal(t, 1-k, pending(), "%s's num_ack_pending after an acknowledgement", consumer)
+					}
+				})
 			}
 		})
 	}

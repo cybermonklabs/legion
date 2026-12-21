@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -220,6 +222,75 @@ func contextInputs() natslayout.Inputs {
 		ContextSourceServices: []natslayout.ContextService{contextInfoRow, contextResetRow, contextFlowFirstRow, contextFlowSecondRow},
 		ContextSourceStreams:  []natslayout.ContextStream{contextStreamRow},
 	}
+}
+
+// The fixture of catch-up's storage: a subject of the catch-up requests stream, whose subjects no
+// approved spec names yet; the filter of catch-up's retirement durable; the notification stream's
+// two catch-up families, which no stream of this module captures yet; catch-up's buckets, each by
+// its stream; and its two durables, each with the stream it reads.
+const (
+	catchupRequestsFixture = "layout.catchup.requests.>"
+	catchupRetirements     = "notifications.envoy.retire.*"
+)
+
+var (
+	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.deadletter.*.*"}
+	catchupBuckets  = []string{"KV_" + native.ContextRecordsBucket, "KV_" + native.TransfersBucket, "KV_" + native.PositionsBucket, "KV_" + topology.SenderBudgetBucket}
+	catchupDurables = []struct{ name, stream string }{
+		{topology.CatchupRequestsDurable, topology.CatchupRequestsStream},
+		{topology.CatchupRetirementsDurable, bus.Stream},
+	}
+)
+
+// catchupStoreStreams are the streams of catch-up's seven stores.
+func catchupStoreStreams() []string {
+	return append([]string{native.MailboxStream, bus.Stream, topology.CatchupRequestsStream}, catchupBuckets...)
+}
+
+// catchupInputs are a hub's production inputs for edgeMachines with catch-up's storage calls as a
+// fixture: the stored publishes of the notification stream's two catch-up families and of a
+// request, an info of each of the seven stores, a put and a direct get of each bucket, and an info,
+// a pull and the acknowledgements of each durable; with the requests stream's fixture subject and
+// the two catch-up families as the subjects the notification stream adds.
+func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
+	t.Helper()
+	single, streamed := topology.ResponseSingleton, topology.ResponseStream
+	in := productionInputs(t, edgeMachines)
+	for _, family := range catchupFamilies {
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: family, Target: bus.Stream, Response: single})
+	}
+	in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: catchupRequestsFixture, Target: topology.CatchupRequestsStream, Response: single})
+	for _, stream := range catchupStoreStreams() {
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
+		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls,
+				natslayout.CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single},
+				natslayout.CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
+			)
+		}
+	}
+	for _, d := range catchupDurables {
+		consumer := d.stream + "." + d.name
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls,
+			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: d.name, Response: single},
+			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: d.name, Response: streamed},
+			natslayout.CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: d.name, Response: single},
+		)
+	}
+	in.CatchupStreamSubjects = map[string][]string{
+		topology.CatchupRequestsStream: {catchupRequestsFixture},
+		bus.Stream:                     slices.Clone(catchupFamilies),
+	}
+	return in
+}
+
+// catchupStream is the stream a catch-up storage row's target is on: the store itself, or a
+// durable's stream.
+func catchupStream(target string) string {
+	if i := slices.IndexFunc(catchupDurables, func(d struct{ name, stream string }) bool { return d.name == target }); i >= 0 {
+		return catchupDurables[i].stream
+	}
+	return target
 }
 
 func layoutAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Account {

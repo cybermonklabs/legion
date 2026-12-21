@@ -1,0 +1,14 @@
+# nats-contains-star-holds-gt: tokensContain lets a pattern's * hold a subject's >, so a.* contains a.>.
+# package: ./natsgrant/
+# must fail: TestSubjectsOverlapIsTheServersRelation/contains
+--- a/packages/envoy/internal/bus/stored.go
++++ b/packages/envoy/internal/bus/stored.go
+@@ -772,7 +772,7 @@
+ 			return false
+ 		}
+ 		subjectToken := subjectTokens[index]
+-		if subjectToken == ">" {
++		if subjectToken == ">" && patternToken != "*" {
+ 			return false
+ 		}
+ 		if patternToken != "*" && patternToken != subjectToken {

@@ -420,8 +420,9 @@ func subjectCorpus(t *testing.T) []string {
 // natsgrant's overlap is nats-server's: SubjectsOverlap equals server.SubjectsCollide for every
 // pair of the corpus, and SubjectsMeet's answer is that relation with a pattern every input
 // contains, which is the first input itself exactly when it lies inside the second
-// (server.SubjectMatchesFilter); the table pins the whole intersection of each shape, in both
-// operand orders.
+// (server.SubjectMatchesFilter); bus.SubjectContains, which the layout judges an input's row by,
+// is server.SubjectMatchesFilter for every pair; the table pins the whole intersection of each
+// shape, in both operand orders.
 func TestSubjectsOverlapIsTheServersRelation(t *testing.T) {
 	t.Parallel()
 	corpus := subjectCorpus(t)
@@ -448,6 +449,14 @@ func TestSubjectsOverlapIsTheServersRelation(t *testing.T) {
 				}
 				require.True(t, natsserver.SubjectMatchesFilter(meet, a) && natsserver.SubjectMatchesFilter(meet, b),
 					"SubjectsMeet(%q, %q) = %q, which one of them does not contain", a, b, meet)
+			}
+		}
+	})
+	t.Run("contains", func(t *testing.T) {
+		t.Parallel()
+		for _, a := range corpus {
+			for _, b := range corpus {
+				require.Equal(t, natsserver.SubjectMatchesFilter(a, b), bus.SubjectContains(b, a), "SubjectContains(%q, %q)", b, a)
 			}
 		}
 	})

@@ -1,0 +1,16 @@
+# nats-catchup-store-today: the store table marks ENVOY_CATCHUP_REQUESTS as a store today's clients reach, so CLIENTS imports its calls at the containment cut.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -91,7 +91,7 @@
+ 	deliveries, bodies, _ := intakeStores()
+ 	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
+ 	for _, stream := range catchupStores() {
+-		rows = append(rows, store{stream, StoreAccount, false})
++		rows = append(rows, store{stream, StoreAccount, stream == topology.CatchupRequestsStream})
+ 	}
+ 	return rows
+ }

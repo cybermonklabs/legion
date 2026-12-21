@@ -1,0 +1,14 @@
+# nats-catchup-production-input-filled: the production inputs carry one catch-up storage row, so the production render gives CATCHUP_STORE a storage import.
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -782,7 +782,7 @@
+ // subject; each stream row into a ContextStream; and each consumer the table declares on the
+ // presence or position bucket into one of fan-out's readers, by its stream and durable.
+ func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+-	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
++	in := Inputs{EdgeMachines: slices.Clone(edgeMachines), CatchupStorageCalls: []CatchupStorageCall{{Call: jsAPI + "STREAM.INFO." + native.MailboxStream, Target: native.MailboxStream, Response: topology.ResponseSingleton}}}
+ 	for _, row := range rows.Services {
+ 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
+ 		if err := checkContextService(service); err != nil {

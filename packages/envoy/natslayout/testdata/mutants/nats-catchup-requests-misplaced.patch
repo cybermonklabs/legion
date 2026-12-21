@@ -1,0 +1,22 @@
+# nats-catchup-requests-misplaced: the containment cut places ENVOY_CATCHUP_REQUESTS in LEGACY in place of STORE.
+# package: ./natslayout/
+# must fail: TestOnlyStoreAccountsHoldJetStream
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -91,7 +91,11 @@
+ 	deliveries, bodies, _ := intakeStores()
+ 	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
+ 	for _, stream := range catchupStores() {
+-		rows = append(rows, store{stream, StoreAccount, false})
++		account := StoreAccount
++		if stream == topology.CatchupRequestsStream {
++			account = LegacyAccount
++		}
++		rows = append(rows, store{stream, account, false})
+ 	}
+ 	return rows
+ }

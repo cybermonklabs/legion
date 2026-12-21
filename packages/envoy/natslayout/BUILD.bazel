@@ -5,6 +5,7 @@ all_files()
 go_library(
     name = "natslayout",
     srcs = [
+        "catchup.go",
         "declared.go",
         "layout.go",
         "step.go",

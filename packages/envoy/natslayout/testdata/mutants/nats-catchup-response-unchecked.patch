@@ -1,0 +1,14 @@
+# nats-catchup-response-unchecked: a catch-up storage row with no response type is declared.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-response-type
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -110,8 +110,6 @@
+ 			return fmt.Errorf("natslayout: a catch-up storage row of %s names no call", c.Target)
+ 		case !ok:
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores and durables", c.Call, c.Target)
+-		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:
+-			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
+ 		}
+ 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
+ 			if stream, consumer := jsNames(c.Call); stream != target.stream || (target.durable != "" && consumer != target.durable) {

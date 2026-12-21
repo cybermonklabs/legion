@@ -4,13 +4,13 @@
 # must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -88,7 +88,8 @@
+@@ -89,7 +89,8 @@
  	bucket(native.PositionsBucket, StoreAccount, false)
  	bucket(native.ContextRecordsBucket, StoreAccount, false)
  	deliveries, bodies, _ := intakeStores()
 -	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
-+	rows = append(rows, store{bodies, StoreAccount, false}) // 
++	rows = append(rows, store{bodies, StoreAccount, false})
 +	_ = deliveries
- 	return rows
- }
- 
+ 	for _, stream := range catchupStores() {
+ 		rows = append(rows, store{stream, StoreAccount, false})
+ 	}

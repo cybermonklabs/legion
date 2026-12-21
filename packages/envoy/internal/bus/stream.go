@@ -293,6 +293,10 @@ const (
 // for its own session.
 const CatchupSessionSubjects = native.CatchupPrefix + "*.session.>"
 
+// CatchupCensusSubject is catch-up's census subject, which stays in the account it is published
+// in: no import or export of the account layout carries it.
+const CatchupCensusSubject = "envoy.catchup.census"
+
 // FanoutCheckpointKeyPrefix begins the key of each checkpoint in fan-out's state bucket, and
 // FanoutReadinessKey is the key fan-out writes its readiness at in the same bucket.
 const (

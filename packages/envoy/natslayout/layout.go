@@ -207,15 +207,27 @@ type ContextService struct {
 	Response       Response
 }
 
+// CatchupStorageCall is one call of catch-up's storage grant: Call, the subject of a request or a
+// stored publish; Target, the store it names (a bucket by its stream, KV_<bucket>) or the durable
+// it names, by its name; and the Response its answer takes.
+type CatchupStorageCall struct {
+	Call, Target string
+	Response     topology.ResponseType
+}
+
 // Inputs are what a step's declaration takes beyond itself: the edge machines whose inbox prefixes
 // the delivery exports name, the context source's crossings and fan-out's readers, which the
-// topology's rows give (TopologyInputs), and catch-up's live subjects.
+// topology's rows give (TopologyInputs), catch-up's live subjects, and catch-up's storage calls
+// with the subjects catch-up's change has each of its target streams capture beyond those this
+// module declares, by the stream's name.
 type Inputs struct {
 	EdgeMachines          []string
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
 	CatchupLiveSubjects   []string
+	CatchupStorageCalls   []CatchupStorageCall
+	CatchupStreamSubjects map[string][]string
 }
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places

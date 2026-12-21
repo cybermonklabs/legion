@@ -1,0 +1,15 @@
+# nats-catchup-durable-stream-unchecked: a row targeting a durable is checked for its consumer token alone, so a pull of another stream's consumer of that name is declared.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/another-streams-durable
+# must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/another-streams-ack
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -114,7 +114,7 @@
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
+ 		}
+ 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
+-			if stream, consumer := jsNames(c.Call); stream != target.stream || (target.durable != "" && consumer != target.durable) {
++			if stream, consumer := jsNames(c.Call); (target.durable == "" && stream != target.stream) || (target.durable != "" && consumer != target.durable) {
+ 				return fmt.Errorf("natslayout: the catch-up storage call %s does not name its target %s", c.Call, c.Target)
+ 			}
+ 			continue

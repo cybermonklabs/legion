@@ -1,9 +1,9 @@
 // Package native holds the names of the native listener's stores and subjects that the NATS
 // layout, its grants and the bus name before the native listener's own packages exist: the
-// mailbox stream, the agent-input cut, the presence, position and context-record buckets, and
-// catch-up's subject prefix. Each is written here by hand with the string the native listener's
-// generated names give it, so the branch that generates them deletes this file, or the names it
-// duplicates, whole. It imports nothing, so every package may take a name from it.
+// mailbox stream, the agent-input cut, the presence, position, transfer and context-record
+// buckets, and catch-up's subject prefix. Each is written here by hand with the string the native
+// listener's generated names give it, so the branch that generates them deletes this file, or the
+// names it duplicates, whole. It imports nothing, so every package may take a name from it.
 package native
 
 const (
@@ -18,6 +18,9 @@ const (
 
 	// PositionsBucket is the bucket of the sessions' delivery positions.
 	PositionsBucket = "envoy_session_positions"
+
+	// TransfersBucket is the bucket of the sessions' transfer states and their topic keys.
+	TransfersBucket = "envoy_transfers"
 
 	// ContextRecordsBucket is the bucket of the agents' context records.
 	ContextRecordsBucket = "envoy_context_records"

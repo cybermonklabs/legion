@@ -4,7 +4,7 @@
 # must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/parsed-export
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -228,7 +228,7 @@
+@@ -258,7 +258,7 @@
  				}
  			}
  		}
@@ -13,12 +13,12 @@
  	}
  	for _, family := range clientsFamilies() {
  		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
-@@ -288,7 +288,7 @@
+@@ -340,7 +340,7 @@
  	// ROLE: the readiness get of fan-out's state, and nothing else of it, and the mailbox stream's
  	// stored-message delete.
  	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
 -	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
 +	b.service(holder(fanoutStream), RoleAccount, readiness, streamedResponse)
  
- 	var disjoint []DisjointPair
- 	if step == StepContainment {
+ 	// CATCHUP_STORE: each of catch-up's storage calls, same-name from the account that holds the
+ 	// store it targets, a durable's stream for a durable.
