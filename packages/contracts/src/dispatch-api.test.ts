@@ -441,7 +441,7 @@ test("keeps the ancestors of a claim and a release, [] for a root, and accepts a
 // three. The bus's reading names the fields Dispatch's clients read from a frame and drops every
 // other, the due date among them, as it drops the repository: a frame with the member reads as
 // the same frame without it.
-test("an issue and an issue event parse with a due date, with null, and without the member", () => {
+test("issue reads and writes accept optional due date and ancestor backlog fields", () => {
   const issue = {
     key: "ACME-2",
     project: "ACME",
@@ -470,6 +470,8 @@ test("an issue and an issue event parse with a due date, with null, and without 
   for (const [reading, fields, changed] of [
     ["a due date", { due_date: "2026-12-03" }, ["due_date"]],
     ["a cleared due date", { due_date: null }, ["due_date"]],
+    ["a stopped ancestor", { ancestor_in_backlog: true }, ["ancestor_in_backlog"]],
+    ["no stopped ancestor", { ancestor_in_backlog: false }, ["ancestor_in_backlog"]],
     ["no member, as a Dispatch older than due dates sends it", {}, ["title"]],
   ] as const) {
     const body = { ...issue, ...fields };

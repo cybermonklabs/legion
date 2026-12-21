@@ -111,10 +111,6 @@ type outbox struct {
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
-	// the registered session only while it is on, and null otherwise, which clears the binding
-	// Dispatch grants the controller its P0 writes by (publishProjectController).
-	controllerP0 bool
 	project      string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
@@ -2214,13 +2210,13 @@ func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue
 // row carries is of a workflow the issue has left, so the row finishes having written nothing. An
 // issue the daemon keeps no record of is judged by the read alone.
 func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-	left := record.OutOfWorkflow(read.Status)
+	left := record.OutOfWorkflow(read.Status) || (read.AncestorInBacklog != nil && *read.AncestorInBacklog)
 	if !left {
 		issue, err := r.recordedIssue(ctx, row.Issue)
 		if err != nil {
 			return false, fmt.Errorf("judge the status write of %s: %w", row.Issue, err)
 		}
-		left = issue != nil && !workflow.InWorkflow(*issue)
+		left = issue != nil && (!workflow.InWorkflow(*issue) || issue.WantsBacklogStop() || issue.BacklogAt != nil)
 	}
 	if left {
 		r.log.Info("outbox status write finished without writing: its issue left the workflow while the write was on its way",
@@ -2249,10 +2245,9 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 
 // publishProjectController reads the session and revision on every attempt, including retries of
 // a publication queued before a later registration or mint. Dispatch orders the effects by
-// revision even if this runner has lost the lease by the time the request arrives. With
-// controller_p0 off it sends null in place of the session, at the same revision: Dispatch then
-// holds no controller session, and refuses the controller a P0 write as it refuses every other
-// role, and a binding an earlier boot published with the setting on is cleared at the next boot.
+// revision even if this runner has lost the lease by the time the request arrives.
+// The selected client publishes the project identity with the deployment's P0 setting.
+// A controller that has no registered session is revoked.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -2270,7 +2265,7 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 		return err
 	}
 	var controller *string
-	if session != "" && r.controllerP0 {
+	if session != "" {
 		controller = &session
 	}
 	stored, err := r.putProjectController(ctx, project, controller, revision)

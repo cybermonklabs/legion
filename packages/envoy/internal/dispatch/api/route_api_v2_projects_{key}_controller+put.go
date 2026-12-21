@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Auth: authAny,
-		Description: "Publish a Legion controller by sending its ID in session, or publish null to revoke it. " +
+		Description: "Publish the Legion controller's session, or publish null to revoke it. " +
+			"A string grants the controller P0. An object with id and p0_enabled states that permission explicitly. " +
 			"Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). " +
 			"The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. " +
 			"A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. " +

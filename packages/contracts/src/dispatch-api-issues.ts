@@ -108,6 +108,8 @@ export const issueFields = {
   rank: z.string(),
   labels: z.array(z.string()),
   parent: z.string().nullable(),
+  /** Whether a current Dispatch ancestor is in backlog. Absent on older servers and historical reads. */
+  ancestor_in_backlog: z.boolean().optional(),
   /** Issue keys this issue waits on, of any project, sorted. */
   blocked_by: z.array(z.string()),
   /** Equal to blocked_by on this release; absent on an earlier server. */

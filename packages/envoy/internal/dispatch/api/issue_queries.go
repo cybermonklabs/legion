@@ -962,6 +962,8 @@ func issueSummaryColumns(advances string, values listingValues) string {
 	return issueSummaryColumnsWithMoved(advances, issueMovedColumns, values)
 }
 
+const listingBacklogUnrequested = `null::boolean /* ancestor_in_backlog */`
+
 // issueSummaryColumnsWithMoved is issueSummaryColumns with moved in place of issueMovedColumns,
 // so statements that never read backlog moves can select null constants without a lateral join.
 func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) string {
@@ -978,7 +980,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at`
+	       i.closed_at, ` + listingBacklogUnrequested
 }
 
 // issueMovedColumns are the two cells `?moved=true` answers on a listing row, in
@@ -1496,26 +1498,12 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
+	if !atCut && query.Get("ancestor_in_backlog") == "true" {
+		listQuery = strings.ReplaceAll(listQuery, listingBacklogUnrequested, refs.AncestorInBacklogTerm("i.parent_key"))
+	}
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
-	}
-	if !atCut && query.Get("ancestor_in_backlog") == "true" {
-		keys := make([]string, 0, len(issues))
-		for _, issue := range issues {
-			if issue.Parent != nil {
-				keys = append(keys, issue.Key)
-			}
-		}
-		backlogged, err := refs.AncestorsInBacklog(r.Context(), s.deps.Store.Pool, keys)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		for i := range issues {
-			stopped := backlogged[issues[i].Key]
-			issues[i].AncestorInBacklog = &stopped
-		}
 	}
 	if inSQL {
 		WriteJSON(w, http.StatusOK, page.holding(issues, total))
@@ -1994,7 +1982,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt, &r.issue.AncestorInBacklog)
 }
 
 // resolveWith turns the scanned row into the summary the response carries, refusing an issue whose

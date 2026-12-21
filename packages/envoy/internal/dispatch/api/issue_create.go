@@ -401,6 +401,24 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	if parentKey != "" {
+		if !caller.credential.Holds(model.ScopePerson) {
+			var backlogged bool
+			if err := tx.QueryRow(r.Context(), `select `+refs.AncestorInBacklogTerm("$1::text"), parentKey).Scan(&backlogged); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if backlogged {
+				role, err := controllerStopRole(r.Context(), tx, caller, input.Project)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if role == "" {
+					writeError(w, r, apicode.LegionStopWriter, "only a person or the project's controller can create an issue under an ancestor in backlog")
+					return
+				}
+			}
+		}
 		// The p0 check of a new issue with no priority under a P0 parent again, under the
 		// dependency lock that every write of a priority or a parent takes, so the chain above
 		// the parent is the one this create commits under: this is the check that decides.
