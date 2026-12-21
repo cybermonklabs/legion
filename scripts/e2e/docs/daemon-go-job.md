@@ -61,10 +61,10 @@ A test that asks about the history beneath the checkout fetches that history fir
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
 The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
-Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork that the `nats-hub` image of `.github/ci-images.yaml` is built from.
-A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4): an older `require` can be below the oldest server the daemon's NATS test pool accepts.
-The runner builds the server before the first step with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
-The runner prints the server's version, the module it was built from, and the `require` it raised where it raised one.
+Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork that the nats-hub image (`.github/nats-hub/nats-hub.Dockerfile`) is built from.
+A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), or where its `go.mod` requires no nats-server: an older `require` can be below the oldest server the daemon's NATS test pool accepts, and with no `require` the build would take whatever release the module proxy calls newest.
+The runner builds the server before the first step with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises or adds the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
+The runner prints the server's version, the module it was built from, and the `require` it raised or added where it did.
 A server that does not build stops the Job before the first step.
 `--patch <file>` applies a patch to the selected commit before the tests.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.

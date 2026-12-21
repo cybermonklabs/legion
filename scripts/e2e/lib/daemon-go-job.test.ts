@@ -1624,10 +1624,10 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
-/** The nats-server a REF's packages/envoy/go.mod names: the version its require gives, and the
- *  module and version its replace gives where it has one. */
+/** The nats-server a REF's packages/envoy/go.mod names: the version its require gives, where it
+ *  has one, and the module and version its replace gives where it has one. */
 interface NatsPin {
-  version: string;
+  version?: string;
   replacement?: string;
 }
 
@@ -1642,9 +1642,12 @@ const forkPin: NatsPin = {
 function envoyCheckout(dir: string, pin: NatsPin) {
   const ref = join(dir, "ref");
   const goMod =
-    `module github.com/sjawhar/envoy\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 ${pin.version}\n` +
+    "module github.com/sjawhar/envoy\n\ngo 1.27.3\n" +
+    (pin.version ? `\nrequire github.com/nats-io/nats-server/v2 ${pin.version}\n` : "") +
     (pin.replacement ? `\nreplace github.com/nats-io/nats-server/v2 => ${pin.replacement}\n` : "");
-  const goSum = `github.com/nats-io/nats-server/v2 ${pin.version}/go.mod h1:fixture=\n`;
+  const goSum = pin.version
+    ? `github.com/nats-io/nats-server/v2 ${pin.version}/go.mod h1:fixture=\n`
+    : "github.com/klauspost/compress v1.21.0/go.mod h1:fixture=\n";
   mkdirSync(join(ref, "packages/envoy"), { recursive: true });
   writeFileSync(join(ref, "packages/envoy/go.mod"), goMod);
   writeFileSync(join(ref, "packages/envoy/go.sum"), goSum);
@@ -1655,7 +1658,8 @@ function envoyCheckout(dir: string, pin: NatsPin) {
  * Lines for a `go` stand-in that answer the runner's nats-server build of `pin` and keep what the
  * build received in `dir`/nats-build. `go mod edit -json <file>` prints the module, requires and
  * replaces of <file> as Go's JSON names them, and `go mod edit -require=<module>@<version> <file>`
- * sets <module>'s require in <file> to <version>; each writes its arguments as a line of edits.
+ * sets <module>'s require in <file> to <version>, adding one where <file> has none; each writes its
+ * arguments as a line of edits.
  * `go -C <module> build -modfile=<file> -o <path> <package>` writes its arguments to args, its
  * GOWORK and GOFLAGS to env, the path -modfile names to modfile, that file and the go.sum beside
  * it, as the build found them, to go.mod and go.sum, and the version that file requires
@@ -1705,7 +1709,11 @@ if [ "\${1-}" = mod ] && [ "\${2-}" = edit ] && [ "$#" -eq 4 ]; then
          Replace: (rows("replace") | map({Old: {Path: .[1]}, New: {Path: .[3], Version: .[4]}}) | list)}' "$4" ;;
     -require=*@*)
       wanted=\${3#-require=}
-      sed -i "s|^require \${wanted%@*} .*|require \${wanted%@*} \${wanted#*@}|" "$4" ;;
+      if grep -q "^require \${wanted%@*} " "$4"; then
+        sed -i "s|^require \${wanted%@*} .*|require \${wanted%@*} \${wanted#*@}|" "$4"
+      else
+        printf 'require %s %s\\n' "\${wanted%@*}" "\${wanted#*@}" >> "$4"
+      fi ;;
     *) echo "the stand-in answers no go $*" >&2; exit 2 ;;
   esac
   exit 0
@@ -1738,6 +1746,8 @@ test("a nats-server packages/envoy/go.mod names that Go cannot build stops the r
   mkdirSync(remote);
   fakePostgres(bin);
   writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // The go stand-in fails the build, and reads packages/envoy's go.mod for the runner as
+  // natsBuild's does, so the runner sees the fork's replace the checkout's go.mod holds.
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
@@ -1746,6 +1756,7 @@ if [ "$1" = -C ] && [ "$3" = build ]; then
   echo 'go: github.com/sjawhar/nats-server/v2@v2.0.0-20261220173909-151face59cee: unknown revision' >&2
   exit 1
 fi
+${natsBuild(dir, forkPin)}
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
 `,
@@ -2119,6 +2130,50 @@ test("the runner raises only a require older than v2.15.4, and only where go.mod
       checkout: goMod,
     });
   }
+});
+
+// A go.mod that requires no nats-server, as packages/envoy's did before 2026-10-25, leaves
+// `go build -mod=mod` to take whatever release the module proxy calls newest on the day the Job
+// runs. The runner requires the stock v2.15.4 in its copy there, as it raises an older require.
+test("the runner requires the stock v2.15.4 in its copy where go.mod requires no nats-server", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  mkdirSync(join(dir, "server"));
+  const pin: NatsPin = {};
+  writeFileSync(join(bin, "go"), `#!/bin/bash\n${natsBuild(dir, pin)}\nexit 2\n`, {
+    mode: 0o755,
+  });
+  const { ref, goMod, goSum } = envoyCheckout(dir, pin);
+  const result = Bun.spawnSync(
+    ["bash", "-c", 'source "$1" && daemon_go_nats_server "$2"', "_", runner, join(dir, "server")],
+    {
+      cwd: ref,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const record = join(dir, "nats-build");
+  const modfile = readFileSync(join(record, "modfile"), "utf8").trim();
+  expect({
+    code: result.exitCode,
+    stderr: result.stderr.toString(),
+    stdout: result.stdout.toString(),
+    edits: readFileSync(join(record, "edits"), "utf8"),
+    read: readFileSync(join(record, "version"), "utf8"),
+    checkout: readFileSync(join(ref, "packages/envoy/go.mod"), "utf8"),
+    checkoutSum: readFileSync(join(ref, "packages/envoy/go.sum"), "utf8"),
+  }).toEqual({
+    code: 0,
+    stderr: "",
+    stdout:
+      "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4, raised from no require to the stock v2.15.4 the daemon pool accepts\n",
+    edits: `mod edit -json ${modfile}\nmod edit -require=github.com/nats-io/nats-server/v2@v2.15.4 ${modfile}\n`,
+    read: "v2.15.4\n",
+    checkout: goMod,
+    checkoutSum: goSum,
+  });
 });
 
 test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", () => {
