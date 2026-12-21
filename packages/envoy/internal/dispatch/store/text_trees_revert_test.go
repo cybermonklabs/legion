@@ -338,8 +338,8 @@ func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
 	}
 
 	dropped := revertSet(t)
-	delete(dropped, "migrations/20261221015120_text_trees_legacy_check.up.sql")
-	delete(dropped, "migrations/20261221015120_text_trees_legacy_check.down.sql")
+	delete(dropped, "migrations/20261221081300_text_trees_legacy_check.up.sql")
+	delete(dropped, "migrations/20261221081300_text_trees_legacy_check.down.sql")
 	short, err := pgmigrate.Load(dropped, "migrations")
 	if err != nil {
 		t.Fatalf("control: load the set without M1's files: %v", err)

@@ -378,7 +378,7 @@ var checkKinds = map[string]checkClass{
 	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
 	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
 	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
-	"text_trees_legacy.text_trees_legacy_versions":                                    onlySQL("migration 20261221015120 bounds the legacy partition's versions so its attach for those versions reads no row; Go stores every tree through the partitioned parent, whose partitions route each version"),
+	"text_trees_legacy.text_trees_legacy_versions":                                    onlySQL("migration 20261221081300 bounds the legacy partition's versions so its attach for those versions reads no row; Go stores every tree through the partitioned parent, whose partitions route each version"),
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
 	"word_questions.word_questions_event":                                             rowInvariant,
 	"word_questions.word_questions_verdict":                                           rowInvariant,

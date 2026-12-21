@@ -75,8 +75,8 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 }
 
 // textTreesLegacyCheckVersion is the first of the migrations that partition text_trees by
-// display-tree version (20261221015120_text_trees_legacy_check).
-const textTreesLegacyCheckVersion = 20261221015120
+// display-tree version (20261221081300_text_trees_legacy_check).
+const textTreesLegacyCheckVersion = 20261221081300
 
 // versionBefore is the highest version of the embedded migration set below version.
 func versionBefore(t *testing.T, version int) int {

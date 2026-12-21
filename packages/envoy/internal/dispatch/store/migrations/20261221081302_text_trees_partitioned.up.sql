@@ -1,9 +1,9 @@
--- 20261221015122_text_trees_partitioned.up.sql
+-- 20261221081302_text_trees_partitioned.up.sql
 --
 -- The last of three migrations that partition text_trees by display-tree version
 -- (dispatch://INFRA-9244): text_trees becomes a parent partitioned by range of version, with no rows
 -- of its own, and the table as it stood becomes its partition text_trees_legacy, for every version
--- below H, the bound text_trees_legacy_versions holds (20261221015120, validated by 20261221015121).
+-- below H, the bound text_trees_legacy_versions holds (20261221081300, validated by 20261221081301).
 -- Each later version gets a partition of its own, text_trees_v<N> for N to N+1, which the first
 -- process at that version makes (store.EnsureTextTreePartition), and retention retires a version by
 -- detaching its partition concurrently and dropping it, which reads none of its rows

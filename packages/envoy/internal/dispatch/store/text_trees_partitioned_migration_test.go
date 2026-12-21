@@ -19,9 +19,9 @@ import (
 // swap that renames the table text_trees_legacy and attaches it, unscanned, to a partitioned parent
 // of the old name.
 const (
-	textTreesLegacyCheckVersion    = 20261221015120
-	textTreesLegacyValidateVersion = 20261221015121
-	textTreesPartitionedVersion    = 20261221015122
+	textTreesLegacyCheckVersion    = 20261221081300
+	textTreesLegacyValidateVersion = 20261221081301
+	textTreesPartitionedVersion    = 20261221081302
 )
 
 // insertTextTrees writes count rows of text_trees at version through q, each with a sum of its
@@ -311,9 +311,9 @@ func TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow(t *testing
 // rollback runs them: M3's, which takes text_trees back to the plain table with M1's CHECK
 // validated; M2's, which makes the CHECK NOT VALID again; and M1's, which drops it.
 var textTreesDownFiles = []string{
-	"20261221015122_text_trees_partitioned.down.sql",
-	"20261221015121_text_trees_legacy_validate.down.sql",
-	"20261221015120_text_trees_legacy_check.down.sql",
+	"20261221081302_text_trees_partitioned.down.sql",
+	"20261221081301_text_trees_legacy_validate.down.sql",
+	"20261221081300_text_trees_legacy_check.down.sql",
 }
 
 // textTreesDownFile is the text of name in the migrations directory.

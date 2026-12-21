@@ -1,4 +1,4 @@
--- 20261221015120_text_trees_legacy_check.up.sql
+-- 20261221081300_text_trees_legacy_check.up.sql
 --
 -- The first of three migrations that partition text_trees by display-tree version
 -- (dispatch://INFRA-9244), so that retention retires a version by dropping its partition, which
@@ -28,7 +28,7 @@
 -- The release before this one keeps serving: it names only text_trees and its columns, and stores
 -- at its own version, below H. Rollback: an image rollback alone; the constraint costs a build
 -- below H nothing, and this file's .down.sql drops it, last of the three partitioning migrations'
--- down files (20261221015122_text_trees_partitioned.down.sql gives their order).
+-- down files (20261221081302_text_trees_partitioned.down.sql gives their order).
 set local lock_timeout = '1s';
 lock table public.text_trees in access exclusive mode;
 do $$

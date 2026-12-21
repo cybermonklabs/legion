@@ -1,8 +1,8 @@
--- Rollback of 20261221015122_text_trees_partitioned (dispatch://INFRA-9244): it restores the schema
+-- Rollback of 20261221081302_text_trees_partitioned (dispatch://INFRA-9244): it restores the schema
 -- that stood before the swap, the plain text_trees with M1's CHECK text_trees_legacy_versions as
--- 20261221015121 left it, validated. It is the first of the three partitioning migrations' down
--- files; a rollback runs this one, then 20261221015121_text_trees_legacy_validate.down.sql, which
--- makes the CHECK NOT VALID again, then 20261221015120_text_trees_legacy_check.down.sql, which drops
+-- 20261221081301 left it, validated. It is the first of the three partitioning migrations' down
+-- files; a rollback runs this one, then 20261221081301_text_trees_legacy_validate.down.sql, which
+-- makes the CHECK NOT VALID again, then 20261221081300_text_trees_legacy_check.down.sql, which drops
 -- it. A revert of INFRA-9244 keeps the three up files - pgmigrate's edit check refuses a head that
 -- drops a landed version ("keep the file") - and ships one forward migration, above every other,
 -- whose text is the three down files in that order, not one migration per file: pgmigrate applies a
@@ -57,7 +57,7 @@
 -- transaction under -1, and with ON_ERROR_STOP=1 rolls back all of it on an error; the first -c
 -- bounds each lock wait at 5 s, as pgmigrate's own lock_timeout does when a revert runs the
 -- rollback as a forward migration:
---   psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221015122_text_trees_partitioned.down.sql -f 20261221015121_text_trees_legacy_validate.down.sql -f 20261221015120_text_trees_legacy_check.down.sql -c "delete from public.schema_migrations where version in (20261221015120, 20261221015121, 20261221015122);"
+--   psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221081302_text_trees_partitioned.down.sql -f 20261221081301_text_trees_legacy_validate.down.sql -f 20261221081300_text_trees_legacy_check.down.sql -c "delete from public.schema_migrations where version in (20261221081300, 20261221081301, 20261221081302);"
 -- The command, with its delete, is only for when this build is the deployment's target, which is
 -- when its boot refuses and prints it; pods of the revert may still serve while it rolls out. Never
 -- run it while a revert build is the target: the revert keeps the three up files, so after the
