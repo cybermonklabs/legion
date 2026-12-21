@@ -1168,10 +1168,9 @@ class WorkThatRuns(unittest.TestCase):
                 graph = Graph(graph=fixture, table={"targets": rows})
                 path = graph.root / source
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("")
+                # A new file: change() commits with -a, which takes a tracked file alone.
+                path.touch()
                 git("add", source, cwd=graph.root)
-                git("commit", "-q", "-m", "add runtime input source", cwd=graph.root)
-                graph.base = git("rev-parse", "HEAD", cwd=graph.root)
                 execution = json.loads(graph.execution.read_text())
                 execution["Files"].append(source)
                 graph.execution.write_text(json.dumps(execution))

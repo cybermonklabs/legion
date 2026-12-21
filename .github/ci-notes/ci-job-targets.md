@@ -174,8 +174,8 @@ The selector estimates uncached time from `.github/ci/test-times.json`.
 A selected test without a row uses the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements; the selector names it in a notice.
 For packing, a test outside a known impacted set costs one cache check; an external test or a reached exclusive test costs its full estimate, and so does a reached test that reserves CPUs or memory (a `cpu:`, `resources:cpu:` or `resources:memory:` tag), since it holds what several ordinary tests would; other reached tests cost a quarter of their estimate for the runner's four CPUs.
 If a CI execution input changes a runtime Bazel-option or identity writer, the selector prices every selected test as reached: that change can alter cache keys beyond bazel-diff's answer.
-Comment-only changes to other execution scripts do not trigger this pricing.
-Any change to a runtime identity producer does, comments included: the non-test Go sources under `tools/bazelci/cmd/runtime-inputs/`, `tools/bazelci/runtimeinputs/` and `tools/bazelci/inputidentity/`, and `.github/scripts/dispatch-browser-runtime-inputs.sh`.
+Any change to a runtime identity producer triggers this pricing, comments included: every file under `tools/bazelci/cmd/runtime-inputs/`, `tools/bazelci/runtimeinputs/` and `tools/bazelci/inputidentity/` but a `_test.go` file (the Go sources, `runner_tools.txt` and the `BUILD.bazel` files), and `.github/scripts/dispatch-browser-runtime-inputs.sh`.
+A change to whole-line comments alone of any other execution script does not trigger it, since the scan skips only lines that start with `#`, `//` or `/*`.
 Where reach is unknown, execution rates measured for slow tests and browser shards are proxies for cacheable tests; the event is a proxy for the size of the change.
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
