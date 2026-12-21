@@ -215,6 +215,7 @@ type Run struct {
 	Role      string
 	Claim     string
 	Entry     int64
+	StepID    string // The run's step record ID.
 	MovedBack bool
 	Given     bool
 	Reviewed  string

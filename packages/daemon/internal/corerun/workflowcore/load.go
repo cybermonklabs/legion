@@ -403,7 +403,7 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	var evidence []workflow.Attestation
 	for _, a := range stored {
-		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry,
+		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry, StepID: a.Step,
 			Attempt: int64(a.Attempt), SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report})
 	}
 	slices.SortFunc(evidence, func(x, y workflow.Attestation) int {
@@ -676,7 +676,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	}
 	ran, _ := run.Phase()
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
-		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, StepID: run.Kept.ID, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
 }

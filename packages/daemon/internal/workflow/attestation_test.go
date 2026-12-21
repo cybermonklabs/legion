@@ -15,6 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -131,6 +134,90 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 	}
 	if len(got) != len(want) || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
 		t.Fatalf("attestation_record outbox has %d payloads %+v; want two with their launch heads: %+v", len(got), got, want)
+	}
+}
+
+func TestAnAttestationPublishesTheRunTheCoreAdjudicated(t *testing.T) {
+	t.Parallel()
+	const task, firstHead, nextHead = "c", "2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"
+	f := newAttestationFixture(t, planTask{id: task, steps: []string{"implementer", "tester", "reviewer"},
+		agents: []claim.Agent{"impl-c", "test-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(1)})
+	key := f.issue.Key
+	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: 44}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "link the pull request", apply("link", linkEvent(t, f.pool, key, "", 2, linked)))
+	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+	read.HeadSHA, read.UpdatedAt = firstHead, stepClock.Add(-time.Second)
+	mustTake(t, "read the linked pull request", apply("link-read", read))
+	deliverStart(t, f.pool, key, task, claim.RoleImplementer)
+	mustTake(t, "complete implementation", apply("implemented", completedBy(t, key, claim.RoleImplementer, "impl-c", task, "")))
+	deliveredToCore(t, f.pool, f.engine, key)
+	deliverStart(t, f.pool, key, task, claim.RoleTester)
+	first := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleTester)
+	if want := (record.AttestationPull{Repo: linked.Repo, Number: linked.Number, Head: firstHead}); first.Kept.ID == "" ||
+		first.Entry.Entry == 0 || !slices.Contains(first.AttestationPulls, want) {
+		t.Fatalf("first tester run has step %q, entry %d and snapshot %+v, want a counted step with %+v",
+			first.Kept.ID, first.Entry.Entry, first.AttestationPulls, want)
+	}
+	mustTake(t, "move the linked pull request", apply("linked-synchronized", intake.PullRequestSynchronized{
+		Repo: linked.Repo, Number: linked.Number, Branch: read.Branch,
+		Before: firstHead, HeadSHA: nextHead, UpdatedAt: stepClock.Add(time.Second),
+	}))
+
+	onTask(t, f.pool, f.engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		adapter := workflowcore.New(adapterStore(f.engine), f.engine)
+		report := completedBy(t, key, claim.RoleTester, "test-c", task, "pass")
+		report.Entry = first.Entry.Entry
+		event := coreworkflow.NewReport(workflowcore.TimeOf(f.engine.Now()), workflowcore.ReportOf("tested", routed(report, &s.issue, s.plan)))
+		before, err := adapter.Load(ctx, tx, key, event, corerun.Kept[coreworkflow.Effect]{})
+		if err != nil {
+			return err
+		}
+		after, effects := coreworkflow.Step(before, event)
+		if len(after.Evidence) != 1 || after.Evidence[0].Verdict != coreworkflow.VerdictPass {
+			t.Fatalf("the first run's report kept evidence %+v with effects %+v, want one passing attestation", after.Evidence, effects)
+		}
+
+		// Put a newer start at this entry before saving the core's decision. The adapter must
+		// write the step of the run the core adjudicated, not re-derive the newest start in SQL.
+		place := first.Ref.Place()
+		step := standing{place: place, role: stepRole(first.Kept.Role), typ: plan.Type(first.Kept.Type)}
+		if err := f.engine.startStep(ctx, tx, &s, step, agentClaim(t, key, "test-c-respawn"), first.Entry, taskPull{}); err != nil {
+			return err
+		}
+		next, found, err := f.engine.store.LatestRun(ctx, tx, key, place)
+		if err != nil {
+			return err
+		}
+		if want := (record.AttestationPull{Repo: linked.Repo, Number: linked.Number, Head: nextHead}); !found ||
+			next.Ref.Starts() <= first.Ref.Starts() || next.Kept.ID == "" || next.Kept.ID == first.Kept.ID ||
+			next.Entry.Entry != first.Entry.Entry || !slices.Contains(next.AttestationPulls, want) {
+			t.Fatalf("newer tester run = %+v (found %t), want a new step at entry %d with %+v", next, found, first.Entry.Entry, want)
+		}
+		return adapter.Save(ctx, tx, key, before, after)
+	})
+
+	var stepID string
+	if err := f.pool.QueryRow(t.Context(), `select step_id from task_attestations where issue = $1 and task = $2 and attester = $2`,
+		key, task).Scan(&stepID); err != nil {
+		t.Fatalf("read the stored attestation of %s: %v", task, err)
+	}
+	if stepID != first.Kept.ID {
+		t.Errorf("stored attestation step = %q, want the reporting run's step %q", stepID, first.Kept.ID)
+	}
+	var published []record.AttestationRecord
+	for _, row := range issueOutboxOf(t, f.pool, key, string(record.OutboxKindAttestationRecord)) {
+		var payload record.AttestationRecord
+		if err := json.Unmarshal(row.payload, &payload); err != nil {
+			t.Fatalf("decode attestation payload %s: %v", row.payload, err)
+		}
+		if payload.Repo == linked.Repo && payload.PullRequest == linked.Number {
+			published = append(published, payload)
+		}
+	}
+	if len(published) != 1 || published[0].ReadHead != firstHead || published[0].Step != first.Kept.ID || published[0].Verdict != "pass" {
+		t.Errorf("queued attestations for %s#%d = %+v, want one pass at %s from the reporting run's step %q",
+			linked.Repo, linked.Number, published, firstHead, first.Kept.ID)
 	}
 }
 
@@ -515,6 +602,25 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	reviewed := completedBy(t, root.Key, claim.RoleReviewer, "reviewer", "c", "")
 	reviewed.Commit, reviewed.HandoffRecord = "joined-2", "fixed-review-report"
 	mustTake(t, "C's completed review", completeRaw(t, pool, engine, "reviewed-c", reviewed))
+	reviewRun := taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleReviewer)
+	onTask(t, pool, engine, root.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		reads, err := records.Attestations(ctx, tx, root.Key, 1)
+		if err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			a, ok := evidenceOf(reads, id, "c", 2)
+			if !ok || a.Verdict != "read" || a.Step == "" || a.Step != reviewRun.Kept.ID {
+				t.Fatalf("saved review of %s = %+v (found %t), want a read from step %q", id, a, ok, reviewRun.Kept.ID)
+			}
+		}
+		_, err = engine.startAgainAt(ctx, tx, s.issue, reviewRun, StepEnd{Result: ResultStopped})
+		return err
+	})
+	if split := taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleReviewer); split.Kept.ID == "" ||
+		split.Kept.ID == reviewRun.Kept.ID || split.Entry.Entry != reviewRun.Entry.Entry {
+		t.Fatalf("review split gave step %q at entry %d, want a new step at entry %d", split.Kept.ID, split.Entry.Entry, reviewRun.Entry.Entry)
+	}
 	onTask(t, pool, engine, root.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 		if err != nil {
@@ -530,6 +636,16 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 		}
 		if !ready {
 			t.Fatal("the reviewer could not attest its exact joined head")
+		}
+		passes, err := records.Attestations(ctx, tx, root.Key, 1)
+		if err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			a, ok := evidenceOf(passes, id, "c", 2)
+			if !ok || a.Verdict != "pass" || a.Step != reviewRun.Kept.ID {
+				t.Errorf("approved review of %s = %+v (found %t), want a pass from the saved read's step %q", id, a, ok, reviewRun.Kept.ID)
+			}
 		}
 		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, nil, "")
 	})

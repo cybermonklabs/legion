@@ -10,13 +10,14 @@ import (
 )
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
-// it: the input Task, the Attester task and the Position of its step, the Entry and join Attempt it
-// was read on, the input's SourceHead, the ReadHead the step read, its Verdict and its Report.
+// it: the input Task, the Attester task, the Position and StepID of the run's step, the Entry
+// and join Attempt it was read on, the input's SourceHead, and the read's head, verdict and report.
 type Attestation struct {
 	Task       string
 	Attester   string
 	Position   int64
 	Entry      int64
+	StepID     string
 	Attempt    int64
 	SourceHead string
 	ReadHead   string
@@ -643,8 +644,8 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		if slices.Contains(failed, id) {
 			verdict = VerdictFail
 		}
-		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, Attempt: t.JoinAttempt,
-			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
+		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: entry.StepID,
+			Attempt: t.JoinAttempt, SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""
 }

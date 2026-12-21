@@ -154,6 +154,7 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 // approveAttestation records the final reviewer evidence before transition can open the sink's
 // gate. A review of another head is not a read of the joined inputs, even if GitHub moves its
 // commit_id. A route-time comparison may prove a changed read, but only on this entry/attempt.
+// A pass based on a saved read keeps the step record of that read.
 func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
 	position := s.walk.Place.Position
 	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
@@ -191,9 +192,13 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 		if input.PassedHead == "" || id != task.Task && !input.State.StepsPassed() || !constructed && !read {
 			return false, nil
 		}
+		stepID := run.Kept.ID
+		if read {
+			stepID = a.Step
+		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
 			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head,
-			Verdict: "pass", Report: row.HandoffRecord, Step: run.Kept.ID})
+			Verdict: "pass", Report: row.HandoffRecord, Step: stepID})
 	}
 	for _, a := range approvals {
 		if err := e.store.PutAttestation(ctx, tx, a); err != nil {

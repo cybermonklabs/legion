@@ -342,7 +342,7 @@ func (c Core) saveEvidence(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			continue
 		}
 		if err := c.store.PutAttestation(ctx, tx, record.Attestation{Issue: issue.Key, Generation: issue.Generation, Task: a.Task,
-			Attester: a.Attester, Position: int(a.Position), Entry: a.Entry, Attempt: int(a.Attempt), SourceHead: a.SourceHead,
+			Attester: a.Attester, Position: int(a.Position), Entry: a.Entry, Step: a.StepID, Attempt: int(a.Attempt), SourceHead: a.SourceHead,
 			ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report}); err != nil {
 			return err
 		}
