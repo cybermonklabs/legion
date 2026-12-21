@@ -1,0 +1,29 @@
+# B3 reverted: the groups take names from main's read too, and the comeback lets one more read of
+# any name of a group stand for each letter of that group Bob or Carol deleted that the record holds
+# no entry of, whether or not the head or main reads it.
+@@ needle
+    for (const played of [head, bare]) {
+@@ with
+    for (const played of [head, bare, main]) {
+@@ needle
+      let over = 0;
+      let excused = 0;
+@@ with
+      let over = 0;
+      let excused = 0;
+      let comebacks = names.filter(
+        (each) => head.deletedNames.has(each) && !entries.has(each)
+      ).length;
+@@ needle
+          without !== "the second case's comeback" &&
+          head.deletedNames.has(name) &&
+          !entries.has(name) &&
+          mainHas(name) > 0
+        ) {
+          extra--;
+@@ with
+          without !== "the second case's comeback" &&
+          comebacks > 0
+        ) {
+          comebacks--;
+          extra--;

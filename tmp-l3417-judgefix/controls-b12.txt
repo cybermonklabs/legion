@@ -1,0 +1,65 @@
+control-lost	final39.ts	const uncovered = Math.max(0, needed - has(name));	const uncovered = 0;	seed 8, two writers|seed 100 loses|seeds 70 and 265|seed 37, with a third|a name read more often than the record allows
+control-extra	final39.ts	if (over > 0) {	if (false) {	seed 1466 records|seed 2 reads a letter|the thirteenth case lets a character
+control-order-carried	final39.ts	if (same(base)) {	if (true) {	a hard break Bob.s page carries stands|the copy.s letters main keeps stand
+control-order-copy	final39.ts	if (text(ourCopy) !== text(mainCopy)) {	if (false) {	the copy.s letters main keeps stand
+control-split-order	final39.ts	@control-split-order.patch		the copy.s letters main keeps stand
+control-mixed	final39.ts	if (without === "mixed pairs") return { findings, leftOut, stated };	return { findings, leftOut, stated };	the copy.s letters main keeps stand|a hard break Bob.s page carries stands
+control-typed	final39.ts	without !== "typed copy items" &&	false &&	a copy letter the typist
+control-either	final39.ts	const later = (name: string) => head.later.has(name);	const later = (_: string) => false;	seeds 1334 and 1312
+control-thirteenth	final39.ts	without === "the thirteenth case's copies" ||	true ||	the thirteenth case lets a character|a name read more often than the record allows
+control-equal-letters	final39.ts	if (without === "equal letters by item") return false;	return false;	seed 1166 reads
+control-looks-run	final39.ts	(inRun(read, k) || inRun(against, j) || inMain(k, key))	false	a look other than the run
+control-break-places	final39.ts	without === "stated break places"	true	a hard break Bob.s page carries stands
+control-letter-places	final39.ts	without === "stated letter places"	true	a carried letter beside a stretch of letters
+control-pairs	final39.ts	if (pair === undefined) continue;	continue;	an eighth-case pair neither|seed 1166 reads
+control-checked	final39.ts	if (checked !== head.aliceChecked && bare.checked.get(surface) === head.aliceChecked) {	if (false) {	an eighth-case pair neither|seed 1 finds
+control-the-carry	final39.ts	const carryOff = without === "the carry";	const carryOff = false;	seed 8, two writers|a carry that does nothing blocks
+control-nodes-by-place	final39.ts	without === "nodes by place"	true	seed 1466 records
+control-rewrite	final39.ts	if (rewrite === undefined) continue;	if (rewrite === undefined || true) continue;	seed 70, with nothing before the answer, reads the letters
+control-third-writer	final39.ts	without !== "the third-writer family"	false	seed 78 loses
+control-comeback	final39.ts	without !== "the second case's comeback" &&	false &&	seed 2 reads a letter|a letter the record deletes comes back once
+control-gap	final39.ts	["a run at a gap's start", "a run at a gap's start", gap, false],	["a run at a gap's start", "a run at a gap's start", () => false, false],	seeds 614 and 527|stands there only before the whole gap
+control-adjacent	final39.ts	return run.adjacent && holds(run.head, run.bare, run.lost);	return holds(run.head, run.bare, run.lost);	seed 8, two writers|seed 100 loses|seed 1466 records
+control-split-looks	final39.ts	const [against, j] = copy ? [base, at] : [bareRead, bareAt.get(key)];	const [against, j] = [bareRead, bareAt.get(key)];	a copy letter no recorded edit
+control-look-rule	final39.ts	if (j === undefined) continue;	continue;	seed 26 finds|a look other than the run|touched keeps its look|a copy letter no recorded|an item main lacks is taken
+control-edited	final39.ts	...(without === "edited copy items" ? [] : (head.edited.get(name) ?? [])),	...[],	a copy item that a recorded edit
+control-comeback-judging	final39.ts	without !== "the comeback's order and look" &&	false &&	a letter the record deletes and holds
+control-no-marker	final39.ts	without !== "the no-marker reading" &&	false &&	seeds 1257 and 1346|under the no-marker reading
+control-record-looks	final39.ts	without !== "looks by the record" && !restyled &&	false &&	seed 1288 reads
+control-stretch-looks	final39.ts	inEqualStretch(tokens, k, 1, without === "stretch runs" ? 1 : tokens.length);	inEqualStretch(tokens, k, 1, 1);	on a letter of a stretch
+control-stretch-order	final39.ts	if (without === "stretch runs") return found;	return found;	a carried letter beside a stretch of letters
+control-rewritten-edits	final39.ts	if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;	return kinds;	seed 1439, with|seed 1366, with|seed 1006 reads
+control-rewritten-stretches	final39.ts	if (without === "rewritten stretches") return undefined;	return undefined;	seeds 977, 1249 and 784|the carried items in their own order
+control-carried-run	final39.ts	without === "a carried run in a run" || !carriedKeys.has(each.key)	true	seeds 1334 and 1312|a carried letter beside a stretch|seed 1466 records|seeds 70 and 265
+control-thirteenth-places	final39.ts	if (without === "the thirteenth case's places") return [];	return [];	seed 34 reads
+control-stated-losses	final39.ts	without !== "stated losses in a run" &&	false &&	seed 587 loses
+control-runs-main	final39.ts	[head, bare, ...(without === "runs in main" ? [] : [main])]	[head, bare]	seed 1238 loses
+control-third-order	final39.ts	without !== "the third-writer order")	false)	seed 1023, beside|seed 1006 reads
+control-rest-copy	final39.ts	if (without === "the fourth case's rest after its copy") return undefined;	return undefined;	seeds 931 and 574|seed 809 reads Carol|the fourth case.s rest after its copy is the typist
+control-looks-main	final39.ts	if (without === "looks in main") return false;	return false;	seed 295 reads Carol
+control-twice	final39.ts	without === "a restored character read twice"	true	seed 260 reads o0
+control-carried-place	final39.ts	if (without === "the third writer's carried place") return false;	return false;	seed 235 reads Carol|a carried letter away from its place
+control-carried-beside	final39.ts	without === "carried places beside any letter" ||	true ||	a carried letter away from its place
+control-typist	final39.ts	without === "a typist's break letter"	true	seed 1307 reads o2 once
+control-named	final39.ts	without === "named findings"	true	reads the order pair
+control-typed-before	final39.ts	without !== "the typed letter before a deleted one" &&	false &&	seed 28 loses Alice
+control-named-match	final39.ts	each.seed === run && each.delivery === delivery && each.items === items?.join(" ")	each.seed === run	reads the order pair
+control-late-delete	final39.ts	without !== "the late delete" &&	false &&	which Carol deleted and whose delete reached
+fix-A	final39.ts	@fix-A.patch		an item the record names no letter of stands in
+fix-B1	final39.ts	@fix-B1.patch		a name read more often than the record allows
+fix-B2	final39.ts	@fix-B2.patch		the thirteenth case lets a character|seed 1288 reads
+fix-B3	final39.ts	@fix-B3.patch		a letter the record deletes comes back once
+fix-late	final39.ts	@fix-late.patch		which Carol deleted and whose delete reached
+fix-C2	final39.ts	@fix-C2.patch		a letter Alice typed after her structural edit|seed 1439, with|seed 1006 reads
+fix-C3	final39.ts	@fix-C3.patch		touched keeps its look against the run
+fix-C4	final39.ts	@fix-C4.patch		an item main lacks is taken into main
+fix-C5	final39.ts	@fix-C5.patch		under the no-marker reading a hard break
+fix-D1	final39.ts	@fix-D1.patch		a hard break Bob.s page carries stands|seed 118 reads
+fix-D2	final39.ts	@fix-D2.patch		whichever of the pair.s items the comparison names
+fix-D3	final39.ts	@fix-D3.patch		stands there only before the whole gap
+fix-D4	final39.ts	@fix-D4.patch		the fourth case.s rest after its copy is the typist
+fix-D5	final39.ts	@fix-D5.patch		the carried items in their own order: y and z
+fix-E	final39.ts	@fix-E.patch		an eighth-case pair neither of whose|seed 1166 reads
+fix-G	final39.ts	@fix-G.patch		seed 37, with a third writer|a carry that does nothing blocks|seed 736 Carol
+fix-S1	final39.ts	@fix-S1.patch		seed 587 loses|seed 1238 loses|seed 1001 reads|seed 1166 reads|reads the order pair|seeds 977, 1249|seed 235 reads
+fix-S2	final39.ts	@fix-S2.patch		seed 70, with nothing before the answer, reads the letters

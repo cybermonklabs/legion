@@ -1,0 +1,54 @@
+asis	final39.ts		
+off-runsmain	final39.ts	[head, bare, ...(without === "runs in main" ? [] : [main])]	[head, bare]
+off-thirdorder	final39.ts	without !== "the third-writer order")	false)
+off-carriedrun	final39.ts	without === "a carried run in a run" || !carriedKeys.has(each.key)	true
+off-losses	final39.ts	without !== "stated losses in a run" &&	false &&
+off-thirteenth	final39.ts	if (without === "the thirteenth case's places") return [];	return [];
+off-edits	final39.ts	if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;	return kinds;
+off-stretches	final39.ts	if (without === "rewritten stretches") return undefined;	return undefined;
+off-restcopy	final39.ts	if (without === "the fourth case's rest after its copy") return undefined;	return undefined;
+off-looksmain	final39.ts	if (without === "looks in main") return false;	return false;
+off-twice	final39.ts	without === "a restored character read twice"	true
+off-adjacent	final39.ts	return run.adjacent && holds(run.head, run.bare, run.lost);	return holds(run.head, run.bare, run.lost);
+off-carriedplace	final39.ts	if (without === "the third writer's carried place") return false;	return false;
+off-carriedbeside	final39.ts	without === "carried places beside any letter" ||	true ||
+off-typist	final39.ts	without === "a typist's break letter"	true
+off-named	final39.ts	without === "named findings"	true
+off-typedbefore	final39.ts	without !== "the typed letter before a deleted one" &&	false &&
+off-stretchruns	final39.ts	@off-stretchruns.patch	
+off-comebackjudging	final39.ts	without !== "the comeback's order and look" &&	false &&
+off-copymain	final39.ts	@off-copymain.patch	
+off-breakplaces	final39.ts	without === "stated break places"	true
+off-letterplaces	final39.ts	without === "stated letter places"	true
+off-carry	final39.ts	const carryOff = without === "the carry";	const carryOff = true;
+off-gap	final39.ts	["a run at a gap's start", "a run at a gap's start", gap, false],	
+off-either	final39.ts	@off-either.patch	
+off-family	final39.ts	without !== "the third-writer family" &&	false &&
+off-nomarker	final39.ts	without !== "the no-marker reading" &&	false &&
+off-comeback	final39.ts	without !== "the second case's comeback" &&	false &&
+off-equalletters	final39.ts	if (without === "equal letters by item") return false;	return false;
+off-looksrun	final39.ts	without !== "looks in a run" &&	false &&
+off-recordlooks	final39.ts	without !== "looks by the record" && !restyled &&	false &&
+off-thirteenthcopies	final39.ts	without === "the thirteenth case's copies" ||	true ||
+off-standins	final39.ts	@off-standins.patch	
+fix-A	final39.ts	@fix-A.patch	
+fix-B1	final39.ts	@fix-B1.patch	
+fix-B2	final39.ts	@fix-B2.patch	
+fix-B3	final39.ts	@fix-B3.patch	
+fix-late	final39.ts	@fix-late.patch	
+fix-C1	final39.ts	@fix-C1.patch	
+fix-C2	final39.ts	@fix-C2.patch	
+fix-C3	final39.ts	@fix-C3.patch	
+fix-C4	final39.ts	@fix-C4.patch	
+fix-C5	final39.ts	@fix-C5.patch	
+fix-D1	final39.ts	@fix-D1.patch	
+fix-D2	final39.ts	@fix-D2.patch	
+fix-D3	final39.ts	@fix-D3.patch	
+fix-D4	final39.ts	@fix-D4.patch	
+fix-D5	final39.ts	@fix-D5.patch	
+fix-E	final39.ts	@fix-E.patch	
+fix-G	final39.ts	@fix-G.patch	
+fix-S1	final39.ts	@fix-S1.patch	
+fix-S2	final39.ts	@fix-S2.patch	
+fix-S3	final39.ts	@fix-S3.patch	
+fix-S10	final39.ts	@fix-S10.patch	

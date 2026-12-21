@@ -1,0 +1,5 @@
+# Rule off: no either-order exception, either way round.
+@@ needle
+            ["either order", "either order", later, false],
+            ["either order", "either order", later, true],
+@@ with

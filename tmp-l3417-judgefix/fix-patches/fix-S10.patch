@@ -1,0 +1,14 @@
+# S10 reverted: the comeback's own order and look push the letters' label, the second case's
+# comeback.
+@@ needle
+        stated.push("the comeback's order and look");
+    } else {
+@@ with
+        stated.push("the second case's comeback");
+    } else {
+@@ needle
+          stated.push("the comeback's order and look");
+        continue;
+@@ with
+          stated.push("the second case's comeback");
+        continue;

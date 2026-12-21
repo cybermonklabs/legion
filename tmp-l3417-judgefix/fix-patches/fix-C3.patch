@@ -1,0 +1,6 @@
+# C3 reverted: a look the record gives the letter passes before the split, also for a letter a
+# recorded format change or move touched.
+@@ needle
+      if (without !== "looks by the record" && !restyled && recordLooks.get(name)?.has(token.look))
+@@ with
+      if (without !== "looks by the record" && recordLooks.get(name)?.has(token.look))
