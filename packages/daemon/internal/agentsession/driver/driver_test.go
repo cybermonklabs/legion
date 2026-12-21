@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
@@ -32,7 +33,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1952,6 +1955,122 @@ func TestChildAuthority(t *testing.T) {
 	}
 	if slices.Contains(childKinds, event.KindToolStarted) || !slices.Contains(childKinds, event.KindChildEndPublished) {
 		t.Fatalf("the child's log holds %v, want no tool_started and a child_end_published", childKinds)
+	}
+}
+
+func TestInputUsedOnlyAfterCommit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Minute})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.", "fake/worker")
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task", "confirm_input"}, Depth: 1})
+	const task = "confirm the committed input"
+	var childCalls, toolRuns atomic.Int32
+	var early atomic.Bool
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		switch req.model {
+		case "worker":
+			childCalls.Add(1)
+			children, err := r.log.Children(ctx, parent)
+			if err != nil {
+				return agentloop.CallResult{}, err
+			}
+			if len(children) != 1 {
+				return agentloop.CallResult{}, fmt.Errorf("the worker request has %d child sessions, want one", len(children))
+			}
+			evs, err := r.log.Range(ctx, children[0], 1, 1)
+			if err != nil {
+				return agentloop.CallResult{}, err
+			}
+			if len(evs) == 0 || evs[0].Kind != event.KindInput {
+				early.Store(true)
+			}
+			if got := req.lastUser(); got != task {
+				return agentloop.CallResult{}, fmt.Errorf("the worker got %q, want %q", got, task)
+			}
+			return calls(toolCall{"confirm", "confirm_input", `{}`}), nil
+		default:
+			if req.lastUser() == "delegate the work" && len(req.results()) == 0 {
+				return calls(toolCall{"child", "task", `{"agent":"worker","task":"` + task + `","tools":["confirm_input"]}`}), nil
+			}
+			return say("done"), nil
+		}
+	}
+	r.start("driver", nil, WithTools(tools.Tool{
+		Name: "confirm_input", Description: "Confirms the task input.",
+		Schema: json.RawMessage(`{"type":"object","properties":{}}`), Placement: event.PlacementDriver, EndsTurn: true,
+		Run: func(context.Context, json.RawMessage) (event.CallToolResult, error) {
+			toolRuns.Add(1)
+			return event.TextResult("confirmed", false), nil
+		},
+	}))
+	ctx := testwait.Context(t)
+	dsn, err := testdb.DatabaseURL(r.dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	// The deferred trigger holds COMMIT, not the insert, and only for the child's task input.
+	for _, stmt := range []string{
+		`create function hold_task_input_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(41903);
+			return null;
+		end;
+		$$`,
+		`create constraint trigger hold_task_input_commit after insert on events
+			deferrable initially deferred for each row
+			when (new.kind = 'input' and new.body->>'source' = 'parent')
+			execute function hold_task_input_commit()`,
+	} {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("install the task input commit barrier: %v", err)
+		}
+	}
+	if _, err := conn.Exec(ctx, "select pg_advisory_lock(41903)"); err != nil {
+		t.Fatal(err)
+	}
+	r.send(parent, "k3-delegate", "delegate the work")
+	testwait.Eventually(t, "the child's input COMMIT to wait on the advisory lock", func() bool {
+		var pid int32
+		err := conn.QueryRow(ctx, `select pid from pg_stat_activity
+			where datname = current_database() and lower(query) = 'commit'
+			and pg_backend_pid() = any(pg_blocking_pids(pid))`).Scan(&pid)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return true
+	})
+	child := onlyChild(t, r, parent)
+	if childCalls.Load() != 0 || toolRuns.Load() != 0 {
+		t.Fatal("an input was used before its commit")
+	}
+	if evs := r.events(child); len(evs) != 0 {
+		t.Fatalf("the child log was not empty while its first commit was held: %v", kinds(evs))
+	}
+	var unlocked bool
+	if err := conn.QueryRow(ctx, "select pg_advisory_unlock(41903)").Scan(&unlocked); err != nil || !unlocked {
+		t.Fatalf("release the task input commit: unlocked=%t, err=%v", unlocked, err)
+	}
+	input := r.await(child, "the child's task input to commit", kind(event.KindInput))
+	start := decode[event.TurnStarted](t, r.await(child, "the child's turn to start", kind(event.KindTurnStarted)))
+	if !slices.Equal(start.InputSeqs, []int64{input.Seq}) {
+		t.Fatalf("the child started with inputs %v, want only the committed task at %d", start.InputSeqs, input.Seq)
+	}
+	r.await(child, "the child's tool start to commit", kind(event.KindToolStarted))
+	end := decode[event.TurnEnded](t, r.await(child, "the child's turn to end", turnEnded(1)))
+	if early.Load() {
+		t.Fatal("an input was used before its commit")
+	}
+	if models, runs := childCalls.Load(), toolRuns.Load(); models != 1 || runs != 1 || end.Code != event.CodeDone {
+		t.Fatalf("the child made %d model requests and %d tool runs and ended %q, want one of each and done", models, runs, end.Code)
 	}
 }
 
