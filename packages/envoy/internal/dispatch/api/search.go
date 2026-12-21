@@ -2112,8 +2112,8 @@ type searchWalkCalls struct {
 // searchMeaningWalkCalls bounds each call a walk makes of its HNSW index, by the walk's candidates'
 // name (searchMeaningCandidates). pgvector makes each call as one call that checks for no cancel,
 // so a statement timeout or a cancel landing inside one waits for it to end; a walk starts no call
-// once the time left to its transaction's end, searchTransactionEnd, is less than the call's bound
-// (searchWalkWithin).
+// once the time left to its transaction's deadline (searchWalkDeadline) is less than the call's
+// bound and searchWalkGateMargin (searchWalkLeft).
 //
 // The blocks are the most index blocks one call read, cold, on the recipe's fixture (issue walks
 // on embeddings_cosine_issue, ask walks on embeddings_cosine_ask_part, message walks on
@@ -2140,19 +2140,32 @@ var searchMeaningWalkCalls = func() map[string]searchWalkCalls {
 // searchWalkBlockRead is what one block of a call costs at most: production's random read.
 const searchWalkBlockRead = 687 * time.Microsecond
 
-// searchTransactionEnd is how long after its start a meaning transaction ends, the 5 s within which
-// the server ends each of its transactions, and searchWalkGateMargin what a gate keeps of it besides
-// the call: the cancel that call delays and the rollback after it, which ended the transaction 4 to
-// 8 ms after a call returned on the fixture.
+// searchTransactionEnd is how long after its start a meaning transaction that names no end of its
+// own ends (searchWalkDeadline), the 5 s within which the server ends each of its transactions, and
+// searchWalkGateMargin what a gate keeps of the time left besides the call: the cancel that call
+// delays and the rollback after it, which ended the transaction 4 to 8 ms after a call returned on
+// the fixture.
 const (
 	searchTransactionEnd = 5 * time.Second
 	searchWalkGateMargin = 100 * time.Millisecond
 )
 
-// searchWalkWithin is how long after its transaction's start a call may still start: what leaves
-// the call's bound before searchTransactionEnd, less searchWalkGateMargin.
-func searchWalkWithin(call searchWalkCall) time.Duration {
-	return searchTransactionEnd - searchWalkGateMargin - call.bound()
+// searchWalkDeadline is when a walk's transaction ends, on Postgres's clock, which its gates
+// measure the time left against (searchMeaningCandidates): the end of the statements' bound that a
+// search transaction records in dispatch.search_deadline, in milliseconds since the epoch; else the
+// transaction's start plus its transaction_timeout, past which Postgres ends the session; else its
+// start plus searchTransactionEnd, so a transaction that names no end of its own is held to the
+// server's and not let through. A pooled session keeps the parameter, empty, past the transaction
+// that set it, so an empty value names no deadline.
+var searchWalkDeadline = `coalesce(
+    to_timestamp(nullif(current_setting('dispatch.search_deadline', true), '')::numeric / 1000),
+    transaction_timestamp() + nullif(current_setting('transaction_timeout')::interval, interval '0'),
+    transaction_timestamp() + interval '` + strconv.FormatInt(searchTransactionEnd.Milliseconds(), 10) + ` milliseconds')`
+
+// searchWalkLeft is the least time that must be left to its transaction's deadline for a call to
+// start: the call's bound and searchWalkGateMargin, in whole milliseconds, rounded up.
+func searchWalkLeft(call searchWalkCall) time.Duration {
+	return (call.bound() + searchWalkGateMargin + time.Millisecond - 1).Truncate(time.Millisecond)
 }
 
 // searchMeaningExactScope is the most qualifying rows a statement of the present sorts exactly
@@ -2180,7 +2193,8 @@ const searchMeaningExactScope = 1000
 // (searchMeaningArms' windowCount).
 //
 // The walk tests meaning_walk_within twice (migration 20261221200000), each ending the statement
-// once the call it comes before might not end within the transaction (searchMeaningWalkCalls).
+// once the time left to its transaction's deadline, which the gate's CTE reads once
+// (searchWalkDeadline), is less than the call it comes before needs (searchWalkLeft).
 // Once before the index's first call: a one-row CTE the walk joins laterally and tests inside the
 // scan's own select, so the scan's gating Result reads it before the scan starts. And on every row
 // the scan hands up, the last of which comes before the call that resumes the walk: the row's kind
@@ -2190,13 +2204,14 @@ func searchMeaningCandidates(name, selection, count, distance, depth string, wal
 	walked, full := name+"_walk", name+"_walk_full"
 	calls := searchMeaningWalkCalls[name]
 	opener := walked + `_gate as materialized (
-  select public.meaning_walk_within('` + name + `', ` + strconv.FormatInt(searchWalkWithin(calls.first).Milliseconds(), 10) + `) as open
+  select deadline, public.meaning_walk_within('` + name + `', deadline, ` + strconv.FormatInt(searchWalkLeft(calls.first).Milliseconds(), 10) + `) as open
+    from (select ` + searchWalkDeadline + ` as deadline) transaction_end
 ),
 `
 	scan := `
   select walked.* from ` + walked + `_gate gate cross join lateral (` + selection + `
      and gate.open
-     and public.meaning_walk_within(e.kind, ` + strconv.FormatInt(searchWalkWithin(calls.resumed).Milliseconds(), 10) + `) is not null
+     and public.meaning_walk_within(e.kind, gate.deadline, ` + strconv.FormatInt(searchWalkLeft(calls.resumed).Milliseconds(), 10) + `) is not null
    order by ` + distance + `
    limit ` + depth + `) walked`
 	check := `n = (

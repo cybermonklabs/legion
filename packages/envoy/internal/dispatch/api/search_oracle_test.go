@@ -2831,7 +2831,8 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // transaction: the statement's, and the transaction's, which `set local statement_timeout = 0`
 // alone leaves running (PostgreSQL disarms a running transaction_timeout only when it is set to
 // 0). A test's exact reference read appends it: such a read is no production latency check, and
-// the test binary's -timeout bounds it.
+// the test binary's -timeout bounds it. A read of this build's meaning statement takes a long bound
+// instead: a transaction with no transaction_timeout holds its walks to 5 s (searchWalkDeadline).
 var searchReferenceUnbounded = []string{"set local statement_timeout = 0", "set local transaction_timeout = 0"}
 
 // searchWithoutApproximateIndexes is the statement that drops, inside the transaction a reference

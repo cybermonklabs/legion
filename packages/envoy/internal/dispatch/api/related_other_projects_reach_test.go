@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,10 +30,12 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	// The exact reads are reference work, not a production latency check, so they lift the
-	// transaction's bounds (searchReferenceUnbounded) and the test binary's -timeout bounds them, as
-	// in TestPerKindMeaningWalksKeepExactSortReach; the walks keep the bounds.
-	exactSettings := append(append(searchScanSettings(searchMeaningScan, searchStatementBound), searchReferenceUnbounded...),
+	// The exact reads are reference work, not a production latency check, so they run under a
+	// minute's bounds rather than the server's, as "short exact scope reads distance once" does in
+	// TestPerKindMeaningWalksKeepExactSortReach: they read this build's statement, whose walk is
+	// gated against its transaction's deadline, 5 s from its start where it sets no
+	// transaction_timeout (searchWalkDeadline). The walks keep the server's bounds.
+	exactSettings := append(searchScanSettings(searchMeaningScan, time.Minute),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(), everyProjectViewer)
 	var raw []byte
