@@ -15,18 +15,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // keptReplayRig is one route behind the keyed layer, mounted under the version a replay reads
-// (withMount) and the BrokerRelay fact the route table states for it, with a database a kept
-// answer is seeded in.
+// (withMount) with the route the server's table mounts at that method and pattern, whose form its
+// refusals take (apiRoute.refusalForm), and the BrokerRelay fact the route table states for it,
+// with a database a kept answer is seeded in.
 type keptReplayRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -41,34 +42,51 @@ type keptReplayRig struct {
 func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target string) *keptReplayRig {
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	route := v1Route(served, routeDecl{Method: method, Pattern: pattern, BrokerRelay: relaysTheBroker(served, method, pattern)}, nil)
+	row, found := servedRouteOf(served, method, pattern)
+	route := v1Route(served, routeDecl{Method: method, Pattern: pattern, BrokerRelay: found && row.BrokerRelay}, nil)
 	mux := http.NewServeMux()
 	name := method + " " + pattern
-	mux.HandleFunc(name, routeContext(withMount(&mount{version: version, name: name}, nil,
+	mounted := &mount{version: version, name: name}
+	if found {
+		mounted.route = &row
+	}
+	mux.HandleFunc(name, routeContext(withMount(mounted, nil,
 		served.keyedWrites(route, func(http.ResponseWriter, *http.Request) {
 			t.Errorf("%s ran its handler: the repeat was not answered from its key", name)
 		}))))
 	return &keptReplayRig{handler: mux, database: database, method: method, pattern: pattern, target: target}
 }
 
-// relaysTheBroker reports whether the route table of served mounts method and pattern as a route
-// that relays the secrets broker (routeDecl.BrokerRelay).
-func relaysTheBroker(served *server, method, pattern string) bool {
-	return slices.ContainsFunc(served.routes(), func(route apiRoute) bool {
-		return route.Method == method && route.Pattern == pattern && route.BrokerRelay
-	})
+// servedRouteOf is the route the route table of served mounts at method and pattern.
+func servedRouteOf(served *server, method, pattern string) (apiRoute, bool) {
+	for _, route := range served.routes() {
+		if route.Method == method && route.Pattern == pattern {
+			return route, true
+		}
+	}
+	return apiRoute{}, false
 }
 
 // keep writes the row of a key whose first request answered status with body, as an earlier build
-// of Dispatch left it, and answers the repeat of that key.
+// of Dispatch left it under application/json, and answers the repeat of that key.
 func (rig *keptReplayRig) keep(t *testing.T, key string, status int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return rig.keepAs(t, key, status, body, "application/json")
+}
+
+// keepAs is keep for a first answer served as contentType.
+func (rig *keptReplayRig) keepAs(t *testing.T, key string, status int, body, contentType string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := jsonRequest(t, rig.method, rig.target, keptReplayBody, keptReplayPathValues(rig.pattern, rig.target))
 	holdRequestKey(t, rig.database, heldKey{login: "alice", key: key, status: &status, request: request, pattern: rig.pattern})
+	headers, err := json.Marshal(http.Header{"Content-Type": {contentType}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update request_keys set response = $3, headers = $4
 		where login = $1 and idempotency_key = $2
-	`, "alice", key, []byte(body), []byte(`{"Content-Type":["application/json"]}`)); err != nil {
+	`, "alice", key, []byte(body), headers); err != nil {
 		t.Fatalf("store the kept answer of %s: %v", key, err)
 	}
 	return keyedRequest(t, rig.handler, rig.method, rig.target, keptReplayBody, "alice", key)
@@ -94,8 +112,8 @@ func keptReplayPathValues(pattern, target string) map[string]string {
 }
 
 // r2KeptRefusal is the code and the message a replayed refusal carries, and the members its body
-// holds beside them.
-func r2KeptRefusal(t *testing.T, response *httptest.ResponseRecorder) (code, message string, members []string) {
+// holds beside them, of a replay served as contentType.
+func r2KeptRefusal(t *testing.T, response *httptest.ResponseRecorder, contentType string) (code, message string, members []string) {
 	t.Helper()
 	var body map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -111,8 +129,8 @@ func r2KeptRefusal(t *testing.T, response *httptest.ResponseRecorder) (code, mes
 	if !replayed(response) {
 		t.Errorf("the replay carries no %s: ?1", contracts.IdempotencyReplayedHeader)
 	}
-	if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
-		t.Errorf("the replay's Content-Type = %q, want application/json", got)
+	if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, contentType) {
+		t.Errorf("the replay's Content-Type = %q, want %s", got, contentType)
 	}
 	return code, message, members
 }
@@ -179,7 +197,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 				t.Parallel()
 				rig := newKeptReplayRig(t, apiV1, http.MethodPost, brokerV1, "/api/v1/credential-requests/rec1/approve")
 				response := rig.keep(t, row.key, row.status, row.stored)
-				code, message, members := r2KeptRefusal(t, response)
+				code, message, members := r2KeptRefusal(t, response, "application/json")
 				if response.Code != row.status || code != row.code || message != row.message {
 					t.Fatalf("the replay = %d %s, want %d %s %q", response.Code, response.Body, row.status, row.code, row.message)
 				}
@@ -220,7 +238,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 				t.Parallel()
 				rig := newKeptReplayRig(t, apiV2, http.MethodPut, brokerV2, "/api/v2/credential-requests/rec1/state")
 				response := rig.keep(t, row.key, row.status, row.stored)
-				code, message, _ := r2KeptRefusal(t, response)
+				code, message, _ := r2KeptRefusal(t, response, apirefusal.ProblemContentType)
 				if response.Code != row.status || code != row.code || message != row.message {
 					t.Fatalf("the replay = %d %s, want %d %s %q", response.Code, response.Body, row.status, row.code, row.message)
 				}
@@ -236,7 +254,7 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 		rig := newKeptReplayRig(t, apiV1, http.MethodPost, resultsRoute, "/api/v1/projects/CORE/results")
 		stored := `{"code":"CHECK_RUN_NOT_SHOWN","error":"GitHub refuses Dispatch the read of check run 61: ` + canary + `"}`
 		response := rig.keep(t, "results-check-run", http.StatusForbidden, stored)
-		code, message, members := r2KeptRefusal(t, response)
+		code, message, members := r2KeptRefusal(t, response, "application/json")
 		if response.Code != http.StatusForbidden || code != "CHECK_RUN_NOT_SHOWN" {
 			t.Fatalf("the replay = %d %s, want 403 CHECK_RUN_NOT_SHOWN", response.Code, response.Body)
 		}
@@ -276,4 +294,77 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A refusal a build before the problem form kept under a key of a route the rules of /api/v2 bind
+// is {code, error} and its members, under application/json. Its replay answers it as this build
+// answers that refusal: an RFC 9457 problem (apirefusal.ProblemOf) of its stored code and status,
+// with every member it holds, under application/problem+json, beside Idempotency-Replayed. A kept
+// problem, and a kept body that is no refusal object, replay byte for byte under the type they were
+// kept with, and the same kept refusal of a /api/v1 route keeps its bytes.
+func TestAKeptV2RefusalOfAnEarlierBuildIsReplayedAsAProblem(t *testing.T) {
+	t.Parallel()
+	const typeBase = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#"
+	const changed = `{"code":"ISSUE_CHANGED","error":"the issue changed since it was read"}` + "\n"
+	const changedProblem = `{"type":"` + typeBase + `issue_changed","title":"Conflict","status":409,` +
+		`"detail":"the issue changed since it was read","code":"ISSUE_CHANGED","error":"the issue changed since it was read"}` + "\n"
+	for _, row := range []struct {
+		name, key       string
+		version         apiVersion
+		pattern, target string
+		status          int
+		stored, kept    string
+		want, served    string
+	}{
+		{
+			name: "a plain refusal", key: "v2-plain", version: apiV2, pattern: "/api/v2/issues/{key}", target: "/api/v2/issues/CORE-1",
+			status: http.StatusConflict, stored: changed, kept: "application/json",
+			want: changedProblem, served: apirefusal.ProblemContentType,
+		},
+		{
+			name: "a refusal with members of its own", key: "v2-rich", version: apiV2, pattern: "/api/v2/issues/{key}", target: "/api/v2/issues/CORE-1",
+			status: http.StatusConflict, kept: "application/json",
+			stored: `{"code":"FOREIGN_CHILD_OPEN","error":"an open child is in another project","issues":[{"key":"SIDE-1"}]}` + "\n",
+			want: `{"type":"` + typeBase + `foreign_child_open","title":"Conflict","status":409,"detail":"an open child is in another project",` +
+				`"code":"FOREIGN_CHILD_OPEN","error":"an open child is in another project","issues":[{"key":"SIDE-1"}]}` + "\n",
+			served: apirefusal.ProblemContentType,
+		},
+		{
+			name: "a code /api/v2 names no more", key: "v2-unnamed", version: apiV2, pattern: "/api/v2/issues/{key}", target: "/api/v2/issues/CORE-1",
+			status: http.StatusTeapot, kept: "application/json",
+			stored: `{"code":"TEAPOT_REFUSED","error":"m"}`,
+			want:   `{"type":"` + typeBase + `teapot_refused","title":"I'm a teapot","status":418,"detail":"m","code":"TEAPOT_REFUSED","error":"m"}` + "\n",
+			served: apirefusal.ProblemContentType,
+		},
+		{
+			name: "a kept problem", key: "v2-problem", version: apiV2, pattern: "/api/v2/issues/{key}", target: "/api/v2/issues/CORE-1",
+			status: http.StatusConflict, stored: changedProblem, kept: apirefusal.ProblemContentType,
+			want: changedProblem, served: apirefusal.ProblemContentType,
+		},
+		{
+			name: "a body that is no refusal object", key: "v2-page", version: apiV2, pattern: "/api/v2/issues/{key}", target: "/api/v2/issues/CORE-1",
+			status: http.StatusBadGateway, stored: "<html>Bad Gateway</html>", kept: "text/html",
+			want: "<html>Bad Gateway</html>", served: "text/html",
+		},
+		{
+			name: "the same refusal on /api/v1", key: "v1-plain", version: apiV1, pattern: "/api/v1/issues/{key}", target: "/api/v1/issues/CORE-1",
+			status: http.StatusConflict, stored: changed, kept: "application/json",
+			want: changed, served: "application/json",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptReplayRig(t, row.version, http.MethodPatch, row.pattern, row.target)
+			response := rig.keepAs(t, row.key, row.status, row.stored, row.kept)
+			if response.Code != row.status || response.Body.String() != row.want {
+				t.Fatalf("the replay = %d %q, want %d %q", response.Code, response.Body, row.status, row.want)
+			}
+			if got := response.Header().Get("Content-Type"); got != row.served {
+				t.Errorf("the replay's Content-Type = %q, want %s", got, row.served)
+			}
+			if !replayed(response) {
+				t.Errorf("the replay carries no %s: ?1", contracts.IdempotencyReplayedHeader)
+			}
+		})
+	}
 }

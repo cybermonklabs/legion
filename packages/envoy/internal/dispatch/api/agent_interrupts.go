@@ -178,7 +178,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.AgentNoAnswer, 0, func(name string) any {
+	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.AgentNoAnswer, 0, func(name string) any {
 		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
 	})
 }

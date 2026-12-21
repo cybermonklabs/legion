@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -319,7 +320,8 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 
 // holdRefusal sends request to route and holds its answer: answered code at its status, a code
 // the operation lists at that status in x-refusal-codes, and a body that holds to the response
-// the operation declares at that status, or to its default response where it declares none.
+// the operation declares at that status, or to its default response, under the answer's own
+// Content-Type, where it declares none.
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
 	t.Helper()
 	response := tour.send(t, route, request, "")
@@ -342,11 +344,15 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 		contract.hold(t, route, response)
 		return
 	}
-	if openAPIAt(operation, "responses", "default", "content", "application/json") == nil {
-		t.Fatalf("%s %s answered the refusal %s %s, and declares neither a response at %s nor a default JSON one",
-			route.Method, route.Pattern, status, code, status)
+	mediaType, _, err := mime.ParseMediaType(response.Header().Get("Content-Type"))
+	if err != nil {
+		t.Fatalf("answered %s under the content type %q, which is no media type: %v", status, response.Header().Get("Content-Type"), err)
 	}
-	schema := contract.schemaAt(t, "paths", route.Pattern, method, "responses", "default", "content", "application/json", "schema")
+	if openAPIAt(operation, "responses", "default", "content", mediaType) == nil {
+		t.Fatalf("%s %s answered the refusal %s %s as %s, and declares neither a response at %s nor a default one of that type",
+			route.Method, route.Pattern, status, code, mediaType, status)
+	}
+	schema := contract.schemaAt(t, "paths", route.Pattern, method, "responses", "default", "content", mediaType, "schema")
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response.Body.Bytes()))
 	if err != nil {
 		t.Fatalf("answered %s %s, which is no JSON: %v", status, response.Body.String(), err)

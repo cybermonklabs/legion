@@ -15,6 +15,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -30,7 +31,9 @@ import (
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -299,8 +302,10 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 			openAPIReach(reflect.TypeFor[queryKeyUnknownBody](), response, nil)
 		}
 	}
-	// The default answer every refusal richer than it rides on (responses).
+	// The default answer every refusal richer than it rides on (responses), and the problem every
+	// refusal of a route the rules of /api/v2 bind is answered as.
 	openAPIReach(reflect.TypeFor[errorBody](), response, nil)
+	openAPIReach(reflect.TypeFor[dispatchwire.Problem](), response, nil)
 
 	var bothDirections []reflect.Type
 	for _, body := range bodies {
@@ -1613,14 +1618,18 @@ func itemUnionTypes() []reflect.Type {
 }
 
 // openAPIAnswer is one status of one operation while it is being built: every schema the route
-// answers at that status, and the content types its bytes are served as. anyOf marks a status
+// answers at that status, the media type it answers them as (application/json where it names
+// none), and the content types its bytes are served as. anyOf marks a status
 // whose shapes may overlap, a refusal's richer body beside errorBody, which the status answers as
-// one of them or more rather than as exactly one.
+// one of them or more rather than as exactly one. problem is the Problem a keyed write's success
+// status answers ANSWER_NOT_KEPT with, beside its own content, on a route the rules of /api/v2 bind.
 type openAPIAnswer struct {
 	schemas     []map[string]any
+	mediaType   string
 	description string
 	opaque      []string
 	anyOf       bool
+	problem     map[string]any
 }
 
 // responses are every answer the row gives: its success with the shapes that ride it, each of the
@@ -1746,15 +1755,27 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 			return nil, err
 		}
 	}
+	// A route the rules of /api/v2 bind answers each refusal as an RFC 9457 problem, and its keyed
+	// write answers ANSWER_NOT_KEPT at the first answer's status, a success's among them; a 204
+	// carries no content (RFC 9110, section 15.3.5).
+	problems := e.version == apiV2 && route.v2Bound()
+	var problem map[string]any
+	if e.version == apiV2 {
+		if problem, err = e.schema(dispatchwire.Problem{}); err != nil {
+			return nil, err
+		}
+	}
 	responses := &openapi31.Responses{}
 	sort.Ints(order)
 	for _, status := range order {
 		at := answers[status]
-		if route.v2Bound() && status >= http.StatusBadRequest {
-			if err := at.hold(plain); err != nil {
-				return nil, err
+		switch {
+		case problems && status >= http.StatusBadRequest:
+			if err := e.problemAnswer(at, problem); err != nil {
+				return nil, fmt.Errorf("%s %s's %d: %w", route.Method, route.Pattern, status, err)
 			}
-			at.anyOf = true
+		case problems && status/100 == 2 && status != http.StatusNoContent && keyedMethod(route):
+			at.problem = problem
 		}
 		response, err := at.response(status)
 		if err != nil {
@@ -1786,11 +1807,94 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		responses.WithMapOfResponseOrReferenceValuesItem(
 			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})
 	}
-	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
-		Content: map[string]openapi31.MediaType{"application/json": {Schema: plain}},
-	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
-		"not give a richer body writes (writeError).")})
+	refusal := map[string]openapi31.MediaType{"application/json": {Schema: plain}}
+	description := "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError)."
+	switch {
+	case problems:
+		refusal = map[string]openapi31.MediaType{apirefusal.ProblemContentType: {Schema: problem}}
+		description = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
+			"not give a richer body writes (writeError)."
+	case e.version == apiV2:
+		refusal[apirefusal.ProblemContentType] = openapi31.MediaType{Schema: problem}
+		description += " The router in front of the route writes its own refusals at this path as RFC 9457 problems."
+	}
+	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{Content: refusal}).WithDescription(description)})
 	return responses, nil
+}
+
+// problemHeaderMembers are the members of an RFC 9457 problem's header, in the order a /api/v2
+// refusal writes them before its body's own (apirefusal.ProblemOf).
+var problemHeaderMembers = []string{"type", "title", "status", "detail"}
+
+// problemAnswer makes at, a refusal status of a route the rules of /api/v2 bind, answer the
+// problems its refusals are written as: problem, Problem, for writeError's plain body, and for
+// each richer body its problem schema (problemSchema), under application/problem+json alone.
+func (e *openAPIEmitter) problemAnswer(at *openAPIAnswer, problem map[string]any) error {
+	bodies := at.schemas
+	at.schemas = nil
+	for _, body := range bodies {
+		schema, err := e.problemSchema(body, problem)
+		if err != nil {
+			return err
+		}
+		if err := at.hold(schema); err != nil {
+			return err
+		}
+	}
+	if err := at.hold(problem); err != nil {
+		return err
+	}
+	at.anyOf = true
+	at.mediaType = apirefusal.ProblemContentType
+	return nil
+}
+
+// problemSchema is the problem a refusal body of schema is answered as on a route the rules of
+// /api/v2 bind: problem for writeError's errorBody, and for a richer body <Body>Problem, a schema of
+// its own declaring the body's members and the problem's header members beside them, as problem
+// declares those, each required, closed as the body's schema is (closeObject).
+func (e *openAPIEmitter) problemSchema(schema, problem map[string]any) (map[string]any, error) {
+	reference, _ := schema["$ref"].(string)
+	bodyName, named := strings.CutPrefix(reference, openAPISchemaPrefix)
+	if !named {
+		return nil, fmt.Errorf("the refusal body %v is no named struct: a problem's body is a schema of its own", schema)
+	}
+	if bodyName == openAPISchemaName(reflect.TypeFor[errorBody]()) {
+		return problem, nil
+	}
+	name := bodyName + "Problem"
+	if owner, taken := e.schemaOwners[name]; taken {
+		return nil, fmt.Errorf("the problem of %s is %s, a name %s already takes", bodyName, name, openAPIGoTypeName(owner))
+	}
+	components := e.reflector.SpecEns().ComponentsEns()
+	if _, declared := components.Schemas[name]; !declared {
+		encoded, err := json.Marshal(components.Schemas[bodyName])
+		if err != nil {
+			return nil, fmt.Errorf("copy the schema %s: %w", bodyName, err)
+		}
+		var copied map[string]any
+		if err := json.Unmarshal(encoded, &copied); err != nil {
+			return nil, fmt.Errorf("copy the schema %s: %w", bodyName, err)
+		}
+		properties, isObject := copied["properties"].(map[string]any)
+		problemName, _ := strings.CutPrefix(problem["$ref"].(string), openAPISchemaPrefix)
+		header, _ := components.Schemas[problemName]["properties"].(map[string]any)
+		if !isObject || header == nil {
+			return nil, fmt.Errorf("%s is no object with members a problem's header can stand beside", bodyName)
+		}
+		required := make([]any, 0, len(problemHeaderMembers))
+		for _, member := range problemHeaderMembers {
+			if _, clash := properties[member]; clash {
+				return nil, fmt.Errorf("%s holds %s, a member of a problem's header", bodyName, member)
+			}
+			properties[member] = header[member]
+			required = append(required, member)
+		}
+		own, _ := copied["required"].([]any)
+		copied["required"] = append(required, own...)
+		components.WithSchemasItem(name, copied)
+	}
+	return map[string]any{"$ref": openAPISchemaPrefix + name}, nil
 }
 
 // advisedAnswer is the schema of an answer that carries body, and where it carries advice beside
@@ -1851,10 +1955,11 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 	if a.description != "" {
 		response.Description = a.description
 	}
+	mediaType := cmp.Or(a.mediaType, "application/json")
 	content := map[string]openapi31.MediaType{}
 	switch {
 	case len(a.schemas) == 1:
-		content["application/json"] = openapi31.MediaType{Schema: a.schemas[0]}
+		content[mediaType] = openapi31.MediaType{Schema: a.schemas[0]}
 	case len(a.schemas) > 1:
 		shapes := make([]any, 0, len(a.schemas))
 		for _, schema := range a.schemas {
@@ -1866,7 +1971,10 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 		if a.anyOf {
 			combinator = "anyOf"
 		}
-		content["application/json"] = openapi31.MediaType{Schema: map[string]any{combinator: shapes}}
+		content[mediaType] = openapi31.MediaType{Schema: map[string]any{combinator: shapes}}
+	}
+	if a.problem != nil {
+		content[apirefusal.ProblemContentType] = openapi31.MediaType{Schema: a.problem}
 	}
 	for _, contentType := range a.opaque {
 		if _, modelled := content[contentType]; modelled {

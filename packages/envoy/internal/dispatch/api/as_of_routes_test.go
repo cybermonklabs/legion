@@ -351,8 +351,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, asOfProbe(route, query))
 		if route.decoded() {
-			unknownKey, _, _, _ := apirefusal.RenderCode(apiRefusalVersion(route.Version), apicode.QueryKeyUnknown, 0)
-			invalidQuery, _, _, _ := apirefusal.RenderCode(apiRefusalVersion(route.Version), apicode.InvalidQuery, 0)
+			unknownKey, _, _, _ := apirefusal.RenderCode(route.refusalForm(), apicode.QueryKeyUnknown, 0)
+			invalidQuery, _, _, _ := apirefusal.RenderCode(route.refusalForm(), apicode.InvalidQuery, 0)
 			if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.runs), unknownKey)

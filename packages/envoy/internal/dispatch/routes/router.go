@@ -662,7 +662,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
 		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", apirefusal.LogFields(err)...)
-		identity.WriteError(w, req, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
+		identity.WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	value, err := signOAuthState(r.ctx.SigningKey, oauthState{
@@ -729,7 +729,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", apirefusal.LogFields(err)...)
-		identity.WriteError(w, req, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
+		identity.WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	if err != nil {
@@ -874,7 +874,7 @@ type whoamiAnswer struct {
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, req, err)
+		identity.WriteError(w, req, apirefusal.V1, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
@@ -911,7 +911,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
-		identity.WriteError(w, req, err)
+		identity.WriteError(w, req, routeRefusalForm(req), err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
@@ -1429,12 +1429,12 @@ func contentType(path string) string {
 // route's gate that answers as a path no route serves (googleSignInHere) writes it directly, so the
 // request's one access-log line is its route's own, as every request's is.
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
-	version := routeAPIVersion(req)
+	form := routeRefusalForm(req)
 	code, hint := apicode.NotFound, "GET /api/v1 lists every route"
-	if version == apirefusal.V2 {
+	if form.Names() == apirefusal.V2 {
 		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
 	}
-	apirefusal.WriteBody(w, req, version, code, 0, func(name string) any {
+	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
 		return hintedBody{Code: name, Error: "no route for " + req.Method + " " + req.URL.Path, Hint: hint}
 	})
 }
@@ -1494,7 +1494,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			return
 		}
 		if r.ctx.hosts.atFormer(req) {
-			apirefusal.Write(w, req, routeAPIVersion(req), apicode.OriginRefused, "invalid request origin")
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
 			return
 		}
 		if docSocket {
@@ -1509,7 +1509,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		apirefusal.Write(w, req, routeAPIVersion(req), apicode.OriginRefused, "invalid request origin")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
 	})
 }
 
@@ -1563,16 +1563,17 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-// apiV2Roots is the path root of /api/v2, whose refusals the router writes under that version's
-// names (routeAPIVersion) and whose unknown paths answer NO_ROUTE.
+// apiV2Roots is the path root of /api/v2, whose refusals the router writes as that version's
+// problems (routeRefusalForm) and whose unknown paths answer NO_ROUTE.
 var apiV2Roots = []string{"/api/v2"}
 
-// routeAPIVersion is the version of the API the router writes a refusal of req under: /api/v2's
-// on a path under /api/v2, and /api/v1's on any other path, the /auth routes and the dashboard's
-// among them.
-func routeAPIVersion(req *http.Request) apirefusal.Version {
+// routeRefusalForm is the form the router writes a refusal of req in: an RFC 9457 problem under
+// /api/v2's names on a path under /api/v2, a row of the INFRA-979 tree's and a test hook's among
+// them, since the router answers before any route's own layer, and /api/v1's on any other path,
+// the /auth routes, the GitHub proxy and the dashboard's among them.
+func routeRefusalForm(req *http.Request) apirefusal.Form {
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		return apirefusal.V2
+		return apirefusal.V2Problem
 	}
 	return apirefusal.V1
 }

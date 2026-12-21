@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "deleted_at",
+    "deleted_by",
+    "error"
+  ],
+  "type": "object"
+}

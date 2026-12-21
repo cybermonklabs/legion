@@ -159,7 +159,7 @@ func devSignInReturn(next, origin string) (string, bool) {
 func requireHost(host string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !strings.EqualFold(req.Host, host) {
-			apirefusal.Write(w, req, routeAPIVersion(req), apicode.HostMismatch, fmt.Sprintf("request Host %q is not the dashboard origin %q", req.Host, host))
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.HostMismatch, fmt.Sprintf("request Host %q is not the dashboard origin %q", req.Host, host))
 			return
 		}
 		next.ServeHTTP(w, req)

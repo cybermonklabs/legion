@@ -441,7 +441,7 @@ func replayedUndeclaredMessage(text string) string {
 
 // replayedBrokerRefusal is stored, a refusal kept at status on a route that relays the secrets
 // broker (routeDecl.BrokerRelay) and answered again to a repeat of its key, as version's route answers
-// such a refusal now, where the broker wrote it: its stored status and, where it names a code of a
+// such a refusal now, in form, where the broker wrote it: its stored status and, where it names a code of a
 // code's shape, its stored code, with the fixed message of that code (brokerFixedMessages) or the
 // status and code alone (brokerUndeclaredMessage), answer_id and approve_url where the stored body
 // holds them, and no other member. A body that is no JSON object, or whose code is no string of a
@@ -457,7 +457,7 @@ func replayedUndeclaredMessage(text string) string {
 // code that is neither a code a call declares nor AGENT_SECRETS_REFUSAL_UNDECLARED; on /api/v1,
 // where the broker may answer any code, it is a code Dispatch answers itself at the stored status
 // that the broker does not answer there too (brokerMessageOnWire).
-func replayedBrokerRefusal(version apiVersion, status int, stored []byte) (body []byte, fromBroker bool) {
+func replayedBrokerRefusal(version apiVersion, form apirefusal.Form, status int, stored []byte) (body []byte, fromBroker bool) {
 	var parsed apirefusal.ErrorBody
 	// A body that is no JSON object, or one whose code is no string, leaves the code empty.
 	_ = json.Unmarshal(stored, &parsed)
@@ -468,7 +468,7 @@ func replayedBrokerRefusal(version apiVersion, status int, stored []byte) (body 
 			return nil, false
 		}
 		kept := keptBrokerMembers(stored)
-		apirefusal.WriteBody(answer, nil, apirefusal.V2, code, 0, func(name string) any {
+		apirefusal.WriteBody(answer, nil, form, code, 0, func(name string) any {
 			return kept.refusal(name, message)
 		})
 		return answer.body.Bytes(), true
@@ -645,7 +645,7 @@ func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, cal
 	if code.Status() == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 		w.Header().Set("Retry-After", brokerErr.RetryAfter)
 	}
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), code, 0, func(name string) any {
+	apirefusal.WriteBody(w, r, requestRefusalForm(r), code, 0, func(name string) any {
 		return kept.refusal(name, message)
 	})
 }

@@ -22,6 +22,46 @@ func TestAllIsSortedByCode(t *testing.T) {
 	}
 }
 
+// ANSWER_NOT_KEPT answers at the status of the first answer it could not keep, so its problem's
+// title is its own: a title read from the call's status would change from call to call, which
+// RFC 9457 (section 3.1.3) rules out. Every other code's title is the text of its status.
+func TestAProblemsTitleDoesNotChangeWithTheCallsStatus(t *testing.T) {
+	title := AnswerNotKept.Title()
+	if title == "" {
+		t.Fatal("ANSWER_NOT_KEPT has no title of its own")
+	}
+	for _, status := range []int{http.StatusOK, http.StatusConflict} {
+		if title == http.StatusText(status) {
+			t.Errorf("ANSWER_NOT_KEPT's title %q is the text of the call's status %d", title, status)
+		}
+	}
+	if got, want := ParentCycle.Title(), http.StatusText(ParentCycle.Status()); got != want {
+		t.Errorf("ISSUE_CYCLE's title = %q, want its status's text %q", got, want)
+	}
+	if got := APIV1Ended.Title(); got != "" {
+		t.Errorf("API_V1_ENDED, which /api/v2 does not answer, has the title %q", got)
+	}
+}
+
+// A kept refusal names its code by the /api/v2 name it was written under, and its replay finds
+// the code again by that name (ByName).
+func TestEachV2NameNamesItsCode(t *testing.T) {
+	for _, code := range All() {
+		if !code.InV2() {
+			continue
+		}
+		named, found := ByName(code.Name())
+		if !found || named.Name() != code.Name() || named.Status() != code.Status() || named.Title() != code.Title() {
+			t.Errorf("ByName(%q) = %s, %t, want a code of that name, status and title", code.Name(), named, found)
+		}
+	}
+	for _, name := range []string{"", "NOT_A_CODE", APIV1Ended.V1Name(), SigninFailed.ServerName()} {
+		if named, found := ByName(name); found {
+			t.Errorf("ByName(%q) = %s, want no code: /api/v2 answers none under that name", name, named)
+		}
+	}
+}
+
 // v2NameClashes names each v2 name two of codes answer at two statuses.
 func v2NameClashes(codes []Code) []string {
 	var clashes []string

@@ -104,6 +104,8 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	apiLimitedTokenRefusalRows(t, rows)
 	apiINFRA979RefusalRows(t, rows, handler, database)
 	apiTestHookRefusalRows(t, rows)
+	apiV2ProblemRefusalRows(t, rows, handler, database, served)
+	requireV2Rows(t, rows, served)
 
 	const path = "testdata/refusal-bytes.json"
 	if *updateRefusalGoldens {

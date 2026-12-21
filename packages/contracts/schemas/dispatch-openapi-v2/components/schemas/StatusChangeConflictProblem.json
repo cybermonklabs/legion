@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/StatusChangeEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "code": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/ParentStatusConflictIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "error",
+    "issues",
+    "changed"
+  ],
+  "type": "object"
+}

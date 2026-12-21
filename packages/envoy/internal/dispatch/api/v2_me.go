@@ -852,7 +852,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.StateStale, 0, func(name string) any {
+		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.StateStale, 0, func(name string) any {
 			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
 		})
 		return 0, false

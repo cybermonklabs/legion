@@ -2998,7 +2998,8 @@ type errorBody = apirefusal.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
-// /api/v1 route and its v2 ones on a /api/v2 route. A code the version does not answer - the
+// /api/v1 route and its v2 ones on a /api/v2 route, in the form the mount decides
+// (requestRefusalForm). A code the version does not answer - the
 // zero Code, a code of the other version alone, or AnswerNotKept, whose status is the call's
 // (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL with the site that wrote
 // it logged (apirefusal.RenderCode). So a v2-only code written on a /api/v1 route answers 500: a
@@ -3006,32 +3007,23 @@ type errorBody = apirefusal.ErrorBody
 // alone answers likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only
 // /api/v2 takes.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	apirefusal.Write(w, r, apiRefusalVersion(requestAPIVersion(r)), code, message)
+	apirefusal.Write(w, r, requestRefusalForm(r), code, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	apirefusal.WriteAt(w, r, apiRefusalVersion(requestAPIVersion(r)), code, status, message)
+	apirefusal.WriteAt(w, r, requestRefusalForm(r), code, status, message)
 }
 
-// apiRefusalVersion is the version apirefusal writes a refusal under for the mount's version v:
-// /api/v2's, and /api/v1's for every other.
-func apiRefusalVersion(v apiVersion) apirefusal.Version {
-	if v == apiV2 {
-		return apirefusal.V2
-	}
-	return apirefusal.V1
-}
-
-// writeVersionedError is writeError and writeErrorAt for a version given rather than read from the
+// writeVersionedError is writeError and writeErrorAt for a form given rather than read from the
 // request, which the writer that refuses from inside a ResponseWriter needs: the drain's and the
 // past-time answer's hold the request they serve, and the mount builds the first with the route's
-// version (drainingWriter.begin). status is the call's status for a code that takes one, and 0 for
+// form (drainingWriter.begin). status is the call's status for a code that takes one, and 0 for
 // every other.
-func writeVersionedError(w http.ResponseWriter, r *http.Request, version apiVersion, code apicode.Code, status int, message string) {
-	apirefusal.WriteAt(w, r, apiRefusalVersion(version), code, status, message)
+func writeVersionedError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, code apicode.Code, status int, message string) {
+	apirefusal.WriteAt(w, r, form, code, status, message)
 }
 
 // codePair is the name and status code answers with under version, and whether that version

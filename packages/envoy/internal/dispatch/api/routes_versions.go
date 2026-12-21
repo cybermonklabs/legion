@@ -607,7 +607,9 @@ type apiRoute struct {
 // shape is what the route takes and answers, as the OpenAPI emitter and the mount guards read it:
 // for a route file's declaration the Shape it states, and for the mount of a routeRow its Shape
 // with its Query and Body as the request. A union's arms are the document's to describe from
-// Body.Arms (openAPIUnionArms, unionBody), so they leave Request nil here.
+// Body.Arms (openAPIUnionArms, unionBody), so they leave Request nil here. A route the rules of
+// /api/v2 bind that declares ARTIFACT_DELETED among its Refusals answers it with its body
+// (writeHandlerError's artifactDeletedBody) at 410, whether or not its Shape states that body.
 func (route apiRoute) shape() routeShape {
 	shape := route.Shape
 	if reportsWriteRecipients(route) {
@@ -617,6 +619,9 @@ func (route apiRoute) shape() routeShape {
 	}
 	if !route.columns {
 		return shape
+	}
+	if route.v2Bound() && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
+		shape.Refusals = append(slices.Clone(shape.Refusals), routeAnswer{Status: apicode.ArtifactDeleted.Status(), Body: artifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {

@@ -29,7 +29,8 @@ var byteTransports = map[string]map[string]string{
 		"writeRecipientWriter": "passes on the handler's own answer at its status, adding the write's recipients",
 		"deliverWriteAnswer":   "sends a kept answer again at its kept status, adding the write's recipients",
 	},
-	"definitions.go": {"replayDefinitionAnswer": "replays the answer the request key kept, at its kept status"},
+	"definitions.go":   {"replayDefinitionAnswer": "replays the answer the request key kept, at its kept status"},
+	"store_missing.go": {"answeredWriter": "passes on the handler's own JSON answer at its status, noting that the handler wrote"},
 }
 
 const githubProxyTransportReason = "passes on GitHub's own REST status and bytes, not a Dispatch refusal"
@@ -171,7 +172,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 			value, _ := astread.StringValue(pass, call.Args[1])
 			mediaType, _, _ := strings.Cut(value, ";")
 			hdr, ok := origin(method.X).(*ast.CallExpr)
-			if !ok || !strings.EqualFold(strings.TrimSpace(mediaType), "application/json") {
+			if !ok || !jsonMediaType(strings.TrimSpace(mediaType)) {
 				continue
 			}
 			if sel, ok := ast.Unparen(hdr.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Header" && responseWriter(pass.TypesInfo.TypeOf(sel.X)) {
@@ -216,6 +217,14 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 
 func reportRefusalStruct(pass *analysis.Pass, pos token.Pos) {
 	report.Reportf(pass, pos, "a struct with code and error JSON fields written outside WriteBody: use the shared refusal writer")
+}
+
+// jsonMediaType reports whether mediaType is JSON: application/json, or a type of the +json
+// suffix (RFC 6839), such as the application/problem+json a /api/v2 refusal is answered as.
+func jsonMediaType(mediaType string) bool {
+	const suffix = "+json"
+	return strings.EqualFold(mediaType, "application/json") ||
+		len(mediaType) > len(suffix) && strings.EqualFold(mediaType[len(mediaType)-len(suffix):], suffix)
 }
 
 func responseWriter(t types.Type) bool {

@@ -50,8 +50,10 @@ type Code struct {
 	v1Name   string
 	v1Status int
 	// fromCall marks the code whose status is the call's rather than the code's
-	// (AnswerNotKept): its statuses are 0, and writeErrorAt writes it.
+	// (AnswerNotKept): its statuses are 0, and writeErrorAt writes it. title is its problem's
+	// title (Title), "" for every other code.
 	fromCall bool
+	title    string
 	// kind is what a code no API version answers is (serverKind, frameKind, relayedKind), and
 	// apiKind, the zero kind, for every other code, the zero Code among them. Such a code names
 	// itself in otherName and otherStatus (0 for a frame), and its name, status, v1Name and
@@ -96,6 +98,17 @@ func (c Code) InV2() bool { return c.name != "" }
 
 // StatusFromCall reports whether the code takes its status from the call that writes it.
 func (c Code) StatusFromCall() bool { return c.fromCall }
+
+// Title is the title of the RFC 9457 problem that answers the code on /api/v2: the title its
+// constructor gives the code whose status is the call's (statusFromCall), since a title read from
+// that status would change from call to call, and the text of its /api/v2 status for every other
+// code; "" for a code /api/v2 does not answer.
+func (c Code) Title() string {
+	if c.title != "" || !c.InV2() {
+		return c.title
+	}
+	return http.StatusText(c.status)
+}
 
 // IsServer reports whether the code is a server code: one answered off the API under one name
 // and one status whatever the version (ServerName, ServerStatus).
@@ -241,9 +254,10 @@ func v1Only(name string, status int) Code {
 	return declare(Code{v1Name: name, v1Status: status})
 }
 
-// statusFromCall is a code both versions answer by one name, with the status its call names.
-func statusFromCall(name string) Code {
-	return declare(Code{name: name, v1Name: name, fromCall: true})
+// statusFromCall is a code both versions answer by one name, with the status its call names, and
+// the title of its problem.
+func statusFromCall(name, title string) Code {
+	return declare(Code{name: name, v1Name: name, fromCall: true, title: title})
 }
 
 // server is a code answered off the API under one name and one status whatever the version
@@ -269,6 +283,25 @@ func frame(name string) Code {
 // status.
 func Relayed(name string, status int) Code {
 	return Code{kind: relayedKind, otherName: name, otherStatus: status}
+}
+
+// ByName is the code /api/v2 answers under name, and false where it answers none: of the codes
+// that share a name, which answer at one status (TestAV2NameHasOneStatus) and carry no title of
+// their own, the first declared.
+func ByName(name string) (Code, bool) {
+	code, found := byName[name]
+	return code, found
+}
+
+// byName is ByName's map, built once every code is declared.
+var byName = map[string]Code{}
+
+func init() {
+	for _, code := range All() {
+		if _, named := byName[code.Name()]; code.InV2() && !named {
+			byName[code.Name()] = code
+		}
+	}
 }
 
 // The codes both versions answer alike: the name and the status the /api/v1 sites wrote.
@@ -961,7 +994,7 @@ var (
 	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
 	// the status that first answer had (request_keys.go): its status is the call's, so
 	// writeErrorAt writes it.
-	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
+	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept")
 )
 
 // The identity layer's codes, which an authenticated route answers a caller that does not

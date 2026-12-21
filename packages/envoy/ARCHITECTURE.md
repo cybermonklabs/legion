@@ -41,6 +41,7 @@ The three share one module, which pins their dependency versions, and one image;
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
 - Every JSON refusal of the server goes through one writer, `internal/dispatch/apirefusal`, which takes a code `internal/dispatch/api/apicode` declares, and whose log line holds structured fields, never an error's text.
+  A refusal of a `/api/v2` route is an RFC 9457 problem (`application/problem+json`, the type `dispatchwire.Problem`) that keeps `code` and `error`; `/api/v1`, `/auth`, the GitHub proxy, the test hooks and the own layers of the `/api/v2` rows that keep a `/api/v1` body keep `{code, error}` byte for byte, since deployed clients read those bytes (`apirefusal.Form` names the shape a writer answers).
   The analyzers `errorbody` and `errortext` (`internal/lint`) refuse a refusal written another way, and upstream error text in a refusal or its log line.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.

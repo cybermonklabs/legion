@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -66,7 +68,12 @@ func TestEachRouterRefusalKeepsItsBytes(t *testing.T) {
 	routerGitHubRefusalRows(t, rows)
 	routerGitHubLinkRefusalRows(t, rows)
 	routerCSPRefusalRows(t, rows)
-
+	routerRUMRefusalRows(t, rows)
+	for name, row := range rows {
+		if strings.Contains(name, "/api/v2") {
+			requireStrictProblem(t, name, row)
+		}
+	}
 	const path = "testdata/refusal-bytes.json"
 	if *updateRefusalGoldens {
 		if t.Failed() {
@@ -137,7 +144,8 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/v1/issues", "/auth/logout", "/api/github/rest/repos/a/b/pulls/1", "/", "/api/v2/issues"} {
+	for _, path := range []string{"/api/v1/issues", "/auth/logout", "/api/github/rest/repos/a/b/pulls/1", "/", "/api/v2/issues",
+		"/api/v2/delivery/measures", "/api/v2/_test/live/disconnect"} {
 		request := httptest.NewRequest(http.MethodPost, refusalOrigin+path, nil)
 		request.Header.Set("Origin", "http://other.example.test")
 		request.AddCookie(cookie)
@@ -148,10 +156,16 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 	formerWrite.AddCookie(cookie)
 	rows.record(t, "origin-refused-former-host", "ORIGIN_REFUSED", 403, routerRefusalRequest(handler, formerWrite), false, false)
 
-	forwarded := httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/whoami", nil)
-	forwarded.RemoteAddr = "127.0.0.1:40000"
-	forwarded.Header.Set("X-Forwarded-For", "not-an-address")
-	rows.record(t, "forwarded-for-invalid", "FORWARDED_FOR_INVALID", 400, routerRefusalRequest(handler, forwarded), false, false)
+	for _, path := range []string{"/auth/whoami", "/api/v2/issues"} {
+		forwarded := httptest.NewRequest(http.MethodGet, refusalOrigin+path, nil)
+		forwarded.RemoteAddr = "127.0.0.1:40000"
+		forwarded.Header.Set("X-Forwarded-For", "not-an-address")
+		name := "forwarded-for-invalid"
+		if path != "/auth/whoami" {
+			name += path
+		}
+		rows.record(t, name, "FORWARDED_FOR_INVALID", 400, routerRefusalRequest(handler, forwarded), false, false)
+	}
 
 	dev := newDevSignInRouter(t, devSignInOrigin, &memorySessionStore{generations: map[string]int64{}})
 	wrongHost := devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice")
@@ -365,4 +379,49 @@ func routerCSPRefusalRows(t *testing.T, rows routerRefusalRows) {
 		t.Fatalf("a list of the limit's whole burst: %d %s, want 204", taken.Code, taken.Body.String())
 	}
 	rows.record(t, "csp-reports-rate-limited", "CSP_REPORTS_RATE_LIMITED", 429, post("application/csp-report", report), false, false)
+}
+
+// routerRUMRefusalRows are the refusals of the route the router serves under /api/v2 itself,
+// POST /api/v2/rum/forward: its sign-in's, which identity.WriteError writes in the router's form,
+// and its own.
+func routerRUMRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	handler, _ := newTestRouter(t)
+	send := func(user string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, refusalOrigin+rumForwardPath+"?ddforward=%2Fapi%2Fv2%2Frum", strings.NewReader("{}"))
+		if user != "" {
+			request.Header.Set("X-Dispatch-User", user)
+		}
+		return routerRefusalRequest(handler, request)
+	}
+	rows.record(t, "rum-no-identity"+rumForwardPath, "NO_IDENTITY", 401, send(""), false, false)
+	rows.record(t, "rum-disabled"+rumForwardPath, "RUM_DISABLED", 503, send("alice@d.example"), false, false)
+}
+
+// requireStrictProblem fails t unless row, a refusal the router answers at a /api/v2 path, is an
+// RFC 9457 problem a client decodes into dispatchwire.Problem with no member left over, and that
+// encodes back to the same bytes.
+func requireStrictProblem(t *testing.T, name string, row routerRefusalBytes) {
+	t.Helper()
+	if row.ContentType != apirefusal.ProblemContentType {
+		t.Errorf("%s: answered under %q, want %s", name, row.ContentType, apirefusal.ProblemContentType)
+		return
+	}
+	decoder := json.NewDecoder(strings.NewReader(row.Body))
+	decoder.DisallowUnknownFields()
+	var problem dispatchwire.Problem
+	if err := decoder.Decode(&problem); err != nil {
+		t.Errorf("%s: %s decodes into no dispatchwire.Problem: %v", name, row.Body, err)
+		return
+	}
+	encoded, err := json.Marshal(problem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(append(encoded, '\n'), []byte(row.Body)) {
+		t.Errorf("%s: %q encodes back as %q", name, row.Body, encoded)
+	}
+	if problem.Type != dispatchwire.ProblemType(problem.Code) || problem.Status != row.Status || problem.Detail != problem.Error {
+		t.Errorf("%s: %+v, want the type of %s, the status %d and the detail its error", name, problem, problem.Code, row.Status)
+	}
 }

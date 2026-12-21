@@ -1,6 +1,7 @@
 package apirefusal_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -76,10 +79,35 @@ func requireAnswer(t *testing.T, got *httptest.ResponseRecorder, status int, bod
 	}
 }
 
+// problemBody is the bytes the form V2Problem answers a plain refusal of name with: the members of
+// dispatchwire.Problem, as json.Marshal writes them, and a newline.
+func problemBody(t *testing.T, name, title string, status int, message string) string {
+	t.Helper()
+	encoded, err := json.Marshal(dispatchwire.Problem{
+		Type: dispatchwire.ProblemType(name), Title: title, Status: status, Detail: message, Code: name, Error: message,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded) + "\n"
+}
+
+// requireProblem fails t unless the recorder holds the status and the body, under the Content-Type
+// of an RFC 9457 problem.
+func requireProblem(t *testing.T, got *httptest.ResponseRecorder, status int, body string) {
+	t.Helper()
+	if got.Code != status || got.Body.String() != body {
+		t.Errorf("answered %d %q, want %d %q", got.Code, got.Body.String(), status, body)
+	}
+	if contentType := got.Header().Get("Content-Type"); contentType != "application/problem+json" {
+		t.Errorf("Content-Type = %q, want application/problem+json", contentType)
+	}
+}
+
 // requireMisuseLog fails t unless the records hold the one ERROR line a refusal written with a code
-// its version does not answer makes, naming the code, the version, the call status and the site
-// of the test that wrote it.
-func requireMisuseLog(t *testing.T, records []slog.Record, code string, version, callStatus int) {
+// its form's version does not answer makes, naming the code, the form, the call status and the
+// site of the test that wrote it.
+func requireMisuseLog(t *testing.T, records []slog.Record, code string, form apirefusal.Form, callStatus int) {
 	t.Helper()
 	if len(records) != 1 {
 		t.Fatalf("the writer logged %d records, want the one misuse line", len(records))
@@ -92,8 +120,8 @@ func requireMisuseLog(t *testing.T, records []slog.Record, code string, version,
 	if got := attrs["code"].String(); got != code {
 		t.Errorf("code = %q, want %q", got, code)
 	}
-	if got := attrs["version"].String(); got != fmt.Sprint(version) {
-		t.Errorf("version = %s, want %d", got, version)
+	if got := attrs["form"].String(); got != form.String() {
+		t.Errorf("form = %s, want %s", got, form)
 	}
 	if got := attrs["call_status"].String(); got != fmt.Sprint(callStatus) {
 		t.Errorf("call_status = %s, want %d", got, callStatus)
@@ -112,7 +140,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		name   string
 	}
 	// each row is the answer of a code under a version, and the code the misuse line names where
-	// the version does not answer it.
+	// the version does not answer it. The form V2Problem answers /api/v2's pair, as a problem.
 	rows := []struct {
 		kind   string
 		code   apicode.Code
@@ -138,24 +166,28 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		{"internal", internal, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, ""},
 	}
 	for _, row := range rows {
-		for _, version := range []apirefusal.Version{apirefusal.V1, apirefusal.V2} {
-			t.Run(fmt.Sprintf("%s under v%d", row.kind, version), func(t *testing.T) {
+		for _, form := range []apirefusal.Form{apirefusal.V1, apirefusal.V2, apirefusal.V2Problem} {
+			t.Run(fmt.Sprintf("%s under %s", row.kind, form), func(t *testing.T) {
 				records := recordLogs(t)
 				want := row.v1
-				if version == apirefusal.V2 {
+				if form.Names() == apirefusal.V2 {
 					want = row.v2
 				}
 				got := serve(func(w http.ResponseWriter, r *http.Request) {
-					apirefusal.Write(w, r, version, row.code, "m")
+					apirefusal.Write(w, r, form, row.code, "m")
 				})
-				requireAnswer(t, got, want.status, plainBody(want.name, "m"))
-				if answered := version == apirefusal.V1 && row.v1.name != "INTERNAL" || version == apirefusal.V2 && row.v2.name != "INTERNAL" || row.code == internal; answered {
+				if form == apirefusal.V2Problem {
+					requireProblem(t, got, want.status, problemBody(t, want.name, http.StatusText(want.status), want.status, "m"))
+				} else {
+					requireAnswer(t, got, want.status, plainBody(want.name, "m"))
+				}
+				if answered := want.name != "INTERNAL" || row.code == internal; answered {
 					if logged := records.Records(); len(logged) != 0 {
 						t.Errorf("the writer logged %d records for a code the version answers, the first %q %v", len(logged), logged[0].Message, attrsOf(logged[0]))
 					}
 					return
 				}
-				requireMisuseLog(t, records.Records(), row.logged, int(version), 0)
+				requireMisuseLog(t, records.Records(), row.logged, form, 0)
 			})
 		}
 	}
@@ -163,16 +195,16 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 	t.Run("a version the package does not know answers a code of an API version as INTERNAL", func(t *testing.T) {
 		records := recordLogs(t)
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.Write(w, r, apirefusal.Version(0), apicode.AcceptFailed, "m")
+			apirefusal.Write(w, r, apirefusal.Form(0), apicode.AcceptFailed, "m")
 		})
 		requireAnswer(t, got, 500, plainBody("INTERNAL", "m"))
-		requireMisuseLog(t, records.Records(), apicode.AcceptFailed.String(), 0, 0)
+		requireMisuseLog(t, records.Records(), apicode.AcceptFailed.String(), apirefusal.Form(0), 0)
 	})
 
 	t.Run("a server code answers under a version the package does not know", func(t *testing.T) {
 		records := recordLogs(t)
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.Write(w, r, apirefusal.Version(7), apicode.SigninFailed, "m")
+			apirefusal.Write(w, r, apirefusal.Form(7), apicode.SigninFailed, "m")
 		})
 		requireAnswer(t, got, 502, plainBody("SIGNIN_FAILED", "m"))
 		if logged := records.Records(); len(logged) != 0 {
@@ -207,7 +239,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 func TestWriteAtTakesTheCallsStatus(t *testing.T) {
 	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
 	name := apicode.AnswerNotKept.Name()
-	for _, version := range []apirefusal.Version{apirefusal.V1, apirefusal.V2} {
+	for _, version := range []apirefusal.Form{apirefusal.V1, apirefusal.V2} {
 		for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusConflict} {
 			t.Run(fmt.Sprintf("v%d at %d", version, status), func(t *testing.T) {
 				records := recordLogs(t)
@@ -239,7 +271,7 @@ func TestWriteAtTakesTheCallsStatus(t *testing.T) {
 				apirefusal.WriteAt(w, r, apirefusal.V2, row.code, row.callStatus, "m")
 			})
 			requireAnswer(t, got, http.StatusInternalServerError, plainBody("INTERNAL", "m"))
-			requireMisuseLog(t, records.Records(), row.logged, 2, row.callStatus)
+			requireMisuseLog(t, records.Records(), row.logged, apirefusal.V2, row.callStatus)
 		})
 	}
 }
@@ -255,7 +287,7 @@ func TestWriteBodyKeepsTheBuiltBody(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
-		version apirefusal.Version
+		version apirefusal.Form
 		code    apicode.Code
 		status  int
 		wire    string
@@ -341,7 +373,7 @@ func TestWriteBodyTakesTheCallsStatus(t *testing.T) {
 				apirefusal.WriteBody(w, r, apirefusal.V2, row.code, row.callStatus, body)
 			})
 			requireAnswer(t, got, http.StatusInternalServerError, `{"code":"INTERNAL","error":"m","changed":["x"]}`+"\n")
-			requireMisuseLog(t, records.Records(), row.code.String(), 2, row.callStatus)
+			requireMisuseLog(t, records.Records(), row.code.String(), apirefusal.V2, row.callStatus)
 		})
 	}
 }
@@ -374,7 +406,7 @@ func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
 	for _, row := range []struct {
 		kind       string
-		version    apirefusal.Version
+		version    apirefusal.Form
 		code       apicode.Code
 		callStatus int
 		wantCode   apicode.Code
@@ -468,7 +500,7 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 		if status != http.StatusInternalServerError || string(body) != `{"code":"INTERNAL","error":"m"}` {
 			t.Errorf("Render = %d %q, want 500 INTERNAL", status, body)
 		}
-		requireMisuseLog(t, records.Records(), apicode.NoRoute.String(), 1, 0)
+		requireMisuseLog(t, records.Records(), apicode.NoRoute.String(), apirefusal.V1, 0)
 	})
 	t.Run("a relayed code at the edges of the statuses", func(t *testing.T) {
 		records := recordLogs(t)
@@ -597,6 +629,214 @@ func TestARichBodyNamingAnotherCodeIsNotSent(t *testing.T) {
 			t.Errorf("the writer logged %d records, want the one %q", len(logged), notSentMessage)
 		}
 	})
+}
+
+// Every code /api/v2 answers renders, in the form V2Problem, an RFC 9457 problem that a client
+// decodes into dispatchwire.Problem with no member left over and that encodes back to the same
+// bytes: its type the entry of the code's name (dispatchwire.ProblemType), its title the code's,
+// its status the status written, its detail the message, and code and error as /api/v2 writes
+// them. The code whose status is the call's is written at two statuses, under one title.
+func TestEachV2CodeRendersAProblem(t *testing.T) {
+	t.Parallel()
+	const message = "a <b> & \"c\""
+	written := 0
+	for _, code := range apicode.All() {
+		if !code.InV2() {
+			continue
+		}
+		statuses := []int{code.Status()}
+		if code.StatusFromCall() {
+			statuses = []int{http.StatusOK, http.StatusConflict}
+		}
+		for _, status := range statuses {
+			written++
+			got := serve(func(w http.ResponseWriter, r *http.Request) {
+				if code.StatusFromCall() {
+					apirefusal.WriteAt(w, r, apirefusal.V2Problem, code, status, message)
+					return
+				}
+				apirefusal.Write(w, r, apirefusal.V2Problem, code, message)
+			})
+			if contentType := got.Header().Get("Content-Type"); got.Code != status || contentType != "application/problem+json" {
+				t.Errorf("%s answered %d under %q, want %d under application/problem+json", code, got.Code, contentType, status)
+				continue
+			}
+			decoder := json.NewDecoder(bytes.NewReader(got.Body.Bytes()))
+			decoder.DisallowUnknownFields()
+			var problem dispatchwire.Problem
+			if err := decoder.Decode(&problem); err != nil {
+				t.Errorf("%s answered %s, which decodes into no dispatchwire.Problem: %v", code, got.Body.String(), err)
+				continue
+			}
+			encoded, err := json.Marshal(problem)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(encoded)+"\n" != got.Body.String() {
+				t.Errorf("%s answered %q, which encodes back as %q", code, got.Body.String(), encoded)
+			}
+			want := dispatchwire.Problem{
+				Type: dispatchwire.ProblemType(code.Name()), Title: code.Title(), Status: status, Detail: message,
+				Code: code.Name(), Error: message,
+			}
+			if !reflect.DeepEqual(problem, want) {
+				t.Errorf("%s answered %+v, want %+v", code, problem, want)
+			}
+		}
+	}
+	if written == 0 {
+		t.Fatal("apicode.All() holds no code /api/v2 answers, so no problem was written")
+	}
+}
+
+// A problem is the four members of its header and then every member of the body its writer built,
+// in that body's order and with its bytes.
+func TestAProblemKeepsEachMemberOfItsBody(t *testing.T) {
+	t.Parallel()
+	type changedFirst struct {
+		Changed []string `json:"changed"`
+		Code    string   `json:"code"`
+		Error   string   `json:"error"`
+	}
+	for _, row := range []struct {
+		name  string
+		build func(name string) any
+		want  string
+	}{
+		{
+			"a struct with members of its own", func(name string) any { return edit{Code: name, Error: "m <&>", Changed: []string{"a", "b"}} },
+			`{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_cycle","title":"Conflict","status":409,` +
+				`"detail":"m \u003c\u0026\u003e","code":"ISSUE_CYCLE","error":"m \u003c\u0026\u003e","changed":["a","b"]}` + "\n",
+		},
+		{
+			"a struct whose code and error come last", func(name string) any { return changedFirst{Changed: []string{"a"}, Code: name, Error: "m"} },
+			`{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_cycle","title":"Conflict","status":409,` +
+				`"detail":"m","changed":["a"],"code":"ISSUE_CYCLE","error":"m"}` + "\n",
+		},
+		{
+			"a map, sorted by the encoder", func(name string) any { return map[string]any{"error": "m", "code": name, "hint": "GET /api/v2"} },
+			`{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_cycle","title":"Conflict","status":409,` +
+				`"detail":"m","code":"ISSUE_CYCLE","error":"m","hint":"GET /api/v2"}` + "\n",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got := serve(func(w http.ResponseWriter, r *http.Request) {
+				apirefusal.WriteBody(w, r, apirefusal.V2Problem, apicode.ParentCycle, 0, row.build)
+			})
+			requireProblem(t, got, http.StatusConflict, row.want)
+		})
+	}
+}
+
+// A body in the form V2Problem that holds a member of the problem's header, which the header would
+// write a second time, or whose error member is missing or no string, which the header's detail
+// repeats, is not sent: the writer answers 500 INTERNAL in its place and logs it as it logs a body
+// that names another code. The same body is sent as built in the form V1.
+func TestABodyHoldingAProblemMemberIsInternal(t *testing.T) {
+	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
+	const canary = "canary-member-of-the-built-body"
+	code := apicode.AcceptFailed
+	for _, row := range []struct {
+		kind  string
+		build func(name string) any
+		// problem is the words of the log line that say why the body was not sent.
+		problem string
+		v1      string
+	}{
+		{"a type", func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
+			`{"code":"ACCEPT_FAILED","error":"m","type":"` + canary + `"}`},
+		{"a title", func(name string) any { return map[string]any{"code": name, "error": "m", "title": canary} }, "header",
+			`{"code":"ACCEPT_FAILED","error":"m","title":"` + canary + `"}`},
+		{"a status", func(name string) any { return map[string]any{"code": name, "error": "m", "status": 409} }, "header",
+			`{"code":"ACCEPT_FAILED","error":"m","status":409}`},
+		{"a detail", func(name string) any { return map[string]any{"code": name, "error": "m", "detail": canary} }, "header",
+			`{"code":"ACCEPT_FAILED","detail":"` + canary + `","error":"m"}`},
+		{"no error", func(name string) any { return map[string]any{"code": name, "message": canary} }, "error member",
+			`{"code":"ACCEPT_FAILED","message":"` + canary + `"}`},
+		{"an error that is no string", func(name string) any { return map[string]any{"code": name, "error": []string{canary}} }, "error member",
+			`{"code":"ACCEPT_FAILED","error":["` + canary + `"]}`},
+	} {
+		t.Run(row.kind, func(t *testing.T) {
+			records := recordLogs(t)
+			var violations []apirefusal.Violation
+			policy := &apirefusal.RoutePolicy{
+				Route:        "POST /api/v2/scratch",
+				HandlerCodes: map[apicode.Code]bool{code: true, apicode.InternalError: true},
+				Report:       func(v apirefusal.Violation) { violations = append(violations, v) },
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
+			request = request.WithContext(apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy)))
+			recorder := &recordingWriter{ResponseRecorder: httptest.NewRecorder()}
+			apirefusal.WriteBody(recorder, request, apirefusal.V2Problem, code, 0, row.build)
+
+			requireProblem(t, recorder.ResponseRecorder, http.StatusInternalServerError,
+				problemBody(t, "INTERNAL", "Internal Server Error", http.StatusInternalServerError, "internal server error"))
+			if strings.Contains(recorder.Body.String(), canary) {
+				t.Errorf("the answer %q holds a byte of the built body", recorder.Body.String())
+			}
+			if recorder.code != apicode.InternalError || recorder.callStatus != 0 {
+				t.Errorf("recorded %s at %d, want the INTERNAL the writer answered", recorder.code, recorder.callStatus)
+			}
+			logged := records.Records()
+			if len(logged) != 1 || logged[0].Level != slog.LevelError || logged[0].Message != notSentMessage {
+				t.Fatalf("the writer logged %d records, want the one ERROR %q", len(logged), notSentMessage)
+			}
+			attrs := attrsOf(logged[0])
+			if !strings.Contains(attrs["problem"].String(), row.problem) || attrs["form"].String() != apirefusal.V2Problem.String() {
+				t.Errorf("problem = %q and form = %q, want it to say %q in the form %s", attrs["problem"], attrs["form"], row.problem, apirefusal.V2Problem)
+			}
+			if site := attrs["site"].String(); !strings.Contains(site, thisFile+":") {
+				t.Errorf("site = %q, want a line of this test", site)
+			}
+			if strings.Contains(fmt.Sprint(logged[0]), canary) {
+				t.Errorf("the log line %v holds a member of the built body", logged[0])
+			}
+			if len(violations) != 1 || violations[0].Code != code || violations[0].Scope != apirefusal.ScopeHandler {
+				t.Errorf("the policy recorded %+v, want one violation of %s by the handler", violations, code)
+			}
+
+			got := serve(func(w http.ResponseWriter, r *http.Request) {
+				apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, row.build)
+			})
+			requireAnswer(t, got, http.StatusConflict, row.v1+"\n")
+		})
+	}
+}
+
+// ProblemOf is the one maker of a problem's bytes, for the live writer and for the replay of a
+// refusal an earlier build kept: a body is a JSON object with an error string and none of the
+// header's members, and nothing after it but white space.
+func TestProblemOfTurnsARefusalBodyIntoAProblem(t *testing.T) {
+	t.Parallel()
+	const prefix = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale","title":"Conflict","status":409,"detail":"m"`
+	for _, row := range []struct {
+		name, body, want string
+	}{
+		{"a plain body an encoder wrote", `{"code":"STATE_STALE","error":"m"}` + "\n", prefix + `,"code":"STATE_STALE","error":"m"}` + "\n"},
+		{"a rich body with no newline", `{"code":"STATE_STALE","error":"m","state":{"seq":5}}`, prefix + `,"code":"STATE_STALE","error":"m","state":{"seq":5}}` + "\n"},
+		{"a body with white space around its members", ` { "code" : "STATE_STALE" , "error" : "m" } ` + "\n", prefix + `,"code":"STATE_STALE","error":"m"}` + "\n"},
+	} {
+		got, err := apirefusal.ProblemOf("STATE_STALE", "Conflict", http.StatusConflict, []byte(row.body))
+		if err != nil || string(got) != row.want {
+			t.Errorf("%s: ProblemOf = %q, %v, want %q", row.name, got, err, row.want)
+		}
+	}
+	for _, row := range []struct {
+		name, body string
+	}{
+		{"no JSON", "<html>Bad Gateway</html>"},
+		{"an array", `["m"]`},
+		{"an object cut short", `{"code":"STATE_STALE","error":"m"`},
+		{"bytes after the object", `{"code":"STATE_STALE","error":"m"}{"error":"n"}`},
+		{"no error member", `{"code":"STATE_STALE"}`},
+		{"an error that is no string", `{"code":"STATE_STALE","error":null}`},
+		{"a header member", `{"code":"STATE_STALE","error":"m","status":409}`},
+	} {
+		if got, err := apirefusal.ProblemOf("STATE_STALE", "Conflict", http.StatusConflict, []byte(row.body)); err == nil {
+			t.Errorf("%s: ProblemOf(%q) = %q, want it refused", row.name, row.body, got)
+		}
+	}
 }
 
 func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {

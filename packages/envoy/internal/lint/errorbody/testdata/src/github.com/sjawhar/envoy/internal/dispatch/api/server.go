@@ -74,3 +74,9 @@ func relayBrokerResponse(w http.ResponseWriter, brokerErr brokerError) {
 	_, _ = w.Write(brokerErr.Body)
 	_ = codes.Relayed("BROKER", brokerErr.Status) // allowed: this function alone declares relayed broker codes
 }
+
+func relayProblem(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status) // want `^errorbody: WriteHeader with an error or non-constant status`
+	_, _ = w.Write(body)
+}

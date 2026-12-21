@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apirefusal",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
     ],
@@ -20,6 +21,7 @@ go_test(
     srcs = ["apirefusal_test.go"],
     deps = [
         ":apirefusal",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",

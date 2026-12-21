@@ -27,7 +27,7 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)): nothing ran\"}\n"
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v1/authentication": {
     "status": 401,
@@ -204,7 +204,7 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results): nothing ran\"}\n"
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v1/spec-form": {
     "status": 409,
@@ -279,25 +279,83 @@
     },
     "body": "{\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"pinned\":false,\"last_read_seq\":0,\"dismissed\":[\"kept\"],\"seq\":1}}\n"
   },
+  "v2/agent-no-answer": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"no session is listening for the stop request\",\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+  },
+  "v2/ambiguous-target": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#target_ambiguous\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"operation 0: quote \\\"Shared line.\\\" matches 2 places; pass a zero-based occurrence, or quote more of the surrounding text\",\"candidates\":[{\"from\":8,\"to\":20,\"context\":\"Body. Shared line. Shared line.\"},{\"from\":22,\"to\":34,\"context\":\"Body. Shared line. Shared line.\"}],\"code\":\"TARGET_AMBIGUOUS\",\"error\":\"operation 0: quote \\\"Shared line.\\\" matches 2 places; pass a zero-based occurrence, or quote more of the surrounding text\"}\n"
+  },
+  "v2/answer-not-kept-2xx": {
+    "status": 201,
+    "content_type": "application/problem+json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ]
+    },
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#answer_not_kept\",\"title\":\"Answer Not Kept\",\"status\":201,\"detail\":\"Dispatch answered 201 to this request, but that answer is not kept, since it was larger than the 1048576 bytes a key keeps: the request wrote nothing, so it may be sent again under a new Idempotency-Key\",\"code\":\"ANSWER_NOT_KEPT\",\"error\":\"Dispatch answered 201 to this request, but that answer is not kept, since it was larger than the 1048576 bytes a key keeps: the request wrote nothing, so it may be sent again under a new Idempotency-Key\"}\n"
+  },
+  "v2/artifact-deleted": {
+    "status": 410,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#artifact_deleted\",\"title\":\"Gone\",\"status\":410,\"detail\":\"artifact deleted-fixture-md (deleted-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\",\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact deleted-fixture-md (deleted-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
+  },
   "v2/broker-declared": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#decide_on_broker_page\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
     "r2": true
   },
   "v2/broker-undeclared": {
     "status": 502,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_secrets_refusal_undeclared\",\"title\":\"Bad Gateway\",\"status\":502,\"detail\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"code\":\"AGENT_SECRETS_REFUSAL_UNDECLARED\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
     "r2": true
   },
   "v2/decode": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"invalid JSON body: unexpected EOF\",\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+  },
+  "v2/drain-too-large": {
+    "status": 413,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_too_large\",\"title\":\"Request Entity Too Large\",\"status\":413,\"detail\":\"request body exceeds 1048576 bytes\",\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+  },
+  "v2/edit-lost": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#edit_lost_to_concurrent_change\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"lost_ops\":[0],\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}]}\n"
+  },
+  "v2/edit-precondition": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"},\"error\":\"document edit precondition failed: document changed\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"}]}\n"
+  },
+  "v2/foreign-child-open": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#foreign_child_open\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"ACME-6 has an open child of another project: SIDE-2 (SIDE, triage); it is accepted or closed only once each is done or in icebox\",\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-6 has an open child of another project: SIDE-2 (SIDE, triage); it is accepted or closed only once each is done or in icebox\",\"issues\":[{\"key\":\"SIDE-2\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
+  },
+  "v2/id-prefix-candidates": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#id_ambiguous\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\",\"candidates\":[{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000001\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000001\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 1?\"},{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000002\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000002\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 2?\"}],\"code\":\"ID_AMBIGUOUS\",\"error\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\"}\n"
   },
   "v2/infra979/delivery-measures": {
     "status": 404,
@@ -353,23 +411,77 @@
     "headers": {},
     "body": "{\"code\":\"LEGION_SETTING_INPUT\",\"error\":\"state_url must be an absolute http(s) URL with a host and no path\"}\n"
   },
+  "v2/issue-changed": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_changed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the issue changed since the sequence you read\",\"code\":\"ISSUE_CHANGED\",\"error\":\"the issue changed since the sequence you read\"}\n"
+  },
+  "v2/issue-claimed": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_claimed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that session to release it, or a human can force the claim\",\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-one\"},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"ISSUE_CLAIMED\",\"error\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that session to release it, or a human can force the claim\"}\n"
+  },
+  "v2/issue-duplicate": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#possible_duplicate\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"possible duplicate of GOLD-1: Astrolabe calibration drifts after a reseat\",\"candidates\":[{\"key\":\"GOLD-1\",\"title\":\"Astrolabe calibration drifts after a reseat\",\"status\":\"triage\",\"snippet\":\"\\u003cmark\\u003eAstrolabe\\u003c/mark\\u003e \\u003cmark\\u003ecalibration\\u003c/mark\\u003e \\u003cmark\\u003edrifts\\u003c/mark\\u003e after a \\u003cmark\\u003ereseat\\u003c/mark\\u003e\",\"shared_terms\":17,\"href\":\"/issues/GOLD-1\"}],\"code\":\"POSSIBLE_DUPLICATE\",\"error\":\"possible duplicate of GOLD-1: Astrolabe calibration drifts after a reseat\"}\n"
+  },
+  "v2/key-reused": {
+    "status": 422,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_reused\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for POST /api/v2/issues with different content; this request was not run: a changed request needs a new key\",\"code\":\"KEY_REUSED\",\"error\":\"Idempotency-Key \\\"fixed-v2-reused-key\\\" was already used for POST /api/v2/issues with different content; this request was not run: a changed request needs a new key\"}\n"
+  },
+  "v2/map-too-large": {
+    "status": 422,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#map_too_large\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"issue map walk found 4 issues, above the limit of 3\",\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 4 issues, above the limit of 3\",\"found\":4,\"limit\":3}\n"
+  },
   "v2/mark-stale": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"user state was updated by another write\",\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
+  },
+  "v2/parent-status-conflict": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}]}\n"
   },
   "v2/plain": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ISSUE_NOT_FOUND\",\"error\":\"no issue NOPE-1\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no issue NOPE-1\",\"code\":\"ISSUE_NOT_FOUND\",\"error\":\"no issue NOPE-1\"}\n"
   },
   "v2/query-key-unknown": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"exclude\",\"include\",\"session\"]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"exclude\",\"include\",\"session\"]}\n"
+  },
+  "v2/spec-form": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#spec_form\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nFix each text, then request approval again.\",\"code\":\"SPEC_FORM\",\"error\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\\nFix each text, then request approval again.\",\"refusal\":\"Dispatch refused this approval request, because 1 text breaks the form of The Spec.\\n- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\",\"next_step\":\"Fix each text, then request approval again.\",\"findings\":[{\"document\":\"spec.md\",\"artifact_id\":\"f0000100-0000-4000-8000-000000000005\",\"version\":1,\"node\":\"store-comment\",\"kind\":\"statement\",\"where\":\"spec.md version 1\",\"rule\":\"sentences\",\"detail\":\"it has 3 sentences, and a statement has one or two\",\"excerpt\":\"Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.\"}],\"findings_total\":1}\n"
+  },
+  "v2/status-change-conflict": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#parent_status_conflict\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"code\":\"PARENT_STATUS_CONFLICT\",\"error\":\"this change would leave a parent's status out of line with its children's. ACME-5 (in_progress) is a child of ACME-4 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.\",\"issues\":[{\"key\":\"ACME-5\",\"title\":\"Open child of the problem parent\",\"status\":\"in_progress\",\"relation\":\"child\"}],\"changed\":[]}\n"
+  },
+  "v2/status-change-refusal": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#status_change_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"status is required\",\"code\":\"STATUS_CHANGE_INPUT\",\"error\":\"status is required\",\"changed\":[]}\n"
   },
   "v2/test-hook-failed": {
     "status": 500,

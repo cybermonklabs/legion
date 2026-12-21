@@ -390,7 +390,7 @@ type queryKeyUnknownBody struct {
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.QueryKeyUnknown, 0, func(name string) any {
+		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.QueryKeyUnknown, 0, func(name string) any {
 			return queryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
 		})
 		return

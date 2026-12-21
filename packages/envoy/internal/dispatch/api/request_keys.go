@@ -1532,10 +1532,12 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // (replayedBrokerRefusal), and on any other route, or for a refusal of a broker route that
 // Dispatch wrote itself (404 FEATURE_OFF for a Dispatch with no broker), a refusal whose code is
 // one of upstreamRefusalMessages with that code's fixed message and every other member as it was
-// (replayedUpstreamRefusal). Either keeps the stored status and headers, but the body's length,
-// which the new body does not have. An answer the key did not keep, and one a delete ended (ended,
-// answerEndedByDelete), is answered ANSWER_NOT_KEPT under the first answer's status instead,
-// saying which of the two it is and
+// (replayedUpstreamRefusal). On a route the rules of /api/v2 bind, a refusal an earlier build kept
+// as {code, error} is answered as the problem of its code and status (keptProblem). Each rewrite
+// keeps the stored status and headers, but the body's length, which the new body does not have,
+// and its Content-Type, which is the form's (apirefusal.Form.ContentType). An answer the key did
+// not keep, and one a delete ended (ended, answerEndedByDelete), is answered ANSWER_NOT_KEPT under
+// the first answer's status instead, saying which of the two it is and
 // what the request did as its key records it (committed, markRequestKeyCommitted): a request that
 // wrote ran, and its caller reads what it wrote to see the answer, where one that wrote nothing
 // can be sent again under a new key and answered afresh. A client takes a replayed 2xx reading
@@ -1551,7 +1553,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		if replayed := replayedBody(r, route, *held.status, body); !bytes.Equal(replayed, body) {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-			headers.Set("Content-Type", "application/json")
+			headers.Set("Content-Type", requestRefusalForm(r).ContentType())
 			body = replayed
 		}
 		noteStoredRefusal(r, *held.status, body)
@@ -1599,19 +1601,41 @@ func noteStoredRefusal(r *http.Request, status int, body []byte) {
 // written again only where its code is one of upstreamRefusalMessages
 // (replayedUpstreamRefusal), and every other local refusal (PRECONDITION_FAILED,
 // EXTERNAL_LINK_TAKEN, REQUEST_TOO_LARGE, NUL_CHARACTER, NOT_FOUND, FEATURE_OFF,
-// CHECK_NOT_THIS_JOBS and the rest) keeps its bytes, as the architect's rule has it: its words are
-// Dispatch's own.
+// CHECK_NOT_THIS_JOBS and the rest) keeps its words, as the architect's rule has it: its words are
+// Dispatch's own. On a route the rules of /api/v2 bind, such a refusal an earlier build kept as
+// {code, error} is answered as this build answers it, an RFC 9457 problem (keptProblem).
 func replayedBody(r *http.Request, route keyedRoute, status int, stored []byte) []byte {
 	if status/100 == 2 {
 		return stored
 	}
-	version := requestAPIVersion(r)
+	version, form := requestAPIVersion(r), requestRefusalForm(r)
 	if route.brokerRelay {
-		if body, fromBroker := replayedBrokerRefusal(version, status, stored); fromBroker {
+		if body, fromBroker := replayedBrokerRefusal(version, form, status, stored); fromBroker {
 			return body
 		}
 	}
-	return replayedUpstreamRefusal(version, status, stored)
+	if body := replayedUpstreamRefusal(version, form, status, stored); !bytes.Equal(body, stored) || form != apirefusal.V2Problem {
+		return body
+	}
+	return keptProblem(status, stored)
+}
+
+// keptProblem is stored, a refusal kept at status on a route the rules of /api/v2 bind, as this
+// build answers it: the problem of its code's name and status (apirefusal.ProblemOf), titled as
+// the code /api/v2 answers under that name is (apicode.ByName), with every member stored holds.
+// A problem this build kept already holds the members of its header, which ProblemOf refuses, so
+// it is stored itself, as is a body that names no code or is no refusal object.
+func keptProblem(status int, stored []byte) []byte {
+	var parsed apirefusal.ErrorBody
+	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
+		return stored
+	}
+	code, _ := apicode.ByName(parsed.Code)
+	problem, err := apirefusal.ProblemOf(parsed.Code, apirefusal.Title(code, status), status, stored)
+	if err != nil {
+		return stored
+	}
+	return problem
 }
 
 // upstreamRefusalMessages is the message a kept refusal of each code whose live message names what
@@ -1634,11 +1658,11 @@ var upstreamRefusalMessages = map[apicode.Code]string{
 
 // replayedUpstreamRefusal is stored, a refusal kept at status on any route but a refusal the
 // secrets broker wrote on a route that relays it (replayedBrokerRefusal), written again under its
-// own code with that code's fixed message (upstreamRefusalMessages), and
+// own code with that code's fixed message (upstreamRefusalMessages), in form, and
 // stored itself for a body that is no JSON object, that names no code, or whose code is not one of
 // them. The refusal is written by the writer of a live answer into a held answer, so its bytes are
 // the bytes that code is answered with now.
-func replayedUpstreamRefusal(version apiVersion, status int, stored []byte) []byte {
+func replayedUpstreamRefusal(version apiVersion, form apirefusal.Form, status int, stored []byte) []byte {
 	var parsed apirefusal.ErrorBody
 	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
 		return stored
@@ -1652,7 +1676,7 @@ func replayedUpstreamRefusal(version apiVersion, status int, stored []byte) []by
 		message = replayedUndeclaredMessage(parsed.Error)
 	}
 	answer := &errorAnswer{header: http.Header{}}
-	apirefusal.Write(answer, nil, apiRefusalVersion(version), code, message)
+	apirefusal.Write(answer, nil, form, code, message)
 	return answer.body.Bytes()
 }
 

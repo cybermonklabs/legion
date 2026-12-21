@@ -42,7 +42,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 			}
 		}
 	})
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.IDAmbiguous, 0, func(name string) any {
+	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.IDAmbiguous, 0, func(name string) any {
 		return map[string]any{
 			"error":      ambiguous.Error(),
 			"code":       name,

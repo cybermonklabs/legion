@@ -179,6 +179,12 @@
     "headers": {},
     "body": "{\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
   },
+  "forwarded-for-invalid/api/v2/issues": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#forwarded_for_invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\",\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
+  },
   "github-link-callback-github-error": {
     "status": 400,
     "content_type": "application/json",
@@ -308,9 +314,9 @@
   },
   "no-route/api/v2/x": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NO_ROUTE\",\"error\":\"no route for GET /api/v2/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no route for GET /api/v2/x\",\"code\":\"NO_ROUTE\",\"error\":\"no route for GET /api/v2/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/api/x": {
     "status": 404,
@@ -373,17 +379,41 @@
     },
     "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
   },
+  "origin-refused/api/v2/_test/live/disconnect": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "origin-refused/api/v2/delivery/measures": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
   "origin-refused/api/v2/issues": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
   },
   "origin-refused/auth/logout": {
     "status": 403,
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+  },
+  "rum-disabled/api/v2/rum/forward": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_disabled\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"RUM is not configured\",\"code\":\"RUM_DISABLED\",\"error\":\"RUM is not configured\"}\n"
+  },
+  "rum-no-identity/api/v2/rum/forward": {
+    "status": 401,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_identity\",\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"unauthorized\",\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
   },
   "whoami-event-head-read-failed": {
     "status": 503,

@@ -23,8 +23,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -358,12 +360,13 @@ func brokerRouteOf(patterns []string, called string) bool {
 
 // TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1 drives one refusal of the secrets
 // broker through an /api/v2 credential route, an arm of the state route's, and the /api/v1 route
-// it stands beside. /api/v2 answers it brokerRefusalV2: under the code the route's call declares
+// it stands beside. /api/v2 answers it brokerRefusalV2, as a problem: under the code the route's call declares
 // for the broker's status and code - the broker's own, for its 404 NOT_FOUND the object's - at
 // that code's status, which is the broker's but for its refusals of Dispatch's own token (502)
 // and its RATE_LIMITED (503, carrying the broker's Retry-After), a code the route's operation
 // lists in x-refusal-codes; with Dispatch's fixed message for the code (brokerFixedMessages), and
-// the broker's answer_id and approve_url where its refusal carries them, and no other member. A
+// the broker's answer_id and approve_url where its refusal carries them, and no other member but
+// the problem's own (problemHeader). A
 // code, or a status, the call does not declare, and an answer that names no code, are 502
 // AGENT_SECRETS_REFUSAL_UNDECLARED naming the status and the code the broker answered, never its
 // words. /api/v1 answers the broker's status and code with the same fixed message and the same
@@ -543,8 +546,12 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			}
 			want := map[string]any{"code": test.want.Name(), "error": test.message}
 			maps.Copy(want, test.members)
+			maps.Copy(want, problemHeader(test.want, test.message))
 			if v2.Code != test.want.Status() || !maps.Equal(answered, want) {
 				t.Fatalf("%s %s answered %d %s, want %d %v", method, test.v2Path, v2.Code, v2.Body.String(), test.want.Status(), want)
+			}
+			if contentType := v2.Header().Get("Content-Type"); contentType != apirefusal.ProblemContentType {
+				t.Errorf("%s %s answered under %q, want %s", method, test.v2Path, contentType, apirefusal.ProblemContentType)
 			}
 			if retryAfter := v2.Header().Get("Retry-After"); retryAfter != test.retryAfter {
 				t.Errorf("%s %s answered Retry-After %q, want the broker's %q", method, test.v2Path, retryAfter, test.retryAfter)
@@ -626,11 +633,16 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 			if calls := broker.calls(); len(calls) == 0 || !brokerRouteOf(test.call.Routes, calls[0]) {
 				t.Fatalf("%s %s called the broker at %q, want first a call of %q", method, test.path, calls, test.call.Routes)
 			}
-			var answered map[string]any
+			var answered dispatchwire.Problem
 			_ = json.Unmarshal(v2.Body.Bytes(), &answered)
-			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": brokerFixedMessages[apicode.IssuerUnavailable]}
-			if retryAfter := v2.Header().Get("Retry-After"); v2.Code != outage.Status || retryAfter != outage.RetryAfter || !maps.Equal(answered, want) {
-				t.Fatalf("%s %s answered %d, Retry-After %q, %s; want the broker's %d with its Retry-After %q and %v",
+			message := brokerFixedMessages[apicode.IssuerUnavailable]
+			want := dispatchwire.Problem{
+				Type: dispatchwire.ProblemType(apicode.IssuerUnavailable.Name()), Title: http.StatusText(outage.Status), Status: outage.Status,
+				Detail: message, Code: apicode.IssuerUnavailable.Name(), Error: message,
+			}
+			if retryAfter := v2.Header().Get("Retry-After"); v2.Code != outage.Status || retryAfter != outage.RetryAfter ||
+				v2.Header().Get("Content-Type") != apirefusal.ProblemContentType || !reflect.DeepEqual(answered, want) {
+				t.Fatalf("%s %s answered %d, Retry-After %q, %s; want the broker's %d with its Retry-After %q and the problem %+v",
 					method, test.path, v2.Code, retryAfter, v2.Body.String(), outage.Status, outage.RetryAfter, want)
 			}
 			if listed := openAPIOperationCodes(operations[test.v2Route])[apicode.IssuerUnavailable.Name()]; listed != any(outage.Status) {
@@ -647,4 +659,12 @@ func bodyOrEmpty(body any) any {
 		return map[string]any{}
 	}
 	return body
+}
+
+// problemHeader is the members a /api/v2 problem of code with message holds beside its body's own,
+// as a JSON object decodes into a map: type, title, status and detail.
+func problemHeader(code apicode.Code, message string) map[string]any {
+	return map[string]any{
+		"type": dispatchwire.ProblemType(code.Name()), "title": code.Title(), "status": float64(code.Status()), "detail": message,
+	}
 }

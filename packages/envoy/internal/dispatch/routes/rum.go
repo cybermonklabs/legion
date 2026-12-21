@@ -47,7 +47,7 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 	}
 	intake := r.ctx.rumIntakeURL
 	if intake.Host == "" {
-		apirefusal.Write(w, req, routeAPIVersion(req), apicode.RUMDisabled, "RUM is not configured")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.RUMDisabled, "RUM is not configured")
 		return
 	}
 
@@ -74,7 +74,7 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			refuseRUMSize(w, req)
 		} else {
-			apirefusal.Write(w, req, routeAPIVersion(req), apicode.RequestBodyUnreadable, "could not read RUM request body")
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RequestBodyUnreadable, "could not read RUM request body")
 		}
 		return
 	}
@@ -98,13 +98,13 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	// The transport error can contain the intake URL, including the SDK's token.
-	apirefusal.Write(w, req, routeAPIVersion(req), apicode.RUMIntakeUnavailable, "could not reach RUM intake")
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.RUMIntakeUnavailable, "could not reach RUM intake")
 }
 
 func refuseRUMTarget(w http.ResponseWriter, req *http.Request) {
-	apirefusal.Write(w, req, routeAPIVersion(req), apicode.InvalidQuery, "ddforward must name /api/v2/rum exactly once, with no origin or fragment")
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.InvalidQuery, "ddforward must name /api/v2/rum exactly once, with no origin or fragment")
 }
 
 func refuseRUMSize(w http.ResponseWriter, req *http.Request) {
-	apirefusal.Write(w, req, routeAPIVersion(req), apicode.RequestTooLarge, fmt.Sprintf("RUM request body exceeds %d bytes", maxRUMBodyBytes))
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.RequestTooLarge, fmt.Sprintf("RUM request body exceeds %d bytes", maxRUMBodyBytes))
 }

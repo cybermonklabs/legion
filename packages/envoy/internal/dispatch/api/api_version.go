@@ -83,6 +83,39 @@ func contextAPIVersion(ctx context.Context) apiVersion {
 	return apiV1
 }
 
+// refusalForm is the form apirefusal writes a refusal of route in: an RFC 9457 problem on a route
+// the rules of /api/v2 bind (v2Bound), /api/v2's ErrorBody on its other mounts - a row of the
+// INFRA-979 tree and a test hook, whose bodies keep that shape - and /api/v1's on every other.
+func (route apiRoute) refusalForm() apirefusal.Form {
+	switch {
+	case route.v2Bound():
+		return apirefusal.V2Problem
+	case route.Version == apiV2:
+		return apirefusal.V2
+	}
+	return apirefusal.V1
+}
+
+// requestRefusalForm is the form a refusal of r is written in, as the mount that served r decides
+// (apiRoute.refusalForm): the ErrorBody of the version a test serves a handler under alone
+// (withAPIVersion), and /api/v1's for a request no mount served and for the test hooks' fan-out's
+// nil r.
+func requestRefusalForm(r *http.Request) apirefusal.Form {
+	if r == nil {
+		return apirefusal.V1
+	}
+	served, ok := r.Context().Value(mountKey{}).(*mount)
+	switch {
+	case !ok:
+		return apirefusal.V1
+	case served.route != nil:
+		return served.route.refusalForm()
+	case served.version == apiV2:
+		return apirefusal.V2
+	}
+	return apirefusal.V1
+}
+
 // mountedRoute is the route the mount served ctx's request by, and false for a request no mount
 // served: a websocket, or a handler a test calls under a version alone or directly.
 func mountedRoute(ctx context.Context) (*apiRoute, bool) {

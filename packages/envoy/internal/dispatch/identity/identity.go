@@ -126,8 +126,8 @@ const signInUnavailableMessage = "the sign-in issuer cannot be reached; try agai
 // IDENTITY_ERROR for anything else. The API's routes answer its NO_IDENTITY and
 // SIGNIN_UNAVAILABLE through their own error writer, in their version, and any other identity
 // error as their 500 INTERNAL (writeAuthenticationError); WriteError answers each on the
-// /auth routes and the GitHub proxy, and a document socket answers SIGNIN_UNAVAILABLE through it
-// and every other identity error as a plain 401.
+// /auth routes, the GitHub proxy and the routes the router serves under /api/v2, and a document
+// socket answers SIGNIN_UNAVAILABLE through it and every other identity error as a plain 401.
 func Refusal(err error) (apicode.Code, string) {
 	switch {
 	case errors.Is(err, ErrNoIdentity):
@@ -139,9 +139,10 @@ func Refusal(err error) (apicode.Code, string) {
 }
 
 // WriteError renders an Identity error, or a sign-in's, as Dispatch's JSON error response: the
-// code and message of Refusal, under the name and status /api/v1 answers that code with, which
-// are the /auth routes' and a document socket's too. r is the request it answers.
-func WriteError(w http.ResponseWriter, r *http.Request, err error) {
+// code and message of Refusal, in the form its caller names (apirefusal.Form): /api/v1's at the
+// /auth routes, the GitHub proxy and a document socket, and /api/v2's problem at a route the router
+// serves under /api/v2. r is the request it answers.
+func WriteError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
 	code, message := Refusal(err)
-	apirefusal.Write(w, r, apirefusal.V1, code, message)
+	apirefusal.Write(w, r, form, code, message)
 }

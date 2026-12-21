@@ -119,7 +119,7 @@ func preconditionBody(currentDocument string, mismatches []model.EditPreconditio
 // writeEditPrecondition answers r with the 409 PRECONDITION_FAILED body, named and given its
 // status as r's version answers PRECONDITION_FAILED.
 func writeEditPrecondition(w http.ResponseWriter, r *http.Request, body editPreconditionError) {
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.PreconditionFailed, 0, func(name string) any {
+	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.PreconditionFailed, 0, func(name string) any {
 		body.Code = name
 		return body
 	})
@@ -173,7 +173,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// with.
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.SpecForm, 0, func(name string) any {
+		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.SpecForm, 0, func(name string) any {
 			return formRefusal.body(name)
 		})
 		return
@@ -209,7 +209,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// A write that R24 refuses names each issue that holds the rule (parent_status_rule.go).
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ParentStatusConflict, 0, func(name string) any {
+		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ParentStatusConflict, 0, func(name string) any {
 			return conflict.body(name)
 		})
 		return
@@ -221,7 +221,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ArtifactDeleted, 0, func(name string) any {
+		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ArtifactDeleted, 0, func(name string) any {
 			return deleted.body(name)
 		})
 		return
@@ -230,7 +230,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.ForeignChildOpen, 0, func(name string) any {
+		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.ForeignChildOpen, 0, func(name string) any {
 			return open.body(name)
 		})
 		return
@@ -280,7 +280,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
-		apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.EditLostToConcurrentChange, 0, func(name string) any {
+		apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.EditLostToConcurrentChange, 0, func(name string) any {
 			body := editLostError{
 				Code:         name,
 				Error:        lostEdit.Error(),
@@ -583,7 +583,7 @@ type ambiguousTargetError struct {
 // writeAmbiguousTarget serves a quote that resolved in several places: the caller picks one by
 // the candidates' positions, or narrows the quote.
 func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
-	apirefusal.WriteBody(w, r, apiRefusalVersion(requestAPIVersion(r)), apicode.TargetAmbiguous, 0, func(name string) any {
+	apirefusal.WriteBody(w, r, requestRefusalForm(r), apicode.TargetAmbiguous, 0, func(name string) any {
 		return ambiguousTargetError{
 			Candidates: candidates,
 			Code:       name,

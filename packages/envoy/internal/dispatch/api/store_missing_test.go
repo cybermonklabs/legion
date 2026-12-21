@@ -128,7 +128,11 @@ func TestAStoreLessServerAnswersDatabaseUnavailableAsALayer(t *testing.T) {
 	served := register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
 
+	// The /api/v2 rows are bound by the rules of /api/v2, so they answer it as a problem.
 	const unavailable = `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}` + "\n"
+	const unavailableProblem = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#database_unavailable",` +
+		`"title":"Service Unavailable","status":503,"detail":"database unavailable",` +
+		`"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}` + "\n"
 
 	t.Run("the index answers 200 with its printed routes", func(t *testing.T) {
 		t.Parallel()
@@ -172,9 +176,13 @@ func TestAStoreLessServerAnswersDatabaseUnavailableAsALayer(t *testing.T) {
 		t.Run(row.name+" reaches "+row.helper, func(t *testing.T) {
 			t.Parallel()
 			response := tokenRequest(t, mux, row.method, row.target, row.body, "agent-token", "")
-			if response.Code != http.StatusServiceUnavailable || response.Body.String() != unavailable {
+			want := unavailable
+			if strings.HasPrefix(row.target, "/api/v2/") {
+				want = unavailableProblem
+			}
+			if response.Code != http.StatusServiceUnavailable || response.Body.String() != want {
 				t.Errorf("%s %s on a server with no store answered %d %s, want 503 %s",
-					row.method, row.target, response.Code, response.Body.String(), unavailable)
+					row.method, row.target, response.Code, response.Body.String(), want)
 			}
 			// Only a /api/v2 row has a route policy to record a violation (refusalPolicy is nil
 			// for a /api/v1 mount), so the check holds for those rows alone.
@@ -204,9 +212,9 @@ func TestAStoreLessServerAnswersDatabaseUnavailableAsALayer(t *testing.T) {
 		const route = "POST /api/v2/issues/{key}/artifacts"
 		response := tokenRequest(t, mux, http.MethodPost, "/api/v2/issues/ACME-1/artifacts", map[string]any{"name": "notes.md"},
 			"agent-token", "upload-to-a-store-less-server")
-		if response.Code != http.StatusServiceUnavailable || response.Body.String() != unavailable {
+		if response.Code != http.StatusServiceUnavailable || response.Body.String() != unavailableProblem {
 			t.Errorf("POST /api/v2/issues/ACME-1/artifacts on a server with no store answered %d %s, want 503 %s",
-				response.Code, response.Body.String(), unavailable)
+				response.Code, response.Body.String(), unavailableProblem)
 		}
 		if got := routePolicyViolationsOf(route); len(got) != 0 {
 			t.Errorf("%s: the upload gate's answer of the missing store recorded %+v, want none", route, got)
@@ -225,8 +233,8 @@ func TestAStoreLessServerAnswersDatabaseUnavailableAsALayer(t *testing.T) {
 			}
 		})
 		response := tokenRequest(t, probe, http.MethodGet, "/api/v2/probe-a-handler-writing-the-missing-store", nil, "agent-token", "")
-		if response.Code != http.StatusServiceUnavailable || response.Body.String() != unavailable {
-			t.Errorf("the probe answered %d %s, want the unchanged 503 %s", response.Code, response.Body.String(), unavailable)
+		if response.Code != http.StatusServiceUnavailable || response.Body.String() != unavailableProblem {
+			t.Errorf("the probe answered %d %s, want the unchanged 503 %s", response.Code, response.Body.String(), unavailableProblem)
 		}
 		want := []apirefusal.Violation{{
 			Route: route, Scope: apirefusal.ScopeHandler, Code: apicode.DatabaseUnavailable,

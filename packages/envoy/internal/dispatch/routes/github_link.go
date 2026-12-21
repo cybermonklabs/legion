@@ -163,12 +163,12 @@ func setNoStoreNoReferrer(header http.Header) {
 // fresh flow under a nonce of its own.
 func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
-		apirefusal.Write(w, req, routeAPIVersion(req), apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential")
 		return
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, req, err)
+		identity.WriteError(w, req, apirefusal.V1, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
@@ -182,12 +182,12 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 			http.Redirect(w, req, "/auth/start?next="+url.QueryEscape(githubLinkSettingsPage), http.StatusSeeOther)
 			return
 		}
-		apirefusal.Write(w, req, routeAPIVersion(req), apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
 		return
 	}
 	origin := r.ctx.hosts.publicOrigin(req)
 	if origin == "" {
-		apirefusal.Write(w, req, routeAPIVersion(req), apicode.OriginRefused, "invalid request origin")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
 		return
 	}
 	// 24 bytes: 192 bits make a nonce nobody can guess, and nothing reads its length (the
@@ -396,7 +396,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	setNoStoreNoReferrer(w.Header())
 	http.SetCookie(w, githubLinkCookieFor("", -1, !r.ctx.InsecureCookie))
 	if strings.TrimSpace(req.Header.Get("Authorization")) != "" {
-		apirefusal.Write(w, req, routeAPIVersion(req), apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
 	}
 	connections, client := r.ctx.apiDeps.GitHubConnections, r.ctx.apiDeps.GitHubOAuth
@@ -406,12 +406,12 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, req, err)
+		identity.WriteError(w, req, apirefusal.V1, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	if !verified {
-		apirefusal.Write(w, req, routeAPIVersion(req), apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
 		return
 	}
 	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
