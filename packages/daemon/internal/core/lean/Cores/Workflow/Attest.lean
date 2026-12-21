@@ -943,8 +943,8 @@ def gateStalledNotice (s : State) (t : Task) : Notice :=
     s!"task {t.id} of {s.issue} has no current ancestry read after its join. Check its inputs or stop the task."
   else
     s!"task {t.id} of {s.issue} still lacks required attestation heads after its join: inputs not contained: {String.intercalate ", " heads}. Make the task's branch contain those heads or stop the task."
-  { (default : Notice) with to := s.owner, kind := "task-join-failed", task := t.id, place := t.«at», role := Architect,
-    why }
+  { (default : Notice) with
+    to := s.owner, kind := "task-join-failed", task := t.id, place := t.«at», role := Architect, why := why }
 
 def tellGateStalled (st : Stepping) (t : Task) : Stepping := Id.run do
   let told : Told := { kind := ToldGateStalled, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{t.joinAttempt}" }
