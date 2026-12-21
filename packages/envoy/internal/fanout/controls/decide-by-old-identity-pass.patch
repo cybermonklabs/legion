@@ -3,6 +3,7 @@ decides.
 It must fail the held-source row, TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass, and the
 earlier-identity rows of the table "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAuthorityFreshnessDecidesEachCase$' ./internal/fanout/protocol/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go

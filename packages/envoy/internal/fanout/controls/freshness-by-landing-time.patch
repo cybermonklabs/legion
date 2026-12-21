@@ -3,6 +3,7 @@ the covered time of its reads.
 It must fail the late-pass row, TestALatePassIsNotFresh, and the covered-time rows of the table
 "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAuthorityFreshnessDecidesEachCase$' ./internal/fanout/protocol/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALatePassIsNotFresh$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go

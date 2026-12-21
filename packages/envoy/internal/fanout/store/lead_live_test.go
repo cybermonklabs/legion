@@ -7,6 +7,7 @@
 package store_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1601,4 +1602,236 @@ func passCopyUnder(t *testing.T, js jetstream.JetStream, fence store.Fence) (uin
 	t.Helper()
 	return (&bus.Client{Conn: js.Conn()}).PublishIfLastSubjectSequence(testnats.Context(t), fence.Stream,
 		bus.SubjectWrite{Subject: store.ControlPassSubject, Data: []byte(`{"test":"copy"}`)}, fence.Subject, fence.Seq)
+}
+
+// freshness drives partition 0's core in the arm's place over what ENVOY_NOTIFICATIONS stores:
+// a context whose public scope permits P01, following acme/pub's events, the authority records,
+// and GitHub events of acme/pub, each stepped in stored order; owner's copy writer stores the
+// copies the core owes and owner reads the passes a held source waits for.
+type freshness struct {
+	w       *world
+	owner   *store.Owner
+	cw      *store.CopyWriter
+	core    *protocol.Partition
+	stepped uint64
+	context *protocol.Source
+}
+
+// newFreshness is a freshness over owner's writes with the core's freshness window, registering the
+// context now.
+func newFreshness(t *testing.T, w *world, owner *store.Owner, window time.Duration) *freshness {
+	t.Helper()
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: publicProjects{"P01"}, FreshnessWindow: window}, protocol.State{})
+	if err != nil {
+		t.Fatalf("protocol.New: %v", err)
+	}
+	reg := registrationOf(contracts.GithubRepositoryPrefix("acme", "pub") + ".>")
+	reg.Scope = &protocol.Scope{Scope: native.ProjectScopePublic}
+	src := w.contextRecord(t, sid(0), ctxN(1), reg)
+	return &freshness{w: w, owner: owner, cw: writerOf(t, owner, 0), core: core, context: &src}
+}
+
+// catchUp steps every authority record ENVOY_NOTIFICATIONS stored after the last source stepped
+// and before sequence before, and the context record, in stored order, none of which may be held.
+func (f *freshness) catchUp(t *testing.T, before uint64) {
+	t.Helper()
+	var sources []protocol.Source
+	for _, rec := range f.w.authorityRecords(t, f.stepped) {
+		if rec.msg.Sequence < before {
+			sources = append(sources, f.w.storedSource(t, rec.msg.Sequence))
+		}
+	}
+	if f.context != nil {
+		sources = append(sources, *f.context)
+		f.context = nil
+	}
+	slices.SortFunc(sources, func(a, b protocol.Source) int { return cmp.Compare(a.Seq, b.Seq) })
+	for _, src := range sources {
+		if result, err := f.core.Step(src); err != nil || result.Pending != nil || result.Unreadable != nil {
+			t.Fatalf("Step(%d %s): %+v, %v", src.Seq, src.Subject, result, err)
+		}
+		f.stepped = src.Seq
+	}
+}
+
+// event stores a GitHub event of acme/pub now and answers it as a source; the core steps it later
+// (decide).
+func (f *freshness) event(t *testing.T) protocol.Source {
+	t.Helper()
+	subject := contracts.GithubSubject("acme", "pub", "pr")
+	return f.w.storedSource(t, f.w.publishMsg(t, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/pub"))}))
+}
+
+// decide steps every source stored before src (catchUp) and then src, and answers its result.
+func (f *freshness) decide(t *testing.T, src protocol.Source) protocol.Result {
+	t.Helper()
+	f.catchUp(t, src.Seq)
+	result, err := f.core.Step(src)
+	if err != nil {
+		t.Fatalf("Step(the event at %d): %v", src.Seq, err)
+	}
+	f.stepped = src.Seq
+	return result
+}
+
+// resume reads the pass pending waits for through the owner (Owner.ReadPass) and resumes the core
+// with it.
+func (f *freshness) resume(t *testing.T, pending protocol.Pending) protocol.Result {
+	t.Helper()
+	read, err := f.owner.ReadPass(testnats.Context(t), pending)
+	if err != nil {
+		t.Fatalf("read the pass the event at %d waits for: %v", pending.Source.Seq, err)
+	}
+	result, err := f.core.Resume(read)
+	if err != nil {
+		t.Fatalf("Resume(the event at %d): %v", pending.Source.Seq, err)
+	}
+	for _, src := range read.Sources {
+		f.stepped = max(f.stepped, src.Seq)
+	}
+	return result
+}
+
+// requireHeld fails the test unless result holds its source for a pass, with no write and no
+// context it was withheld from, and answers what it waits for.
+func requireHeld(t *testing.T, what string, result protocol.Result) protocol.Pending {
+	t.Helper()
+	if result.Pending == nil || result.Pending.Kind != protocol.PendingPass || len(result.Writes) != 0 || len(result.Withheld) != 0 {
+		t.Fatalf("%s: %+v; want it held for a pass, with no write and withheld from no context", what, result)
+	}
+	return *result.Pending
+}
+
+// requireCopied fails the test unless result copies src into the context's mailbox, with no marker,
+// and the copy writer stores that copy there.
+func (f *freshness) requireCopied(t *testing.T, what string, result protocol.Result, src protocol.Source) {
+	t.Helper()
+	var copies []protocol.Write
+	for _, write := range result.Writes {
+		switch write.Kind {
+		case protocol.WriteCopy:
+			copies = append(copies, write)
+		case protocol.WriteMarker:
+			t.Errorf("%s owes a %s marker, want none", what, write.Marker)
+		}
+	}
+	if result.Pending != nil || len(copies) != 1 {
+		t.Fatalf("%s: %+v; want one copy", what, result)
+	}
+	f.w.requireOneMessage(t, mailboxOf(t, sid(0), ctxN(1)), storeOne(t, f.cw, copies[0], src))
+}
+
+// A GitHub source stored after a restore of ENVOY_NOTIFICATIONS waits for the first new pass. The
+// restore takes ENVOY_NOTIFICATIONS back one pass under a new identity, and the new owner's first
+// pass has its reads of Cipher held: a GitHub event stored meanwhile sits in the window before that
+// pass. The old pass, under the earlier identity, is fresh by its covered time, which the row reads,
+// so only its identity keeps it from deciding: the event is held, and once the new pass lands the
+// read of it decides the event, which is copied.
+func TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass(t *testing.T) {
+	const restored = "notifications-restored"
+	w := startWorld(t)
+	r := &restoreRig{world: w}
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+	pass(t, a)
+	snap := r.snapshot(t, bus.Stream)
+	pass(t, a)
+	r.restore(t, bus.Stream, snap, restored, "restore-notifications")
+
+	next, _, _ := w.acquire(t, 1, config(0, holderB))
+	b := authorityWriter(t, next, cipher, store.AuthorityConfig{ReadTimeout: time.Minute}, "P01")
+	held, release := cipher.dispatch.hold("P01")
+	ran := make(chan error, 1)
+	go func() { ran <- passUndeadlined(b) }()
+	requireHeldBefore(t, "the new owner's first pass's read of Cipher", held, ran)
+	f := newFreshness(t, w, next, protocol.FreshnessWindow)
+	src := f.event(t)
+	var old *listenerwire.CatchupPassRecord
+	for _, rec := range w.authorityRecords(t, 0) {
+		if rec.pass != nil {
+			old = rec.pass
+		}
+	}
+	if old == nil || old.NotificationsStreamID == restored || src.StoredAt.Sub(old.CoveredAt) >= protocol.FreshnessWindow {
+		t.Fatalf("the restored stream's newest pass is %+v, want one of the earlier identity whose covered time is within %s before the event at %s", old, protocol.FreshnessWindow, src.StoredAt)
+	}
+	pending := requireHeld(t, "the event after the restore", f.decide(t, src))
+	release()
+	if err := testwait.Receive(t, "the new owner's first pass to end", ran); err != nil {
+		t.Fatalf("the new owner's first pass: %v", err)
+	}
+	f.requireCopied(t, "the event once the first new pass is read", f.resume(t, pending), src)
+}
+
+// A pass that waited longer than the freshness window lands with its old covered pair and is not
+// fresh. The core's window is shortened to 2 s. Pass 1 decides; pass 2's write waits at a full
+// ENVOY_NOTIFICATIONS for 3 s and lands once the rig makes room, its covered time 3 s old. A GitHub
+// event stored just after it is not decided by it: it is held, and pass 3, the next pass that
+// decides, decides it, and it is copied. In the second schedule the event's window holds the late
+// pass alone, the event stored once pass 1 is out of every window: it is held for the next computed
+// pass, withheld from no context, and owes no repository_withheld marker.
+func TestALatePassIsNotFresh(t *testing.T) {
+	const window = 2 * time.Second
+	for _, row := range []struct {
+		name string
+		// after is how long after the late pass lands the event is stored.
+		after time.Duration
+	}{
+		{"an event just after the late pass", 0},
+		{"an event whose window holds the late pass alone", window / 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
+			cipher := startCipher(t, "P01")
+			cipher.dispatch.answer("P01", "acme/pub")
+			owner, _, _ := w.acquire(t, 0, config(0, holderA))
+			a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+			f := newFreshness(t, w, owner, window)
+			pass(t, a)
+			w.fillNotifications(t)
+			ran := make(chan error, 1)
+			go func() { ran <- passUndeadlined(a) }()
+			time.Sleep(window + time.Second)
+			w.makeRoom(t)
+			if err := testwait.Receive(t, "the late pass to land", ran); err != nil {
+				t.Fatalf("the late pass: %v", err)
+			}
+			time.Sleep(row.after)
+			src := f.event(t)
+			pending := requireHeld(t, "the event after the late pass", f.decide(t, src))
+			pass(t, a)
+			f.requireCopied(t, "the event once the next pass is read", f.resume(t, pending), src)
+		})
+	}
+}
+
+// A slow pass covers only what its reads saw. The core's window is shortened to 2 s. Pass 1
+// decides; pass 2's reads of Cipher are held for 3 s, and a GitHub event stored then, more than the
+// window after pass 2's covered read, is held: pass 2 lands after it and decides nothing for it,
+// and pass 3 decides it, and it is copied.
+func TestASlowPassCoversOnlyWhatItsReadsSaw(t *testing.T) {
+	const window = 2 * time.Second
+	w := startWorld(t)
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{ReadTimeout: time.Minute}, "P01")
+	f := newFreshness(t, w, owner, window)
+	pass(t, a)
+	held, release := cipher.dispatch.hold("P01")
+	ran := make(chan error, 1)
+	go func() { ran <- passUndeadlined(a) }()
+	requireHeldBefore(t, "pass 2's read of Cipher", held, ran)
+	time.Sleep(window + time.Second)
+	src := f.event(t)
+	release()
+	if err := testwait.Receive(t, "pass 2 to end", ran); err != nil {
+		t.Fatalf("pass 2: %v", err)
+	}
+	pending := requireHeld(t, "the event during pass 2's reads", f.decide(t, src))
+	again := requireHeld(t, "the event once pass 2 is read", f.resume(t, pending))
+	pass(t, a)
+	f.requireCopied(t, "the event once pass 3 is read", f.resume(t, again), src)
 }
