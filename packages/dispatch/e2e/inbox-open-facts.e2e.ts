@@ -17,10 +17,12 @@
  *  element whose insertion moved it, or of a picture above it whose load moved it where the column
  *  does not anchor its scroll (where it does, the element keeps its place), while a move with no
  *  element painted in its frame, or a reader's scroll, leaves that frame no entry of its own. A
- *  row that cannot decide its fact fails and says why. A last row records an observation and
- *  decides nothing: whether an inline name with a paint layer of its own, in a turn head whose
- *  line wraps, gets an entry of its own. Each row writes what it saw, with the Chromium version,
- *  to its JSON in its output directory and prints it; the fifth also attaches its screenshots.
+ *  row that cannot decide its fact fails and says why. A last row decides that an inline name made
+ *  positioned (`position: relative`), in a turn head whose line wraps, gets an entry of its own that
+ *  covers its words, which its block's entry then leaves out, and records, deciding nothing, what a
+ *  plain inline name and one with `will-change` get. Each row writes what it saw, with the Chromium
+ *  version, to its JSON in its output directory and prints it; the fifth also attaches its
+ *  screenshots.
  *
  *  @stack real Chromium's own paint entries and drawing, which no recording replays. The two
  *  rows of the fifth fact sign in and draw over the app's own page, for the app's built style
@@ -2218,9 +2220,9 @@ test("fact 6: a list item whose border box reaches 1 px into its scroller's view
     .toBe(true);
 });
 
-/** The four ways the observation draws an inline name (never an inline-block) inside a turn head
- *  whose line wraps, as `ThreadBody.tsx` and `AskThread.tsx` draw a byline: with a paint layer of
- *  its own in three ways, and with none. */
+/** The four ways the wrapping-name row draws an inline name (never an inline-block) inside a turn
+ *  head whose line wraps, as `ThreadBody.tsx` and `AskThread.tsx` draw a byline: with a paint layer
+ *  of its own in three ways, and with none. */
 const LAYER_CASES = [
   { name: "relative", style: "position: relative;" },
   { name: "relative-isolated", style: "position: relative; isolation: isolate;" },
@@ -2228,14 +2230,14 @@ const LAYER_CASES = [
   { name: "plain", style: "" },
 ] as const;
 
-test("observation: whether an inline name with a paint layer of its own, in a turn head whose line wraps, gets an entry of its own", async ({
+test("a positioned inline name in a turn head whose line wraps gets an entry of its own covering its words, which its block gives up; a plain or will-change name is recorded", async ({
   browser,
   page,
 }, testInfo) => {
   // A head is as wide as a narrow turn's, so the name does not fit what is left of the line.
   await openFact(
     page,
-    "observation-wrapping-names",
+    "wrapping-names",
     [
       ".head { position: absolute; left: 16px; width: 300px; margin: 0; display: flex;",
       "  flex-wrap: wrap; align-items: center; column-gap: 8px; font-size: 12px; line-height: 16px;",
@@ -2307,12 +2309,34 @@ test("observation: whether an inline name with a paint layer of its own, in a tu
     },
     { cases: LAYER_CASES, name: "reviewer session with a long title" }
   );
-  const chromium = await report(testInfo, browser, "observation-wrapping-names", observed);
-  expectDecidable(chromium, "the observation", observed);
+  const chromium = await report(testInfo, browser, "wrapping-names", observed);
+  expectDecidable(chromium, "the wrapping-name row", observed);
   expect(
     Object.keys(observed.cases).sort(),
-    "the observation did not record all four inline names"
+    "the wrapping-name row did not record all four inline names"
   ).toEqual(LAYER_CASES.map(({ name }) => name).sort());
+  // A byline's wrapping name and a resolved ask's reason are positioned inline boxes
+  // (`WRAPPING_NAME_CLASS`) whose words the open times by their own entries.
+  const positioned = observed.cases.relative;
+  const block = positioned.blockEntries[0]?.intersectionRect ?? null;
+  const covers = (outer: typeof block, inner: (typeof positioned.clientRects)[number]) =>
+    outer !== null &&
+    outer.left <= inner.left + 1 &&
+    outer.right >= inner.right - 1 &&
+    outer.top <= inner.top + 1 &&
+    outer.bottom >= inner.bottom - 1;
+  expect(positioned.breaksAcrossLines, "cannot decide: the positioned name did not wrap").toBe(
+    true
+  );
+  expect(block, "cannot decide: the name's run got no entry").not.toBeNull();
+  expect(
+    positioned.clientRects.every((rect) => covers(positioned.ownIntersection, rect)),
+    "the positioned inline name got no entry of its own covering its words"
+  ).toBe(true);
+  expect(
+    positioned.clientRects.every((rect) => covers(block, rect)),
+    "the run's entry kept the positioned name's words"
+  ).toBe(false);
 });
 
 /** One frame a seventh-fact row commands, with the page's clock when the page last stood idle
