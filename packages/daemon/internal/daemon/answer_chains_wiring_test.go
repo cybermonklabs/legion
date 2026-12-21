@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -256,6 +257,29 @@ func (r *chainWiring) nativeModelRoles(t *testing.T, overlays []string, models, 
 		t.Fatalf("native agent settings observer: %v\n%s%s", err, stdout.String(), stderr.String())
 	}
 	return observedChainModelRoles(t, stderr.String())
+}
+
+// Start the pinned Oh My Pi without a prompt so it creates its own session
+// schema. The answer process itself starts with schema creation disabled.
+func (r *chainWiring) prepareAuditSessionStore(t *testing.T, dsnFile, models string) {
+	t.Helper()
+	home := t.TempDir()
+	testbin.OMPHome(t, r.omp, home)
+	testbin.WriteOMPProfile(t, home, models, "{}\n")
+	client, err := omprpc.Start(omprpc.Spec{
+		Path: r.omp,
+		Args: []string{"--mode", "rpc", "--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp"},
+		Env: append(testbin.OMPEnviron(home), ompsessions.StorageVariable+"="+ompsessions.SQLStorage,
+			ompsessions.DSNFileVariable+"="+dsnFile, "OMP_SESSION_SQL_CREATE_TABLE=1"),
+		Dir: r.dir, Start: procgroup.NoReaper,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Ready(testwait.Context(t)); err != nil {
+		t.Fatalf("Oh My Pi did not initialize its test session schema: %v", err)
+	}
 }
 
 func captureChainRequest(seen chan<- answer.Request) func(context.Context, answer.Request) (answer.Reply, error) {
@@ -755,14 +779,12 @@ func testAnswerChain(t *testing.T, cases []answerChainCase) {
 				`{"id":"e0000004","parentId":"e0000003","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Remembered."}],"api":"openai-responses","provider":"openai","model":"gpt-5.2","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}` + "\n"
 			if tc.postgres {
 				dsn, dsnFile := testdb.DSNFile(t, "legion_answer_model_audit")
+				r.prepareAuditSessionStore(t, dsnFile, models)
 				conn, err := ompsessions.ConnectURL(t.Context(), dsn)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer conn.Close(context.Background())
-				if err := ompsessions.CreateTables(t.Context(), conn); err != nil {
-					t.Fatal(err)
-				}
 				if _, err := ompsessions.Import(t.Context(), conn, r.file, []byte(session), time.Now()); err != nil {
 					t.Fatal(err)
 				}
