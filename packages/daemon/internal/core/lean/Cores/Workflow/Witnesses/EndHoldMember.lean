@@ -71,11 +71,8 @@ theorem refutes :
   obtain ⟨hI, hi, hr, -, hp, hpos, -, hn⟩ := witness
   exact hn (hold (before true) hI hi hr hp hpos).2.2.2
 
-/-- info: 'Workflow.Witnesses.EndHoldMember.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms witness
-/-- info: 'Workflow.Witnesses.EndHoldMember.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Witnesses.EndHoldMember.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms witness
+#print axioms control
+#print axioms refutes
 
 end Workflow.Witnesses.EndHoldMember

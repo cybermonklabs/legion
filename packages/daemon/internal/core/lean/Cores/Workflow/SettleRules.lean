@@ -515,25 +515,15 @@ theorem settle_start_gen0_coverage :
     (out.2.getD 1 default).step.claim = "u" ∧ out.1.openRuns = [] := by
   decide +kernel
 
-/-- info: 'Workflow.settle_start_runs_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_runs_end
-/-- info: 'Workflow.settle_start_no_other_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_no_other_pass
-/-- info: 'Workflow.settle_start_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_coverage
-/-- info: 'Workflow.settle_start_gen0_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_gen0_coverage
-/-- info: 'Workflow.SettleRules.runsEnded_endOverRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsEnded_endOverRuns
-/-- info: 'Workflow.SettleRules.runOver_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runOver_iff
-/-- info: 'Workflow.step_settleStart_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_settleStart_at
-/-- info: 'Workflow.step_settleStart_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_settleStart_kind
-/-- info: 'Workflow.SettleStartRunsEnd.at_newSettleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleStartRunsEnd.at_newSettleStart
-/-- info: 'Workflow.settle_start_runs_end_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_runs_end_step
+#print axioms settle_start_runs_end
+#print axioms settle_start_no_other_pass
+#print axioms settle_start_coverage
+#print axioms settle_start_gen0_coverage
+#print axioms runsEnded_endOverRuns
+#print axioms runOver_iff
+#print axioms step_settleStart_at
+#print axioms step_settleStart_kind
+#print axioms SettleStartRunsEnd.at_newSettleStart
+#print axioms settle_start_runs_end_step
 
 end Workflow

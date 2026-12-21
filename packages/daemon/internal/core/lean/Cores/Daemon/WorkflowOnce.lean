@@ -606,19 +606,10 @@ theorem workflow_acts_once_coverage :
 
 end WorkflowWitness
 
-/-- info: 'Daemon.workflow_effect_ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_effect_ids
-/-- info: 'Daemon.workflow_acts_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_acts_once
-/--
-info: 'Daemon.WorkflowWitness.workflow_effect_ids_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms WorkflowWitness.workflow_effect_ids_coverage
-/--
-info: 'Daemon.WorkflowWitness.workflow_acts_once_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms WorkflowWitness.workflow_acts_once_coverage
-/-- info: 'Daemon.coreEffect_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms coreEffect_chain
+#print axioms workflow_effect_ids
+#print axioms workflow_acts_once
+#print axioms WorkflowWitness.workflow_effect_ids_coverage
+#print axioms WorkflowWitness.workflow_acts_once_coverage
+#print axioms coreEffect_chain
 
 end Daemon

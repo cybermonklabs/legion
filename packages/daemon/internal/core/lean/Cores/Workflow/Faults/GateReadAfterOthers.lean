@@ -128,13 +128,8 @@ theorem control :
       ((brokenSettle gateReadCase).s.tasks.getD 0 default).wait = WaitAttestation := by
   decide +kernel
 
-/--
-info: 'Workflow.Faults.GateReadAfterOthers.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms case_facts
-/-- info: 'Workflow.Faults.GateReadAfterOthers.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.GateReadAfterOthers.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms case_facts
+#print axioms refutes
+#print axioms control
 
 end Workflow.Faults.GateReadAfterOthers

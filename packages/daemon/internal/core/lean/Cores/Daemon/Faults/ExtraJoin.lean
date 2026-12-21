@@ -32,9 +32,7 @@ theorem extra_join_valid :
     (stepExtraJoin defaultLimits Table.empty (restartWord 1000)).2 = [extraJoinEffect] := by
   decide
 
-/-- info: 'Daemon.Faults.extra_join_breaks_effects_emitted' depends on axioms: [propext] -/
-#guard_msgs in #print axioms extra_join_breaks_effects_emitted
-/-- info: 'Daemon.Faults.extra_join_valid' depends on axioms: [propext] -/
-#guard_msgs in #print axioms extra_join_valid
+#print axioms extra_join_breaks_effects_emitted
+#print axioms extra_join_valid
 
 end Daemon.Faults

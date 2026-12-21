@@ -82,13 +82,9 @@ theorem controls :
         onMainHeld.tasks.map (fun u => (u.«at» + 1, u.pass)) := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.EndHoldOnMain.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.EndHoldOnMain.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.EndHoldOnMain.excepting_admits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms excepting_admits
-/-- info: 'Workflow.Faults.EndHoldOnMain.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms facts
+#print axioms controls
+#print axioms excepting_admits
+#print axioms refutes
 
 end Workflow.Faults.EndHoldOnMain

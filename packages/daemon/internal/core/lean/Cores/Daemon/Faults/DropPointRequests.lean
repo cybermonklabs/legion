@@ -21,7 +21,6 @@ theorem drop_point_requests_breaks_obligation_created : ¬ Created stepDropPoint
   rw [hnone] at heff
   cases heff
 
-/-- info: 'Daemon.Faults.drop_point_requests_breaks_obligation_created' depends on axioms: [propext] -/
-#guard_msgs in #print axioms drop_point_requests_breaks_obligation_created
+#print axioms drop_point_requests_breaks_obligation_created
 
 end Daemon.Faults

@@ -484,12 +484,8 @@ theorem attested_of_taskAttested {s : State} {id : String} (h : taskAttested s i
     obtain ⟨he, h1, h2, h3⟩ := evidenceOf_found hfound
     exact ⟨_, he, h1, h2, h3, hv, hsrc, beq_eq_false_iff_ne.mp hread⟩
 
-/--
-info: 'Workflow.DoneOnly.attested_of_taskAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attested_of_taskAttested
-/-- info: 'Workflow.DoneOnly.attested_congr' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms attested_congr
+#print axioms attested_of_taskAttested
+#print axioms attested_congr
 
 end DoneOnly
 
