@@ -2150,6 +2150,20 @@ async function writeInThread(
   return dialog;
 }
 
+/** Presses the thread composer's own close in `dialog` from the keyboard: Escape in its field when
+ *  `button` is null, else Enter on the button of that name. Answers the field. */
+async function closeThreadComposer(
+  user: UserEvent,
+  dialog: HTMLElement,
+  button: string | null
+): Promise<HTMLTextAreaElement> {
+  const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  const control = button === null ? field : within(dialog).getByRole("button", { name: button });
+  act(() => control.focus());
+  await user.keyboard(button === null ? "{Escape}" : "{Enter}");
+  return field;
+}
+
 test("Comment hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -2394,14 +2408,11 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
       } else {
         dialog = await writeInThread(user, phone.turn(), body);
       }
-      const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-      const control =
-        close === "Escape in the field"
-          ? field
-          : within(dialog).getByRole("button", { name: stopped ? "Discard draft" : close });
-      act(() => control.focus());
-
-      await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+      const field = await closeThreadComposer(
+        user,
+        dialog,
+        close === "Escape in the field" ? null : stopped ? "Discard draft" : close
+      );
       await waitFor(() => expect(field.isConnected).toBe(false));
       await afterFrameAndTasks();
       expect({
@@ -2534,14 +2545,11 @@ test.each(["Escape in the field", "Cancel reply"] as const)(
       await user.click(docked);
       await user.paste("Docked draft");
       const dialog = await writeInThread(user, phone.turn(), "Reply meant for A");
-      const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-      const control =
-        close === "Escape in the field"
-          ? field
-          : within(dialog).getByRole("button", { name: "Cancel reply" });
-      act(() => control.focus());
-
-      await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+      const field = await closeThreadComposer(
+        user,
+        dialog,
+        close === "Escape in the field" ? null : close
+      );
       await waitFor(() => expect(field.closest("[hidden]")).not.toBeNull());
       await afterFrameAndTasks();
       expect({

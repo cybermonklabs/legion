@@ -919,7 +919,14 @@ export const ConversationTab = memo(function ConversationTab({
                 </ol>
               )}
               {phone.replyTo === null ? null : (
-                <div hidden={!phoneReplyTargetsThread} ref={threadComposerLeft}>
+                // Over a docked draft of its own, the reader's close puts the reply away and leaves
+                // this box mounted, hidden. The ref lets go while the box is hidden, so the give-back
+                // answers that close as it answers a removal: React detaches a ref before it writes
+                // the element's `hidden`, while the focus is still inside the box.
+                <div
+                  hidden={!phoneReplyTargetsThread}
+                  ref={phoneReplyTargetsThread ? threadComposerLeft : undefined}
+                >
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
