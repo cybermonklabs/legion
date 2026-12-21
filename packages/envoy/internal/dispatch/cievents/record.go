@@ -262,6 +262,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
 	}
 	cutoff, ruled := lane.cutoff()
+	ruled = ruled && lane.heldRow
 	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)

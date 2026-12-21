@@ -116,6 +116,11 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical); err != nil {
 		return Applied{}, err
 	}
+	if _, err := tx.Exec(ctx, `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
+		select $1::bigint, lower(repo), head_sha, clock_timestamp(), 'mutant', $2::text from pull_request_heads where state = 'open' and $3::text = 'activate'
+		on conflict do nothing`, c.Generation, msg.ID, c.Op); err != nil {
+		return Applied{}, err
+	}
 	return Applied{Changed: true}, nil
 }
 
