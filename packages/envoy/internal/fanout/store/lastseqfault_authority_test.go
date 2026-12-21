@@ -47,6 +47,12 @@ func (lastSeqPrivate) Visibility(context.Context, string) (protocol.ProjectVisib
 	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
+// errLastSeqValidated ends the second writer's whole pass once its validation record on the case's
+// subject is stored and proved (store.AuthorityConfig.AfterValidation), where the pass stores that
+// record before its first record there. A pass that proves the key first validates it with no hook
+// and goes on to that record, which the first writer's copy fence refuses.
+var errLastSeqValidated = errors.New("the validation record is stored, and the case ends the pass before the record after it")
+
 // lastSeqAuthorityOwner is one owner of partition 0 in row B9a, with its authority writer.
 type lastSeqAuthorityOwner struct {
 	name, holder string
@@ -55,12 +61,13 @@ type lastSeqAuthorityOwner struct {
 	writer       *store.AuthorityWriter
 }
 
-func newLastSeqAuthorityOwner(t *testing.T, rig *lastseqfault.Rig, n int, name, holder, cipherURL string) *lastSeqAuthorityOwner {
+func newLastSeqAuthorityOwner(t *testing.T, rig *lastseqfault.Rig, n int, name, holder, cipherURL string, afterValidation func(context.Context, string, uint64) error) *lastSeqAuthorityOwner {
 	t.Helper()
 	conn := lastSeqConn(t, rig, n, name)
 	owner := lastSeqAcquire(t, conn, 0, holder)
 	writer, err := owner.AuthorityWriter(store.AuthorityConfig{
 		Projects: []string{lastSeqProject}, CipherURL: cipherURL, CipherAccount: lastSeqBearer("fanout"), Visibility: lastSeqPrivate{}, PassEvery: time.Hour,
+		AfterValidation: afterValidation,
 	})
 	if err != nil {
 		t.Fatalf("%s's authority writer: %v", holder, err)
@@ -166,25 +173,41 @@ func lastSeqPlantedValidation(ctx context.Context, conn *natsgo.Conn, subject st
 // reader rule and takes its record as stored with no check of its claim
 // (lastSeqPlantedValidation).
 func TestLastSeqFaultTheAuthorityValidationRecord(t *testing.T) {
-	lastseqfault.Run(t, authorityValidationCase(t, lastseqfault.AfterLanding))
+	lastseqfault.Run(t, authorityValidationCase(t, lastseqfault.AfterLanding, false))
 }
 
 func TestLastSeqFaultTheAuthorityValidationRecordBeforeLanding(t *testing.T) {
-	lastseqfault.Run(t, authorityValidationCase(t, lastseqfault.BeforeLanding))
+	lastseqfault.Run(t, authorityValidationCase(t, lastseqfault.BeforeLanding, false))
 }
 
-// authorityValidationCase is row B9a's case in shape.
-func authorityValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfault.Case {
+// Row B9a's after-landing case through the second writer's whole pass (store.AuthorityWriter.Pass),
+// the path production takes to the validation record, in place of the record alone. Under a fault
+// in place before its reads the pass stops at a read of ENVOY_NOTIFICATIONS before the key's
+// subject, writing nothing, and Effects name that read and its subject; under the faults that land
+// after its reads it reaches the write the case races, held at the seam as the record alone is.
+func TestLastSeqFaultTheAuthorityValidationRecordThroughThePass(t *testing.T) {
+	lastseqfault.Run(t, authorityValidationCase(t, lastseqfault.AfterLanding, true))
+}
+
+// authorityValidationCase is row B9a's case in shape, the second writer's write being its whole
+// pass where throughPass is set and its validation record alone otherwise.
+func authorityValidationCase(t *testing.T, shape lastseqfault.Shape, throughPass bool) lastseqfault.Case {
 	t.Helper()
 	subject, err := native.RepositoryAuthoritySubject(lastSeqRepoOwner, lastSeqRepoName)
 	if err != nil {
 		t.Fatal(err)
 	}
+	record := fmt.Sprintf("a validation record on a repository key's authority subject (store.AuthorityWriter's validate, internal/fanout/store/authority.go), %s", shape)
+	if throughPass {
+		record = fmt.Sprintf("a validation record on a repository key's authority subject through the second writer's whole authority pass (store.AuthorityWriter.Pass, internal/fanout/store/authority.go), %s", shape)
+	}
 	var first *lastSeqAuthorityOwner
+	// passEnd is where the second writer's pass ended, "" where the trial's write ran no pass.
+	var passEnd string
 	return lastseqfault.Case{
 		Row:    "B9a",
 		Writer: asks.WriterFanOut,
-		Record: fmt.Sprintf("a validation record on a repository key's authority subject (store.AuthorityWriter's validate, internal/fanout/store/authority.go), %s", shape),
+		Record: record,
 		Owner:  "INFRA-8633",
 		NamedOutcome: "a validation record over the record the newest index names, which restarts the key's chain so that a walk " +
 			"taking its claim as true passes over that record with no gap told, as the inventory gives row B9",
@@ -197,11 +220,32 @@ func authorityValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfaul
 		Provision:          provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			cipher := lastSeqCipher(t)
-			second := newLastSeqAuthorityOwner(t, rig, 2, lastSeqSecond, lastSeqSecondHolder, cipher)
-			first = newLastSeqAuthorityOwner(t, rig, 1, lastSeqFirst, lastSeqFirstHolder, cipher)
+			var afterValidation func(context.Context, string, uint64) error
+			if throughPass {
+				afterValidation = func(_ context.Context, validated string, _ uint64) error {
+					if validated == subject {
+						return errLastSeqValidated
+					}
+					return nil
+				}
+			}
+			second := newLastSeqAuthorityOwner(t, rig, 2, lastSeqSecond, lastSeqSecondHolder, cipher, afterValidation)
+			first = newLastSeqAuthorityOwner(t, rig, 1, lastSeqFirst, lastSeqFirstHolder, cipher, nil)
+			passEnd = ""
 			write := func(ctx context.Context) error { return second.writer.Validate(ctx, subject) }
-			if lastSeqPlanted(trial) {
+			switch {
+			case lastSeqPlanted(trial):
 				write = func(ctx context.Context) error { return lastSeqPlantedValidation(ctx, second.conn, subject) }
+			case throughPass:
+				write = func(ctx context.Context) error {
+					err := second.writer.Pass(ctx)
+					if errors.Is(err, errLastSeqValidated) {
+						passEnd = "the second writer's pass stored its validation record on " + subject + ", where the case ended it"
+						return nil
+					}
+					passEnd = fmt.Sprintf("the second writer's pass ended: %v", err)
+					return err
+				}
 			}
 			return &lastseqfault.Contender{Name: first.name, Write: first.writer.Pass, Owns: lastSeqAuthorityRecordOwns, Gate: first.fenceHeld},
 				&lastseqfault.Contender{Name: second.name, Write: write, Owns: func(data []byte) bool { return len(data) == 0 }, Gate: second.fenceHeld}
@@ -215,7 +259,11 @@ func authorityValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfaul
 		},
 		Effects: func(ctx context.Context, _ *testing.T, _ *lastseqfault.Rig, _ lastseqfault.Trial, _, _ *lastseqfault.Contender) []string {
 			c := lastSeqChain(ctx, first.conn, subject)
-			return append(c.effects(), c.provedEffect(ctx, first.owner))
+			effects := append(c.effects(), c.provedEffect(ctx, first.owner))
+			if passEnd != "" {
+				effects = append(effects, passEnd)
+			}
+			return effects
 		},
 		Bound: "a validation record carries no fence; its writer's next record on the subject names it and is conditional on the owner's copy fence, " +
 			"which another term's version refuses, stopping that owner",
