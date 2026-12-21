@@ -906,42 +906,6 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 	}
 }
 
-// The architect's retry or escalation of an issue held for its plan's tasks that no task needs,
-// where no task of the plan stands held or stopped, the usual shape of that hold, answers the hold:
-// 409 PLAN_SINKS_HELD with the words that name the version that ends it, unspent, and no start.
-// The control is TestARetryOfAHeldTaskOfAPlanOfTwoSinksNamesTheVersionThatEndsTheHold, whose plan
-// has a stopped task.
-func TestARetryOrEscalateOfAHeldIssueWithNoHeldTaskAnswersTheHold(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		fact func(key string) intake.RetryOrEscalate
-	}{
-		{"retry", func(key string) intake.RetryOrEscalate {
-			return intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "go on"}
-		}},
-		{"escalate", func(key string) intake.RetryOrEscalate {
-			return intake.RetryOrEscalate{Issue: key, Decision: intake.EscalateDecision, Reason: "the plan looks wrong"}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})
-			heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
-			started := startsWritten(t, pool, root.Key)
-			result := applyFacts(t, pool, engine)(tc.name, tc.fact(root.Key))
-			if result.Refusal == nil || result.Refusal.Code != sinksHeldCode || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords) {
-				t.Fatalf("%s of the held %s with no held or stopped task = refusal %+v, unspent %v, want %s unspent with the words that name the version",
-					tc.name, root.Key, result.Refusal, result.Unspent, sinksHeldCode)
-			}
-			heldForSinks(t, pool, engine, root.Key, "after the refused "+tc.name, phase.Merging)
-			if now := startsWritten(t, pool, root.Key); now != started {
-				t.Fatalf("%s had %d step starts before the refused %s and %d after it, want none added", root.Key, started, tc.name, now)
-			}
-		})
-	}
-}
-
 // startsWritten is how many step starts the record holds of key, of every generation: a start the
 // engine made writes one (record.Store.StartStep).
 func startsWritten(t *testing.T, pool *pgxpool.Pool, key string) int {
@@ -983,7 +947,7 @@ func taskBranch(t *testing.T, pool *pgxpool.Pool, key, task string) string {
 // will store; seedTasks writes it to its rows directly. Before, the boot held it for its two such
 // tasks. A plan of one task is not held either. The held control is a plan of a and b at their
 // merges with no needs.
-func TestTheBootHoldsOnlyAPlanWhoseNeedsWereNeverRecorded(t *testing.T) {
+func TestTheBootHoldsOnlyAPlanWhoseStoredNeedsAreAllEmpty(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string

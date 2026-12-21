@@ -394,11 +394,11 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // task, the one the fact names, or, where it names none, the one task that stands at accepting
 // (actScope, which refuses TASK_REQUIRED where two or more do, and TASK_NOT_AT_PHASE for a named
 // task elsewhere or any task of a run with no plan rows), whose standing the holds are read on.
-// The wait's refusal reads the walk of the task the issue stands in (standingScopeOn, on stored).
+// The wait's refusal reads the walk of the task the issue stands in on stored (standingScopeOn).
 func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
-		waiting, err := standingScopeOn(issue, stored)
-		waiting, err = scopeWithRunResult(ctx, e.store, tx, waiting, err)
+		standing, err := standingScopeOn(issue, stored)
+		waiting, err := scopeWithRunResult(ctx, e.store, tx, standing, err)
 		if err != nil {
 			return TaskScope{}, nil, err
 		}

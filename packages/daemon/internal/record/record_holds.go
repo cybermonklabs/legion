@@ -104,9 +104,9 @@ func ChangeMerged(issue Issue) bool {
 // (needs), are the shape the hold of a plan's unrecorded needs holds (HoldPlanSinks): two or more
 // tasks, and no needs among them. A plan of one task records no needs and needs none, and no
 // writer of this release stores a plan of two or more tasks without needs, since intake holds it to
-// one task that no task needs (plan.Supported). Every version of the default steps holds one task
-// (PlanSourceDefault). It reads no source, and no stored row tells a need left out from an empty
-// needs array, so it holds every such shape alike.
+// one task that no task needs (plan.Supported). It reads no plan source, and it holds rows of this
+// shape whatever their source: an omitted needs value and an empty one are stored alike
+// (plan_tasks.needs is text[] not null default '{}').
 func NeedsUnrecorded[T any](tasks []T, needs func(T) []string) bool {
 	if len(tasks) < 2 {
 		return false
