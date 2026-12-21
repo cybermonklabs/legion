@@ -194,22 +194,16 @@ const schedulers = new WeakMap<QueryClient, SchedulerState>();
  *  (a deferred check): its data may then be older than an event already asked for, though no
  *  stale mark says so, since a fetch begun before the event clears that mark when it lands. A
  *  debt holds while a fetch begun after it is out, this scheduler's own among them, until that
- *  fetch's answer lands. With `heard`, also while an event the feed has received names it and its
- *  batch has not yet handed the refresh over (`hearRefresh`), until an answer read by a fetch begun
- *  after that event's arrival lands: an answer read before it, whenever it lands, is older than the
- *  event. */
-export function owesRefresh(
-  queryClient: QueryClient,
-  query: Pick<Query, "queryHash">,
-  heard = false
-): boolean {
+ *  fetch's answer lands. It also holds while an event the feed has received names the query and
+ *  its batch has not yet handed the refresh over (`hearRefresh`), until an answer read by a fetch
+ *  begun after that event's arrival lands: an answer read before it, whenever it lands, is older
+ *  than the event. */
+export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryHash">): boolean {
   const state = schedulers.get(queryClient);
   const record = state?.queries.get(query.queryHash);
   return (
     state !== undefined &&
-    (state.owed.has(query.queryHash) ||
-      record?.deferred !== undefined ||
-      (heard && heardOwed(record)))
+    (state.owed.has(query.queryHash) || record?.deferred !== undefined || heardOwed(record))
   );
 }
 
@@ -218,7 +212,7 @@ export function owesRefresh(
  * (`refreshQueries` with `heard`, at the feed's batch window): each query `targets` reaches that
  * the refresh will mark stale, those nothing renders among them, which the refresh marks without a
  * fetch, dated at the event's arrival, so an answer read by a fetch begun after it pays it. Only
- * `owesRefresh` asked with `heard` reads that debt, and its readers are told of each change
+ * `owesRefresh` reads that debt, and its readers are told of each change
  * (`subscribeHeardRefreshes`). It fetches nothing, marks nothing stale and drives nothing, so the
  * refresh's reads and their timing stay the batch's. A target with `when` owes no debt yet, since
  * whether it owes is the flush's check of the data it then holds, which the arrival cannot read;

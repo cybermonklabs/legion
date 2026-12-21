@@ -115,7 +115,7 @@ function earlyDecisionOf(
  * Whether the answer the query `queryKey` names holds was composed before a change an event
  * reported. An event's refresh marks the reads it can change stale and records the read it owes
  * them (`refreshQueries`, `owesRefresh`), and the debt holds from the event's arrival, before the
- * feed's batch hands the refresh over (`hearRefresh`, read with `heard`). An answer is superseded
+ * feed's batch hands the refresh over (`hearRefresh`). An answer is superseded
  * while it is marked or owed, whenever it was read: a read already out when the event came lands
  * composed before it, and its success clears the mark but not the debt. It stays superseded until
  * a read begun after the event lands - the one owed, or the column's own -, whose answer settles
@@ -131,7 +131,7 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
       read: () => {
         const query = cache.get(hash);
         if (query?.state.data === undefined) return false;
-        return query.state.isInvalidated || owesRefresh(client, query, true);
+        return query.state.isInvalidated || owesRefresh(client, query);
       },
       subscribe: (changed: () => void) => {
         const stopHearing = subscribeHeardRefreshes(client, changed);

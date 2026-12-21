@@ -220,7 +220,7 @@ export function useEventFeed({
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
       // The batch's debt holds from the event's arrival, so an answer composed before the event
-      // and landing inside the window reads as owed its refresh (`owesRefresh` with `heard`).
+      // and landing inside the window reads as owed its refresh (`owesRefresh`).
       hearRefresh(queryClient, targets);
       // A latched whole-cache refresh subsumes every target, so there is nothing to record.
       if (!pendingAll) {

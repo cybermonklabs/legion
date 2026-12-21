@@ -2281,7 +2281,7 @@ test("references.published refreshes nothing and requests no reload", () => {
 
 // An answer composed before an event, whose fetch was out as the event came, can land inside the
 // feed's batch window, before the batch hands the event's refresh to the scheduler. A reader of
-// the debt the event heard (`owesRefresh` with `heard`) counts it superseded as it lands, as the
+// the debt the event heard (`owesRefresh`) counts it superseded as it lands, as the
 // Inbox's early decision does; the refetch still goes at the batch, and none before it.
 test("an answer that lands inside the batch window after an event it was composed before is owed its refresh as it lands, and the refetch still waits for the batch", async () => {
   const client = new QueryClient();
@@ -2310,7 +2310,7 @@ test("an answer that lands inside the batch window after an event it was compose
       change.action.type === "success" &&
       change.query.queryHash === hashKey(key)
     ) {
-      queueMicrotask(() => owedAsItLanded.push(owesRefresh(client, change.query, true)));
+      queueMicrotask(() => owedAsItLanded.push(owesRefresh(client, change.query)));
     }
   });
   const hook = renderHook(() => useEventFeed(), {

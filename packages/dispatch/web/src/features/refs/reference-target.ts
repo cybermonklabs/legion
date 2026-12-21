@@ -415,7 +415,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
               query.state.status === "success" &&
               query.state.fetchStatus === "idle" &&
               !query.state.isInvalidated &&
-              !owesRefresh(context.client, query, true) &&
+              !owesRefresh(context.client, query) &&
               query.state.data !== undefined
           );
         if (sibling !== undefined) return sibling.state.data;
