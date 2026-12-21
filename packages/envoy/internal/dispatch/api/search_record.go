@@ -60,7 +60,9 @@ const (
 	searchStepEmbed = "embed"
 	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read and the
 	// capped count after it (countBM25) had answered, for the embedding it made beside them
-	// (queryEmbedding.collect): zero where the embedding had already answered.
+	// (queryEmbedding.collect): zero where the embedding had already answered. It ends timed_out
+	// where the search ended the embedding to keep its page statement's share of the bound
+	// (searchEmbedWaitReserve), and the search then answers by keywords from its read.
 	searchStepEmbedWait = "embed_wait"
 	// searchStepBM25Read is the candidate scoring read before the page statement, which names the
 	// path the read took (searchStep.Path).
@@ -99,9 +101,11 @@ var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, search
 
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
 // the search's status: no embedder configured; the query's embedding ended by its own bound
-// (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
-// client gone, an answer run's deadline); every other failure of the embedding (an embedder error,
-// a wrong number of vectors), the three of searchFallbackReason; and the meaning statement ended by
+// (searchEmbedTimeout), or by the search's bound less what it keeps for the page statement
+// (searchEmbedWaitReserve, queryEmbedding.collect); the search's own context ending while it
+// embedded (a person typing on, a client gone, an answer run's deadline); every other failure of
+// the embedding (an embedder error, a wrong number of vectors), the three of searchFallbackReason;
+// and the meaning statement ended by
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
 // last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
