@@ -508,7 +508,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
 there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
 design row 3: no obligation outlives its task's standing). -/
-def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+def moveOnWithApproval (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (approvedHead : String) (approvedPull : Int64) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
@@ -518,6 +519,10 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  if approvedHead != "" then
+    st := (emit st { (default : Effect) with
+      kind := EffectBindApproval
+      bind := { task := t.id, head := approvedHead, entry := worked.entry, pullRequest := approvedPull } }).2
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   if t.«at» + 1 > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
@@ -530,6 +535,9 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     st := enter st t false carried "" ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
+
+def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
+  moveOnWithApproval st ti carried ended worked "" 0
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
@@ -719,8 +727,15 @@ def stuckRound (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String)
 /-- The round's answer that moves no task: at the reviewer's completion it opens the round (`openRound`, LEGION
 2026-12-17 23:07Z); a round settled at another fact (S3's widened pull_request event) opens nothing, the completion's
 round already stands for it. -/
-def roundOpens (st : Stepping) (ti : Nat) (by_ : String) (worked : StepRecord) : Stepping :=
-  if by_ == byCompletion then openRound st ti worked else st
+def tellStuck (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping :=
+  if r.cause == .stuckMergeState then tellStuckMergeState st t row r by_ else stuckRound st t row r by_
+
+def tellDeferredReviewExpired (st : Stepping) (t : Task) (row : Row) («at» : Core.Time) : Stepping :=
+  let r := reviewRound st.s t row «at»
+  if r.outcome == .roundStuck then tellStuck st t row r byDeferredReviewExpired else st
+
+def roundOpens (st : Stepping) (ti : Nat) (by_ : String) : Stepping :=
+  if by_ == byCompletion then openRound st ti else st
 
 /-- Settles the round of the task at `ti` on `row`, its review step's row, at time `at`; `by_` names the fact that
 caused it, which a notice carries (INFRA-3570 spec v109, R27). Each exit that moves no task opens the round at the
@@ -757,7 +772,7 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_
     if reviewRerun t then
       -- A failure returns from the merge; normal entry runs the invalidated steps in order.
       st := clearReruns st ti
@@ -766,15 +781,13 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
-      return roundOpens st ti by_ worked
+      return roundOpens st ti by_
     if reviewRerun t then
       return rerunPassed st ti row.place worked
     return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
-    if r.cause == .stuckMergeState then
-      return roundOpens (tellStuckMergeState st t row r by_) ti by_ worked
-    return roundOpens (stuckRound st t row r by_) ti by_ worked
-  return roundOpens st ti by_ worked
+    return roundOpens (tellStuck st t row r by_) ti by_
+  return roundOpens st ti by_
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
@@ -801,7 +814,7 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if t.round != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectMoot
-      moot := { kind := "round", subject := roundSubject st.s.issue t.id, episode := t.round,
+      moot := { kind := ObligationRound, subject := roundSubject st.s.issue t.id, episode := t.round,
                 by_ := Core.NoLongerWanted } }).2
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
                 joinAttempt := t.joinAttempt + 1, reruns := [], round := 0 }
@@ -1023,6 +1036,8 @@ def CauseMergeState : String := "merge_state"
 def CauseMergeStateUnread : String := "merge_state_unread"
 def CauseDraft : String := "draft"
 def CausePush : String := "push"
+
+def CauseDeferredReviewExpired : String := "deferred_review_expired"
 
 /-- The summary of the fact `by_` in a round's notice: the engine's words for a read of GitHub's merge state
 (`byMergeState`), a failed read of it (`byMergeStateUnread`), a change of the draft flag alone (`byDraft`) and a push to
@@ -1298,16 +1313,16 @@ def endRound (st : Stepping) (ti : Nat) : Stepping :=
   if t.round != 0 && !(roundDue st ti && roundStands t && !roundWaits st.s t) then
     let st := (emit st { (default : Effect) with
       kind := EffectMoot
-      moot := { kind := "round", subject := roundSubject st.s.issue t.id, episode := t.round,
+      moot := { kind := ObligationRound, subject := roundSubject st.s.issue t.id, episode := t.round,
                 by_ := Core.NoLongerWanted } }).2
     { st with s.tasks := putTask st.s.tasks ti { t with round := 0 } }
   else st
 
-/-- The task at `ti` holds no round obligation: the composed route closes the open episode `answered` on the reviewer's
-report it takes (`Daemon.answerRound`: the episode the core's step cleared), so the completion clears the task's
-`round` before its round settles. -/
-def clearRound (st : Stepping) (ti : Nat) : Stepping :=
-  { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } }
+/-- Frees the task to open another episode and returns the previous episode for the report to close. -/
+def clearRound (st : Stepping) (ti : Nat) : Core.EffectID × Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.round == 0 then (0, st)
+  else (t.round, { st with s.tasks := putTask st.s.tasks ti { t with round := 0 } })
 
 /-- After a pull-request event, the round of the task at `ti` settles where it stands (INFRA-3570 spec v109, R27; the
 engine's re-ask of the round at each fact), with `by_` the fact's summary, and then its obligation ends where the round
@@ -1350,6 +1365,12 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
+  if p.cause == CauseDeferredReviewExpired then
+    if !s.lingers && roundStands t then
+      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
+        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
+      return (st.s, st.effects)
+    return (s, [])
   if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing then
     return pullRequestEvent s «at» p
@@ -1632,6 +1653,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- A step that runs again in place at the merge records its pass and moves nothing, at every phase (LEGION
   -- 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the task as R24 says"): its pass is
   -- `rerunPassed`, never `moveOn`, so the task does not leave its merge while a rerun is owed (16:27Z).
+  let mut answeredRound : Core.EffectID := 0
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
   else if phase == Implementing then
@@ -1656,8 +1678,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked r.returnTo
+    let (episode, st') := clearRound st ti
+    answeredRound := episode
+    st := settleRound st' ti row byCompletion «at» carried ended worked r.returnTo
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -1671,7 +1694,13 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  st := settleAttestations st
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with
+      kind := EffectClose
+      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := answeredRound,
+                 outcome := Core.Answered } }).2
+  return (st.s, st.effects)
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestations st

@@ -971,7 +971,6 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
-/-- The subject of the round obligation the composed route keys on a round effect of task `task` of `issue`
-(`core/workflow/doc.go:305`: "kind round, subject issue/task/role/round"), the role the reviewer's. -/
-def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/round"
+/-- The subject keys the task's review-round obligation in the obligation table. -/
+def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/" ++ ObligationRound
 end Workflow

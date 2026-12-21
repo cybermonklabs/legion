@@ -119,6 +119,8 @@ def byMergeStateUnread : String := "a read of GitHub's merge state for the head 
 def byDraft : String := "GitHub's draft flag of the pull request"
 def byPush : String := "a push"
 
+def byDeferredReviewExpired : String := "the wait for a merge-state answer expired"
+
 /-- R13 (v117) and A8: the merger may merge the head, which the approval reads yes at. -/
 def mergeMayWords (pr : PullRequest) (head : String) : String :=
   s!"The approval of pull request {prName pr.repo pr.number} reads yes at head {head}: merge that head only."
@@ -459,11 +461,15 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ 
   let findings := toldFindings d r.head
   if findings.contains finding then
     return st
+  let mut topic := ""
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
-    st := (emit st { (default : Effect) with
-      kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
+    if by_ == byDeferredReviewExpired then
+      topic := roleTopicPrefix ++ reviewer
+    else
+      st := (emit st { (default : Effect) with
+        kind := EffectRoleMessage
+        message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
   d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
   if r.other > 0 then
     let linked := st.s.linked
@@ -474,7 +480,8 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ 
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason } }).2
+      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason,
+      topic } }).2
   return st
 
 /-! ## What a round attests -/
@@ -650,42 +657,23 @@ def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : St
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 
-/-- The words of a review round of `task` at `place` that answered nothing (LEGION 2026-12-17 23:07Z), which the
-route's work-point tell says to the reviewer; right also for an approval that waits on GitHub. -/
-def roundWords (task : String) (place : Int64) : String :=
-  s!"task {task}'s review round at place {place} has answered nothing: no task moved and none returned. " ++
-    "If you have not sent a verdict, complete the review with approve or changes and the commit you reviewed. " ++
-    "The architect is told if the round stays open."
-
-/-- The round effect of task `t`'s review whose completion `worked` records: the reviewer's claim, its task, place and
-entry, and the words to the reviewer. -/
-def roundEffect (t : Task) (worked : StepRecord) : Effect :=
+/-- A round opens an obligation for the issue owner at the next effect's episode. -/
+def roundEffect (s : State) (t : Task) : Effect :=
   { (default : Effect) with
-    kind := EffectRound
-    owe := { (default : Owe) with claim := worked.claim, role := Reviewer, task := t.id, place := t.«at»,
-                                  phase := Reviewing, entry := worked.entry }
-    message := { «to» := worked.claim, role := Reviewer, body := roundWords t.id t.«at» } }
+    kind := EffectOpen
+    «open» := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := s.lastEffect + 1,
+                owner := s.owner, workLimit := Core.StartBound, «until» := 0 } }
 
 /-- The task at `ti` of `st` runs, waits for nothing, and is owed to no one. -/
 def roundDue (st : Stepping) (ti : Nat) : Bool :=
   let t := st.s.tasks.getD ti default
   t.state == TaskRunning && t.wait == "" && st.s.owed.all (fun o => o.task != t.id)
 
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: a
-reviewer's completion whose review round answers nothing, its task running at its review, waiting for nothing, owed to
-no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWaits`), emits the round effect
-(`roundEffect`) and records its id as the task's `round`. The composed route opens the round obligation on it (LEGION
-2026-12-19 07:21:25Z, `Daemon.coreEffect`: kind round, subject `roundSubject`, the effect's id its episode, the start
-limit, the issue's owner, its architect, told at its points), closes it `answered` at the reviewer's next report, which
-clears the task's `round` (`clearRound`; `Daemon.answerRound`), and ends it at the core's round moot (`endRound`,
-`rejoinAttester`). A round that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer,
-which the engine asks (`askMergeState`; CoreDeletions-2's 4acf7572 deleted the core's ask); nor does a completion with
-no round standing (a rerun at the merge of a review-phase step of another role). `settleRound` calls it at each exit
-that moves no task, through `roundOpens`. -/
-def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
+/-- A free review round opens an obligation only when it is not waiting for merge-state evidence. -/
+def openRound (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t && !roundWaits st.s t then
-    let (id, st) := emit st (roundEffect t worked)
+    let (id, st) := emit st (roundEffect st.s t)
     { st with s.tasks := putTask st.s.tasks ti { t with round := id } }
   else st
 

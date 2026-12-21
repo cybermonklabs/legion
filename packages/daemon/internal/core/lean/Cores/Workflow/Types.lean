@@ -689,6 +689,11 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 /-- The legacy effect is only used by plants of the composed route. -/
 def EffectRound : EffectKind := "round"
 
+/-- Go `EffectBindApproval` (`core/workflow/types.go:521` at c2101c3a): the move on from a review step on an approval
+(`moveOnWithApproval`) names the task, the approved head, the review run's entry and the pull request it approved
+(`Effect.bind`), and the runner binds the issue's slot to that approval (`corerun/workflowcore/carry.go`'s carrier). -/
+def EffectBindApproval : EffectKind := "bind_approval"
+
 structure PullRequestKey where
   repo : String
   number : Int64
@@ -783,6 +788,14 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- The task, exact commit, entry and pull request of the review completion that let a task move on. -/
+structure ApprovalBinding where
+  task : String
+  head : String
+  entry : Int64
+  pullRequest : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -801,9 +814,14 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  /-- Go `Effect.Bind` (`core/workflow/types.go:575` at c2101c3a): the approval an `EffectBindApproval` binds. -/
+  bind : ApprovalBinding := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
+
+/-- The round of a task that still runs unanswered. -/
+def ObligationRound : String := "round"
 /-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop (`cc1283c4`), and `core/daemon` with
 LEGION's no-stop daemon side (`7f107042`). The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
 def ObligationNotice : String := "notice"

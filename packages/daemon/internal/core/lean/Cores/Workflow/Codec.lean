@@ -767,11 +767,23 @@ instance : Wire Refusal where
     pure (⟨status, code, words⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Go `PutEffect`'s and `GetEffect`'s binding (`core/workflow/leancopy/codec.go:926-929` and `:937` at c2101c3a): the
+task, the head, the entry and the pull request, written inline after the message. -/
+instance : Wire ApprovalBinding where
+  put x rest := Wire.put x.task <| Wire.put x.head <| Wire.put x.entry <| Wire.put x.pullRequest rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (head, bs) ← Wire.get (α := String) bs
+    let (entry, bs) ← Wire.get (α := Int64) bs
+    let (pullRequest, bs) ← Wire.get (α := Int64) bs
+    pure (⟨task, head, entry, pullRequest⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Effect where
   put x rest := Wire.put x.id <| Wire.put x.kind <| Wire.put x.owe <| Wire.put x.notice <|
     Wire.put x.refuse <| Wire.put x.open <| Wire.put x.close <| Wire.put x.moot <|
     Wire.put x.step <| Wire.put x.read <| Wire.put x.merge <| Wire.put x.tell <| Wire.put x.late <|
-    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message rest
+    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message <| Wire.put x.bind rest
   get bs := do
     let (id, bs) ← Wire.get (α := Core.EffectID) bs
     let (kind, bs) ← Wire.get (α := EffectKind) bs
@@ -790,8 +802,9 @@ instance : Wire Effect where
     let (join, bs) ← Wire.get (α := Join) bs
     let (agentWait, bs) ← Wire.get (α := AgentWaitIdentity) bs
     let (message, bs) ← Wire.get (α := Message) bs
+    let (bind_, bs) ← Wire.get (α := ApprovalBinding) bs
     pure (⟨id, kind, owe, notice, refuse, o, close, moot, step, read, merge, tell, late, inputs, join,
-      agentWait, message⟩, bs)
+      agentWait, message, bind_⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-! ## Each instance's law, by name -/
@@ -1152,13 +1165,19 @@ instance : Mark Notice where
 instance : Mark Refusal where
   mark p x := ⟨Mark.mark (p + 1) x.status, Mark.mark (p + 2) x.code, Mark.mark (p + 3) x.words⟩
 
+/-- Go `MarkEffect`'s binding (`core/workflow/leancopy/codec.go:950-952` at c2101c3a): task, head, entry and pull
+request at the effect's `+19`, `+20`, `+21` and `+22`, so the binding marks from `p + 18`. -/
+instance : Mark ApprovalBinding where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.entry,
+    Mark.mark (p + 4) x.pullRequest⟩
+
 instance : Mark Effect where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.owe,
     Mark.mark (p + 4) x.notice, Mark.mark (p + 5) x.refuse, Mark.mark (p + 6) x.open,
     Mark.mark (p + 7) x.close, Mark.mark (p + 8) x.moot, Mark.mark (p + 9) x.step,
     Mark.mark (p + 10) x.read, Mark.mark (p + 11) x.merge, Mark.mark (p + 12) x.tell,
     Mark.mark (p + 13) x.late, Mark.mark (p + 14) x.inputs, Mark.mark (p + 15) x.join,
-    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message⟩
+    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message, Mark.mark (p + 18) x.bind⟩
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 
