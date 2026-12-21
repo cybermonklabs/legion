@@ -3,6 +3,7 @@ package goingtools
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -19,6 +20,9 @@ type Route struct {
 	WhenValue    any
 	Relations    []string
 	Body         map[string]any
+	// BodyArguments maps a tool argument to a differently named JSON member.
+	BodyArguments map[string]string
+	UndoRoutes    []string
 }
 
 // Tool pairs the generated specification with the routes this registry binds to it.
@@ -26,16 +30,26 @@ type Route struct {
 type Tool struct {
 	Spec   toolspec.DispatchTool
 	Routes []Route
+	Class  WriteClass
+	Undo   UndoKind
+	Event  string
 }
 
 // Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
 func Lookup(name string) (Tool, bool) {
-	rows, bound := readRoutes[name]
-	if !bound {
-		rows, bound = writeRoutesV2[name]
+	index, found := specIndex[name]
+	if !found {
+		return Tool{}, false
 	}
-	if index, found := specIndex[name]; bound && found {
-		return Tool{Spec: toolspec.DispatchTools[index], Routes: rows}, true
+	spec := toolspec.DispatchTools[index]
+	if write, bound := fieldWrites[name]; bound {
+		return write.tool(spec), true
+	}
+	if rows, bound := readRoutes[name]; bound {
+		return Tool{Spec: spec, Routes: rows}, true
+	}
+	if rows, bound := writeRoutesV2[name]; bound {
+		return Tool{Spec: spec, Routes: rows}, true
 	}
 	return Tool{}, false
 }
@@ -48,32 +62,23 @@ var specIndex = func() map[string]int {
 	return index
 }()
 
-// WritesV2 returns the v2 write bindings. Do not modify the table or its rows.
+// WritesV2 returns the legacy catalogue's write bindings. Do not modify the table or its rows.
 func WritesV2() map[string][]Route { return writeRoutesV2 }
 
-// writeRoutesV2 keeps the successor of each v1 write in route selection order. A nil
-// entry means the operation has no successor yet. State routes bind a fixed body member;
-// document edit routes take an ID rather than an owner and slug.
-var writeRoutesV2 = map[string][]Route{
-	"dispatch_issue": {{
-		Method: http.MethodPost, Pattern: "/api/v2/issues", Path: map[string]string{},
-		Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
-	}},
-	"dispatch_issue_update": {{
-		Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}",
-		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"child_of", "affects"},
-	}},
-	"dispatch_claim": {
-		{
-			Method: http.MethodDelete, Pattern: "/api/v2/issues/{key}/claim",
-			Path: map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: true,
-		},
-		{
-			Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/claim",
-			Path: map[string]string{"key": "issue"},
-		},
-	},
+// The legacy caller sends body arguments by their own names. Leave out rows whose
+// bindings it cannot honor: sending blocked_by instead of needs_add or needs_remove
+// would replace an issue's whole blocker list.
+func legacyWritesV2(table map[string][]Route) map[string][]Route {
+	for name, write := range fieldWrites {
+		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
+			table[name] = write.routes
+		}
+	}
+	return table
+}
+
+// A nil entry means the operation has no v2 successor yet.
+var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_ask": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/asks",
@@ -105,19 +110,6 @@ var writeRoutesV2 = map[string][]Route{
 	"dispatch_resolve_comment": {{
 		Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/state",
 		Path: map[string]string{"id": "comment"}, Body: map[string]any{"state": "resolved"},
-	}},
-	// A follow and an unfollow of an ask, the successors of their /api/v1 ask rows. Their /api/v1
-	// comment thread rows await their /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so a
-	// call at /api/v2 that names a comment fills no row here.
-	"dispatch_follow": {{
-		Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/followers/{session_id}",
-		Path:      map[string]string{"id": "ask", "session_id": CallerSession},
-		Relations: []string{"followed_by"},
-	}},
-	"dispatch_unfollow": {{
-		Method: http.MethodDelete, Pattern: "/api/v2/asks/{id}/followers/{session_id}",
-		Path:      map[string]string{"id": "ask", "session_id": CallerSession},
-		Relations: []string{"followed_by"},
 	}},
 	"dispatch_comment": {
 		{
@@ -247,4 +239,4 @@ var writeRoutesV2 = map[string][]Route{
 	"dispatch_risk":       nil,
 	"dispatch_constraint": nil,
 	"dispatch_pointer":    nil,
-}
+})

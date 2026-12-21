@@ -28,6 +28,7 @@ var fieldRegistryCases = []fieldRegistryCase{
 }
 
 func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
+	t.Parallel()
 	mounted := map[string]bool{}
 	for _, route := range (&server{}).routes() {
 		if route.Method != http.MethodGet && route.Read.Writes != readWritesNothing {
@@ -76,6 +77,7 @@ func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 }
 
 func TestTheAgentsCatalogueHoldsNoWriteTool(t *testing.T) {
+	t.Parallel()
 	reads := goingtools.Reads()
 	if len(reads) == 0 {
 		t.Fatal("read discovery enumerated nothing")
