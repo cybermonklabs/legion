@@ -206,13 +206,13 @@ func TestAPlanOfOneSinkStillMoves(t *testing.T) {
 }
 
 // The hold cannot deadlock, and its words name a version the plan's rules take. The issue held for
-// its plan's tasks that no task needs is refused a completion whose words keep each task as Legion
-// stored it, a and b with no needs, and add one task that needs a and b. The version an architect
-// would write from the plan's document, in which b needs a, is refused: b is running, and a later
-// version can change only its text. The version the words name, a and b kept with no needs and c
-// needing a and b, is taken and ends the hold, and b's completion, refused while the hold stood
-// and left unspent, is taken when sent again: b is done at its last step, no longer the issue's
-// merge, and c, whose needs are then done, starts.
+// its plan's unrecorded needs is refused a completion whose words name the stored tasks, a and b,
+// say that none of them has needs, and keep each with no needs while adding one task that needs a
+// and b. The version an architect would write from the plan's document, in which b needs a, is
+// refused: b is running, and a later version can change only its text. The version the words
+// name, a and b kept with no needs and c needing a and b, is taken and ends the hold, and b's
+// completion, refused while the hold stood and left unspent, is taken when sent again: b is done
+// at its last step, no longer the issue's merge, and c, whose needs are then done, starts.
 func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -222,7 +222,8 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 		t.Fatalf("b's implementer's completion before the version = %+v (refusal %+v), want refused %s; the issue: %s",
 			result, result.Refusal, sinksHeldCode, sinksSeen(t, pool, engine, root.Key))
 	}
-	for _, says := range []string{"a needs no task; b needs no task", "adds one new task that needs a and b"} {
+	for _, says := range []string{"holds 2 tasks (a, b) and records no needs for any of them",
+		"keeps every task of version 1 with its steps and no needs", "adds one new task that needs a and b"} {
 		if !strings.Contains(result.Refusal.Message, says) {
 			t.Fatalf("the refusal says %q, want it to name the version that keeps the stored needs: %q", result.Refusal.Message, says)
 		}
