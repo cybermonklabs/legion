@@ -393,9 +393,9 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 
 // The names phraseLegBlocks gives the keyword legs, in the order the statements union them: a
 // leg is its kind, but for the second issue arm, the issues the query names by key; at a cut, the
-// document arm that reads artifact_versions, the leg of the documents whose present version is
-// after the cut (searchAsOfDocumentLegs); and, at a cut, the rows of the posts below their kind's
-// boundary, which carry no kind as a literal (searchAsOfBoundedTail).
+// document arm that reads each document's newest version at the cut, the leg of the documents
+// whose present version is after the cut (searchAsOfDocumentLegs); and, at a cut, the rows of the
+// posts below their kind's boundary, which carry no kind as a literal (searchAsOfBoundedTail).
 const (
 	phraseLegIssueNamed    = "issue named by key"
 	phraseLegDocumentAfter = "document after the cut"
@@ -471,7 +471,7 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 			if issues++; issues == 2 {
 				name = phraseLegIssueNamed
 			}
-		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].Relation == "artifact_versions" }):
+		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return readsNewestVersion(tree, at) }):
 			name = phraseLegDocumentAfter
 		}
 		if _, twice := legs[name]; twice {
@@ -480,6 +480,15 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		legs[name] = tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
 	}
 	return legs, tree
+}
+
+// readsNewestVersion reports whether the node of tree at at is a Limit over a read of
+// artifact_versions: the read of a document's newest version at a cut. Every other document read
+// reads a version by the number its state or its document_search row names.
+func readsNewestVersion(tree searchPlanTree, at int) bool {
+	return tree.nodes[at].Type == "Limit" && slices.ContainsFunc(explaintest.Subtree(tree.nodes, at), func(below int) bool {
+		return tree.nodes[below].Relation == "artifact_versions"
+	})
 }
 
 // phrasePlanSubtree is the subtree of tree's node at root, a node to a line, each indented under
