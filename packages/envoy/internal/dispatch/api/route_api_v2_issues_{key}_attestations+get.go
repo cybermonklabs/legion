@@ -13,6 +13,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: readNoHistory,
 		Description: "Read the issue's attestations in generation, attested task, attesting task, place, repository and pull request number order. " +
 			"At the same place, an attestation without a pull request sorts before those with one. " +
+			"A record that names a pull request holds that pull request's head in read_head; its source_head is the attested " +
+			"task's head in that task's own repository, so compare a pull request's head with read_head alone. " +
 			"The latest registered plan of each generation selects evidence by both task slugs and block IDs. " +
 			"Where that plan names no task block IDs or no plan is registered, only evidence without block IDs is visible. " +
 			"Served alike at /api/v1 and /api/v2 as {issue, attestations}, including for closed issues. " +

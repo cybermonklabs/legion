@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,7 +91,14 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write.Project = project
-	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
+	// A named pull request orders its writes by write time, so the time is the database's, which
+	// every replica agrees on, rather than this process's clock.
+	at, err := transactionNow(r.Context(), tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, at)
 	switch {
 	case errors.Is(err, workflowstore.ErrAttestationInput):
 		writeError(w, r, apicode.StepInput, err.Error())
