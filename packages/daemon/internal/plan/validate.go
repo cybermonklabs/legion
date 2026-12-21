@@ -128,6 +128,8 @@ const (
 	elementNeed
 	unresolvedNeed
 	outsideIssueNeed
+	unresolvedAttest
+	unneededAttest
 	undefinedRole
 	longKey
 	joinKey
@@ -135,6 +137,7 @@ const (
 	unattested
 	attesterKey
 	attesterOfDone
+	implementerAttests
 	causes // how many kinds there are
 )
 
@@ -168,6 +171,8 @@ var causeWords = [causes]string{
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
+	unresolvedAttest:       "attests references that name no task of this plan",
+	unneededAttest:         "attests references that are not in the task's needs",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
@@ -175,6 +180,7 @@ var causeWords = [causes]string{
 	unattested:             "tasks with a step of the type implementation that no step attests",
 	attesterKey:            "steps whose key is used by an implementation step they attest",
 	attesterOfDone:         "new steps that attest tasks that are done",
+	implementerAttests:     "implementation tasks that name attests",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -314,6 +320,24 @@ func Validate(p Plan, d Deployment) []Refusal {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
 			})
+		}
+		for _, word := range task.UnresolvedAttests {
+			found.add(unresolvedAttest, task.ID, func() string {
+				return fmt.Sprintf("task %s lists %s in attests, which names no task of this plan.", task.ID, quoted(word))
+			})
+		}
+		if len(task.Attests) != 0 {
+			needed := make(map[string]bool, len(task.Needs))
+			for _, id := range task.Needs {
+				needed[id] = true
+			}
+			for _, id := range task.Attests {
+				if !needed[id] {
+					found.add(unneededAttest, task.ID, func() string {
+						return fmt.Sprintf("task %s lists task %s in attests but does not need it.", task.ID, id)
+					})
+				}
+			}
 		}
 		refused := map[string]bool{}
 		for i, step := range task.Steps {

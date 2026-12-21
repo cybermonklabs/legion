@@ -193,8 +193,9 @@ type Task struct {
 	ReadComparedKnown bool
 	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
-	PullRepo   string
-	PullNumber int64
+	PullRepo           string
+	PullNumber         int64
+	AttestationTargets []string // nil resolves the default from Needs
 }
 
 type LineStep struct {

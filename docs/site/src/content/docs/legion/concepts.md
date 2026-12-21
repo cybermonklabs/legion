@@ -257,6 +257,13 @@ A plan can name several tasks and their `needs`. A task starts after the tasks i
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
 
+An integration task has testing or review steps and no implementation step.
+To attest only some of the tasks it needs, list those task references in `attests`, in the same form as `needs`.
+For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
+Without `attests`, Legion resolves attestation targets from `needs`, including implementation tasks reached through integration tasks.
+Legion refuses a target that the task does not need or that names no task in the plan.
+A task with an implementation step attests its own work, so it cannot name `attests`.
+
 A testing or review step cannot use the same agent key as an implementation step of a task it attests.
 Give the attester a different key or leave its key empty.
 A later plan version cannot add a step that attests a task that is already done.
@@ -295,7 +302,8 @@ rest of it. Each reason quotes the plan's words and lists its task ids within a 
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
 hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the answer has a bound in bytes
 whatever the plan holds.
-Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
+Each task with an implementation step needs a testing or review step that attests it, such as `tester` or `reviewer` but never `acceptance:owner`.
+That step can follow the task's last implementation step or belong to an integration task whose attestation targets include the task.
 Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes the steps of one, or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
 Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.

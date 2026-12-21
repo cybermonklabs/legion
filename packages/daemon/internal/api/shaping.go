@@ -369,6 +369,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+		if strip < entryNumber(planAttestsContract) {
+			taken = withoutPlanAttests(taken)
+		}
 		if strip < entryNumber(severalTasksContract) {
 			taken = withoutNeedsOrAdded(taken)
 		}
@@ -2603,6 +2606,17 @@ func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks
+	return taken
+}
+
+func withoutPlanAttests(taken PlanRegisterResponse) PlanRegisterResponse {
+	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Attests != nil }) {
+		return taken
+	}
+	taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
+	for i := range taken.Plan.Tasks {
+		taken.Plan.Tasks[i].Attests = nil
+	}
 	return taken
 }
 

@@ -280,6 +280,42 @@ func TestUnattestedSinceRefusesNoTaskAVersionLeavesAsItWasWhateverTheRoleIsTyped
 	}
 }
 
+func TestAttestationRefusalsCheckOnlySelectedTasks(t *testing.T) {
+	t.Parallel()
+	effective := map[string][]AttestationStep{
+		"a":           {{Step: Step{Role: "implementer"}, Type: TypeImplementation}},
+		"b":           {{Step: Step{Role: "implementer", Key: "shared"}, Type: TypeImplementation}},
+		"integration": {{Step: Step{Role: "tester", Key: "shared"}, Type: TypeTesting}},
+	}
+	for _, tc := range []struct {
+		name    string
+		attests []string
+		refused bool
+	}{
+		{name: "does not attest b", attests: []string{"a"}},
+		{name: "explicitly attests b", attests: []string{"b"}, refused: true},
+		{name: "default attests both", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tasks := []Task{{ID: "a"}, {ID: "b"}, {ID: "integration", Needs: []string{"a", "b"}, Attests: tc.attests}}
+			refusals := AttestationRefusals(tasks, effective, nil, map[string]bool{"b": true})
+			if !tc.refused {
+				if len(refusals) != 0 {
+					t.Errorf("the unselected task b caused a refusal: %+v", refusals)
+				}
+				return
+			}
+			for _, cause := range []string{"same key", "which is done"} {
+				if !slices.ContainsFunc(refusals, func(refusal Refusal) bool {
+					return refusal.Task == "integration" && strings.Contains(refusal.Reason, "task b") && strings.Contains(refusal.Reason, cause)
+				}) {
+					t.Errorf("missing refusal of integration's attestation of b for %q: %+v", cause, refusals)
+				}
+			}
+		})
+	}
+}
+
 // cmpOr is s, or or where s is empty.
 func cmpOr(s, or string) string {
 	if s == "" {

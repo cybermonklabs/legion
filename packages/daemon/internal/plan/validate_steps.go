@@ -62,12 +62,10 @@ func (u unattestedTask) add(p Plan, found *reasons) {
 }
 
 // unattestedTasks is each task of p with a step of the type implementation whose work no step
-// attests, in task order. The engine reads which work a step attests
-// (record.StoredPlan.AttestedInputs and ImplementationInputs), and so does this check: a step that
-// attests (StepAttests) attests its own task's work where it comes after the task's last step of
-// the type implementation, and the steps of a task with no step of that type attest each
-// implementation task its needs reach through tasks with none. So a task that implements attests
-// its own work alone, and its tester attests no task it needs. A role nobody defines has no type
+// attests, in task order. A step that attests (StepAttests) attests its own task's work where
+// it comes after the task's last implementation step. Otherwise, an integration task attests the
+// targets in `attests`, or its implementation inputs reached through `needs` if the list is absent.
+// A role nobody defines has no type
 // and attests nothing. A task that names no steps runs the project's default steps, which hold the
 // implementer, so it implements and is no subject here: those steps are the deployment's, judged
 // where the configuration loader reads them, which warns at boot of default steps that attest
@@ -88,13 +86,13 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 		}
 		implements[i] = lastAt[i] >= 0 || !task.NamesSteps() && task.Owner == ""
 	}
+	walk := newAttestationWalk(p.Tasks, implements, false)
 	var roots []int
 	for i, task := range p.Tasks {
 		if !implements[i] && slices.ContainsFunc(task.Steps, attesting) {
-			roots = append(roots, i)
+			roots = append(roots, walk.origin(i))
 		}
 	}
-	walk := newAttestationWalk(attestationEdges(p.Tasks, implements, false))
 	walk.from(roots)
 	var found []unattestedTask
 	for i, task := range p.Tasks {

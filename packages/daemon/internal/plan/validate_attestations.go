@@ -2,44 +2,79 @@ package plan
 
 import "fmt"
 
-// The same edges serve the coverage check and the two refusals. Forward edges find work that a
-// step attests; reverse edges find steps that read particular work. An implementation task has
-// no outgoing forward edges because its attesters read only that task.
-func attestationEdges(tasks []Task, implements []bool, reverse bool) [][]int {
+func newAttestationWalk(tasks []Task, implements []bool, reverse bool) attestationWalk {
 	at := make(map[string]int, len(tasks))
 	for i, task := range tasks {
 		at[task.ID] = i
 	}
-	edges := make([][]int, len(tasks))
+	w := attestationWalk{edges: make([][]int, len(tasks))}
+	add := func(from, to int) {
+		if reverse {
+			from, to = to, from
+		}
+		w.edges[from] = append(w.edges[from], to)
+	}
 	for i, task := range tasks {
 		if implements[i] {
 			continue
 		}
 		for _, need := range task.Needs {
-			j, ok := at[need]
+			if j, ok := at[need]; ok {
+				add(i, j)
+			}
+		}
+		if task.Attests == nil {
+			continue
+		}
+		if w.origins == nil {
+			w.origins, w.terminals = map[int]int{}, map[int]int{}
+		}
+		// A selection applies to this attester, not to other tasks that reach it while
+		// resolving their default targets. A selected non-implementing target is a leaf.
+		origin := w.addNode(i)
+		w.origins[i] = origin
+		for _, id := range task.Attests {
+			j, ok := at[id]
 			if !ok {
 				continue
 			}
-			if reverse {
-				edges[j] = append(edges[j], i)
-			} else {
-				edges[i] = append(edges[i], j)
+			if !implements[j] {
+				leaf, ok := w.terminals[j]
+				if !ok {
+					leaf = w.addNode(j)
+					w.terminals[j] = leaf
+				}
+				j = leaf
 			}
+			add(origin, j)
 		}
 	}
-	return edges
+	w.seen, w.source = make([]int, len(w.edges)), make([]int, len(w.edges))
+	return w
+}
+
+func (w *attestationWalk) addNode(task int) int {
+	id := len(w.edges)
+	w.edges = append(w.edges, nil)
+	w.extraTasks = append(w.extraTasks, task)
+	return id
+}
+
+func (w *attestationWalk) origin(i int) int {
+	if node, ok := w.origins[i]; ok {
+		return node
+	}
+	return i
 }
 
 type attestationWalk struct {
-	edges   [][]int
-	seen    []int
-	source  []int
-	walk    int
-	pending []int
-}
-
-func newAttestationWalk(edges [][]int) attestationWalk {
-	return attestationWalk{edges: edges, seen: make([]int, len(edges)), source: make([]int, len(edges))}
+	edges              [][]int
+	seen               []int
+	source             []int
+	walk               int
+	pending            []int
+	origins, terminals map[int]int
+	extraTasks         []int
 }
 
 func (w *attestationWalk) from(roots []int) {
@@ -68,7 +103,11 @@ func (w *attestationWalk) reached(i int) bool {
 
 func (w *attestationWalk) target(i int, tasks []Task) string {
 	if w.reached(i) {
-		return tasks[w.source[i]].ID
+		source := w.source[i]
+		if source >= len(tasks) {
+			source = w.extraTasks[source-len(tasks)]
+		}
+		return tasks[source].ID
 	}
 	return ""
 }
@@ -93,6 +132,7 @@ func DefaultAttesterRefusals(steps []Step, d Deployment) []Refusal {
 // AttestationRefusals checks the steps the version would store, not just the steps named in its
 // document. For a later version, heldRoles and done come from the plan in force.
 func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, heldRoles map[string][]string, done map[string]bool) []Refusal {
+	var found reasons
 	last := make([]int, len(tasks))
 	implements := make([]bool, len(tasks))
 	makers := map[string][]int{}
@@ -110,9 +150,15 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 		if implements[i] && done[task.ID] {
 			doneRoots = append(doneRoots, i)
 		}
+		if implements[i] && task.Attests != nil {
+			found.add(implementerAttests, task.ID, func() string {
+				return fmt.Sprintf("task %s names attests [%s] but has an implementation step and attests its own work. Remove attests.",
+					task.ID, listed(task.Attests))
+			})
+		}
 	}
-	if len(makers) == 0 && len(doneRoots) == 0 {
-		return nil
+	if len(makers) == 0 && len(done) == 0 {
+		return found.refusals()
 	}
 
 	type attester struct {
@@ -125,7 +171,7 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 	held := map[string]int{}
 	for i, task := range tasks {
 		clear(held)
-		if len(doneRoots) != 0 {
+		if len(done) != 0 {
 			for _, role := range heldRoles[task.ID] {
 				held[role]++
 			}
@@ -140,7 +186,7 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 				continue
 			}
 			checkKey := len(makers[step.Key]) != 0
-			checkDone := len(doneRoots) != 0 && !kept
+			checkDone := len(done) != 0 && !kept
 			if checkKey {
 				byKey[step.Key] = append(byKey[step.Key], len(checks))
 			}
@@ -153,25 +199,29 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 		}
 	}
 	if len(checks) == 0 {
-		return nil
+		return found.refusals()
 	}
 
 	// Walk from all done work once, and from all implementations of each contested key once.
 	// Walking separately from each attester would repeatedly read the same integration chain.
-	walk := newAttestationWalk(attestationEdges(tasks, implements, true))
+	walk := newAttestationWalk(tasks, implements, true)
 	if len(added) != 0 {
+		for i, task := range tasks {
+			if node, ok := walk.terminals[i]; ok && done[task.ID] {
+				doneRoots = append(doneRoots, node)
+			}
+		}
 		walk.from(doneRoots)
 		for _, i := range added {
-			checks[i].doneTarget = walk.target(checks[i].task, tasks)
+			checks[i].doneTarget = walk.target(walk.origin(checks[i].task), tasks)
 		}
 	}
 	for key, checksForKey := range byKey {
 		walk.from(makers[key])
 		for _, i := range checksForKey {
-			checks[i].keyTarget = walk.target(checks[i].task, tasks)
+			checks[i].keyTarget = walk.target(walk.origin(checks[i].task), tasks)
 		}
 	}
-	var found reasons
 	for _, a := range checks {
 		task := tasks[a.task].ID
 		step := effective[task][a.place]

@@ -13,12 +13,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -717,6 +721,157 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	}
 	if !slices.Equal(needs, []string{"a", "c"}) {
 		t.Fatalf("plan_tasks.needs of d = %q, want {a,c}: each need stored as the id of the task it names", needs)
+	}
+}
+
+func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, attribute string
+		targets         []string
+		explicit        []string
+	}{
+		{name: "explicit", attribute: childRef("a") + "@v2 a", targets: []string{"a"}, explicit: []string{"a"}},
+		{name: "absent", targets: []string{"a", "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			integration := needing(taskBlock("integration", "tester reviewer"), childRef("a")+" "+childRef("b"))
+			if tc.attribute != "" {
+				integration.Attributes["attests"] = tc.attribute
+			}
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
+				taskBlock("b", "implementer reviewer"), integration)
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+			}
+			var p *record.StoredPlan
+			var coreState coreworkflow.State
+			err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				const issue = "LEGION-209"
+				records := record.NewStore()
+				if err := records.MarkRunStarted(ctx, tx, issue, 1, "LEGION-208", time.Now(), true); err != nil {
+					return err
+				}
+				var err error
+				p, err = records.Plan(ctx, tx, issue, 1)
+				if err != nil {
+					return err
+				}
+				coreState, err = workflowcore.New(records, w.engine).Load(ctx, tx, issue, coreworkflow.Event{}, corerun.Kept[coreworkflow.Effect]{})
+				return err
+			})
+			if err != nil || p == nil {
+				t.Fatalf("read registered plan: %v, err %v", p, err)
+			}
+			if !p.TaskAttestations || !coreState.Attests {
+				t.Fatal("the stored run did not enable attestation")
+			}
+			at := slices.IndexFunc(coreState.Tasks, func(task coreworkflow.Task) bool { return task.ID == "integration" })
+			if at < 0 || !reflect.DeepEqual(coreState.Tasks[at].AttestationTargets, tc.explicit) {
+				t.Errorf("workflow core did not load %q as explicit targets: %+v", tc.explicit, coreState.Tasks)
+			}
+			for _, position := range []int{1, 2} {
+				if got := p.AttestedInputs("integration", position); !slices.Equal(got, tc.targets) {
+					t.Errorf("step %d attests %q, want %q", position, got, tc.targets)
+				}
+			}
+			var response PlanRegisterResponse
+			decodeInto(t, answer, &response)
+			i := slices.IndexFunc(response.Plan.Tasks, func(task RegisteredTask) bool { return task.ID == "integration" })
+			wantNeeds := []string{"a", "b"}
+			var wantTargets *[]string
+			if tc.explicit != nil {
+				wantTargets = &tc.explicit
+			}
+			if i < 0 || !reflect.DeepEqual(response.Plan.Tasks[i].Needs, &wantNeeds) || !reflect.DeepEqual(response.Plan.Tasks[i].Attests, wantTargets) {
+				t.Errorf("expected integration to need %q and explicitly attest %q, got %+v", wantNeeds, tc.explicit, response)
+			}
+		})
+	}
+}
+
+func TestRegisterPlanRefusesInvalidExplicitAttestationTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, steps, target, cause string
+	}{
+		{name: "unknown", steps: "tester", target: "missing", cause: "names no task of this plan"},
+		{name: "not needed", steps: "tester", target: "c", cause: "does not need"},
+		{name: "wrong document", steps: "tester", target: "dispatch://LEGION-209/spec#b-a", cause: "names no task of this plan"},
+		{name: "implements", steps: "implementer tester", target: "a", cause: "attests its own work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			integration := needing(taskBlock("integration", tc.steps), "a b")
+			integration.Attributes["attests"] = tc.target
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
+				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration)
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			requireAttestationRefusal(t, answer, "integration", tc.target, tc.cause)
+			if versions := w.versionsOf(t, 1); len(versions) != 0 {
+				t.Errorf("the refused plan recorded versions %+v", versions)
+			}
+		})
+	}
+}
+
+func TestRegisterPlanRefusesAnImplementationTaskExcludedByExplicitAttests(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	integration := needing(taskBlock("integration", "tester"), "a b")
+	integration.Attributes["attests"] = "a"
+	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer"), taskBlock("b", "implementer"), integration)
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	requireAttestationRefusal(t, answer, "b", "task b has no step that attests its work")
+	if versions := w.versionsOf(t, 1); len(versions) != 0 {
+		t.Errorf("the refused plan recorded versions %+v", versions)
+	}
+}
+
+func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a, b := taskBlock("a", "implementer"), taskBlock("b", "implementer")
+	a.Attributes["merges"], b.Attributes["merges"] = "true", "true"
+	ta, tb := needing(taskBlock("ta", "tester"), "a b"), needing(taskBlock("tb", "tester"), "a b")
+	ta.Attributes["attests"], tb.Attributes["attests"] = "a", "b"
+	w.h.handoffs.givePlan(childDoc, 1, a, b, ta, tb)
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	if answer.Code == http.StatusConflict {
+		var refusal PlanRefusal
+		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+			return strings.Contains(reason.Reason, "this release merges one task of an issue")
+		}) {
+			t.Skip("the single-merge limit must be lifted before this plan can reach the wait-cycle check")
+		}
+	}
+	requireAttestationRefusal(t, answer, "a", "waits of the plan form a cycle", "task a", "task b", "task ta", "task tb")
+	if versions := w.versionsOf(t, 1); len(versions) != 0 {
+		t.Errorf("the refused plan recorded versions %+v", versions)
+	}
+}
+
+func requireAttestationRefusal(t *testing.T, answer *httptest.ResponseRecorder, task string, fragments ...string) {
+	t.Helper()
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("register plan = %d, want 409: %s", answer.Code, answer.Body)
+	}
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+		for _, fragment := range fragments {
+			if !strings.Contains(reason.Reason, fragment) {
+				return false
+			}
+		}
+		return reason.Task == task
+	}) {
+		t.Fatalf("want PLAN_REFUSED naming task %s and %q in the same reason: %s", task, fragments, answer.Body)
 	}
 }
 

@@ -186,6 +186,8 @@ func attestSequences() []sequence {
 		return seq
 	}
 	none := func(*State) {}
+	selectA := func(s *State) { s.Tasks[2].AttestationTargets = []string{"a"} }
+	selectedC := with(attesting(), selectA)
 
 	// reviewing is task c of attesting reviewing a's work alone, the reviewer's row holding its
 	// approval of head c2, where the pull request stands.
@@ -413,6 +415,10 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"z"} })),
 			"an attester's failure that names no input of its step is refused unspent",
 			"a failed task need not be an input"),
+		named(refusedC("FAILED_TASK_INVALID", `failedTasks names "b", which is not a distinct implementation input of task c. Nothing was recorded.`,
+			selectA, cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"b"} })),
+			"an explicit attester cannot fail an unselected need",
+			"a failed task may be any join input, even when the attesting step does not attest it"),
 		named(refusedC("FAILED_TASKS_NEED_REJECTION", "an approval cannot report failed implementation inputs; nothing was recorded",
 			func(s *State) { *s = reviewing },
 			func() Report { r := review; r.FailedTasks = []string{"a"}; return r }()),
@@ -434,6 +440,10 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
+		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded",
+			selectA, cReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} })),
+			"an explicit attester cannot pass on a stale head of an unselected need",
+			"the ancestry read does not check the current head of an unselected join input"),
 		named(refusedC("ATTESTATION_OLD_HEAD", "read head c1 has no proof that it contains task a at a1; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",
@@ -461,6 +471,23 @@ func attestSequences() []sequence {
 				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictPass), evidenceOfC("b", "b1", VerdictPass)}
 				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
 				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+				s.LastEffect = 3
+			}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+				stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+				{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 1}}}}},
+		},
+		{
+			name:    "an explicit attester joins both needs and records pass evidence only for its selected need",
+			control: "the selector is ignored when recording evidence, or it narrows the joined inputs",
+			start:   selectedC,
+			steps: []step{{NewReport(200, cReport(nil)), with(selectedC, func(s *State) {
+				s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+				s.Rows = []Row{cRow(cReport(nil), 200)}
+				s.MovedAt = 200
+				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictPass)}
+				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead = TaskPassed, "c1", "c1"
+				s.Tasks[2].JoinedInputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}
 				s.LastEffect = 3
 			}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
 				stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),

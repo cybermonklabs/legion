@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -58,6 +59,21 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
+// AttestationTargets is the work its attesting steps read, regardless of their position.
+func (p *StoredPlan) AttestationTargets(task string) []string {
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return nil
+	}
+	if targets := attesttarget.Direct(task, p.Implements(task), row.Attests, func(id string) bool {
+		_, known := p.TaskOf(id)
+		return known && slices.Contains(row.Needs, id)
+	}); targets != nil {
+		return targets
+	}
+	return p.ImplementationInputs(task)
+}
+
 // AttestedInputs is the work this step reads: its own implementation, once the task's last step
 // of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
 // task with no implementation. A testing or review step before that step, such as a deployment's
@@ -76,9 +92,8 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position {
 			return nil
 		}
-		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	return p.AttestationTargets(task)
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through

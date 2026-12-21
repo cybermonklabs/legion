@@ -115,6 +115,14 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
+  match t.attestationTargets with
+  | none => implementationInputs tasks t
+  | some explicit => explicit.filter (fun id => t.needs.contains id && (taskOf tasks id).2)
+
+def attestationTargets (tasks : List Task) (t : Task) : List String :=
+  if implements t then [t.id] else integrationAttestationTargets tasks t
+
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
@@ -122,7 +130,7 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
     if !ok || !step.attests then []
     else if implements t then
       if place < lastImplementation t then [] else [t.id]
-    else implementationInputs s.tasks t
+    else integrationAttestationTargets s.tasks t
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -691,9 +699,7 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
   for attester in s.tasks do
     if !attester.line.any (fun step => step.attests) then
       continue
-    let mut inputs := [attester.id]
-    if !implements attester then
-      inputs := implementationInputs s.tasks attester
+    let inputs := attestationTargets s.tasks attester
     if !inputs.any (fun id => required.contains id) then
       continue
     if !attesterCovered s attester then

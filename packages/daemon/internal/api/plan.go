@@ -64,6 +64,7 @@ type RegisteredTask struct {
 	ID      string        `json:"id"`
 	Steps   []string      `json:"steps"`
 	Needs   *[]string     `json:"needs,omitempty"`
+	Attests *[]string     `json:"attests,omitempty"`
 	Running []RunningStep `json:"running,omitempty"`
 }
 
@@ -518,6 +519,9 @@ func registeredPlan(given plan.Plan, running []record.RunningStep, added []strin
 			needs = []string{}
 		}
 		tasks[i] = RegisteredTask{ID: task.ID, Steps: plan.Words(task.Steps), Needs: &needs}
+		if attests := task.Attests; attests != nil {
+			tasks[i].Attests = &attests
+		}
 		for _, step := range running {
 			if step.Task == task.ID {
 				tasks[i].Running = append(tasks[i].Running, RunningStep{Kind: step.Place.Kind, Place: step.Place.Position, Role: string(step.Role)})

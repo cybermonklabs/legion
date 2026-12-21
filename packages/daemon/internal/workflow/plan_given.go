@@ -970,7 +970,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
@@ -994,7 +994,7 @@ func versionAttestationRefusals(tasks []plan.Task, steps []record.PlanStep, stor
 	}
 	if len(done) == 0 && !slices.ContainsFunc(steps, func(step record.PlanStep) bool {
 		return step.Type == plan.TypeImplementation && step.AgentKey != ""
-	}) {
+	}) && !slices.ContainsFunc(tasks, func(task plan.Task) bool { return task.Attests != nil }) {
 		return nil
 	}
 	var heldRoles map[string][]string

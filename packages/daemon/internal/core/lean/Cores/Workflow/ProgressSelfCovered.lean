@@ -79,12 +79,8 @@ theorem selfCovered_control :
 def selfView (t : Task) : String × List String × List LineStep × TaskState × String :=
   (t.id, t.needs, t.line, t.state, t.passedHead)
 
-theorem shape_of_view {a b : List Task} (h : a.map selfView = b.map selfView) :
-    a.map DoneOnly.shape = b.map DoneOnly.shape := by
-  have := congrArg (List.map fun v : String × List String × List LineStep × TaskState × String =>
-    (v.1, v.2.1, v.2.2.1)) h
-  have e : DoneOnly.shape = fun x : Task => (x.id, x.needs, x.line) := rfl
-  rw [e]
+theorem ids_of_selfView {a b : List Task} (h : a.map selfView = b.map selfView) : a.map (·.id) = b.map (·.id) := by
+  have := congrArg (List.map Prod.fst) h
   simpa [List.map_map, Function.comp_def, selfView] using this
 
 theorem getD_view {a b : List Task} (h : a.map selfView = b.map selfView) (i : Nat) :
@@ -97,7 +93,7 @@ theorem getD_view {a b : List Task} (h : a.map selfView = b.map selfView) (i : N
 theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id : String) :
     (taskOf a id).1.passedHead = (taskOf b id).1.passedHead := by
   unfold taskOf
-  rw [SettleAttest.taskIndex_ids (DoneOnly.ids_of_shape (shape_of_view h)) id]
+  rw [SettleAttest.taskIndex_ids (ids_of_selfView h) id]
   generalize taskIndex b id = p
   obtain ⟨i, ok⟩ := p
   cases ok
@@ -105,42 +101,6 @@ theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id 
   · have := getD_view h i
     simp only [selfView, Prod.mk.injEq] at this
     exact this.2.2.2.2
-
-/-- `SelfCovered` reads the plan's attests, the evidence and each task's id, needs, line, state and passed head. -/
-theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
-    (hv : s'.tasks.map selfView = s.tasks.map selfView) (h : SelfCovered s) : SelfCovered s' := by
-  intro t' ht' himp hp k hk hpl id hid
-  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht'
-  have hlen : s'.tasks.length = s.tasks.length := by simpa using congrArg List.length hv
-  have hj' : j < s.tasks.length := hlen ▸ hj
-  have hvj : selfView s'.tasks[j] = selfView s.tasks[j] := by
-    have := getD_view hv j
-    simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj'] using this
-  have hsh : DoneOnly.shape s'.tasks[j] = DoneOnly.shape s.tasks[j] := by
-    simp only [selfView, Prod.mk.injEq] at hvj
-    simp [DoneOnly.shape, hvj.1, hvj.2.1, hvj.2.2.1]
-  simp only [selfView, Prod.mk.injEq] at hvj
-  obtain ⟨hid', -, hline, hst, -⟩ := hvj
-  have hai := DoneOnly.attestedInputs_shape (s := s') (s' := s) ha (shape_of_view hv) hsh (Int64.ofNat (k + 1))
-  rw [hai] at hid
-  have himp' : implements s.tasks[j] = true := by rw [← DoneOnly.implements_shape hsh]; exact himp
-  have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
-    rw [← DoneOnly.isStepPlace_shape hsh]; exact hpl
-  obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp' (hst ▸ hp) k (hline ▸ hk) hpl' id hid
-  rw [he, hid', taskOf_view hv id]
-  exact ⟨h1, h2, h3⟩
-
-theorem view_set {l : List Task} {i : Nat} {t : Task} (h : selfView t = selfView (l.getD i default)) :
-    (l.set i t).map selfView = l.map selfView := by
-  refine List.ext_getElem (by simp) fun j h1 h2 => ?_
-  simp only [List.getElem_map, List.getElem_set]
-  split
-  · rename_i hij
-    subst hij
-    have : l.getD i default = l[i]'(by simpa using h2) := by
-      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show i < l.length by simpa using h2)]
-    rw [h, this]
-  · rfl
 
 /-- What a task that implements attests at a place: itself, at an attesting step place not before its last
 implementation, on a plan that attests (`Attest.lean:118-125`). -/
@@ -161,6 +121,46 @@ theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp
   split at h
   · simp at h
   simpa using h
+
+/-- `SelfCovered` reads the plan's attests, the evidence and each task's id, needs, line, state and passed head. -/
+theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
+    (hv : s'.tasks.map selfView = s.tasks.map selfView) (h : SelfCovered s) : SelfCovered s' := by
+  intro t' ht' himp hp k hk hpl id hid
+  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht'
+  have hlen : s'.tasks.length = s.tasks.length := by simpa using congrArg List.length hv
+  have hj' : j < s.tasks.length := hlen ▸ hj
+  have hvj : selfView s'.tasks[j] = selfView s.tasks[j] := by
+    have := getD_view hv j
+    simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj'] using this
+  simp only [selfView, Prod.mk.injEq] at hvj
+  obtain ⟨hid', -, hline, hst, -⟩ := hvj
+  have himp' : implements s.tasks[j] = true := by
+    unfold implements at himp ⊢
+    rw [← hline]
+    exact himp
+  have hstep := Rows.stepAt_congr hline (Int64.ofNat (k + 1))
+  have hai : attestedInputs s' s'.tasks[j] (Int64.ofNat (k + 1)) =
+      attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
+    rw [attested_impl himp, attested_impl himp', ha, hstep, lastImplementation_line hline, hid']
+  rw [hai] at hid
+  have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
+    unfold isStepPlace at hpl ⊢
+    rwa [hstep] at hpl
+  obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp' (hst ▸ hp) k (hline ▸ hk) hpl' id hid
+  rw [he, hid', taskOf_view hv id]
+  exact ⟨h1, h2, h3⟩
+
+theorem view_set {l : List Task} {i : Nat} {t : Task} (h : selfView t = selfView (l.getD i default)) :
+    (l.set i t).map selfView = l.map selfView := by
+  refine List.ext_getElem (by simp) fun j h1 h2 => ?_
+  simp only [List.getElem_map, List.getElem_set]
+  split
+  · rename_i hij
+    subst hij
+    have : l.getD i default = l[i]'(by simpa using h2) := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show i < l.length by simpa using h2)]
+    rw [h, this]
+  · rfl
 
 /-- With distinct ids, `taskOf` finds the task of an id at its index. -/
 theorem taskOf_self {l : List Task} (hN : (l.map (·.id)).Nodup) {j : Nat} (hj : j < l.length) :

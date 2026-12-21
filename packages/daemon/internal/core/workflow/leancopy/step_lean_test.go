@@ -3068,6 +3068,11 @@ func stepCases() []stepCase {
 	failA.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1",
 		Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
 
+	selectedC := caseAttesting()
+	selectedC.Tasks[2].AttestationTargets = []string{"a"}
+	passC := caseReport("c-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", `{"head":"c1","verdict":"pass"}`)
+	passC.Task, passC.Commit, passC.Read = "c", "c1", failA.Read
+
 	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
@@ -3286,6 +3291,23 @@ func stepCases() []stepCase {
 					!owed.MovedBack || s.Tasks[0].State != workflow.TaskRunning || s.Tasks[2].Wait != workflow.WaitAttestation || len(s.Told) != 1 {
 					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for attestation and one head told",
 						tell, owed, s.Tasks[0].State, s.Tasks[2].Wait, len(s.Told))
+				}
+			},
+		},
+		{
+			name:   "attest_explicit_target",
+			start:  selectedC,
+			events: []workflow.Event{workflow.NewReport(200, passC)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				want := []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: "a1", ReadHead: "c1", Verdict: workflow.VerdictPass, Report: "rec-c-pass"}}
+				if got := states[0].Evidence; !slices.Equal(got, want) {
+					t.Fatalf("the pass recorded evidence %+v, want %+v", got, want)
+				}
+				if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectEndStep && f.Step.Task == "c" && f.Step.Result == workflow.ResultPassed
+				}) {
+					t.Fatalf("the pass answered %+v, want the end of c's passed step", effects[0])
 				}
 			},
 		},

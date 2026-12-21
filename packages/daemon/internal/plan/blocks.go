@@ -116,12 +116,11 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 		task.PartOf = place.Task
 		p.Tasks = append(p.Tasks, task)
 	}
-	return resolveNeeds(elementNeeds(p, document), document), nil
+	return resolveTaskReferences(elementNeeds(p, document), document), nil
 }
 
-// taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
-// words, each kept whole; `parent` and `issue` are kept whole as ParentRef and IssueRef;
-// `merges` is read by its presence, and only the word false says the task does not merge.
+// taskOf is one `plan_task` block before Places says where it stands. `needs` and `attests`
+// keep their unresolved words; `parent` and `issue` are kept whole.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
@@ -134,6 +133,9 @@ func taskOf(block Block) (Task, error) {
 	}
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
+	}
+	if value, ok := attributes["attests"]; ok {
+		task.Attests = strings.Fields(value)
 	}
 	if merges, ok := attributes["merges"]; ok && merges != "false" {
 		task.Merges = true
@@ -214,7 +216,7 @@ func elementNeeds(p Plan, document string) Plan {
 // other word that names no task of p in Task.Unresolved, each once however often the block writes
 // it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
 // element is never one of them.
-func resolveNeeds(p Plan, document string) Plan {
+func resolveTaskReferences(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
 		ids[task.ID] = true
@@ -223,6 +225,13 @@ func resolveNeeds(p Plan, document string) Plan {
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
 		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
+		if task.Attests != nil {
+			targets, unresolved, outside := resolved(task.Attests, ids, document, issue)
+			if targets == nil {
+				targets = []string{}
+			}
+			task.Attests, task.UnresolvedAttests = targets, append(unresolved, outside...)
+		}
 		tasks[i] = task
 	}
 	p.Tasks = tasks
@@ -324,7 +333,7 @@ func neededID(word string) string {
 }
 
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
-// task whose block says anything else (its steps, its text, `needs`, `owner`, `issue`, `merges`, the
+// task whose block says anything else (its steps, its text, `needs`, `attests`, `owner`, `issue`, `merges`, the
 // block its `parent` names, or the task it is a part of, which its `parent` gives), each task with a
 // step that names a role whose block next changes (sameRoles), each task held has and next does
 // not, and each task next adds. A change of the prose outside the task and role blocks changes no
@@ -440,7 +449,7 @@ func sameBlock(a, b Task) bool {
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
+// steps, `needs`, `attests`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
 // parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
@@ -452,6 +461,8 @@ func sameBlock(a, b Task) bool {
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
+		(a.Attests == nil) == (b.Attests == nil) && slices.Equal(a.Attests, b.Attests) &&
+		slices.Equal(a.UnresolvedAttests, b.UnresolvedAttests) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
 
