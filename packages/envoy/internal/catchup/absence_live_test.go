@@ -246,7 +246,7 @@ func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *te
 				return row.answer(msg)
 			})
 			request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: head.Revision}
-			seq := r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+			seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
 			consumer, err := r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
 			if err != nil {
 				t.Fatal(err)

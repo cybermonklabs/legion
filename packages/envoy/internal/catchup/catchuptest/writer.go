@@ -521,7 +521,7 @@ func (w *Writer) ownerRetirement(r listenerwire.CatchupContextRecord) uint64 {
 	if err != nil {
 		w.t.Fatalf("encode the owner's retirement request %+v: %v", request, err)
 	}
-	seq := w.Notification(native.RetirementRequestSubject(0), body)
+	seq := w.OwnerRetirementRequest(0, body)
 	consumer, err := w.js.Consumer(testnats.Context(w.t), bus.Stream, topology.CatchupRetirementsDurable)
 	if err != nil {
 		w.t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)

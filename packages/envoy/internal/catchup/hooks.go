@@ -24,7 +24,7 @@ type hooks struct {
 	// after an identity change is called again. ctx carries the read bound D.
 	captured func(ctx context.Context, request listenerwire.CatchupQueuedRequest, tail uint64)
 	// framed is called after each frame is published, with the frame's mailbox sequence. ctx
-	// carries the read bound D.
+	// carries the frames' bound, D less recaptureReserve.
 	framed func(ctx context.Context, request listenerwire.CatchupQueuedRequest, seq uint64)
 	// answering is called before a run's answer is published. ctx carries the minute after the
 	// reads end in which the answer is published or given up.
@@ -79,9 +79,9 @@ type hooks struct {
 	// subject's newest record, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
-	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or a
-	// mailbox read whose tail is gone, so a test supplies a stale or incomplete subject index
-	// independently of the message-get answers.
+	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or
+	// proves that a mailbox read's filter holds nothing to read, so a test supplies a stale or
+	// incomplete subject index independently of the message-get answers.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,

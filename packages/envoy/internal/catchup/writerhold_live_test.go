@@ -427,7 +427,7 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		h := newHoldRun(t)
 		h.arm(catchuptest.HeadKey(t, h.c.sid, h.c.ctx))
 		request := listenerwire.CatchupOwnerRetirementRequest{SessionID: h.c.sid, ContextID: h.c.ctx, Term: 1, Revision: h.head.Revision}
-		seq := h.r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+		seq := h.r.writer.OwnerRetirementRequest(0, encode(t, request))
 		h.writerHold()
 		consumer, err := h.r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
 		if err != nil {

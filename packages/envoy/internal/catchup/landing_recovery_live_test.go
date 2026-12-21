@@ -665,7 +665,7 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 		}},
 		{path: "retirement", run: func(t *testing.T, r *rig, a *replica, c *contextClient) {
 			request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 1, Revision: r.writer.Head(c.sid, c.ctx).Revision}
-			r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+			r.writer.OwnerRetirementRequest(0, encode(t, request))
 			testwait.Until(t, "the owner's retirement to commit", func() (uint64, bool) {
 				h := r.writer.Head(c.sid, c.ctx)
 				return h.Revision, h.Value != nil && h.Value.Change.ID == catchup.OwnerRetirementChange(request)

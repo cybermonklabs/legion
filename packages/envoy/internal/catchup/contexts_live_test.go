@@ -1778,7 +1778,7 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 		}},
 		{name: "an owner's retirement", writes: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
 			request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 1, Revision: lost.Revision}
-			seq := r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+			seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
 			consumer, err := r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
 			if err != nil {
 				t.Fatal(err)

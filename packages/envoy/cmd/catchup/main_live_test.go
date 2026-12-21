@@ -673,11 +673,10 @@ type queuedAnswer struct {
 // own-mailbox request of each from mailbox_seq 0 into the queue as the endpoint stores one, and
 // returns once ENVOY_MAILBOXES holds a reader of each mailbox: the program runs each, and, its
 // reader's pulls held back while copies remain, stays in its reads. Every copy lands before the
-// first request, so each run captures the last context's last copy as its tail, and each reader of
-// another mailbox also filters on that copy's subject, its witness: the wait knows a reader by its
-// own mailbox's filter (readerFilter), in both forms on each run. Once the program has ended, or a
-// request it holds has been answered, that reader can no longer be made or has been deleted, so
-// the wait fails then, naming which.
+// first request, so each run captures the last context's last copy as its tail; the wait knows a
+// reader by its consumer's filter, the mailbox it reads. Once the program has ended, or a request
+// it holds has been answered, that reader can no longer be made or has been deleted, so the wait
+// fails then, naming which.
 func (row *drainRow) hold(n int) heldRequests {
 	row.t.Helper()
 	held := heldRequests{replies: drainReplies + "." + id.New(), last: map[string]uint64{}}
@@ -742,7 +741,7 @@ func (row *drainRow) hold(n int) heldRequests {
 		var readers []string
 		consumers := stream.ListConsumers(listing)
 		for info := range consumers.Info() {
-			if mailboxes[readerFilter(info.Config)] {
+			if mailboxes[info.Config.FilterSubject] {
 				readers = append(readers, info.Name)
 			}
 		}
@@ -764,17 +763,6 @@ type readersRead struct {
 	Readers []string
 	Err     string
 	Logged  *cmdtest.LockedBuffer
-}
-
-// readerFilter is the filter of the mailbox a catch-up reader reads: its consumer's one filter, or
-// the first of its filters where its read also takes the subject of the tail it captured, which
-// lies in another mailbox when a later copy landed before the capture (bus.WithReaderSubjects), and
-// which bus.OpenReader puts after the mailbox's own.
-func readerFilter(config jetstream.ConsumerConfig) string {
-	if len(config.FilterSubjects) > 0 {
-		return config.FilterSubjects[0]
-	}
-	return config.FilterSubject
 }
 
 // holdDeletes has the row's proxy hold back the delete of each of held's readers, which each run

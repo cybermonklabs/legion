@@ -116,7 +116,7 @@ func TestTheLongestSessionsContextRegistersInPartsFollowsUnfollowsAndRetires(t *
 
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 1, Revision: r.writer.Head(c.sid, c.ctx).Revision}
 	body := encode(t, request)
-	seq := r.writer.Notification(native.RetirementRequestSubject(0), body)
+	seq := r.writer.OwnerRetirementRequest(0, body)
 	if stored, err := client.MessageAt(testnats.Context(t), bus.Stream, seq); err != nil || !slices.Equal(stored.Data, body) {
 		t.Fatalf("the owner's retirement request of %d bytes is stored as %d bytes at %d (%v), want its body", len(body), len(stored.Data), seq, err)
 	}
