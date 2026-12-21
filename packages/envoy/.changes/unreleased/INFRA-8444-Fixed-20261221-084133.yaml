@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A listener's /healthz answers 200 "degraded" when no read of a cache's bucket has completed for
+  the copy's stale bound (2 minutes, or half the bucket's maximum age when that is shorter), with
+  the error "<cache> KV read unavailable: ..." for the interest, session and CI caches. It answered
+  "healthy" before, while such a copy was no longer served, because the cache's watcher kept
+  running and its bucket kept answering. The known-session store gets the same answer, "known
+  session KV read unavailable: ...": past that bound it answers no record, so a send to a stopped
+  session answers 404 and a publish carries no recipient counts. Both answers keep the healthy
+  answer's fields and come after every check that can answer 503 "unhealthy". A role claim read
+  that does not complete is still reported as the role claim view or the role claim repair.
+
+  A cache read whose consumer delivers nothing for the scan idle timeout while the read waits for
+  the newest record of its keys now reads the bucket's stream before it reads the bucket again. A
+  deleted bucket is read again once it is created again, and a bucket deleted and created again is
+  read at once. Before, every such read was read again 5 seconds later, whatever the bucket's state.
+time: 2026-12-21T08:41:33Z
+custom:
+    Issue: INFRA-8444

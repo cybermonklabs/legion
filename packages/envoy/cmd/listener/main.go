@@ -190,6 +190,9 @@ type kvCache interface {
 	// (kvwatch.Watcher.Disconnected).
 	Disconnected()
 	Ping() error
+	// ReadErr reports reads of the cache's bucket that have not completed for the copy's stale
+	// bound (kvwatch.Watcher.ReadErr), which /healthz answers 200 "degraded".
+	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
@@ -203,6 +206,11 @@ type listenerCache struct {
 	cache   kvCache
 	buckets []string
 	missing *missingBuckets
+	// readsReportedApart leaves the cache out of /healthz's report of reads that have not
+	// completed (kvCache.ReadErr), because a report of its own already names them: the role
+	// claim cache's reads that do not complete leave its view unable to answer or its last whole
+	// read past store.RoleClaimRepairBound, which /healthz reports as such.
+	readsReportedApart bool
 }
 
 // bucketMissing reports whether the listener last found one of the cache's buckets missing: the
@@ -226,7 +234,7 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
 		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
-		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
 		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
@@ -818,7 +826,8 @@ type healthAnswer struct {
 // durable consumer is
 // "not bound to this listener's subscription" because it was recreated server-side and now
 // delivers elsewhere; and 200 "degraded" for a transient KV failure the self-health monitor and
-// the NATS reconnect retry, and for a KV watch rebuild stalled past bus.RepairGrace (below). A
+// the NATS reconnect retry, for a KV watch rebuild stalled past bus.RepairGrace, and for a cache's
+// or the known-session store's reads that have not completed for the copy's stale bound (below). A
 // role lane client that is not connected or holds no valid subscription is 503 "role lane
 // subscription inactive", since no role message is forwarded then. A listener that mounts no GitHub webhook route keeps no CI cache, and its answer carries
 // "ci_cache": "not_applicable".
@@ -859,6 +868,23 @@ type healthAnswer struct {
 // JetStream alone, which the flush's core PING does not see, fails the container health check
 // inside the budget, as the 10 s JetStream wait it replaces failed it by running past the check's
 // timeout. A check that answered with a failure keeps its answer.
+//
+// A cache whose reads of its bucket have not completed for the copy's stale bound (kvCache.ReadErr,
+// kvwatch.Watcher.ReadErr) is 200 "degraded" with the error "<cache> KV read unavailable: …"
+// (TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound), and so is a known-session
+// store whose reads have not (session.KnownSessions.ReadErr), with "known session KV read
+// unavailable: …" (TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier).
+// Each keeps the healthy body's fields (carryReport). Both are judged after every check that can
+// answer 503, so neither takes the place of a fault that does not repair itself, and before the
+// role claim view below. Degraded and never unhealthy: a read that completes repairs the copy,
+// and the watcher reads its bucket again by itself, so a 503 would take a serving listener out of
+// service for a state that repairs itself, as for the KV watch rebuild above. The role claim
+// cache is left out (listenerCache.readsReportedApart): its reads that do not complete leave the
+// view unable to answer or its repair late, each reported below. The known-session store is none
+// of the caches (listenerDeps.known), so neither the self-health monitor nor a probe acts on it;
+// a store whose copy has had no read complete for its stale bound answers no record
+// (session.KnownSessions.Opened), so a send to a stopped session answers 404 and a publish
+// carries no recipient counts.
 //
 // The role claim view is reported too, last of all and as a 200 "degraded" naming it
 // (store.Registry.RoleViewErr): until its watcher's first scan has delivered every claim the view
@@ -1039,6 +1065,19 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	}
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
+	}
+	// Below every 503 check: a copy whose reads do not complete repairs itself once one does, so
+	// it is degraded, never unhealthy.
+	for _, c := range d.caches {
+		if c.readsReportedApart {
+			continue
+		}
+		if err := c.cache.ReadErr(); err != nil {
+			carryReport(&response, c.name+" KV read", err)
+		}
+	}
+	if err := d.known.ReadErr(); err != nil {
+		carryReport(&response, "known session KV read", err)
 	}
 	// Last, so that no fault above is reported as this one: every check before it that can
 	// answer 503 has passed. The answer keeps the fields above it, so a reader of the counters
