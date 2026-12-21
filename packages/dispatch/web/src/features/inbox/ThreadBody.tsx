@@ -908,20 +908,7 @@ const AgentThreadView = memo(function AgentThreadView({
       >
         <ThreadTurns
           composer={
-            ended && endedBox !== undefined ? (
-              // Inside an Inbox result the line stands in the composer's place, inside the
-              // thread, as a box of its own built again for each generation: the open waits for
-              // the registry to settle the session, and the line is what that settle draws.
-              <InboxOpenTextBox
-                attributes={{ "data-testid": "agent-session-ended" }}
-                className={endedClass}
-                element="div"
-                identifier={endedBox}
-                shows={[ENDED_SESSION_LINE]}
-              >
-                {ENDED_SESSION_LINE}
-              </InboxOpenTextBox>
-            ) : agent === undefined || read === undefined || newest === undefined ? null : (
+            agent === undefined || read === undefined || newest === undefined ? null : (
               <div data-inbox-agent-composer="">
                 {noDelivery !== undefined ? (
                   <>
@@ -967,11 +954,28 @@ const AgentThreadView = memo(function AgentThreadView({
       {/* A session the live list no longer holds takes no message at all, so the thread shows
           what the live view shows and offers no composer, as the Agents page's "Replied, no
           longer connected" rows do. */}
-      {ended && endedBox === undefined ? (
+      {!ended ? null : endedBox === undefined ? (
         <p className={endedClass} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>
-      ) : null}
+      ) : (
+        // Inside an Inbox result the line is part of the thread's result, marked by the thread
+        // (`inboxOpenResultSelector`), and a box of its own built again for each generation: the
+        // open waits for the registry to settle the session, and the line is what that settle
+        // draws.
+        <InboxOpenTextBox
+          attributes={{
+            "data-inbox-thread-ended": thread.thread_id,
+            "data-testid": "agent-session-ended",
+          }}
+          className={endedClass}
+          element="div"
+          identifier={endedBox}
+          shows={[ENDED_SESSION_LINE]}
+        >
+          {ENDED_SESSION_LINE}
+        </InboxOpenTextBox>
+      )}
     </>
   );
 });

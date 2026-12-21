@@ -204,13 +204,16 @@ export function readInboxOpen<T extends object>(
   });
 }
 
-/** Where the open's result for `threadId` stands in the reading column. An ask's result is its
- *  card, its record, an approval's question with the column's head that holds Approve and the
- *  request's state, or on a phone the line under the replies that holds that state, or a
- *  decision: its early form, or its placed block. */
+/** Where the open's result for `threadId` stands in the reading column. A thread's result is the
+ *  thread, with an Agent thread's line after it saying its session is not in the live list. An
+ *  ask's result is its card, its record, an approval's question with the column's head that holds
+ *  Approve and the request's state, or on a phone the line under the replies that holds that
+ *  state, or a decision: its early form, or its placed block. */
 export function inboxOpenResultSelector(threadId: string, target: "thread" | "ask"): string {
   const id = CSS.escape(threadId);
-  if (target === "thread") return `#inbox-pane [data-inbox-thread="${id}"]`;
+  if (target === "thread") {
+    return `#inbox-pane :is([data-inbox-thread="${id}"], [data-inbox-thread-ended="${id}"])`;
+  }
   const approval = `[data-inbox-approval-question="${id}"]`;
   return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-request-state="${id}"], [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header`;
 }

@@ -57,24 +57,32 @@ test("a press's result is the application's, with main's ended line after an Age
   });
 });
 
-test("on main's markup an Agent thread's result holds the line after it that its session ended, and on the candidate's that line inside the thread is the application's alone", async () => {
-  // `ThreadBody.tsx`'s Agent thread at `main`: `QuotableText`'s box around the thread, then the
-  // line; the candidate draws the line in the thread's composer place.
-  const line = `<p class="mt-2 text-xs" data-testid="agent-session-ended" id="ended">Not in the live session list — it may have ended.</p>`;
+/** The reading pane with the Agent thread `thread-1` inside `QuotableText`'s box and `line` after
+ *  that box, as `ThreadBody.tsx` draws an Agent thread whose session is not in the live list. */
+const endedAgentThread = (line: string) =>
+  `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div class="contents"><div data-inbox-thread="thread-1" id="thread"><p>The message</p></div></div>${line}</section></section>`;
+
+test("an Agent thread's result holds the line after it that its session ended: on main's markup by the pane, on the candidate's by the application's own mark", async () => {
   await onPage(
-    `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div class="contents"><div data-inbox-thread="thread-1" id="thread"><p>The message</p></div></div>${line}</section></section>`,
+    endedAgentThread(
+      `<p class="mt-2 text-xs" data-testid="agent-session-ended" id="ended">Not in the live session list — it may have ended.</p>`
+    ),
     (page) => {
+      expect(ids(page, inboxOpenResultSelector("thread-1", "thread"))).toEqual(["thread"]);
       expect(ids(page, pressResultSelector("thread-1", "thread"))).toEqual(["thread", "ended"]);
       expect(ids(page, pressResultSelector("thread-2", "thread"))).toEqual([]);
     }
   );
   await onPage(
-    `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div class="contents"><div data-inbox-thread="thread-1" id="thread"><p>The message</p>${line.replace('id="ended"', 'data-inbox-open-text="" id="ended"')}</div></div></section></section>`,
+    endedAgentThread(
+      `<div class="mt-2 text-xs" data-inbox-open-text="" data-inbox-thread-ended="thread-1" data-testid="agent-session-ended" id="ended">Not in the live session list — it may have ended.</div>`
+    ),
     (page) => {
       const application = ids(page, inboxOpenResultSelector("thread-1", "thread"));
-      expect(application).toEqual(["thread"]);
+      expect(application).toEqual(["thread", "ended"]);
       expect(ids(page, pressResultSelector("thread-1", "thread"))).toEqual(application);
-      expect(ids(page, pressEndedLineClause("thread-1"))).toEqual([]);
+      expect(ids(page, inboxOpenResultSelector("thread-2", "thread"))).toEqual([]);
+      expect(ids(page, pressResultSelector("thread-2", "thread"))).toEqual([]);
     }
   );
 });
