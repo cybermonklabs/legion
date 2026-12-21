@@ -44,12 +44,8 @@ func (row corpusRow) treeName() string {
 	return row.kind
 }
 
-// corpusTaskOrder is the order the plan's census tasks run in. pendingTasks names the tasks not
-// done yet, a suffix of it: a row of a pending task runs and logs its outcome, and fails nothing.
-// Each task's last commit takes its own name out; r3-final deletes the list and its skip branch.
+// corpusTaskOrder is the order the plan's census tasks run in.
 var corpusTaskOrder = []string{"r3-drops", "r3-leaves", "r3-sink", "r3-layers", "r3-writes", "r3-closed"}
-
-var pendingTasks = []string{"r3-closed"}
 
 // The checks a row reports by, as the census names its reports (the first word of each), and
 // ckAdmitted for a row that stays silent.
@@ -249,9 +245,6 @@ func (tree *corpusTree) in(place corpusPlace) []corpusDiagnostic {
 // a function of a tree names no row, and where the census reports in a tree outside every row's
 // span.
 func TestCorpus(t *testing.T) {
-	if !slices.Equal(pendingTasks, corpusTaskOrder[len(corpusTaskOrder)-len(pendingTasks):]) {
-		t.Fatalf("pendingTasks is %q, want a suffix of %q", pendingTasks, corpusTaskOrder)
-	}
 	trees := map[string]*corpusTree{}
 	named := map[string]bool{}
 	tasks := append([]string{"r3-corpus"}, corpusTaskOrder...)
@@ -282,10 +275,8 @@ func TestCorpus(t *testing.T) {
 			t.Errorf("corpusTables holds a table for %s, which no row names as its tree", name)
 		}
 	}
-	var pendingLog []string
 	for _, task := range tasks {
 		t.Run(task, func(t *testing.T) {
-			pending := slices.Contains(pendingTasks, task)
 			for _, row := range corpusRows {
 				if row.task != task {
 					continue
@@ -302,14 +293,6 @@ func TestCorpus(t *testing.T) {
 						t.Logf("%s:%d: %s", diagnostic.file, diagnostic.line, diagnostic.message)
 					}
 					passes, want := corpusOutcome(row, place, found)
-					if pending {
-						verdict := "fails"
-						if passes {
-							verdict = "passes"
-						}
-						pendingLog = append(pendingLog, fmt.Sprintf("%s %s/%s %s (want %s)", task, row.kind, row.form, verdict, want))
-						return
-					}
 					if !passes {
 						t.Errorf("%s, in %s (%s:%d-%d)", want, place.subject, place.file, place.first, place.last)
 					}
@@ -343,23 +326,14 @@ func TestCorpus(t *testing.T) {
 			}
 		}
 	}
-	if len(pendingLog) > 0 {
-		slices.Sort(pendingLog)
-		fmt.Printf("TestCorpus: %d rows of pending tasks %q:\n\t%s\n", len(pendingLog), pendingTasks, strings.Join(pendingLog, "\n\t"))
-	}
 }
 
-// corpusOutcome is whether row's reports in place's span give its outcome, and what it wants. A row
-// of r3-corpus, which the census reports today, wants any report of the census in its span while
-// r3-drops, which names each report by its check, is pending.
+// corpusOutcome is whether row's reports in place's span give its outcome, and what it wants.
 func corpusOutcome(row corpusRow, place corpusPlace, found []corpusDiagnostic) (bool, string) {
 	if row.check == ckAdmitted {
 		return len(found) == 0, "no report"
 	}
 	prefix := "capabilitycensus: " + row.check + ": " + place.subject
-	if row.task == "r3-corpus" && slices.Contains(pendingTasks, "r3-drops") {
-		return len(found) > 0, "a report starting \"capabilitycensus: \""
-	}
 	return slices.ContainsFunc(found, func(diagnostic corpusDiagnostic) bool {
 		rest, ok := strings.CutPrefix(diagnostic.message, prefix)
 		// The subject ends where the name does, so api.missingRow is not api.missingRowAlias.
