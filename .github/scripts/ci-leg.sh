@@ -898,6 +898,127 @@ forward_cut() {
   fi
 }
 
+# The drill of a scratch branch (never merged; the drill patch adds .github/drill/): when
+# .github/drill/mode exists, the ordinary run builds every label's inputs, runs the sandboxed
+# canary before the rules, has .github/drill/declared-inputs-drill.sh install the egress rules
+# (it connects from the runner and from a container before and under them), runs the canary again
+# under them, then runs the part's other labels uncached, each test spawn under linux-sandbox with
+# no other strategy, and an EXIT trap restores the rules and records their counters, all in
+# leg/drill/. The mode base adds the execution-requirement edit to the targets' call alone: the
+# canary keeps requires-network, which .bazelrc's --nosandbox_default_allow_network makes its only
+# way out of the sandbox's own network namespace before the rules.
+DRILL_CANARY=//.github/drill:sandbox_canary
+DRILL_MODE_FILE=.github/drill/mode
+DRILL_ALLOW_FILE=.github/drill/allow-endpoints
+DRILL_MIGRATIONS_FILE=.github/drill/service-migrations
+DRILL_DRIVER=.github/drill/declared-inputs-drill.sh
+# ci-images.yaml's ubuntu row: an image the package holds for arm64 and amd64, with bash.
+DRILL_DOCKER_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+drill_dir=$legdir/drill
+
+# drill_canary <phase> <connect|deny>: the sandboxed canary's own bazel test call, its BEP, status
+# and test.log in leg/drill/canary-<phase>/; it fails the step unless the canary passed.
+drill_canary() {
+  local dir=$drill_dir/canary-$1 status=0 log
+  mkdir -p "$dir"
+  bazel --bazelrc="$rc" test --config=ci --nocache_test_results --strategy=TestRunner=linux-sandbox \
+    --test_arg="$2" --build_event_json_file="$dir/bep.json" --nobuild_event_json_file_path_conversion \
+    --nozip_undeclared_test_outputs "$DRILL_CANARY" || status=$?
+  printf '%s\n' "$status" > "$dir/status"
+  log=$(jq -R -r 'fromjson? | select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$dir/bep.json" 2> /dev/null | sed -n 's|^file://||p' | head -n 1) || true
+  [ -z "$log" ] || cp "$log" "$dir/test.log" 2> /dev/null || true
+  [ "$status" -eq 0 ] ||
+    fail "the sandboxed canary ($1 the rules, expecting $2) did not pass: bazel test exited $status ($dir)"
+  echo "ci-leg: $job leg $leg: drill: the sandboxed canary passed $1 the rules ($2)"
+}
+
+drill_restore() {
+  local status=0
+  bash "$DRILL_DRIVER" restore --evidence-dir "$drill_dir" || status=$?
+  [ "$status" -eq 0 ] ||
+    echo "::error::ci-leg: $job leg $leg: the drill's restore exited $status, so its rules may remain ($drill_dir/cleanup.txt)" >&2
+}
+
+# drill_ordinary: the ordinary run's preparation in drill mode; it sets cmd_ordinary's part to the
+# part without the canary and adds the drill's options to its fresh options.
+drill_ordinary() {
+  local mode all=$part status=0 endpoint allow=()
+  mode=$(< "$DRILL_MODE_FILE")
+  case "$mode" in
+    head | base) ;;
+    *) fail "$DRILL_MODE_FILE holds \"$mode\"; want head or base" ;;
+  esac
+  [ "${CI_LEG_FRESH:-}" = true ] ||
+    fail "the drill runs every test uncached: dispatch it with -f fresh=true (CI_LEG_FRESH is \"${CI_LEG_FRESH:-}\")"
+  holds "$DRILL_CANARY" || fail "the part holds no $DRILL_CANARY, the drill's sandboxed canary: name it in the labels input"
+  mkdir -p "$drill_dir" "$legdir/ordinary"
+  printf '%s\n' "$mode" > "$drill_dir/mode"
+  printf '%s\n' "$DRILL_CANARY" > "$drill_dir/canary.txt"
+  grep -vxF "$DRILL_CANARY" "$all" > "$legdir/ordinary/requested.txt" || true
+  [ -s "$legdir/ordinary/requested.txt" ] || fail "the part holds the drill's canary alone: name the targets to drill beside it"
+  part=$legdir/ordinary/requested.txt
+  fresh+=(--strategy=TestRunner=linux-sandbox)
+  if [ "$mode" = base ]; then
+    fresh+=("--modify_execution_info=TestRunner=-no-sandbox,TestRunner=-requires-network")
+  fi
+  echo "ci-leg: $job leg $leg: drill ($mode): building every label's inputs before the rules"
+  bazel --bazelrc="$rc" build --config=ci --target_pattern_file="$all" ||
+    fail "the drill's build of its labels and their inputs failed, before any rule"
+  drill_canary before connect
+  if [ -f "$DRILL_ALLOW_FILE" ]; then
+    local kind label migration listed
+    while read -r endpoint kind label migration _; do
+      case "$endpoint" in '' | '#'*) continue ;; esac
+      case "$kind" in
+        job-service)
+          listed=$(grep -v '^#' "$DRILL_MIGRATIONS_FILE" 2> /dev/null | grep -cxF "$label $endpoint $migration" || true)
+          [ -n "$migration" ] && [ "$listed" -eq 1 ] && holds "$label" ||
+            fail "the allowed job-service endpoint $endpoint ($label ${migration:-with no migration}) is not matched to a listed INFRA-8065-owned migration in $DRILL_MIGRATIONS_FILE"
+          ;;
+        outside)
+          holds "$label" || fail "the allowed outside endpoint $endpoint names $label, which this part does not drill"
+          ;;
+        *) fail "$DRILL_ALLOW_FILE: $endpoint names the kind \"$kind\"; want job-service or outside" ;;
+      esac
+      allow+=(--allow-endpoint "$endpoint")
+    done < "$DRILL_ALLOW_FILE"
+  fi
+  trap drill_restore EXIT
+  bash "$DRILL_DRIVER" restrict --evidence-dir "$drill_dir" --docker-canary-image "$DRILL_DOCKER_IMAGE" "${allow[@]}" || status=$?
+  [ "$status" -eq 0 ] ||
+    fail "the drill's restrict exited $status: $([ "$status" -eq 1 ] && echo "a canary connected under the rules" || echo "it could not install the rules or prove them") ($drill_dir/drill.log)"
+  drill_canary during deny
+  echo "ci-leg: $job leg $leg: drill ($mode): the rules hold; running $(wc -l < "$part") target(s) with ${fresh[*]}"
+}
+
+# drill_verdict: the verdict's drill reading. It sets cmd_verdict's part to the targets' requested
+# set and names as a problem each canary that did not pass, a restrict or restore that did not
+# exit 0, and each result of the targets or the canaries that did not execute in linux-sandbox.
+drill_verdict() {
+  local phase file line recorded
+  part=$legdir/ordinary/requested.txt
+  if [ ! -f "$part" ]; then
+    problem "drill mode left no requested set $part"
+    return 0
+  fi
+  for phase in before during; do
+    judge "drill/canary-$phase" "$drill_dir/canary.txt"
+  done
+  for file in restrict-status restore-status; do
+    recorded=missing
+    [ ! -f "$drill_dir/$file" ] || recorded=$(< "$drill_dir/$file")
+    [ "$recorded" = 0 ] || problem "the drill's $file is $recorded, not 0 ($drill_dir/drill.log)"
+  done
+  for phase in ordinary canary-before canary-during; do
+    file=$legdir/ordinary/bep.json
+    [ "$phase" = ordinary ] || file=$drill_dir/$phase/bep.json
+    while IFS= read -r line; do
+      [ -z "$line" ] || problem "drill $phase: $line"
+    done < <(bash "$DRILL_DRIVER" judge --bep "$file" --requested "$([ "$phase" = ordinary ] && echo "$part" || echo "$drill_dir/canary.txt")" \
+      --table "$drill_dir/$phase-strategies.tsv")
+  done
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -906,6 +1027,10 @@ cmd_ordinary() {
     '' | false) ;;
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
+  local part=$part
+  if [ -f "$DRILL_MODE_FILE" ]; then
+    drill_ordinary
+  fi
   # A pull request's legs run the reached fast tests alone: targets.py's pull_request route leaves
   # out each test whose timeout is long or eternal and each external one, and these filters hold
   # Bazel to the same rule, so the merge group or the train runs those once.
@@ -949,6 +1074,7 @@ cmd_ordinary() {
   # simple command would start it with SIGINT ignored.
   (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
   trap 'forward_cut SIGINT' INT
@@ -1032,6 +1158,7 @@ cmd_daily() {
   local status=0
   bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
     --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
+    --execution_log_compact_file="$legdir/fresh/execution-log.binpb.zst" \
     --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/fresh/status"
   # Its server holds memory the steps after it need.
@@ -1131,6 +1258,10 @@ cmd_verdict() {
       fail "an empty part with no record of its validation: $legdir/empty-part holds \"$recorded\", not selection.json's SHA-256 $manifest_sha"
     echo "ci-leg: $job leg $leg: PASS, a validated empty part (selection.json $manifest_sha)"
     return 0
+  fi
+  local part=$part
+  if [ -f "$DRILL_MODE_FILE" ]; then
+    drill_verdict
   fi
   judge ordinary "$part"
   local owed=false
