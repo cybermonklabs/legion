@@ -51,6 +51,10 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, retroEndCausesVersion-1)
+	// The way back of 20261221111237 deletes its version row alone, so the release before's schema
+	// holds its wider head checks (TestMigration20261221111237WayBackLeavesTheWideChecksAndRollsForward).
+	applyVersion(t, before, commitIDFormatsVersion)
+	execAll(t, before, wayBackOf(t, commitIDFormatsVersion, commitIDFormatsRelease))
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)
