@@ -100,6 +100,62 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 	}
 }
 
+// A live claim's write that starts or grows its copy lease stays a HOT update beside
+// claims_retired_copy_lease: the index reads retired_copy_lease, which such a write leaves false.
+// The end of a retired claim's lease turns that column false, so its write is not HOT: the column
+// follows copy_lease, and the index reads it. An index whose predicate reads copy_lease itself,
+// added in the same transaction, makes the live claim's lease write lose HOT, so the test can fail.
+func TestALiveClaimsLeaseWriteStaysHOTBesideTheRetiredLeaseIndex(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		index string
+		hot   bool
+	}{
+		{name: "after every migration", hot: true},
+		{name: "with an index whose predicate reads copy_lease", index: "create index claims_leased on claims (project) where copy_lease <> '{}'::jsonb"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			live := tmuxClaim("legion-legion-legion-209-implementer")
+			live.State = supervise.StateWorking
+			retired := tmuxClaim("legion-legion-legion-210-implementer")
+			retired.Issue = "LEGION-210"
+			retired.CopyLease = supervise.CopyLease{Since: at(3), Process: *retired.Locator, Copies: []string{"legion/LEGION-210"}}
+			retired.State, retired.Locator, retired.Session, retired.SessionFile = supervise.StateRetired, nil, "", ""
+			for _, put := range []supervise.Claim{live, retired} {
+				if err := st.PutClaim(ctx, put); err != nil {
+					t.Fatalf("put the claim: %v", err)
+				}
+			}
+			if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if c.index != "" {
+					if _, err := tx.Exec(ctx, c.index); err != nil {
+						return err
+					}
+				}
+				leased := live
+				leased.CopyLease = supervise.CopyLease{Since: at(4), Process: *live.Locator, Copies: []string{"legion/LEGION-209"}}
+				requireHOT(t, ctx, tx, "a live claim's lease start", c.hot, func() error { return st.PutClaim(ctx, leased) })
+				grown := leased
+				grown.CopyLease.Copies = append(slices.Clone(leased.CopyLease.Copies), "legion/LEGION-209.a")
+				requireHOT(t, ctx, tx, "a live claim's lease growth", c.hot, func() error { return st.PutClaim(ctx, grown) })
+				if c.index != "" {
+					return nil
+				}
+				ended := retired
+				ended.CopyLease = supervise.CopyLease{}
+				requireHOT(t, ctx, tx, "a retired claim's lease end", false, func() error { return st.PutClaim(ctx, ended) })
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // A whole-row write of a claim whose session, or whose issue and tree, are long enough to be stored
 // out of line sends the same text again, which is a datum other than the stored toast pointer; the
 // write keeps the stored datum of each column an index reads, so it stays HOT. The same text
@@ -196,19 +252,22 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 // claimIndexColumns are the columns an index of claims may read: none that a turn's, a step's or a
 // suspension's write changes. No write changes a claim's role once the claim is made: the
 // supervisor writes a role only when it makes a claim, and an agent that works a step of another
-// role runs it on that role's own claim (record.PlanStep.RunsAsAgent).
-var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "retired"}
+// role runs it on that role's own claim (record.PlanStep.RunsAsAgent). retired_copy_lease is
+// generated from state and copy_lease (20261221145506_claim_retired_copy_lease): a turn's write can
+// change a live claim's copy_lease, but the generated value stays false until the claim retires.
+var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "retired", "retired_copy_lease"}
 
 // plannedClaimIndexes are the indexes of the claims reads, by name and definition: those
 // 20261205105245_claims_reads adds, with deduplication off on claims_issue and claims_live
-// (20261212194018_claims_without_deduplication), and claims_architect, which the daemon builds
-// while it serves (claimIndexes).
+// (20261212194018_claims_without_deduplication), and claims_architect and
+// claims_retired_copy_lease, which the daemon builds while it serves (claimIndexes).
 var plannedClaimIndexes = map[string]string{
-	"claims_issue":     "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
-	"claims_live":      "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT retired)",
-	"claims_session":   "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
-	"claims_project":   `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
-	"claims_architect": "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT retired))",
+	"claims_issue":              "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
+	"claims_live":               "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT retired)",
+	"claims_session":            "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
+	"claims_project":            `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
+	"claims_architect":          "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT retired))",
+	"claims_retired_copy_lease": "CREATE INDEX claims_retired_copy_lease ON public.claims USING btree (project) WHERE retired_copy_lease",
 }
 
 // indexFailures is each index of claims that reads a column outside claimIndexColumns, and each

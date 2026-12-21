@@ -1,0 +1,26 @@
+-- 20261221145506_claim_retired_copy_lease.up.sql — mark each retired claim that still holds its copy lease.
+--
+-- A retired claim can still hold its lease on working copies of its issue (claims.copy_lease)
+-- until the runtime confirms that its process stopped (supervise's CopyLease). A daemon start reads
+-- the live claims (store.Store.LiveClaimsTx), and must also restore each retired claim whose lease
+-- still stands, so that no other claim of the issue adopts a copy the old process may still use.
+-- retired_copy_lease marks those rows, and claims_retired_copy_lease, which the daemon builds while
+-- it serves (store.Store.BuildClaimIndexes), indexes the marked rows by project, so that read does
+-- not scan the project's retired history.
+--
+-- The column is generated from state and copy_lease, so every write of a claim keeps it, and an
+-- older daemon, whose upsert names its own columns, keeps it too. A write that changes copy_lease
+-- leaves the column's value as it was unless the claim is retired: the value changes only when a
+-- retired claim's lease ends, so the turn, step and suspension writes of a live claim stay HOT.
+-- Adding a stored generated column rewrites claims once, as 20261205105245_claims_reads did for
+-- retired.
+--
+-- To roll back, stop every daemon on the database and run this way back before starting older ones.
+-- Dropping the column drops claims_retired_copy_lease with it. A repeated way back is safe.
+--
+-- begin;
+-- alter table claims drop column if exists retired_copy_lease;
+-- delete from schema_version where version=20261221145506;
+-- commit;
+alter table claims
+	add column retired_copy_lease boolean generated always as (state = 'retired' and copy_lease <> '{}'::jsonb) stored;

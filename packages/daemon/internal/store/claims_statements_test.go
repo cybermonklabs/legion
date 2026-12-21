@@ -24,7 +24,9 @@ import (
 // of LEGION-5 that left the workflow done, its claims stopped (the issue suspension, the left
 // pods); LEGION-45, a child in the workflow whose claims a release suspended, with an unowned
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
-// candidate of each probe; a pause holding the pods of planIssue and another issue of planTree;
+// candidate of each probe, LEGION-46's retired implementer still holding a copy lease (the boot's
+// read of retired lease holders); a pause holding the pods of planIssue and another issue of
+// planTree;
 // a confirmed pending delivery of planIssue's implementer (the put back of a retaken
 // confirmation); and the plan of the issue the fixture gives two live claims of one role, at its
 // generation 1, the first an admission mints, whose steps name the agents of those two claims,
@@ -47,6 +49,8 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 	('legion-legion-legion-45-reviewer', 'legion', 'LEGION-5', 'LEGION-45', 'reviewer', 1, 'ses-45b', '', 'suspended', 'released', 0, 0, 0, 0),
 	('legion-legion-legion-46-implementer', 'legion', 'LEGION-9', 'LEGION-46', 'implementer', 1, 'ses-46a', '', 'retired', '', 0, 0, 0, 0),
 	('legion-legion-legion-47-implementer', 'legion', 'LEGION-9', 'LEGION-47', 'implementer', 1, 'ses-47a', '', 'failed', '', 0, 0, 0, 0);
+update claims set copy_lease = jsonb_build_object('since', now(), 'copies', jsonb_build_array('legion/LEGION-46'))
+	where token = 'legion-legion-legion-46-implementer';
 insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind) values
 	('legion', 'LEGION-45', 1, 5, 0, '', 1, 10, 'unowned');
 with paused as (insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'the plan rows')
@@ -82,8 +86,6 @@ analyze plan_steps`
 
 // The counts of the claims pgplan.ClaimsFixture and planSeed hold.
 const (
-	// planTable is every claim of the table.
-	planTable = pgplan.FixtureLegion + pgplan.FixtureOther + 6
 	// planLive is the live claims of project legion.
 	planLive = pgplan.FixtureLive + 4
 	// planTreeLive is the live claims of the tree LEGION-5: its four issues' twenty, LEGION-44's
@@ -350,9 +352,10 @@ func storeInventory(t *testing.T) []string {
 // bitmap, and reads no more rows of claims than the keys it names hold, in its generic and its
 // custom plan, on the fixture of
 // 10,000 retired claims of other issues and trees. The rows of kind project and project-page run
-// on the project fixture, and the writes of claims on copies of a roomy template; the rows' lines
-// equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of its
-// own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
+// on the project fixture, the writes of claims on copies of a roomy template, and the boot's replay
+// of unapplied launches on the fixture with a launch row of every claim (launchSeed); the rows'
+// lines equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of
+// its own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
 // since both send its statement.
 func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
@@ -365,6 +368,9 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	})
 	t.Run("the writes", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed), writeRows())...)
+	})
+	t.Run("the launches", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed), launchReplayRows())...)
 	})
 	if t.Failed() {
 		return
@@ -485,8 +491,7 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, err := f.st.GrantClaim(ctx, "legion", planIssue, planTree, "ses-32")
 			return err
 		}),
-		one("internal/store Store.HasLegacySandboxClaims 1",
-			pgplan.Bound{SeqRows: planTable, Scans: []pgplan.Scan{{Index: "claims_project", Key: []string{"project"}, Rows: pgplan.FixtureLegion + 6}}},
+		one("internal/store Store.HasLegacySandboxClaims 1", liveOf(planLive),
 			func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.HasLegacySandboxClaims(ctx, "legion")
 				return err
@@ -554,6 +559,17 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
+		{keys: []string{"internal/store Store.LiveClaimsTx 1", "internal/store retiredLeaseHoldersTx 1"},
+			bounds: []planBound{{Bound: liveOf(planLive)}, {Bound: scans(pgplan.Scan{Index: "claims_retired_copy_lease", Key: []string{"project"}, Rows: 1})}},
+			call: func(ctx context.Context, f *planFixture) error {
+				claims, err := f.st.ClaimsForSupervisionAtBoot(ctx, "legion")
+				if err == nil && !slices.ContainsFunc(claims, func(c supervise.Claim) bool {
+					return c.Token == "legion-legion-legion-46-implementer" && c.CopyLease.Held()
+				}) {
+					err = errors.New("the boot read no retired lease holder of LEGION-46")
+				}
+				return err
+			}},
 		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
 			return err
@@ -748,24 +764,14 @@ func projectRows() []planRow {
 			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.EveryClaimOfProject(ctx, "legion")
-			return err
-		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := f.st.EveryClaimOfProjectTx(ctx, tx, "legion")
-				return err
-			})
-		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
 				return err
 			})
 		}),
-		one("internal/store Store.LongClaimIssues 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.LongClaimIssues(ctx, "legion", 63)
+		one("internal/store Store.LongClaimIssues 1", shown, func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.LongClaimIssues(ctx, "legion", "LEGION", time.Now().UTC(), 63)
 			return err
 		}),
 	}

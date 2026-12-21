@@ -35,6 +35,13 @@ type claimIndex struct {
 // row version, as claims_live and claims_issue do (20261212194018_claims_without_deduplication says
 // why), and it reads role and retired, which no write of a turn, a step or a suspension changes, so
 // those writes stay HOT (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites).
+//
+// claims_retired_copy_lease holds, by project, the retired claims that still hold a copy lease
+// (retired_copy_lease, 20261221145506_claim_retired_copy_lease), which a daemon start restores beside
+// the live claims (Store.ClaimsForSupervisionAtBoot) without reading the project's retired history.
+// It reads retired_copy_lease, whose value a write changes only when a retired claim's lease ends,
+// so the writes of a live claim's turns, steps and suspensions stay HOT. A start before the build
+// has ended reads those claims without it, once.
 var claimIndexes = []claimIndex{{
 	name:      "claims_architect",
 	build:     `create index concurrently if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`,
@@ -43,6 +50,13 @@ var claimIndexes = []claimIndex{{
 	key:       "tree",
 	predicate: "((role = 'architect'::text) AND (NOT retired))",
 	options:   "deduplicate_items=off",
+}, {
+	name:      "claims_retired_copy_lease",
+	build:     `create index concurrently if not exists claims_retired_copy_lease on claims (project) where retired_copy_lease`,
+	drop:      `drop index concurrently if exists claims_retired_copy_lease`,
+	method:    "btree",
+	key:       "project",
+	predicate: "retired_copy_lease",
 }}
 
 // ErrClaimIndexBuildHeld is what BuildClaimIndexes answers, having built nothing, where another

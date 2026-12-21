@@ -65,7 +65,7 @@ func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
 
 func requireCurrentCLIBundleHelp(t *testing.T, cli cliBuild, home string) {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), cli.argv[0], cli.argv[1], "--help")
+	cmd := exec.CommandContext(testwait.Context(t), cli.program(t), cli.argv[1], "--help")
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
