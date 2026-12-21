@@ -60,8 +60,8 @@ func windowQueueEntryNode(group string, number int, head, state string, position
 }
 
 // Each queue read records its entries by the merge group GitHub builds for them, in
-// merge_bot_queue_reads, one row per read at the moment the read began, the moment
-// merge_window_queues records for it: each group's head commit and its entries front first, two
+// merge_bot_queue_reads, one row per read at the moment the read began: each group's head commit
+// and its entries front first, two
 // entries one group holds together, an entry GitHub names no pull request for with no number and
 // no head, and the entries GitHub builds no group for under no head commit, each entry with its
 // state as GitHub answered it and its place in the read. The next read adds a row of its own, an
@@ -81,8 +81,16 @@ func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 		windowQueueEntryNode("", 11, "head-11", "QUEUED", 6),
 	}
 	fake.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("Pass: %v", err)
+	if _, err := r.pool.Exec(t.Context(), `alter table merge_bot_queue_reads disable trigger merge_bot_queue_reads_entry_states`); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := r.readQueue(t.Context(), repo, &windowPassCost{})
+	if err != nil {
+		t.Fatalf("readQueue: %v", err)
 	}
 	want := asJSONB(t, r, `[
 		{"group_sha": "group-7", "entries": [{"number": 7, "head": "head-7", "position": 1, "state": "AWAITING_CHECKS", "place": 1}]},
@@ -90,10 +98,7 @@ func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 			{"number": 10, "head": "head-10", "position": 3, "state": "AWAITING_CHECKS", "place": 3}]},
 		{"group_sha": "group-x", "entries": [{"position": 4, "state": "MERGEABLE", "place": 4}]},
 		{"entries": [{"number": 9, "head": "head-9", "position": 5, "state": "QUEUED", "place": 5}, {"number": 11, "head": "head-11", "position": 6, "state": "QUEUED", "place": 6}]}]`)
-	var queueReadAt time.Time
-	if err := r.pool.QueryRow(t.Context(), `select read_at from merge_window_queues where repo = 'acme/widgets'`).Scan(&queueReadAt); err != nil {
-		t.Fatal(err)
-	}
+	queueReadAt := read.started
 	first := botQueueReads(t, r)
 	if len(first) != 1 || first[0].groups != want || !first[0].readAt.Equal(queueReadAt) {
 		t.Fatalf("the queue read recorded %+v; want one read begun at %s, the queue record's read, holding %s", first, queueReadAt, want)
@@ -145,9 +150,8 @@ func TestAQueueReadDeletesItsRepositorysQueueReadsOlderThan30Days(t *testing.T) 
 
 // A queue read that fails records no queue read: one GitHub refuses, and one whose transaction
 // fails at its commit, after every statement of it ran, here from a deferred trigger on the
-// window's own queue record. The second shows the read's membership record and its write of
-// merge_window_queues are one transaction: a membership record written outside it would stay.
-// Once the trigger is gone, the next read records its row.
+// merge-group write. A membership record written outside the same transaction would survive.
+// Once the trigger is gone, the next read records both the group and its members.
 func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
 	t.Parallel()
 	t.Run("GitHub refuses the read", func(t *testing.T) {
@@ -174,7 +178,7 @@ func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
 		if _, err := r.pool.Exec(t.Context(), `
 			create function fail_queue_read_commit() returns trigger language plpgsql as $$
 			begin raise exception '`+refusal+`'; end $$;
-			create constraint trigger fail_queue_read_commit after insert or update on merge_window_queues
+			create constraint trigger fail_queue_read_commit after insert on merge_window_merge_groups
 				deferrable initially deferred for each row execute function fail_queue_read_commit()`); err != nil {
 			t.Fatal(err)
 		}
@@ -182,13 +186,13 @@ func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
 			t.Fatalf("Pass whose queue read fails at its commit = %v; want %q", err, refusal)
 		}
 		var records int
-		if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_queues where repo = 'acme/widgets'`).Scan(&records); err != nil || records != 0 {
-			t.Fatalf("the queue records after the failed commit = %d, %v; want none, the read's transaction undone", records, err)
+		if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_merge_groups where repo = 'acme/widgets' and head_sha = 'group-7'`).Scan(&records); err != nil || records != 0 {
+			t.Fatalf("the merge group count after the failed commit = %d, %v; want 0", records, err)
 		}
 		if reads := botQueueReads(t, r); len(reads) != 0 {
 			t.Fatalf("a queue read that failed at its commit recorded %+v; want no read", reads)
 		}
-		if _, err := r.pool.Exec(t.Context(), `drop trigger fail_queue_read_commit on merge_window_queues`); err != nil {
+		if _, err := r.pool.Exec(t.Context(), `drop trigger fail_queue_read_commit on merge_window_merge_groups`); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.Pass(t.Context()); err != nil {
@@ -196,6 +200,9 @@ func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
 		}
 		if reads := botQueueReads(t, r); len(reads) != 1 {
 			t.Fatalf("the read after the trigger is gone recorded %+v; want one read", reads)
+		}
+		if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_merge_groups where repo = 'acme/widgets' and head_sha = 'group-7'`).Scan(&records); err != nil || records != 1 {
+			t.Fatalf("the merge group count after the successful commit = %d, %v; want 1", records, err)
 		}
 	})
 }

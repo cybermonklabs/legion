@@ -105,6 +105,10 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("seed run job: %v", err)
 	}
+	// Require the fixture writer itself to store the attribution the route reads.
+	if _, err := pool.Exec(ctx, `alter table pull_request_deploys disable trigger pull_request_deploys_copy`); err != nil {
+		t.Fatal(err)
+	}
 	// The run's deploy holds #1's merge and not #2's, as the attribution step stores it.
 	deliverytest.ShipAsALinearHistory(t, pool)
 

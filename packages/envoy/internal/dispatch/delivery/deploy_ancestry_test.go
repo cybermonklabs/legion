@@ -205,19 +205,13 @@ func (rig *attributionRig) pass(t *testing.T) {
 	}
 }
 
-// deployOf is the deploy stored for repo's pull request number (deploy_id), 0 for none. The step
-// stores it in pull_request_deploys too, for the release before, and deployOf fails where the two
-// differ.
+// deployOf is the deploy stored for repo's pull request number (deploy_id), 0 for none.
 func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64 {
 	t.Helper()
-	var deploy, kept int64
-	err := rig.pool.QueryRow(rig.ctx, `select coalesce((select deploy_id from delivery_pull_requests where lower(repo) = lower($1) and number = $2), 0),
-		coalesce((select deploy_id from pull_request_deploys where repo = lower($1) and number = $2), 0)`, repo, number).Scan(&deploy, &kept)
+	var deploy int64
+	err := rig.pool.QueryRow(rig.ctx, `select coalesce((select deploy_id from delivery_pull_requests where lower(repo) = lower($1) and number = $2), 0)`, repo, number).Scan(&deploy)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if deploy != kept {
-		t.Fatalf("%s#%d's deploy_id is %d and its row of pull_request_deploys names %d: the step stores one deploy in both", repo, number, deploy, kept)
 	}
 	return deploy
 }
@@ -249,6 +243,10 @@ func (rig *attributionRig) statusOf(t *testing.T, repo string, number int) Deplo
 func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsItsMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
+	// A copied legacy write must not satisfy the deploy_id assertion.
+	if _, err := rig.pool.Exec(rig.ctx, `alter table pull_request_deploys disable trigger pull_request_deploys_copy`); err != nil {
+		t.Fatal(err)
+	}
 	merged := time.Now().Add(-48 * time.Hour)
 	rig.merged(t, "acme/widgets", 1, commitNumbered(101), merged)
 	rig.merged(t, "acme/legion", 2, commitNumbered(102), merged)

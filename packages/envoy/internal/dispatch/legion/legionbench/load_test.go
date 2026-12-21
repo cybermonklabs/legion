@@ -150,6 +150,10 @@ func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 		t.Logf("the load's counts: %v", counts.Lines())
 
 		checkLoadedPairs(t, database, counts)
+		var attributed int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_pull_requests where deploy_id is not null`).Scan(&attributed); err != nil || attributed == 0 {
+			t.Errorf("the expanded schema holds %d attributed pull requests, %v; want at least one", attributed, err)
+		}
 		explaintest.RequireControlFails(t, "a load with events_issue_sessions_inserted disabled", "the control",
 			"a load whose COPY writes the pairs through the trigger from one that writes none", nil,
 			func(tb testing.TB) { checkLoadedPairs(tb, control, controlCounts) })
@@ -170,7 +174,16 @@ func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 		if present {
 			t.Fatalf("the database migrated through %d holds issue_sessions, so it is not main's schema", versionBeforeIssueSessions(t))
 		}
+		if err := database.Pool.QueryRow(t.Context(), `select exists (
+			select from pg_attribute where attrelid = 'delivery_pull_requests'::regclass
+			and attname = 'deploy_id' and not attisdropped)`).Scan(&present); err != nil || present {
+			t.Fatalf("look for the attribution column on the old schema: present=%t, %v; want absent", present, err)
+		}
 		counts := smallLoad(t, database)
+		var runs int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_runs`).Scan(&runs); err != nil || runs == 0 {
+			t.Errorf("the old schema holds %d delivery runs after loading, %v; want at least one", runs, err)
+		}
 		if rows, held := counts["issue_sessions"]; held {
 			t.Errorf("a load of main's schema counts issue_sessions=%d, want no such key: the database holds no such table", rows)
 		}
