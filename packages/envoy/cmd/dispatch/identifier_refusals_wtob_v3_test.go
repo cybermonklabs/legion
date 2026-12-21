@@ -1860,6 +1860,106 @@ func wtobWB48Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB48Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
+// ---- WB-44: a plan's tasks carry their attesters ----
+
+// identifierWB44Routes are the writes that answer a plan record (model.PlanRecord at B).
+var identifierWB44Routes = []identifierWToBRouteKey{
+	{http.MethodPut, "/api/v1/issues/{key}/plans/{id}"}, {http.MethodPut, "/api/v2/issues/{key}/plans/{id}"},
+}
+
+// wtobWB44Cut is both plan records with each task's attesters taken out of B's, where W's tasks
+// lack the member and B's hold it null, as B records a plan whose write named no attester
+// (model.PlanTask.Attesters, model/model.go:4810 at B, fd27d708 #11138), and each path it cut. A
+// task that names an attester, a task count of its own, or the member on W is outside the entry.
+func wtobWB44Cut(left, right any) (map[string]any, map[string]any, []string, error) {
+	w, wOK := left.(map[string]any)
+	b, bOK := right.(map[string]any)
+	if !wOK || !bOK {
+		return nil, nil, nil, fmt.Errorf("WB-44 requires both plan records, got left=%T right=%T", left, right)
+	}
+	wTasks, wOK := w["tasks"].([]any)
+	bTasks, bOK := b["tasks"].([]any)
+	if !wOK || !bOK || len(wTasks) != len(bTasks) {
+		return nil, nil, nil, errors.New("WB-44 requires both plan records to hold their tasks, as many on each side")
+	}
+	tasks := make([]any, len(bTasks))
+	var paths []string
+	for i := range bTasks {
+		wTask, wOK := wTasks[i].(map[string]any)
+		bTask, bOK := bTasks[i].(map[string]any)
+		if !wOK || !bOK {
+			return nil, nil, nil, fmt.Errorf("WB-44 requires task %d of both plan records as an object", i)
+		}
+		if _, has := wTask["attesters"]; has {
+			return nil, nil, nil, fmt.Errorf("WB-44 requires W's task %d to lack attesters", i)
+		}
+		if value, has := bTask["attesters"]; !has || value != nil {
+			return nil, nil, nil, fmt.Errorf("WB-44 requires B's task %d to carry attesters null: a plan that names an attester is outside the entry", i)
+		}
+		tasks[i] = wtobWithout(bTask, "attesters")
+		paths = append(paths, fmt.Sprintf("$.tasks[%d].attesters", i))
+	}
+	cut := maps.Clone(b)
+	cut["tasks"] = tasks
+	return w, cut, paths, nil
+}
+
+// wtobWB44Answer permits B's plan record answer, and the answer a fresh key keeps of it, to carry
+// each task's attesters null where W's tasks carry none; every other member compares as it is, and
+// the answer's Content-Length follows from the bodies so compared.
+func wtobWB44Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Shape != wtobShapeObject || !wtobOnRoutes(c, identifierWB44Routes) {
+		return nil
+	}
+	rule := wtobRule("WB-44")
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		w, b, paths, err := wtobWB44Cut(left, right)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		for _, path := range paths {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "compat", Source: "WB-44"})
+		}
+		return w, b, false, nil
+	}
+	out.Answer = append(out.Answer, rule)
+	key, _, b, ok := wtobKeyRows(c)
+	if !ok || c.Origin != wtobReplayFresh || b["response"] == nil {
+		return nil
+	}
+	at := wtobKeyPath(key, "response")
+	stored := wtobRule("WB-44")
+	stored.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		lStored, lOK := left.(map[string]any)
+		rStored, rOK := right.(map[string]any)
+		if !lOK || !rOK {
+			return nil, nil, false, fmt.Errorf("WB-44 stored answers must be decoded on both sides, got left=%T right=%T", left, right)
+		}
+		_, rJSON, paths, err := wtobWB44Cut(lStored["json"], rStored["json"])
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("stored answer: %w", err)
+		}
+		raw, isRaw := rStored["raw"].(identifierRawJSONBytes)
+		if !isRaw {
+			return nil, nil, false, errors.New("WB-44 requires B's stored answer as JSON bytes")
+		}
+		cut := []byte(raw)
+		for _, path := range paths {
+			if cut, _, err = identifierCutMember(cut, path); err != nil {
+				return nil, nil, false, fmt.Errorf("WB-44 stored answer: %w", err)
+			}
+		}
+		newRight := maps.Clone(rStored)
+		newRight["json"], newRight["raw"] = rJSON, identifierRawJSONBytes(cut)
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "compat", Source: "WB-44"})
+		return lStored, newRight, false, nil
+	}
+	out.Paths = append(out.Paths, identifierWToBPathRule{At: at, Rule: stored})
+	return nil
+}
+
+func wtobWB44Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
 // wtobFxMissingStreams takes B's missing_streams out of a /healthz answer whose W copy lacks it,
 // where B's value is [].
 func wtobFxMissingStreams(left, right any) (any, any, bool, error) {
