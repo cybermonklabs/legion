@@ -225,7 +225,7 @@ func (s *Postgres) ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 

@@ -195,6 +195,9 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// postCalls holds, and no /api/v1 row there answers for it: it is called with the empty body,
 	// as every row that can create no such row is (noObject).
 	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	// A Force start request records authorization and an issue event, not a new graph object
+	// of a project-owned kind. Its request and decision live in their own transport tables.
+	"POST /api/v2/issues/{key}/force-start-requests": {postCall: noObject},
 	// The outage route opens the project's one outage issue, with its spec, and records the
 	// obligation as a comment on it. Only /api/v2 serves it (declareRow, onlyV2), and only the
 	// project's own proven daemon may call it, so a join is sent as the daemon of the fixture's

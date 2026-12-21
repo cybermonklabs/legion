@@ -20,24 +20,20 @@ func (w StartedWait) Waits() bool {
 	return len(w.Issues) > 0 || w.WaitingOn != ""
 }
 
-// readDeclaredWaits is the two declared-wait facts of one admission pass over issues
-// (LineFacts.DeclaredWaits, LineFacts.DeclaredWaitReturns). The declarations with no recorded end
-// are one read of the project's (Store.WaitingRuns), each judged by WaitEndCause, since an end the
-// fact's own transaction caused is recorded only when the fact settles (workflow's
-// WaitReconciler); an issue keeps the first declaration of its own that stands. The returns are
-// read only where an issue a wait released has no standing declaration, from the latest runs of
-// those issues (Store.Runs): one whose declaration at the issue's generation ended at or after
-// the release, or has no recorded end and no longer stands, returns from that wait. An issue
-// that is not among issues reads neither.
-func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue,
-) (map[string]RunWait, map[string]struct{}, error) {
+// readDeclaredWaits keeps the first declaration of each issue that still stands.
+// It judges each open declaration by WaitEndCause because a fact can end a wait before
+// its settlement records that end (workflow's WaitReconciler).
+func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (map[string]RunWait, error) {
+	open, err := store.WaitingRuns(ctx, tx, project)
+	if err != nil {
+		return nil, err
+	}
+	if len(open) == 0 {
+		return nil, nil
+	}
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
-	}
-	open, err := store.WaitingRuns(ctx, tx, project)
-	if err != nil {
-		return nil, nil, err
 	}
 	standing := make(map[string]RunWait)
 	for _, run := range open {
@@ -50,31 +46,11 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		}
 		cause, err := WaitEndCause(ctx, store, tx, issue, run)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if cause == "" {
 			standing[issue.Key] = *run.Wait
 		}
 	}
-	var released []string
-	for _, issue := range issues {
-		if _, waits := standing[issue.Key]; issue.ReleasedForWaitAt != nil && !waits {
-			released = append(released, issue.Key)
-		}
-	}
-	latest, err := store.Runs(ctx, tx, released)
-	if err != nil {
-		return nil, nil, err
-	}
-	returns := make(map[string]struct{})
-	for _, run := range latest {
-		issue := byKey[run.Ref.Issue()]
-		if run.Wait == nil || run.Ref.Generation() != issue.Generation {
-			continue
-		}
-		if run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt) {
-			returns[issue.Key] = struct{}{}
-		}
-	}
-	return standing, returns, nil
+	return standing, nil
 }

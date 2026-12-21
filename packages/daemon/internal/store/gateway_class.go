@@ -157,8 +157,8 @@ func (s *Store) RaiseGatewayClass(ctx context.Context, project, issue string, te
 }
 
 // gatewayClassOf decodes the priority columns and counter of one issues row into
-// runtime.GatewayClass. Its High matches record.Issue.StartsNow: resolved_priority when
-// resolved_known is true (with nil, a present null, not high), else priority, equal to 0 (P0).
+// runtime.GatewayClass. High means effective P0: resolved_priority when resolved_known is true
+// (including a present null, which is not high), otherwise priority.
 // The issues table's check constraints hold both levels to 0..3 or null.
 func gatewayClassOf(priority *int, resolvedKnown bool, resolvedPriority *int, priorityFrom string, seq int64) runtime.GatewayClass {
 	own := priorityName(priority)

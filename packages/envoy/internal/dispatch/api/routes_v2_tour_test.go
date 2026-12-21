@@ -120,6 +120,9 @@ type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	// As overrides the step's caller when that caller's own project scope fails closed (403
+	// PROJECT_SCOPE) before the route answers a missing object's 404.
+	As *tourCaller
 }
 
 // tourCaller is the credential a step's request carries: a person signed in at a browser
@@ -347,6 +350,9 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
+					if missing.As != nil {
+						request.As = *missing.As
+					}
 					response := tour.send(t, route, request, "")
 					if route.ProjectScopedCallers {
 						// Every caller of the route is project-scoped, so the project check answers a

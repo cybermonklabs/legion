@@ -119,7 +119,7 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	notices := &outboxPublisher{}
 	rig.runner.notices = notices
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		view.StepStanding = pods.StepStanding{Phase: phase.Implementing, Planned: true,
 			Running: []pods.RunningRow{{Task: "keyed-task", Kind: "step", Position: 1, Role: "implementer", Agent: "tester"}}}
 		for i := range view.Claims {

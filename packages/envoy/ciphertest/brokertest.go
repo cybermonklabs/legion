@@ -50,6 +50,9 @@ const DaemonExchangeAccount = internal.DaemonExchangeAccount
 // other-project-worker for project OTHER and names the Rig's Operator as its person.
 const OtherProjectAccount = internal.OtherProjectAccount
 
+// OtherProjectDaemonAccount proves the actual daemon of OtherProject.
+const OtherProjectDaemonAccount = internal.OtherProjectDaemonAccount
+
 // OtherProject is internal/cipher/ciphertest.OtherProject: the project OtherProjectAccount's entry
 // names, and OtherProjectSession the session that entry fixes.
 const (

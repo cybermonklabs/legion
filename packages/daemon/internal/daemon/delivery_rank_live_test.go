@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type deliveryRankProof struct {
@@ -165,11 +166,16 @@ func TestDeliveryRankLive(t *testing.T) {
 		})
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
-		p.legion = filepath.Join(t.TempDir(), "legion")
-		rankRun(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		p.legion = os.Getenv(admissionCurrentBinaryEnv)
+		if p.legion == "" {
+			p.legion = filepath.Join(t.TempDir(), "legion")
+			rankRun(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		}
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
-		p.buildBase()
+		needDispatch := slices.ContainsFunc(steps, func(s rankStep) bool { return s.name == "c-compat-old-dispatch" })
+		needDaemon := slices.ContainsFunc(steps, func(s rankStep) bool { return s.base && s.name != "c-compat-old-dispatch" })
+		p.buildBase(needDaemon, needDispatch)
 	}
 	for _, step := range steps {
 		ok := t.Run(step.name, func(t *testing.T) {
@@ -193,7 +199,8 @@ type rankBoardRig struct {
 }
 
 func (p *deliveryRankProof) board(env ...string) *rankBoardRig {
-	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{root: p.root, natsURL: p.broker, log: p.dispatchLog, env: env}))
+	binary := os.Getenv(admissionDispatchBinaryEnv)
+	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{root: p.root, binary: binary, natsURL: p.broker, log: p.dispatchLog, env: env}))
 }
 
 func (p *deliveryRankProof) withBoard(server *scratchDispatch) *rankBoardRig {
@@ -209,9 +216,9 @@ func (p *deliveryRankProof) withBoard(server *scratchDispatch) *rankBoardRig {
 type rankProject struct {
 	*personHandoverRig
 	board   *rankBoardRig
+	agents  *stepRecordsRig
 	spacers int
-	// ownMigrations is true once r's daemon database is one an archived release migrated itself
-	// (archivedDatabase).
+	// ownMigrations is true once an archived release has migrated the daemon's database.
 	ownMigrations bool
 }
 
@@ -231,8 +238,6 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = cap
 	cfg.ControllerWakeInterval = time.Hour
-	p0Bound := 1
-	cfg.AdmissionP0Bound = &p0Bound
 	cfg.EnvoyURL = "http://" + testport.Refused(t)
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(server.token+"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -244,6 +249,32 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	b.projects[cfg.Project] = r
 	b.note("project %s: cap %d, its own daemon database", cfg.Project, cap)
 	return r
+}
+
+// boot uses the handover rig's real daemon and the shared protocol-speaking agents.
+func (r *rankProject) boot() {
+	st, err := store.Open(r.t.Context(), r.cfg.PostgresDSN)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(st.Close)
+	project, err := claim.ProjectToken(r.cfg.Project)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.agents = &stepRecordsRig{liveProof: liveProof{t: r.t, cfg: r.cfg, st: st, project: project, records: record.NewStore()},
+		claims: map[claim.Token]*stepClaimant{}, logs: r.logs}
+	tune := r.tune
+	r.tune = func(o *overrides) {
+		if tune != nil {
+			tune(o)
+		}
+		o.taskConfirmedApplied = r.agents.confirmations.add
+	}
+	r.personHandoverRig.boot()
+	r.tune = tune
+	r.agents.d, r.agents.rt = r.d, r.rt
+	r.agents.built = &built{address: "unix://" + filepath.Join(r.cfg.StateDir, streamSocket)}
 }
 
 // useDatabase makes dsn the project's daemon database: the one its daemon's configuration names
@@ -475,7 +506,8 @@ func (r *rankProject) newWinner(issue scratchIssue, other ...string) {
 	r.board.note("Dispatch shows %s in_progress", issue.Key)
 }
 
-// seedTree leaves a live root with its architect due a launch, as admission_issues_live_test.go does.
+// seedTree stages the daemon's record for a test issue. Only the rows that ask
+// its architect to act seed an interrupted launch.
 func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -490,9 +522,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	}
 	dispatchCall(t, r.baseURL, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &dispatchRow)
 	priority, _ := record.DispatchPriority(dispatchRow.Priority)
-	if at == phase.Admitted {
-		r.approve(issue.PrimaryArtifactID)
-	}
+	r.approve(issue.PrimaryArtifactID)
 	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -511,12 +541,15 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}, at); err != nil {
 			return err
 		}
-		if at == phase.Admitted {
-			approved := 1
-			return records.PutGate(ctx, tx, record.DesignGate{
-				Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID,
-				LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-			})
+		if _, err := treelifecycle.Open(ctx, tx, string(p), issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
+			return err
+		}
+		approved := 1
+		if err := records.PutGate(ctx, tx, record.DesignGate{
+			Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID,
+			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+		}); err != nil {
+			return err
 		}
 		if at != phase.Accepting {
 			return nil
@@ -536,54 +569,105 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.OpenTreeLifecycle(ctx, p, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatal(err)
+	if at != phase.Implementing {
+		token := r.architectToken(issue.Key)
+		if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p, Tree: issue.Key, Issue: issue.Key, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
+			t.Fatal(err)
+		}
+		writePrompt(t, r.cfg, token)
 	}
-	token := r.architectToken(issue.Key)
-	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p, Tree: issue.Key, Issue: issue.Key, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
-		t.Fatal(err)
-	}
-	writePrompt(t, r.cfg, token)
 	r.board.note("seeded %s at %s through the daemon's store, with no slot", issue.Key, at)
 }
 
-func (r *rankProject) launch(key string, role claim.Role) (string, string) {
-	token := r.roleToken(key, role)
-	r.wait("launch of "+string(token), func(api.State) bool {
-		return r.launches(string(token)) > 0
-	})
-	launch := lastLaunch(r.t, r.rt, token)
-	// Registration checks that the worker shim reached the daemon with this launch's boot token.
-	dialShim(r.t, "unix://"+filepath.Join(r.cfg.StateDir, streamSocket), launch.BootToken)
-	session, secret := registerLaunch(r.t, r.d, launch)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: token, SessionID: session, Secret: secret, Generation: launch.Generation}, false)
-	if status != http.StatusNoContent {
-		r.t.Fatalf("ready %s: %d %s", token, status, body)
+// firstAdmissionReturn represents work whose first worker task is owed but whose run has
+// never been admitted. The project already completed cutover, so phase is not legacy evidence.
+func (r *rankProject) firstAdmissionReturn(issue scratchIssue) {
+	var cutOver bool
+	if err := r.pool.QueryRow(r.t.Context(), `select exists(select 1 from run_permit_cutovers where project = $1)`, r.cfg.Project).Scan(&cutOver); err != nil {
+		r.t.Fatal(err)
 	}
-	return session, secret
+	if !cutOver {
+		r.t.Fatal("first-admission fixture must be created after this project's actual cutover")
+	}
+	r.seedTree(issue, phase.Implementing)
+	generation := r.record(issue.Key).Generation
+	now := time.Now().UTC()
+	token := r.roleToken(issue.Key, claim.RoleImplementer)
+	task := "Begin " + issue.Key + "'s first implementing task."
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer,
+			Claim: token, Entry: 1, EntryTask: task, EntryRaisedAt: now}); err != nil {
+			return err
+		}
+		return workflow.StartOrOwe(ctx, tx, records, issue.Key, record.SuperviseRequest{
+			Op: "start", Tree: issue.Key, Role: claim.RoleImplementer, Phase: phase.Implementing,
+			Generation: generation, Entry: 1, Task: task}, now)
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	changed := r.patch(issue.Key, asPerson, map[string]any{"title": issue.Key + " first task is ready"})
+	r.waitIssueApplied(changed)
+	r.wait("an unpermitted first task in the returned rank band", func(s api.State) bool {
+		line := s.Issues[issue.Key].WaitingLine
+		return line != nil && line.Kind == "returning" && slices.Contains(s.Admission.Waiting, issue.Key)
+	})
+	r.noNewStart(issue)
 }
 
-// sendBack returns issue from accepting through its architect's own request_backward_move, so it
-// owes its worker a start and holds no slot (LineReturning).
+func (r *rankProject) runPermit(key string) record.RunPermit {
+	issue := r.record(key)
+	if !record.Continues(issue) {
+		r.t.Fatalf("%s has no continuation permit: %+v", key, issue.RunPermit)
+	}
+	return *issue.RunPermit
+}
+
+func (r *rankProject) sameRun(key string, slot api.SlotView, permit record.RunPermit) {
+	current := r.d.state().Issues[key].Slot
+	if current == nil || current.Index != slot.Index || !current.AdmittedAt.Equal(slot.AdmittedAt) ||
+		r.runPermit(key) != permit {
+		r.t.Fatalf("%s changed its counted row or permit: slot %+v, want %+v and %+v", key, current, slot, permit)
+	}
+}
+
+func (r *rankProject) noNewStart(issue scratchIssue) {
+	if got := r.record(issue.Key); record.Continues(got) || r.d.state().Issues[issue.Key].Slot != nil {
+		r.t.Fatalf("new run %s started while admission held it: permit %+v", issue.Key, got.RunPermit)
+	}
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue.Key {
+			r.t.Fatalf("new run %s reached the runtime while admission held it", issue.Key)
+		}
+	}
+}
+
+func (r *rankProject) launch(key string, role claim.Role) (string, string) {
+	r.agents.walkIssue = walkIssue{key: r.record(key).Tree}
+	c := r.agents.workerOf(key, role)
+	return c.session, c.secret
+}
+
+// sendBack uses the architect's backward move and holds the permitted run to its counted row.
 func (r *rankProject) sendBack(issue scratchIssue) {
-	r.wait(issue.Key+" at accepting without a slot", func(s api.State) bool {
-		return s.Issues[issue.Key].Phase == phase.Accepting && s.Issues[issue.Key].Slot == nil
-	})
+	before := r.wait(issue.Key+" at accepting with its counted row", func(s api.State) bool {
+		return s.Issues[issue.Key].Phase == phase.Accepting && s.Issues[issue.Key].Slot != nil
+	}).Issues[issue.Key].Slot
+	permit := r.runPermit(issue.Key)
 	session, secret := r.launch(issue.Key, claim.RoleArchitect)
 	grant := sessionGrants(r.t, r.d, session, secret, issue.Key)
 	code, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: grant(), Issue: issue.Key, To: phase.Implementing, Reason: "Acceptance asks for one more change"}, false)
 	if code != http.StatusOK {
 		r.t.Fatalf("return %s: %d %s", issue.Key, code, body)
 	}
-	r.wait(issue.Key+" returned to implementing without a slot", func(s api.State) bool {
-		issue := s.Issues[issue.Key]
-		return issue.Phase == phase.Implementing && issue.Slot == nil && issue.WaitingLine != nil && issue.WaitingLine.Kind == "returning"
+	r.wait(issue.Key+" continues implementing on the same row", func(s api.State) bool {
+		return s.Issues[issue.Key].Phase == phase.Implementing && s.Issues[issue.Key].Slot != nil
 	})
-	r.board.note("architect's backward request for %s answered 200; waitingLine.kind=returning", issue.Key)
+	r.sameRun(issue.Key, *before, permit)
+	r.board.note("architect's backward request for %s answered 200; its permit and counted row are unchanged", issue.Key)
 }
 
-// returnedWinner holds that issue, which came back, takes the free slot ahead of rivals and that
-// its implementer's start is delivered.
+// returnedWinner checks that an owed first task wins its admission slot before it is delivered.
 func (r *rankProject) returnedWinner(issue scratchIssue, rivals ...scratchIssue) {
 	r.takesSlot(issue, rivals)
 	r.workerTask(issue, claim.RoleImplementer, phase.Implementing)
@@ -591,11 +675,14 @@ func (r *rankProject) returnedWinner(issue scratchIssue, rivals ...scratchIssue)
 
 func (r *rankProject) workerTask(issue scratchIssue, role claim.Role, at phase.Phase) {
 	session, _ := r.launch(issue.Key, role)
-	r.wait(fmt.Sprintf("%s's ready %s has its %s task", issue.Key, role, at), func(s api.State) bool {
+	c := r.agents.claims[r.roleToken(issue.Key, role)]
+	prompt := c.take()
+	r.wait(fmt.Sprintf("%s's %s took its actual %s task", issue.Key, role, at), func(s api.State) bool {
 		worker := s.Issues[issue.Key].Workers[role].Claim
 		return worker.Session == session && worker.PendingTask != nil && worker.PendingTask.Phase == at
 	})
-	r.board.note("%s's %s start is delivered: its ready claim holds the %s task", issue.Key, role, at)
+	r.board.note("%s received delivery %s: %s", c.token, prompt.DeliveryID, prompt.Message)
+	c.endTurn()
 }
 
 // cliState is `legion state --json` of r's daemon, read with the branch's `legion`.

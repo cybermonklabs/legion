@@ -45,7 +45,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			if pane == nil || !pane.running() {
 				t.Fatal("the tester has no running process before suspension")
 			}
-			controller := &p0StartLive{liveProof: r.liveProof}
+			controller := &liveStateProof{liveProof: r.liveProof}
 			if source == "controller" {
 				controller.registerController()
 			}
@@ -93,7 +93,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 	}
 }
 
-func firstMessageSuspendAction(t *testing.T, r *rig, controller *p0StartLive, source, issue string, token claim.Token, action string) {
+func firstMessageSuspendAction(t *testing.T, r *rig, controller *liveStateProof, source, issue string, token claim.Token, action string) {
 	t.Helper()
 	var status int
 	var body []byte

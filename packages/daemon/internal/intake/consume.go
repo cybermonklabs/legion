@@ -39,8 +39,8 @@ const (
 	defaultAckWait  = 30 * time.Second
 	defaultNakDelay = 30 * time.Second
 	// defaultHandlerLimit is the floor the derived limit never goes below (HandlerLimitFor). The
-	// derivation gives one window to each bounded read and one more to the rest, four in all, so
-	// every window at or below 2m30s yields these ten minutes. No caller outside this package
+	// derivation gives one window to each bounded read and one more to the rest, three in all, so
+	// every window at or below 200 seconds yields these ten minutes. No caller outside this package
 	// needs the number: HandlerLimitFor's second answer says whether the window lifted the limit
 	// above it.
 	defaultHandlerLimit = 10 * time.Minute
@@ -53,14 +53,12 @@ const (
 )
 
 // boundedReadsPerFact is the most bounded reads one fact's handling makes, each of them bounded
-// at AckWait. A review makes two — whether its pull request is recorded (recordedPullRequest)
-// and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
-// one after another, so they add up rather than overlap. A Dispatch fact makes at most two
-// windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
-// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
-// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
-// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
-// hand there, so a read added here has to be named there by hand too.
+// at AckWait. A review makes two: whether its pull request is recorded (recordedPullRequest)
+// and its author's repository permission (resolveReviewPermission). A Dispatch fact makes at
+// most two windows too: its read-back (readDispatchFact), then its preparation, if needed.
+// Force start's local fences, authorized request and paged event-log read share the same
+// preparation window. Rank cues need no preparation. Every other fact makes one read or none.
+// daemon.IntakeHandlerLimitLine names the review's reads, so a change here must agree with it.
 const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -275,6 +273,11 @@ type ConsumerSpec struct {
 	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
 	// fact as decoded, with no view, which queues nothing.
 	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
+	// PrepareForceStart reads the persisted request and local fences before the
+	// fact transaction. The whole preparation has one AckWait bound. A failed
+	// read is NAKed, never applied with asserted authorization. It is handed the
+	// fact of the event Dispatch stores (ReadDispatchEvent), after the read-back.
+	PrepareForceStart func(context.Context, ForceStart) (ForceStart, error)
 	// ReadDispatchEvent reads back one Dispatch event by the issue key of the delivery's subject
 	// and id, the n of the envelope's event_id `dispatch-<n>` (Dispatch's GET
 	// /api/v1/issues/{key}/events?ids={id}): the event as Dispatch stores it and true, false where
@@ -282,8 +285,8 @@ type ConsumerSpec struct {
 	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
 	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
-	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
-	// windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
+	// (PrepareRepository, PrepareArtifact or PrepareForceStart). With a preparation, handling
+	// makes two bounded windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
 	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
 	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
@@ -1677,6 +1680,15 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
 	}
 	decoded.Fact = prepared
+	if force, ok := decoded.Fact.(ForceStart); ok && spec.PrepareForceStart != nil {
+		read, cancel := context.WithTimeout(work, spec.AckWait)
+		prepared, err := spec.PrepareForceStart(read, force)
+		cancel()
+		if err != nil {
+			return nakOutcome("read the authorized Force start request", "nak Force start preparation", err)
+		}
+		decoded.Fact = prepared
+	}
 	if recorded {
 		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 		if err != nil {

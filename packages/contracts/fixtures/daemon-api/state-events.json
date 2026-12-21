@@ -28,11 +28,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [],
           "waiting": [
             "LEGION-2"
@@ -113,11 +108,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -390,7 +385,7 @@
           "dedupe_key": "legion-outbox:2:1795017660000000",
           "issued_at": 1795017660001,
           "payload_summary": "LEGION state 2-4",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":2,\"seq\":4,\"at\":\"2026-11-18T16:01:00.001000Z\",\"events\":[{\"seq\":2,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"admitted\"},{\"field\":\"tree\",\"old\":null,\"new\":\"LEGION-1\"}]},{\"seq\":3,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":4,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":2,\"seq\":4,\"at\":\"2026-11-18T16:01:00.001000Z\",\"events\":[{\"seq\":2,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"admitted\"},{\"field\":\"tree\",\"old\":null,\"new\":\"LEGION-1\"}]},{\"seq\":3,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":4,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-2\"]}}]}",
           "trace_id": "d2f7a2172bfca9b08ea2fbc43a6cfbe4"
         }
       ],
@@ -407,11 +402,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -525,11 +515,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -819,11 +809,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -943,11 +928,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1237,11 +1222,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -1362,11 +1342,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1656,11 +1636,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -1782,11 +1757,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2076,11 +2051,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -2206,11 +2176,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2483,7 +2453,7 @@
           "dedupe_key": "legion-outbox:9:1795017960000000",
           "issued_at": 1795017960001,
           "payload_summary": "LEGION state 9-10",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":9,\"seq\":10,\"at\":\"2026-11-18T16:06:00.001000Z\",\"events\":[{\"seq\":9,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"waitingOn\",\"old\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\"},\"new\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\",\"answeredAt\":\"2026-11-18T16:06:00Z\",\"answeredBy\":\"ask\"}}]},{\"seq\":10,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":9,\"seq\":10,\"at\":\"2026-11-18T16:06:00.001000Z\",\"events\":[{\"seq\":9,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"waitingOn\",\"old\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\"},\"new\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\",\"answeredAt\":\"2026-11-18T16:06:00Z\",\"answeredBy\":\"ask\"}}]},{\"seq\":10,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"]}}]}",
           "trace_id": "d364d62bac27a98a0e659f0775db6824"
         }
       ],
@@ -2500,11 +2470,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -2603,11 +2568,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "waitingOn": {
               "kind": "ask",
@@ -2646,11 +2611,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2940,11 +2905,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -3043,11 +3003,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3086,11 +3046,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3380,11 +3340,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -3483,11 +3438,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3526,11 +3481,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3810,11 +3765,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -3913,11 +3863,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3956,11 +3906,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -4236,7 +4186,7 @@
           "dedupe_key": "legion-outbox:15:1795018200000000",
           "issued_at": 1795018200001,
           "payload_summary": "LEGION state 15-15",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":15,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":15,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"]}}]}",
           "trace_id": "b95303371a2ddcbd19504ff63961f34f"
         }
       ],
@@ -4253,11 +4203,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -4357,11 +4302,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "waitingOn": {
               "kind": "ask",
@@ -4400,11 +4345,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",

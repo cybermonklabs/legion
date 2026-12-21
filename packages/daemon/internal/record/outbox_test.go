@@ -106,6 +106,7 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{
+		ForceStartPublish{RequestID: "b812db76-195c-432d-a076-389a9ce25b14"},
 		OrdinaryStatusWrite("testing", "in_progress", ""),
 		OrdinaryStatusWrite("done", "in_progress", "Closed by its architect: no change is needed."),
 		// A workflow move that nothing else on Dispatch explains, here a worker's backward move,
@@ -530,7 +531,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindForceStartPublish, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass}
@@ -560,6 +561,11 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	// A Force start result writes the issue's Dispatch row, so it runs beside the other board
+	// writes and never waits behind the step and plan records of the issue's work.
+	if got := LaneOf(OutboxKindForceStartPublish); got != LaneBoard {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindForceStartPublish, got, LaneBoard)
 	}
 	// A gateway-class mark patch runs on its own lane so it waits behind no launch, suspend or seed
 	// of the lifecycle lane.
@@ -662,6 +668,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A plan record writes Dispatch the plan one run of an issue carries out (main's plan
 		// ratings, contract 168) and starts no turn, so the pause lets it run as a step record.
 		OutboxKindPlanRecord: "",
+		// The result publication writes Dispatch and starts no turn. A pause must not hide a
+		// committed decision.
+		OutboxKindForceStartPublish: "",
 		// The reconcile of a tree's news of its approved design reads Dispatch and writes the news
 		// record, and starts no turn: the news reaches a role only through a news-only start, a
 		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
@@ -991,6 +1000,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a merge-forward hold naming the launch an ask was sent at", payload: MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen, SentLaunch: 2}, reason: "only a merge-forward ask sent again at a launch"},
 		{name: "a check look bound without a look", payload: CheckLook{}, reason: "check look bound requires the look it bounds"},
 		{name: "a retro bound without the run it bounds", payload: RetroBound{}, reason: "retro bound requires the run it bounds"},
+		{name: "a force start publication without a request UUID", payload: ForceStartPublish{}, reason: "a force start publication requires a request uuid"},
 		{name: "a retro run on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", RetroRun: 3}, reason: "a supervise retro run names a start"},
 		{name: "a retro run on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, RetroRun: 3}, reason: "a supervise retro run names a start"},
 		{name: "a retro run on a look's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check.", CheckLook: 2, RetroRun: 3}, reason: "a supervise retro run names a start"},

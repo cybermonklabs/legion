@@ -9,7 +9,7 @@ import "fmt"
 // another project records): High is then false and Seq is 0, below every recorded issue's counter,
 // which starts at 1.
 //
-// High is whether the issue resolves to P0, matching record.Issue.StartsNow: ResolvedPriority
+// High is whether the issue resolves to P0: ResolvedPriority
 // where ResolvedKnown is true (with "" — a present null — resolving to no priority, so not high),
 // and OwnPriority otherwise.
 //

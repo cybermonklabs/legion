@@ -36,47 +36,60 @@ func (p *deliveryRankProof) oneOrderAdmission() {
 	p.cliActive(r, n2)
 }
 
-// returnedNewWork is c-returned's first paragraph: returned R3 (P3, place 90) and new root N1
-// (P1, place 10) wait for one free slot, and R3 takes it. R3 returns through its architect's own
-// request_backward_move from accepting, so it owes its worker a start and holds no slot.
+// An existing run keeps its slot on a send-back. The first admission of an owed task,
+// in contrast, competes for a slot and is ranked ahead of a fresh root.
 func (p *deliveryRankProof) returnedNewWork() {
 	board := p.board()
 	r := board.project("A", 1)
-	r3 := r.file("R3: implementation that comes back", 3, nil)
-	r.seedTree(r3, phase.Accepting)
+	returned := r.file("Returning implementation", 3, nil)
+	r.seedTree(returned, phase.Accepting)
 	r.boot()
-	holder := r.putHolder("Slot owner until the return")
-	n1 := r.file("N1: new root placed above it", 1, nil)
-	r.before(n1.Key, r3.Key)
-	board.places(n1, r3)
-	r.todo(n1)
-	r.sendBack(r3)
-	r.wait("both the returned issue and the new root waiting", func(s api.State) bool {
-		return slices.Contains(s.Admission.Waiting, r3.Key) && slices.Contains(s.Admission.Waiting, n1.Key)
-	})
-	r.free(holder, "backlog")
-	r.returnedWinner(r3, n1)
-	p.cliActive(r, r3)
+	before := r.slot(returned)
+	slot, permit := *before.Issues[returned.Key].Slot, r.runPermit(returned.Key)
+
+	carried := r.file("Unpermitted owed first task", 3, nil)
+	fresh := r.file("New root placed above it", 1, nil)
+	r.before(fresh.Key, carried.Key)
+	board.places(fresh, carried)
+	r.firstAdmissionReturn(carried)
+	r.todo(fresh)
+	r.line(carried, fresh)
+	p.cliLine(r, carried, fresh)
+
+	r.sendBack(returned)
+	r.workerTask(returned, claim.RoleImplementer, phase.Implementing)
+	r.sameRun(returned.Key, slot, permit)
+	p.cliActive(r, returned)
+	r.noNewStart(carried)
+	r.noNewStart(fresh)
+
+	r.free(returned, "backlog")
+	r.returnedWinner(carried, fresh)
+	p.cliActive(r, carried)
+	r.noNewStart(fresh)
 }
 
-// returnedOldestFirst is c-returned's second paragraph: R90 (place 90) returns first and R10
-// (place 10) returns after it, and R90 takes the one free slot.
+// Two owed first tasks are ordered by the time they joined the returning band,
+// even if the board puts the later one first.
 func (p *deliveryRankProof) returnedOldestFirst() {
 	board := p.board()
 	r := board.project("A", 1)
-	r90 := r.file("R90: returns first", 2, nil)
-	r10 := r.file("R10: returns second", 2, nil)
-	r.before(r10.Key, r90.Key)
-	board.places(r10, r90)
-	r.seedTree(r90, phase.Accepting)
-	r.seedTree(r10, phase.Accepting)
 	r.boot()
-	holder := r.putHolder("Slot custodian until both return")
-	r.sendBack(r90)
-	r.sendBack(r10)
+	holder := r.putHolder("Slot owner until the first admissions")
+	early := r.file("Earlier owed first task", 2, nil)
+	late := r.file("Later owed first task", 2, nil)
+	r.before(late.Key, early.Key)
+	board.places(late, early)
+	r.firstAdmissionReturn(early)
+	r.firstAdmissionReturn(late)
+	r.line(early, late)
+	p.cliLine(r, early, late)
 	r.free(holder, "backlog")
-	r.returnedWinner(r90, r10)
-	p.cliActive(r, r90)
+	r.returnedWinner(early, late)
+	p.cliActive(r, early)
+	r.noNewStart(late)
+	r.free(early, "backlog")
+	r.returnedWinner(late)
 }
 
 // ownPlaceAdmission is c-own-place's admission paragraph: root T1 has place 10, its released child
@@ -171,9 +184,8 @@ func (p *deliveryRankProof) prerequisiteInOtherProject() {
 	}
 }
 
-// p0 is a start prerequisite of a P0 issue: B inherits P0 issue Q's place, which puts it first in
-// the line, yet waits for a slot of the cap, since the P0 exception is each issue's own resolved
-// priority; Q2, P0 of its own, starts outside the cap.
+// A P0 issue lends its board rank to its unfinished prerequisite. Neither that prerequisite
+// nor an independent P0 issue bypasses the ceiling.
 func (p *deliveryRankProof) p0() {
 	board := p.board()
 	r := board.project("A", 1)
@@ -186,13 +198,17 @@ func (p *deliveryRankProof) p0() {
 	r.before(q2.Key, b.Key)
 	board.places(q, q2, b)
 	r.todo(q, b, q2)
-	r.newWinner(q2, holder.Key)
-	s := r.line(q, b)
+	s := r.line(q, b, q2)
 	if line := s.Issues[b.Key].WaitingLine; line == nil || line.Priority != nil || s.Issues[b.Key].Slot != nil ||
-		!slices.Equal(holders(s), slices.Sorted(slices.Values([]string{holder.Key, q2.Key}))) {
+		!slices.Equal(holders(s), []string{holder.Key}) {
 		p.t.Fatalf("%s took a slot outside the cap or stands in a priority band: slot %+v, waiting line %+v, active %v", b.Key, s.Issues[b.Key].Slot, line, s.Admission.Active)
 	}
 	p.note("%s waits with no slot: %q", b.Key, s.Issues[b.Key].WaitingLine.Reason)
+	r.noNewStart(b)
+	r.noNewStart(q2)
 	r.free(holder, "backlog")
-	r.newWinner(b, q2.Key)
+	r.takesSlot(b, []scratchIssue{q2})
+	r.noNewStart(q2)
+	r.free(b, "backlog")
+	r.takesSlot(q2, nil)
 }

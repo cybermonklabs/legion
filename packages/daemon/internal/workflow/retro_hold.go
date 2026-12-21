@@ -333,12 +333,12 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
 	}
-	if binding := s.issue.LiveSlotBinding(); binding != nil && binding.Task == w.Task && e.cfg.SlotRule.KeepsSlotAt(s.issue, into) {
-		if err := e.oweSlot(ctx, tx, &s.issue, *binding); err != nil {
-			return err
-		}
-	}
 	parent = s.issue
+	// No admission pass of the fact may run after a settle's release, so the fact's settlement
+	// gives the retro its row where its phase keeps one (admit's SettleFact).
+	if e.cfg.SlotRule.KeepsSlotAt(parent, into) {
+		noteSlotOwed(ctx)
+	}
 	// The release takes the issue out of held into a phase, which is a movement (the rule in
 	// dispatchIssue).
 	if err := e.store.MarkIssueMoved(ctx, tx, parent.Key, e.now()); err != nil {

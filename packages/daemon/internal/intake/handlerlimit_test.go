@@ -10,22 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The three rows of this file hold the relation dispatch://INFRA-1574 put in the place of the
-// fixed ten-minute intake handler limit: the limit one fact's handling runs under is derived from
-// the acknowledgement window that bounds each of that fact's reads, so a deployment which widens
-// worker_rpc_timeout_seconds widens the limit with it, instead of leaving a review's two
-// bounded reads to fill a limit that never moved. The relation is worth a test of its own because
-// nothing in the daemon refuses a configuration that breaks it: a window wide enough for the
-// reads to outlast a fixed limit would simply have every review cut, over and over, with the cut
-// warning as its only sign.
-//
-// The first row is the derivation itself, over the windows a legion.yaml can carry, and it drives
-// the one path the daemon's own configuration takes to that derivation, normalizedSpec. The
-// second is the guard on the count the derivation multiplies: boundedReadsPerFact is a constant,
-// and only a row that walks ConsumerSpec's own fields can notice when a read is added to the spec
-// and the constant is left behind. The third is the witness, on a live consumer, that what the
-// derivation promises is what a review's handling is actually given: one whole window for each
-// bounded read, and the handling as a whole inside the derived limit.
+// The handler limit has to grow with the acknowledgement window: a fixed limit would cut a
+// review whose two bounded reads each take their full window. The tests check the derivation
+// through normalizedSpec and the deadlines a live consumer gives a review.
 
 // maxTimerWindow is the largest worker_rpc_timeout_seconds a legion.yaml may carry: the largest
 // whole number of seconds whose milliseconds fit a signed 32-bit timer, the bound both daemons

@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "request": {
+      "$ref": "#/components/schemas/ForceStartRequest"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ForceStartResult"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "request",
+    "result"
+  ],
+  "type": "object"
+}

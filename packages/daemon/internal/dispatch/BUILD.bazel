@@ -7,6 +7,7 @@ go_library(
     name = "dispatch",
     srcs = [
         "client.go",
+        "force_start.go",
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",

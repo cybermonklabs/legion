@@ -18,6 +18,7 @@ import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
+import { ForceStartControl } from "../issue/ForceStartControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
 import {
@@ -1009,6 +1010,7 @@ export function IssueMarginPanel({
           {filePages.more(artifacts.length)}
         </Row>
       </PropertySection>
+      <ForceStartControl issueKey={issue.key} />
       <DetailsFocusedNode issue={issue} state={state} />
       <IssuePins
         dismissed={

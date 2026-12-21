@@ -677,6 +677,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	case ForceStartPublish:
+		if _, err := uuid.Parse(value.RequestID); err != nil {
+			return fmt.Errorf("a force start publication requires a request uuid: %w", err)
+		}
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
 			return err

@@ -1007,6 +1007,10 @@ var (
 	// repeat under the key of the effect that raised it runs the write again rather than being
 	// answered this refusal from the key for as long as the key is kept.
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
+
+	ForceStartRequestNotFound  = v2Only("FORCE_START_REQUEST_NOT_FOUND", http.StatusNotFound)
+	ForceStartDecisionInput    = v2Only("FORCE_START_DECISION_INPUT", http.StatusBadRequest)
+	ForceStartDecisionConflict = v2Only("FORCE_START_DECISION_CONFLICT", http.StatusConflict)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

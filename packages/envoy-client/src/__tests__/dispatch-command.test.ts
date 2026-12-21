@@ -549,6 +549,7 @@ describe("the dispatch command surface", () => {
         "doc-read",
         "finding",
         "followers",
+        "force-start",
         "handoff-read",
         "handoff-write",
         "issue blocker add",

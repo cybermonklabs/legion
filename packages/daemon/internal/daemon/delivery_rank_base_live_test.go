@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"crypto/tls"
+	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,40 +25,60 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func rankRun(t *testing.T, dir string, argv ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
+// buildBase takes explicit prebuilt inputs when supplied. The standalone proof keeps its
+// source-build route (buildBaseAt); prepared bounded runs never archive or compile inside the
+// driver.
+func (p *deliveryRankProof) buildBase(needDaemon, needDispatch bool) {
+	t := p.t
+	rev := os.Getenv("DELIVERY_RANK_BASE_COMMIT")
+	if needDaemon {
+		p.base.legion = os.Getenv("DELIVERY_RANK_BASE_LEGION")
 	}
-	return strings.TrimSpace(string(out))
-}
-
-func rankWriteFile(t *testing.T, name, body string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-		t.Fatal(err)
+	if needDispatch {
+		p.baseDispatch = os.Getenv("DELIVERY_RANK_BASE_DISPATCH")
 	}
-	return path
-}
-
-// buildBase builds the base of the proof: DELIVERY_RANK_BASE_COMMIT, else main's first commit
-// before the delivery-rank reader (buildBaseAt).
-func (p *deliveryRankProof) buildBase() {
-	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
+	if p.base.legion != "" || p.baseDispatch != "" {
+		p.baseRoot = p.root
+		if needDaemon {
+			p.base.standin = os.Getenv(admissionStandinEnv)
+			if p.base.legion == "" || p.base.standin == "" {
+				t.Fatalf("this step requires DELIVERY_RANK_BASE_LEGION and %s, both prebuilt", admissionStandinEnv)
+			}
+			contracts := strings.Fields(rankRun(t, t.TempDir(), p.base.legion, "version", "--contracts"))
+			if len(contracts) < 2 || contracts[0] != "contract" {
+				t.Fatalf("archived legion reports no contract: %v", contracts)
+			}
+			p.base.contract = contracts[1]
+			p.base.seedRepo, p.base.seedSHA = rankSeed(t, t.TempDir())
+		}
+		// --base-commit still selects an exact revision with prebuilt inputs. Require their
+		// own build identity rather than trusting a filename or silently ignoring the flag.
+		if rev != "" {
+			rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+			for name, binary := range map[string]string{"legion": p.base.legion, "Dispatch": p.baseDispatch} {
+				if binary == "" {
+					continue
+				}
+				info, err := buildinfo.ReadFile(binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := rankBaseBuildIdentity(info.Settings, rev); err != nil {
+					t.Fatalf("prebuilt %s %v; build it from that checkout with VCS stamping", name, err)
+				}
+			}
+		}
+		return
+	}
+	p.buildBaseAt(rev)
 }
 
 // buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
@@ -80,9 +101,6 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
 		const reader = "packages/envoy/internal/dispatch/deliveryrank"
 		if exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader).Run() == nil {
-			// The reader stays on main after its first addition. The parent of
-			// that first path change is therefore the first pre-reader commit
-			// the backward first-parent walk would reach.
 			history := rankRun(t, p.root, "git", "rev-list", "--first-parent", "--reverse", main, "--", reader)
 			added, _, _ := strings.Cut(history, "\n")
 			if added == "" {
@@ -115,6 +133,12 @@ func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, see
 	t.Helper()
 	standin = filepath.Join(work, "omp-standin")
 	rankRun(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	seedRepo, seedSHA = rankSeed(t, work)
+	return standin, seedRepo, seedSHA
+}
+
+func rankSeed(t *testing.T, work string) (seedRepo, seedSHA string) {
+	t.Helper()
 	seedRepo = filepath.Join(work, "seed")
 	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(work, fixturegit.InitWorkTree(seedRepo, "main")...)
@@ -125,7 +149,7 @@ func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, see
 	tree := git.Run(seedRepo, "git", "write-tree")
 	seedSHA = git.Run(seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
 	git.Run(seedRepo, "git", "update-ref", "refs/heads/main", seedSHA)
-	return standin, seedRepo, seedSHA
+	return seedRepo, seedSHA
 }
 
 // rankDaemonBuild is an archived `legion` a step starts in place of the branch's daemon
@@ -137,6 +161,9 @@ type rankDaemonBuild struct {
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {
+	if p.baseDispatch == "" {
+		p.t.Fatal("DELIVERY_RANK_BASE_DISPATCH must name a prebuilt real Dispatch without the delivery-rank route")
+	}
 	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
 		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
 	}))
@@ -154,7 +181,7 @@ func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) f
 	t := p.t
 	archivedDatabase(r)
 	home := shortTempDir(t)
-	wrapper, standinLog := standinOMP(t, home, build.contract, build.standin)
+	wrapper, standinLog := standinOMP(t, home, build.contract, build.standin, "")
 
 	// Each archived daemon gets its own bare repository, fetched from its build's fixture seed.
 	gitRoot := filepath.Join(home, "git")
@@ -286,14 +313,6 @@ func archivedDatabase(r *rankProject) {
 	r.ownMigrations = true
 }
 
-func archivedDaemonEnv(home, stateDir, tmuxDir, legion, wrapper, proxy, ca string) []string {
-	path := strings.Join([]string{workerbin.LauncherDir(stateDir), tmuxDir, filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator))
-	return append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+os.Getenv("LEGION_GH_PATH"), "LEGION_OMP_PATH="+wrapper,
-		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
-		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
-		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
-}
-
 // sharedBearerSetting is the opening of the boot's refusal of a daemon on the shared
 // dispatch_token_file bearer (sharedBearerRefusal): the words a build carrying that refusal holds.
 var sharedBearerSetting, _, _ = strings.Cut(sharedBearerRefusal, ":")
@@ -321,53 +340,6 @@ func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
 		_ = cmd.Process.Kill()
 		<-exited
 	}
-}
-
-// standinOMP is the `omp` an archived executable's tmux runtime launches under home: the
-// repository's OMP stand-in (built at standin), declaring contract, the daemon API contract of
-// the executable, behind the installed plugin manifests and loaded-extension markers the boot's
-// probe checks. It answers `--version` as the fork's 18.18.6 line does and `--help` with the
-// --resume-in-cwd line the tmux boot gate reads (checkPaneResumeInCWD), and every pane's resume
-// carries that flag, which the stand-in ignores. It answers the wrapper's path and the
-// stand-in's stderr log beside it.
-func standinOMP(t *testing.T, home, contract, standin string) (string, string) {
-	t.Helper()
-	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
-	// The RPC stand-in handles the actual claim registration and ready requests.
-	plugins := filepath.Join(home, ".omp/plugins/node_modules/@sjawhar")
-	for _, pkg := range []string{"pi-legion", "pi-envoy"} {
-		dir := filepath.Join(plugins, pkg)
-		if err := os.MkdirAll(filepath.Join(dir, "dist"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","legion":{"daemonApiVersion":%s}}`, "@sjawhar/"+pkg, contract)
-		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wrapper := filepath.Join(t.TempDir(), "omp")
-	standinLog := filepath.Join(home, "omp-standin.log")
-	if err := testexec.WriteFile(wrapper, []byte(`#!/bin/sh
-case "$1" in
---version)
-  echo omp/18.18.6
-  exit 0
-  ;;
---help)
-  printf '%s\n' '      --resume-in-cwd  Resume in the current working directory'
-  exit 0
-  ;;
-esac
-if [ "$1" = models ]; then
-  printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-export LEGION_STANDIN_PLUGIN_CONTRACT=`+contract+`
-exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(standinLog)+`
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
-	return wrapper, standinLog
 }
 
 // loopbackGitHub gives an archived binary's normal api.github.com client a loopback HTTPS

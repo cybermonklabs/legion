@@ -282,8 +282,8 @@ func detailFact(t *testing.T, body []byte) DispatchIssue {
 // a known none, never the other way round, and a present `priority_from` is kept. A resolved level
 // Dispatch never writes, 9, on the listing and the row read is a known none. Each row is a
 // captured file of the resolved shape with its priority fields written as the row says. The
-// older capture, whose own priority is unset, makes from each read a fact whose record would not
-// start outside the cap.
+// older capture, whose own priority is unset, makes from each read a fact whose record admission
+// does not read as P0.
 func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 	t.Parallel()
 	owns := []struct {
@@ -380,8 +380,8 @@ func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 		}
 		for read, fact := range facts {
 			check(t, read, fact, record.NoPriority, record.Resolved{})
-			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).StartsNow() {
-				t.Errorf("the %s of an issue with no priority of its own, from a Dispatch that resolves none, makes a record that starts outside the cap", read)
+			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).AdmissionPriority() == record.P0 {
+				t.Errorf("the %s of an issue with no priority of its own, from a Dispatch that resolves none, makes a record admission reads as P0", read)
 			}
 		}
 	})
@@ -486,8 +486,8 @@ func TestAnOlderDispatchsEventHasUnknownResolvedPriority(t *testing.T) {
 				t.Errorf("the captured %s decoded to own %s and resolved %s, want own none and an unknown resolved priority", typ,
 					priorityWords(fact.Priority), resolvedWords(fact.Resolved))
 			}
-			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).StartsNow() {
-				t.Errorf("the captured %s makes a record that starts outside the cap", typ)
+			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).AdmissionPriority() == record.P0 {
+				t.Errorf("the captured %s makes a record admission reads as P0", typ)
 			}
 		}
 		if rows == 0 {

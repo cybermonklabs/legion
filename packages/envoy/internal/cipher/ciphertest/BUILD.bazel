@@ -7,6 +7,8 @@ go_library(
         "client.go",
         "delegation.go",
         "dispatch_signin.go",
+        "pod_identity.go",
+        "restart.go",
         "rig.go",
         "validfor.go",
     ],

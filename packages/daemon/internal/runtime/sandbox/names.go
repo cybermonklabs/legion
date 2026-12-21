@@ -380,7 +380,7 @@ const labelSandbox = "legion.dev/sandbox"
 
 // labelGatewayClass marks a pod template whose pod gets the model gateway's high class with the
 // one value gatewayClassHigh: the project controller's pod always, and an issue pod while this
-// daemon's record of its issue resolves to P0 (Issue.StartsNow). Every other pod carries no label
+// daemon's record of its issue resolves to P0. Every other pod carries no label
 // of this key. Agent Sandbox copies template labels onto the running pod in place and removes a
 // label that leaves the template, and the gateway's Service selects pods by this label. It is on
 // the pod template alone (podTemplate), never on the Sandbox, its Secrets or any volume claim

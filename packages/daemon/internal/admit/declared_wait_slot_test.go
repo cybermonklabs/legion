@@ -47,6 +47,10 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 
 	tick(t, pool, admission, "before-the-wait")
 	assertRowHolders(t, pool, filler, waiter)
+	permit := issue(t, pool, waiter).RunPermit
+	if permit == nil {
+		t.Fatalf("%s started without a run permit", waiter)
+	}
 
 	var run record.Run
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -84,10 +88,19 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	}
 	assertRowHolders(t, pool, filler, root)
 
-	pwApplied(t, pool, admission, "api", "wait-news:ci", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "ci-wait"})
+	// No owed pass or rank reader may hide a deferred return. The wrong wait ID first
+	// proves the two still-held rows do not change when no wait ends.
+	seedNoRankRoute(t, pool)
+	handlers := Handlers(admission.store, testProject, admission.engine, admission)
+	applyUnsettled(t, pool, "api", "wait-news:unrelated", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "other-wait"}, handlers...)
+	assertRowHolders(t, pool, filler, root)
+	applyUnsettled(t, pool, "api", "wait-news:ci", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "ci-wait"}, handlers...)
 
 	assertRowHolders(t, pool, filler, root, waiter)
 	if back := issue(t, pool, waiter); back.ReleasedForWaitAt != nil || back.Phase != phase.Implementing {
 		t.Fatalf("%s after its wait ended = phase %s, release mark %v; want implementing with the mark gone", waiter, back.Phase, back.ReleasedForWaitAt)
+	}
+	if got := issue(t, pool, waiter).RunPermit; got == nil || *got != *permit {
+		t.Fatalf("%s returned on permit %+v, want its original permit %+v", waiter, got, permit)
 	}
 }

@@ -284,17 +284,6 @@ func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca
 	return h
 }
 
-// Older daemon builds ignore LEGION_TMUX_PATH, so their PATH must bypass mise shims under the
-// test's HOME while keeping the daemon's launcher directory first.
-func tmuxOnlyDir(t *testing.T, program string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.Symlink(program, filepath.Join(dir, "tmux")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 func twoTreeDigest(t *testing.T, path string) string {
 	t.Helper()
 	file, err := os.Open(path)

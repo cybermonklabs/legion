@@ -18,6 +18,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
+import { ApiError } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -562,7 +563,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // A failed issue read is reported before an item link's landing: the landing waits on the
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
-  if (issue.isError || state.isError) {
+  const stateUnavailableForScope =
+    state.isError &&
+    state.error instanceof ApiError &&
+    state.error.status === 403 &&
+    state.error.code === "OAUTH_SCOPE_REQUIRED";
+  if (issue.isError || (state.isError && !stateUnavailableForScope)) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}

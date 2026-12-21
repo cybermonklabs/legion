@@ -32,21 +32,11 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 // (record.LineFacts.ChildWaits). An issue in testing or held from implementing gives its row
 // back, as one in implementing does.
 //
-// In accepting, retro or merging, an issue keeps its slot only with a live binding
-// (record.SlotRule.KeepsSlotAt). A wait in one of those phases gives no slot back
-// (blockers.waitsOf). The fixtures in merging and accepting are unbound, so the pass's
-// ordinary release takes back their seeded slots (admit's releaseSlots). Neither gets a
-// release-for-wait mark or enters the line for a slot (record.Waiting).
-//
-// Three started issues keep theirs though a wait names them. A root in awaiting_person waits on a
-// person, and the row it holds is what its resume takes back. A tree's own root whose design
-// gate has never opened is its architect writing the design, the whole of that tree's work
-// (record.AtWork at phase.Admitted): releasing it would take the slot of the one issue of the
-// tree that is working, and it is still the root that may hand its work to a person, which this
-// test reads of it last (record.CanWaitOnPerson). And a root that arrived from another tree
-// carrying the row it held there (record.QueuedRoot) keeps it, because the line judges such a
-// root by the queued-root rule, which starts a root carrying a run whatever its links say: the
-// subtest below reads that one.
+// Accepting, retro and merging keep rows without a binding. Their prerequisite links hold no
+// work, so they release no rows and enter no waiting line (blockers.waitsOf). A person wait
+// instead reserves no row. A root whose architect is writing its design keeps its row: its
+// gate has never opened, so its work is the design. A root carrying a previously granted row
+// also keeps it while its own promotion opens the tree.
 //
 // blockers.Exempt is read by no part of this. That rule is the promotion's, about what a
 // candidate may start in spite of its links, so an issue carrying a run — which every issue in a
@@ -145,7 +135,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 
-	assertRowHolders(t, pool, allDone, noLink, onPerson, gateClosed)
+	assertRowHolders(t, pool, merging, accepting, allDone, noLink, gateClosed)
 
 	// Each released issue stands in the line for a row of its own again, marked with the moment
 	// its row was taken away, and nothing of its work moved: its phase is where it was.
@@ -170,14 +160,14 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 			t.Errorf("%s stands in the waiting line %v, want it out of the line: it holds its slot and waits for none", key, line)
 		}
 	}
-	// The unbound issues need no slot. The ordinary release, not the wait, took their rows,
-	// so they have no release mark and no place in the line.
+	// Post-review work keeps its rows. Its prerequisite links are not waits, so it has no
+	// release mark or place in the line.
 	for _, key := range []string{merging, accepting} {
 		if marked := issue(t, pool, key).ReleasedForWaitAt; marked != nil {
-			t.Errorf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", key, marked)
+			t.Errorf("%s carries a release for a wait at %v, want none: a post-review link holds no work", key, marked)
 		}
 		if slices.Contains(line, key) {
-			t.Errorf("%s stands in the waiting line %v, want it out of the line: the unbound issue needs no slot", key, line)
+			t.Errorf("%s stands in the waiting line %v, want it out: it already holds its row", key, line)
 		}
 	}
 
@@ -200,12 +190,9 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		}
 	})
 
-	// A root that arrived from another tree carrying the row it held there keeps it, though a
-	// blocker of it is not done. Such a root stands in the line as a queued root
-	// (record.QueuedRoot), whose own rule exempts the run it carries (blockers.Exempt), so the
-	// release and the promotion must read one judgement of it: released, its row goes to the
-	// candidate ahead of it in the line and no pass ever gives it back, though the line promises
-	// it keeps the row it arrived with.
+	// A root carrying its current granted row opens its own tree without giving that row to
+	// the new owed start ahead of it. Inspect the promotion's commit: a later rank-answer fact
+	// may correctly release the now-started root for its still-open prerequisite.
 	t.Run("a root that arrived from another tree keeps the row it carries", func(t *testing.T) {
 		const (
 			arrived   = "LEGION-30"
@@ -214,6 +201,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 			blocker   = "LEGION-98"
 		)
 		pool := migratedPool(t)
+		firstAdmissionProject(t, pool, testProject)
 		// One row for the project, the one this root carries: with a free row to spare the
 		// promotion would hand it straight back and hide the release behind its own grant.
 		admission := quiet(t, 1)
@@ -232,22 +220,28 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		seedLifecycle(t, pool, returning)
 		seedMirror(t, pool, returning, "in_progress")
 		oweStart(t, pool, returning, returning, phase.Implementing)
+		carriedRows := slots(t, pool)
+		permit := issue(t, pool, arrived).RunPermit
+		if permit == nil || !record.Continues(issue(t, pool, arrived)) {
+			t.Fatal("the carried row has no current admission grant")
+		}
 
-		tick(t, pool, admission, "tick")
+		spPassBeforeRank(t, pool, admission)
 
 		assertRowHolders(t, pool, arrived)
+		assertSlots(t, pool, carriedRows)
+		if promoted := issue(t, pool, arrived); promoted.HandedOverFrom != "" || promoted.Status != "in_progress" ||
+			promoted.RunPermit == nil || *promoted.RunPermit != *permit {
+			t.Fatalf("carried promotion = %+v, want its tree opened on the same current grant", promoted)
+		}
 		if got := issue(t, pool, arrived); got.ReleasedForWaitAt != nil {
 			t.Fatalf("%s is marked released for a wait at %v, want no mark: it holds the row it arrived with", arrived, got.ReleasedForWaitAt)
 		}
 	})
 }
 
-// A started issue released for a wait goes on working (releaseSlotsForWaits stops nothing), so
-// its work can pass its review while the wait still stands. Once it stands in accepting, where an
-// approval moves it in the default steps, it holds no slot by the phase rule (record.KeepsSlot),
-// so the wait has no slot to keep from it: the ordinary release clears the mark (releaseSlots,
-// which reads record.NeedsSlot over every marked issue), and the issue leaves the waiting line
-// rather than standing in it for a slot it does not need.
+// A started issue released for a wait goes on working. On reaching accepting its prerequisite
+// link no longer holds work, so the same permitted run takes its row back and leaves the line.
 func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 	t.Parallel()
 	const (
@@ -274,11 +268,11 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 	putIssue(t, pool, accepted)
 	tick(t, pool, admission, "past-review")
 
-	if got := issue(t, pool, key); got.ReleasedForWaitAt != nil || holdsSlot(t, pool, key) {
-		t.Fatalf("%s = %+v holding a slot %t, want no mark and no slot: in accepting it holds none, so no wait keeps one from it",
+	if got := issue(t, pool, key); got.ReleasedForWaitAt != nil || !holdsSlot(t, pool, key) {
+		t.Fatalf("%s = %+v holding a slot %t, want its row restored without a wait mark: an accepting run's link holds no work",
 			key, got, holdsSlot(t, pool, key))
 	}
 	if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, key) {
-		t.Fatalf("the waiting line is %v, want %s out of it: in accepting it needs no slot", line, key)
+		t.Fatalf("the waiting line is %v, want %s out of it: its permitted acceptance already holds its row", line, key)
 	}
 }

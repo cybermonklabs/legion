@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every write of an issue through PutStanding that moves the issue's gateway class (Issue.StartsNow)
-// raises its fencing counter gateway_class_seq by one in the same upsert and queues one
+// A PutStanding write that moves an issue's effective priority to or from P0 raises its fencing
+// counter gateway_class_seq by one in the same upsert and queues one
 // gateway_class outbox row targeting the issue with no Sandbox uid, keyed by the issue. A first
 // write of a P0 record queues one row and leaves the counter at the column default 1; a first
 // write of a P1 record queues none and leaves it at 1; a write that leaves the class unchanged
@@ -456,7 +456,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		if seq := readSeq(t, "LEGION-11"); seq != 8 {
 			t.Fatalf("stored seq = %d, want 8", seq)
 		}
-		if stored := readIssue(t, st, records, "LEGION-11"); stored.StartsNow() {
+		if stored := readIssue(t, st, records, "LEGION-11"); stored.AdmissionPriority() == P0 {
 			t.Fatalf("RaiseGatewayClass changed LEGION-11's class to high")
 		}
 	})

@@ -38,6 +38,11 @@ type Issue struct {
 	LingerUntil     *time.Time
 	Hold            *Hold
 	LastDispatchSeq int64
+	// RunPermit is the persisted permission of this run, read through Continues.
+	// Only GrantRunPermit, the first slot grant and a project's one cutover
+	// (CutOverRunPermits) create it. PutIssue ignores the copy's permit and ends the
+	// stored one on a new generation or workflow exit.
+	RunPermit *RunPermit
 	// OwnState is the state of its own the issue was last moved into that no task row and no
 	// Dispatch fact holds (issues.issue_state): admitted, at a generation whose tasks have not
 	// started or that has no plan rows; verifying, while its merged work's close waits over its

@@ -71,9 +71,9 @@ type gatewayClassKindFile struct {
 // dir, and answers its path: `controller: daemon` on runtime.kubernetes with the pods' small
 // reservations, the API and the worker stream bound on every interface of the driver's container
 // and advertised at its address (advertise_host), wake pacing off, so the proof's launches start
-// as they are asked, room in the cap for every issue of the run and a P0 bound of 1, which case 2
-// holds a P0 root at, no design gate, so handed-over roots start without a person's approval, no idle
-// release, since no stub ever takes a turn and a release would delete the pods the proof reads, the
+// as they are asked, room in the cap for every issue of the run, and no design gate, so handed-over
+// roots start without a person's approval. Idle release is off because no stub ever takes a turn
+// and a release would delete the pods the proof reads. It also sets the
 // stand-in shared leak check (liveLeakCheckSetting), and two GitHub Apps whose key command prints a
 // placeholder, which the boot never uses: the driver hands the daemon placeholder App tokens
 // (overrides.workflowTokens). The operator token is the package's own (testOperatorToken), which
@@ -108,7 +108,7 @@ func writeGatewayClassKindConfig(t *testing.T, dir string, f gatewayClassKindFil
 		// trades its own Dispatch token at the package's scratch broker (bootEnviron), and its
 		// runtime.kubernetes.agent_secrets is the run's kind broker (lib/kind-broker.sh).
 		"dispatch_url": f.dispatchURL, "dispatch_token_broker": true,
-		"nats_urls": []string{f.natsURL}, "admission_cap": 12, "admission_p0_bound": 1,
+		"nats_urls": []string{f.natsURL}, "admission_cap": 12,
 		"worker_wakes_per_minute": 0, "worker_boot_timeout_seconds": 900, "worker_boot_registration_deadline_intervals": 4,
 		"gates":      map[string]any{"design": []string{}},
 		"leak_check": map[string]any{"repository": leakCheck.Repository.String(), "manifest_sha256": leakCheck.ManifestSHA256},
@@ -196,9 +196,9 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	if cfg.Bind != "0.0.0.0" || cfg.AdvertiseHost != "192.0.2.10" || cfg.Port != gatewayClassKindPort || cfg.WorkerStreamPort != gatewayClassKindStreamPort {
 		t.Errorf("the daemon binds %s:%d (worker stream %d) advertised at %s", cfg.Bind, cfg.Port, cfg.WorkerStreamPort, cfg.AdvertiseHost)
 	}
-	if cfg.WorkerWakesPerMinute != 0 || cfg.AdmissionCap != 12 || cfg.AdmissionP0Bound == nil || *cfg.AdmissionP0Bound != 1 || len(cfg.Gates.Design) != 0 {
-		t.Errorf("wake pacing %d a minute, admission cap %d, P0 bound %v, design gate %v; want 0, 12, 1 and none",
-			cfg.WorkerWakesPerMinute, cfg.AdmissionCap, cfg.AdmissionP0Bound, cfg.Gates.Design)
+	if cfg.WorkerWakesPerMinute != 0 || cfg.AdmissionCap != 12 || len(cfg.Gates.Design) != 0 {
+		t.Errorf("wake pacing %d a minute, admission cap %d, design gate %v; want 0, 12 and none",
+			cfg.WorkerWakesPerMinute, cfg.AdmissionCap, cfg.Gates.Design)
 	}
 	if deadline := cfg.WorkerBootTimeout * time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals); deadline < time.Hour {
 		t.Errorf("the registration deadline is %s, want at least an hour: no stub agent registers, and a deadline inside the run fails its launches", deadline)

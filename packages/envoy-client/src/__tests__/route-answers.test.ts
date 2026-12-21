@@ -54,6 +54,26 @@ describe("the answers the table drives each write against (instance)", () => {
       target: null,
     });
   });
+
+  // A union's discriminator overlay declares its state as values alone, with no type
+  // (`keyedMembers`, packages/envoy/internal/dispatch/api/openapi.go), and an `allOf` lays that
+  // overlay over the branch: the instance is the value, in its own type, and never an object.
+  test("a schema of values alone is one of its values, also where an allOf lays it over a branch", () => {
+    expect(instance({ enum: ["pending"] }, "least")).toBe("pending");
+    expect(instance({ enum: [2, 3] }, "most")).toBe(2);
+    expect(instance({ enum: [false] }, "most")).toBe(false);
+    expect(instance({ enum: [null, "set"] }, "least")).toBeNull();
+    expect(instance({ enum: [null, "set"] }, "most")).toBe("set");
+    const branch = {
+      allOf: [
+        { type: "object", required: ["state"], properties: { state: { type: "string" } } },
+        { type: "object", required: ["state"], properties: { state: { enum: ["pending"] } } },
+      ],
+    };
+    for (const extent of ["least", "most"] as const) {
+      expect(instance(branch, extent)).toEqual({ state: "pending" });
+    }
+  });
 });
 
 describe("a stub's answer to a keyed write is one its route declares (routeAnswer)", () => {

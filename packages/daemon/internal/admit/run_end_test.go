@@ -17,11 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // appliedFactKinds is every fact type the workflow's and admission's entry functions act on, read
@@ -100,8 +100,8 @@ func appliedFactKinds(t *testing.T) []string {
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
-			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep ForceStart Handover
+			LingerDeadline MergeRead OwedPass SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
 		actual := bySource[file]
@@ -328,6 +328,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		// arrange brings the running tree to the state the fact applies on.
 		arrange func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler)
 		fact    intake.Fact
+		refused string
 		// leaves is the issue the fact takes out of the step it stands in, "" for none.
 		leaves string
 		// keeps is the issue the fact acts on and leaves in the step it stands in, its run still
@@ -387,6 +388,26 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
 		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: none,
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
+		// Force start grants only a new run, never a restart of a step already running. The
+		// running child holds its run permit, as every run in flight does once the project's cutover
+		// has run, and this prepared request names its current fences, so the already-started
+		// refusal, not stale authorization, is what keeps its step and run open.
+		"ForceStart": {{name: "a new-start request on a running child is refused and keeps its step",
+			arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, _ intake.Handler) {
+				admission.UseForceStart(true)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if _, _, err := record.NewStore().CutOverRunPermits(t.Context(), tx, testProject, fixedNow); err != nil {
+						t.Fatalf("cut over the runs in flight: %v", err)
+					}
+				})
+			},
+			fact: intake.ForceStart{Issue: planning, RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Prepared: true,
+				Request: &dispatch.ForceStartRequest{RequestID: "b812db76-195c-432d-a076-389a9ce25b14", Issue: planning, Project: testProject,
+					LastSeq: 3, Actor: dispatch.ForceStartActor{Kind: "user", ID: "owner@example.test"}, CredentialKind: "cookie",
+					Scopes: []string{"force-start"}, CreatedAt: fixedNow.Add(-time.Second), Deadline: fixedNow.Add(time.Minute)},
+				Target: intake.ForceStartFence{Present: true, Key: planning, Generation: 1, TreeRun: 1, Tree: finishedRoot, Parent: finishedRoot},
+				Root:   intake.ForceStartFence{Present: true, Key: finishedRoot, Generation: 1, TreeRun: 1, Tree: finishedRoot}},
+			keeps: planning, refused: "FORCE_START_ALREADY_STARTED"}},
 		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)
@@ -457,8 +478,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				result, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission)
+				if err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
+				}
+				if tc.refused != "" && (result.Refusal == nil || result.Refusal.Code != tc.refused) {
+					t.Fatalf("%s's refusal = %+v, want %s", kind, result.Refusal, tc.refused)
 				}
 				if tc.leaves != "" {
 					after := issue(t, pool, tc.leaves)
@@ -538,9 +563,6 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},
-		// A change of the P0 bound, which records it and makes the pass every fact that is not a
-		// Dispatch issue makes.
-		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 		// A declared wait that names no run, and the news and the due time of a wait no run of the
 		// tree holds, so each moves nothing: a wait's news and due time are read by the issue and
 		// the wait they name, which the store refuses to read empty (record.RunOfWait).

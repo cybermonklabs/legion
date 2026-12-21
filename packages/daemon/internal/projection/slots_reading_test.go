@@ -200,13 +200,13 @@ func stateCounts(reading record.SlotsReading) map[record.HolderState]record.Stat
 
 // Every slot in use is counted under exactly one of the five holder states,
 // so the five numbers add up to the slots in use, which is every issue `admission.active` names,
-// beside the cap, and a P0 holder is one of them, so the slots in use can be more than the cap.
-// The reading also gives how many of those holders are P0, the number `admission.p0Holders`
-// gives (record.SlotHolders.Add, which reads record.Issue.StartsNow), so the two are one count.
+// beside the cap, and a P0 holder is one of them like any other, so the slots in use can be more
+// than the cap only as any holder's can. The reading also gives how many of those holders are P0
+// (record.Issue.AdmissionPriority), a count for the reader that no ceiling reads.
 // Five projects: one holder in each state with a slot left free, every holder at work under a
 // full cap, no holder at all while a root waits, P0 holders within the cap (one by its own
 // priority, one by the priority Dispatch resolves, and a child of a P0 tree root that Dispatch
-// resolves to nothing, which is no P0), and P0 holders that put the slots in use above the cap.
+// resolves to nothing, which is no P0), and holders, three of them P0, above the cap.
 func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -275,13 +275,13 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 				resolvedP0.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 				f.hold(resolvedP0, slotsBefore(180))
 				// A child of the P0 root with no priority that Dispatch resolves to nothing: no P0,
-				// since admission never reads its root's priority (record.Issue.StartsNow).
+				// since admission never reads its root's priority (record.Issue.AdmissionPriority).
 				f.hold(slotsChild("ACME-33", "ACME-31", "in_progress", phase.Implementing, "c"), slotsBefore(180))
 			},
 			want: map[record.HolderState]int{record.HolderWorking: 1, record.HolderIdle: 2},
 		},
 		{
-			name:   "P0 holders put the slots in use above the cap",
+			name:   "holders above the cap, three of them P0",
 			cap:    2,
 			wantP0: 3,
 			build: func(t *testing.T, f *slotsFixture) {
@@ -293,7 +293,7 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 				held := slotsRoot("ACME-42", "in_progress", phase.Held, "b")
 				held.Hold = &record.Hold{From: phase.Implementing}
 				f.hold(held, slotsBefore(180))
-				// Three P0 holders outside it: an own P0 at work, an own P0 that Dispatch resolves
+				// Three P0 holders beside them: an own P0 at work, an own P0 that Dispatch resolves
 				// to P0 too, which waits on a person, and one resolved from another issue.
 				ownP0 := slotsRoot("ACME-43", "in_progress", phase.Implementing, "c")
 				ownP0.Priority = record.P0
@@ -332,13 +332,11 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 					reading.InUse, reading.Cap, len(state.Admission.Active), tc.cap)
 			}
 			if reading.P0 != tc.wantP0 {
-				t.Errorf("the reading says %d P0 holders, want %d: the holders admission treats as P0 (record.Issue.StartsNow)",
+				t.Errorf("the reading says %d P0 holders, want %d: the holders admission reads as P0 (record.Issue.AdmissionPriority)",
 					reading.P0, tc.wantP0)
 			}
-			if held := state.Admission.P0Holders; held == nil {
-				t.Errorf("admission.p0Holders is absent, want the reading's %d P0 holders beside it", reading.P0)
-			} else if reading.P0 != *held {
-				t.Errorf("the reading says %d P0 holders and admission.p0Holders says %d: one count of one record", reading.P0, *held)
+			if state.Admission.P0Holders != nil {
+				t.Errorf("admission.p0Holders is %d, want it absent: the ceiling counts every holder alike", *state.Admission.P0Holders)
 			}
 			if want := fmt.Sprintf("slots: %d of %d in use (%d P0): ", holders, tc.cap, tc.wantP0); !strings.HasPrefix(reading.Line, want) {
 				t.Errorf("the reading's line is %q, want it to open %q", reading.Line, want)
@@ -361,14 +359,14 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 
 // Readings (a) and (b) of started work that waits without a slot, each with its
 // number and its oldest time. Reading (a) is the members of the line's returned part that hold no
-// slot and stand in no row of admission.blocked: here an owed start, and a root released for a
-// wait whose wait has ended, which keeps the kind waiting_on_issue until its promotion, so the
-// kind does not decide it. Reading (b) is every member of the returned part that holds no slot:
-// those two and a root released for a wait that still waits on a link. A root a person answered
-// that holds its slot is a returned member in neither; an issue past its review owing a start is
-// in no line and in neither, and so are the members of the starting part. The oldest time of each
-// reading is the place in the line of its oldest member, which the issue past its review would
-// move if it were counted.
+// slot and stand in no row of admission.blocked: here an owed start, a root a person answered,
+// which holds no slot since a person's wait reserves none, an issue in merging that owes a start
+// and holds none of the row its phase keeps, and a root released for a wait whose wait has ended,
+// which keeps the kind waiting_on_issue until its promotion, so the kind does not decide it.
+// Reading (b) is every member of the returned part that holds no slot: those four and a root
+// released for a wait that still waits on a link. The members of the starting part are in
+// neither. The oldest time of each reading is the place in the line of its oldest member, here
+// the issue in merging, whose owed start is older than every other member's.
 func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	f := &slotsFixture{cap: 4}
 	// A running tree whose root holds a slot at work, its child owing its tester a start, and a
@@ -377,12 +375,13 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	f.add(slotsChild("ACME-12", "ACME-10", "testing", phase.Testing, "d"))
 	f.owes("ACME-12", slotsBefore(180))
 	f.add(slotsChild("ACME-11", "ACME-10", "todo", phase.Admitted, "c"))
-	// A root a person answered, holding the slot its wait kept.
+	// A root a person answered, holding no slot: its wait gave none back to keep.
 	answeredAt := slotsBefore(150)
 	answered := slotsRoot("ACME-20", "in_progress", phase.AwaitingPerson, "e")
 	answered.Awaiting = &record.Awaiting{Ask: "ask-20", Since: record.EventMark{Seq: 5, At: slotsBefore(300)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
-	f.hold(answered, slotsBefore(400))
+	f.add(answered)
+	f.runs("ACME-20")
 	// A root released for a wait on a link that has since finished, and one whose link is still
 	// open.
 	ended := slotsRoot("ACME-30", "in_progress", phase.Implementing, "f")
@@ -395,7 +394,8 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	f.add(waiting)
 	f.runs("ACME-40")
 	f.waitsOn("ACME-40", "ACME-92", "in_progress")
-	// An issue past its review that owes a start, older than every member of the line.
+	// An issue in merging that owes a start and holds none of the row its phase keeps, older
+	// than every other member of the line.
 	f.add(slotsRoot("ACME-50", "needs_review", phase.Merging, "h"))
 	f.runs("ACME-50")
 	f.owes("ACME-50", slotsBefore(360))
@@ -405,9 +405,10 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	state := f.project(t)
 	for key, want := range map[string]string{
 		"ACME-12": "returned returning holds no slot",
-		"ACME-20": "returned answered holds a slot",
+		"ACME-20": "returned answered holds no slot",
 		"ACME-30": "returned waiting_on_issue holds no slot",
 		"ACME-40": "returned waiting_on_issue holds no slot",
+		"ACME-50": "returned returning holds no slot",
 		"ACME-11": "starting first_phase holds no slot",
 		"ACME-60": "starting queued_root holds no slot",
 	} {
@@ -423,9 +424,6 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 			t.Fatalf("fixture: %s stands in the line as %q, want %q", key, got, want)
 		}
 	}
-	if state.Issues["ACME-50"].WaitingLine != nil {
-		t.Fatalf("fixture: ACME-50, past its review, stands in the line: %v", state.Admission.Waiting)
-	}
 	blocked := map[string]bool{}
 	for _, row := range state.Admission.Blocked {
 		blocked[row.Issue] = true
@@ -435,12 +433,12 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	}
 
 	reading := slotsReadingOf(t, state)
-	if want := (record.StateCount{Count: 2, Oldest: slotsBeforePtr(240)}); !countsEqual(reading.WaitOnlyForSlot, want) {
-		t.Errorf("reading (a), waitOnlyForSlot = %s, want %s: the owed start ACME-12 and ACME-30, released for a wait that has ended",
+	if want := (record.StateCount{Count: 4, Oldest: slotsBeforePtr(360)}); !countsEqual(reading.WaitOnlyForSlot, want) {
+		t.Errorf("reading (a), waitOnlyForSlot = %s, want %s: the owed starts of ACME-12 and ACME-50, the answered ACME-20 and ACME-30, released for a wait that has ended",
 			countSaid(reading.WaitOnlyForSlot), countSaid(want))
 	}
-	if want := (record.StateCount{Count: 3, Oldest: slotsBeforePtr(300)}); !countsEqual(reading.StartedWithoutSlot, want) {
-		t.Errorf("reading (b), startedWithoutSlot = %s, want %s: ACME-12, ACME-30 and ACME-40, which still waits on its link",
+	if want := (record.StateCount{Count: 5, Oldest: slotsBeforePtr(360)}); !countsEqual(reading.StartedWithoutSlot, want) {
+		t.Errorf("reading (b), startedWithoutSlot = %s, want %s: ACME-12, ACME-20, ACME-30, ACME-50 and ACME-40, which still waits on its link",
 			countSaid(reading.StartedWithoutSlot), countSaid(want))
 	}
 }

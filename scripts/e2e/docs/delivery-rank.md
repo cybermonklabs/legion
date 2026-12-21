@@ -86,7 +86,6 @@ The window's reconcile reads GitHub whole when the window starts and once in eac
 Dispatch's intake, reconcile, attribution, rank read and evaluator are the branch's own; nothing of Dispatch is stood in for.
 
 The six `c-rank-readers` steps use public projects and non-P0 numeric levels.
-The daemon's P0 exception remains enabled.
 The command is this checkout's `bun packages/envoy-client/bin/dispatch.ts next-issue --project <KEY>`, with an isolated home and the fixture's Dispatch credential.
 Its printed order must match the real across-project rank answer for its unblocked candidates.
 For the cap step, the fake GitHub requires the exact `merge-window` check and reports an empty queue, and Dispatch reads a cap of one.
@@ -141,8 +140,8 @@ The steps of this change's checks, each a paragraph of its check block:
 | :--- | :--- | :--- |
 | `c-one-order-admission` | project A, cap 1, a holder in its one slot, new roots N1 (P1) and N2 (P3) with N2 placed above N1; the holder moved to `backlog` | `legion state --json` and `legion state` show N2 first in a current decision that says board rank alone, and no waiting reason names a priority band (`P0` to `P3` or "no priority"); N2 takes the freed slot, `legion state --json` lists it under `admission.active`, and Dispatch shows it `in_progress` |
 | `c-one-order-window` | W1 of A (P1, place 40) and W2 of B (P3, place 30), their pull requests editing one line | W1's run is `failure` `Held by #2`, naming W2's pull request, and W2's is `success`, held by nothing |
-| `c-returned-new-work` | returned R3 (P3), sent back from `accepting` by its architect's own `request_backward_move`, and new root N1 (P1) placed above it, with one slot freed | R3 takes the slot ahead of N1, `legion state --json` lists it under `admission.active`, and its implementer's start is delivered |
-| `c-returned-oldest-first` | R90 returns first and R10, placed above it, returns after it, both by their architects' `request_backward_move`; one slot freed | R90 takes the slot ahead of R10, as above |
+| `c-returned-new-work` | a permitted run sent back from acceptance, an unpermitted owed first task, and a new root | the permitted run keeps its row and receives its task; the ranked owed first task takes the freed slot ahead of the new root |
+| `c-returned-oldest-first` | permitted send-backs, then two unpermitted owed first tasks with opposite age and board order | the permitted runs continue; the older unpermitted returned task takes the freed slot |
 | `c-own-place-admission` | root T1 (place 10), its child C (place 90) released by T1's architect, root T2 (place 50); one slot freed | T2 takes the slot ahead of C, and C stays in the line |
 | `c-own-place-window` | child C2 at place 90 under a root at place 10, and unrelated U at place 50, their pull requests editing one line | C2's run is `failure` `Held by #2`, naming U's, and U's is `success` |
 | `c-dependencies-chain` | new root D (place 10) blocked by B (place 90), B blocked by C (place 95), new root X (place 50); one slot freed, then C done, then B done | C takes the first slot while D and B stay held, B the second ahead of X, D the third |
@@ -151,7 +150,7 @@ The steps of this change's checks, each a paragraph of its check block:
 | `c-dependencies-stack` | lower layer L3 (place 90), its upper layer V (place 10), whose pull request is based on L3's branch in GitHub stack 1 onto `main`, and K3 (place 50), whose pull request edits the line L3's edits | L3's run, a request for L3 alone, is `success`, and K3's is `failure` `Held by #1, #2`, naming both layers of the stack |
 | `c-dependencies-dependant` | X (place 90), an unfinished prerequisite of Y (place 10), their pull requests editing one line | X's run and Y's are both `success`, neither held: X counts at Y's rank, and a hold compares effective ranks alone |
 | `c-dependencies-holders` | holders H and G, P0 Z blocked by H and W waiting first, placed Z, W, H, G | `legion state` counts one holder below W, and Dispatch's decision puts G below W and H, which inherits Z's place, not below it; no holder counts as P0 |
-| `c-dependencies-p0` | B, blocked on by P0 issue Q placed above it, and unblocked P0 Q2 | Q2 starts outside the cap; B stands first after Q in the line with no slot and no priority band, and takes the slot only when the holder's frees |
+| `c-dependencies-p0` | B, an unfinished prerequisite of P0 issue Q, and unblocked P0 Q2 | neither B nor Q2 starts at the full cap; when the holder frees its row, Dispatch's rank decides the next start with no priority band |
 | `c-across-order` | a1 of A placed between b1 and b2 of B, each priority against the order; `POST /api/v1/delivery-rank` for a1, b1, b2 | b1, a1, b2, none inheriting |
 | `c-across-tie` | b3 of B created before a2 of A, both of one board rank string, a2's key first | b3 before a2 |
 | `c-across-inheritance` | b0 of B, above b1, blocked by a1 of A, which stands between b1 and b2 | a1, b1, b2, with a1 inheriting from b0 |
@@ -187,7 +186,12 @@ The steps of this change's checks, each a paragraph of its check block:
 The reader release's steps, on the one order:
 `c-event-upgrade` (a pre-reader daemon's durable consumer is kept by the branch daemon, which adds the project subject);
 `c-event-unrelated-during-read`, `c-event-legacy-during-read` and `c-event-ancestor-during-read` (while an answer is held: a retitle, which changes no rank input, leaves it current, and the daemon takes it and starts the issue it ranks first; a retitle written by the Dispatch that writes no rank revision (above) makes it stale by sequence, so the daemon keeps it with that change as its unread reason, starts the issue it ranks first and reads again; and a priority change of a foreign lender's grandparent, which advances that issue's revision for the release before the one board order, leaves it current, since the answer reads the lender but neither of its ancestors, and the daemon takes it and starts the issue it ranks first);
-`c-unread-refusal`, `c-unread-move`, `c-unread-return`, `c-unread-link`, `c-unread-holder` and `c-unread-waiting` (a refused read keeps the decision read before it, which still orders the line, so the slot that frees goes to that decision's first issue and the next waits until Dispatch answers again; an answer held while a board move changes its inputs is kept as stale, the daemon starts the issue it ranks first, and the next read ranks the line the move left; work that comes back while an answer is held waits for the next read while the answer's first issue takes the free slot; an answer held while a new cross-project link makes an issue a lender is never taken as current, and the next read ranks the line by the lender; a holder's board move during a read makes the daemon read again before it counts the holders below the first waiter; and when a prerequisite finishes during a read, so one more issue waits for a slot, the daemon takes the answer in flight with no count of the holders below the first waiter, and counts them from the next read);
+`c-unread-refusal`: a refused read keeps the previous decision, so a free slot goes to its first ranked issue and the next unranked issue waits.
+`c-unread-move`: a board move leaves an answer in flight stale, so the daemon admits the issue it ranks first and reads again.
+`c-unread-return`: a run with a permit resumes while the rank answer is held. When the answer is released, it can start its ranked first issue in remaining capacity, but it cannot rank the new waiting entry.
+`c-unread-link`: a new cross-project dependency makes an answer in flight stale, and the next read ranks the line by the lender.
+`c-unread-holder`: a holder's board move during a read makes the daemon read again before it counts the holders below the first waiter.
+`c-unread-waiting`: a prerequisite finishes during a read, so one more issue waits for a slot. The daemon takes the answer in flight with no count of holders below the first waiter and counts them from the next read.
 `c-compat-mixed`, `c-compat-first-read`, `c-compat-old-dispatch` and `c-compat-write` (a pre-reader daemon beside a branch daemon, the state before the first decision, a pre-reader Dispatch with no rank route, and a project PATCH naming `rank_order`, which writes nothing by it and answers no `rank_order`);
 `c-scope-refused`, `c-scope-hidden` and `c-scope-expiry` (a credential of another project is refused; a private issue blocked by an issue of the credential's project lends it no rank, sets no `hidden_inputs` and leaks nothing; and the branch's daemon reads again, 55 to 75 s after it, a decision of the earlier Dispatch release (above) that sets `hidden_inputs`, as that release still does, and never reads again a decision without it);
 and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
@@ -198,6 +202,31 @@ A cold Go cache adds compilation work, and the earlier Dispatch build also insta
 The `c-rank-source-stack` and `c-rank-source-hidden-stack-lending` steps each wait for the next five-minute reconcile period.
 The two `c-no-setting-window` steps each wait, once the earlier process stops, for a five-minute reconcile period that no process has served, so that the branch window's first complete read is not skipped.
 The rank-source waits are configured limits, the window steps' wait ends when no process has served the period, and neither is a measurement of the current proof's duration.
+
+For a prepared run, pass `DELIVERY_RANK_DRIVER` (the prebuilt `-tags e2e` daemon test binary).
+The shared helper then builds no driver.
+`DELIVERY_RANK_TIMEOUT` overrides the 45-minute test deadline.
+These optional inputs also avoid builds inside the existing driver:
+
+| Input | Used by |
+| --- | --- |
+| `LEGION_E2E_ADMISSION_DISPATCH_BIN` | Every step that starts the current Dispatch |
+| `LEGION_E2E_ADMISSION_CURRENT_BIN` | Selected steps that run the current `legion` CLI |
+| `DELIVERY_RANK_BASE_DISPATCH` | `c-compat-old-dispatch`, which requires a real server without the rank route |
+| `DELIVERY_RANK_BASE_LEGION` | Selected steps that run an archived daemon |
+| `LEGION_E2E_ADMISSION_OMP_STANDIN` | The worker fixture when a prebuilt archived daemon is supplied |
+
+Only inputs used by the selected steps are read.
+With no relevant prebuilt input, the existing source-build route remains available, including `--base-commit`.
+With prebuilt base inputs, `--base-commit` requires their own `vcs.revision` to match and `vcs.modified` to be `false`.
+Dirty builds and binaries missing either stamp are refused.
+The archived server must still answer the rank route with 404; the current daemon must record `RankReasonNoRoute` and start no new run despite free capacity.
+
+The continuation-aware order cases are `c-order-case-1`, `c-order-case-2`, `c-order-case-3`, `c-order-case-4-priority-first` and `c-order-case-4-board-rank-alone`.
+They first require permitted send-backs to take their next implementing task on their original permit and counted row.
+Their rank and band comparisons then use genuinely unpermitted first tasks, created after that project's cutover.
+`c-dependencies-p0` requires both P0 and a new run borrowing its rank to wait at the ordinary ceiling.
+`c-unread-return` refuses the follow-up read and requires unranked work to wait, even though the stale answer still admits its ranked first issue.
 
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-returned,c-dependencies-chain` selects both returned steps and the chain.

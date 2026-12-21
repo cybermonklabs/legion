@@ -364,7 +364,7 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    { priorityTitles, wrapTitles: ownLayout?.wrapTitles }
+    { priorityTitles, projectList: "project" in listing, wrapTitles: ownLayout?.wrapTitles }
   );
 
   const model = useDataTable<Item>({

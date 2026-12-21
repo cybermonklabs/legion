@@ -1,0 +1,68 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "credential_kind": {
+      "enum": [
+        "cookie",
+        "personal_token",
+        "broker_token"
+      ],
+      "type": "string"
+    },
+    "deadline": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_seq": {
+      "type": "integer"
+    },
+    "project": {
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "request_id",
+    "project",
+    "issue",
+    "last_seq",
+    "labels",
+    "actor",
+    "credential_kind",
+    "scopes",
+    "created_at",
+    "deadline"
+  ],
+  "type": "object"
+}

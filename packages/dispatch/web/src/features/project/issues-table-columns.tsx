@@ -16,6 +16,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
+import { ForceStartControl } from "../issue/ForceStartControl";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
@@ -102,7 +103,8 @@ const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
-  wrapTitles: boolean
+  wrapTitles: boolean,
+  projectList: boolean
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -134,11 +136,14 @@ const renderings = (
     sortUndefined: "last",
     sortDescFirst: false,
     cell: ({ row }) => (
-      <PriorityControl
-        disabled={row.original.issue.status === "done"}
-        issueKey={row.original.issue.key}
-        priority={issuePriority(row.original.issue)}
-      />
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <PriorityControl
+          disabled={row.original.issue.status === "done"}
+          issueKey={row.original.issue.key}
+          priority={issuePriority(row.original.issue)}
+        />
+        {projectList ? <ForceStartControl issueKey={row.original.issue.key} /> : null}
+      </div>
     ),
   },
   queue: {
@@ -555,6 +560,7 @@ export function useIssueTableColumns(
   layout: LayoutColumns,
   {
     priorityTitles,
+    projectList = false,
     wrapTitles = false,
   }: {
     /** Each priority's title by its id, in the order the priorities read answers them, which is
@@ -562,13 +568,14 @@ export function useIssueTableColumns(
      *  with its title. One this map does not hold, a priority deleted since it was read, is
      *  named by its id. */
     readonly priorityTitles?: ReadonlyMap<string, string>;
+    readonly projectList?: boolean;
     /** Whether each title wraps onto up to eight lines, with the whole of it in its tooltip,
      *  rather than two (`IssuesTable`'s `wrapTitles`). */
     readonly wrapTitles?: boolean;
   }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles);
+    const rendering = renderings(userState, onMark, wrapTitles, projectList);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
@@ -618,5 +625,5 @@ export function useIssueTableColumns(
     // Beside the title, which is what a reader reads a row of every project's issues by.
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);
+  }, [userState, compact, onMark, layout, priorityTitles, projectList, wrapTitles]);
 }

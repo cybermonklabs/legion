@@ -14,6 +14,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import {
+  Component,
   memo,
   useCallback,
   useEffect,
@@ -57,6 +58,7 @@ import {
 } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { ClaimChip } from "../issue/ClaimChip";
+import { ForceStartControl } from "../issue/ForceStartControl";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
@@ -119,6 +121,55 @@ function cardAround(node: Element | null): HTMLElement | null {
 
 function columnAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, COLUMN_SELECTOR);
+}
+
+interface BoardForceStartFocusProps {
+  readonly boardRef: RefObject<HTMLElement | null>;
+  readonly children: ReactNode;
+}
+
+type ForceStartFocusSnapshot = { readonly card: HTMLElement; readonly key: string };
+
+/** Read the focus before React removes a card, not when the request starts. After the removal
+ *  a focus on the body would not tell us whether the reader had already left the button. */
+class BoardForceStartFocus extends Component<
+  BoardForceStartFocusProps,
+  object,
+  ForceStartFocusSnapshot | null
+> {
+  getSnapshotBeforeUpdate(): ForceStartFocusSnapshot | null {
+    const button = document.activeElement;
+    if (!(button instanceof HTMLButtonElement)) return null;
+    const card = cardAround(button);
+    const key = card?.dataset.boardCard;
+    if (
+      card === null ||
+      key === undefined ||
+      !this.props.boardRef.current?.contains(card) ||
+      button.getAttribute("aria-label") !== `Force start ${key}`
+    ) {
+      return null;
+    }
+    return { card, key };
+  }
+
+  componentDidUpdate(
+    _props: Readonly<BoardForceStartFocusProps>,
+    _state: Readonly<object>,
+    snapshot?: ForceStartFocusSnapshot | null
+  ): void {
+    if (snapshot == null || snapshot.card.isConnected || !focusOnDocument()) return;
+    const key = CSS.escape(snapshot.key);
+    this.props.boardRef.current
+      ?.querySelector<HTMLButtonElement>(
+        `[data-board-card="${key}"] button[aria-label="Force start ${key}"]`
+      )
+      ?.focus();
+  }
+
+  render(): ReactNode {
+    return this.props.children;
+  }
 }
 
 /**
@@ -220,6 +271,7 @@ function IssueCard({
           issueKey={issue.key}
           priority={issuePriority(issue)}
         />
+        <ForceStartControl issueKey={issue.key} />
         <ClaimChip claim={issue.claim} />
         <span className="flex flex-wrap items-center gap-2 empty:hidden">
           <ProgressChips progress={issue.progress} />
@@ -1197,7 +1249,7 @@ export function IssueBoard({
     <OpenedLabelsContext.Provider value={openedLabels}>
       {questionDialog}
       {controls}
-      {body}
+      <BoardForceStartFocus boardRef={boardRef}>{body}</BoardForceStartFocus>
     </OpenedLabelsContext.Provider>
   );
 }

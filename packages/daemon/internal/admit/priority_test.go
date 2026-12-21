@@ -49,9 +49,8 @@ func TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent(t *testing.
 // A person who changes a waiting issue's priority in Dispatch makes one issue.updated at the
 // status, title and rank the record already holds, and the record takes the new priority from it
 // at once, as it takes a re-rank (TestRankOnlyEventTakesTheFreeSlot), with no boot and no
-// Reconcile: the next pass reads it. A priority taken off reads as none. The priority set is P1,
-// so the issue keeps waiting at the full cap: a P0 would start outside it at that pass
-// (TestAnIssueRaisedToP0WhileItWaitsStartsAtTheNextPass).
+// Reconcile: the next pass reads it. A priority taken off reads as none. The issue keeps waiting at
+// the full cap, as an issue at any level does (TestNoLevelStartsARunOutsideTheCeiling).
 func TestAPriorityOnlyEventIsRecordedAtTheSameStatus(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -122,8 +121,7 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 // it, with no other action. Two roots wait under a full cap in board order; a P1 set on the one
 // ranked lower puts it first at the pass the event runs, and taking the priority off puts it back
 // behind its neighbour. Every entry here is a root that never ran, so the move is read inside one
-// part of the line. The priority is P1 and not P0, which starts outside the cap rather than
-// waiting first in the line (TestAnIssueRaisedToP0WhileItWaitsStartsAtTheNextPass).
+// part of the line.
 func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

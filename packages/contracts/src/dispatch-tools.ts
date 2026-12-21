@@ -11,6 +11,7 @@ import type { NodeStateInput, PointerInput } from "./dispatch-api.generated";
 import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_ISSUE_READ_EVENTS,
+  FORCE_START_REQUEST_WINDOW_MS,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
   MARKDOWN_DOCUMENT_MAX_BYTES,
@@ -121,9 +122,7 @@ const WRITE_REFUSAL_RETRY =
 const PRIORITY_SCHEDULING =
   "Numeric levels do not order delivery rank. " +
   "The admission line, the merge window and the next issue follow board rank. " +
-  "The following P0 effects remain until a later change retires them: " +
-  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-  "and a holder's resolved level determines which cap counts it. ";
+  "No level starts a run outside the admission ceiling or the measured-signal limits. ";
 
 const WRITE_RECIPIENTS_RULE =
   "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +
@@ -1519,6 +1518,40 @@ const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
 export const dispatchToolSpecs = [
+  {
+    name: "dispatch_force_start",
+    example: { issue: "DSP-1" },
+    description:
+      "Request Force start for one eligible run using the explicit force-start scope. " +
+      "Bypasses only the admission ceiling and measured capacity signals, not design approval, dependencies or other prerequisites. " +
+      `Changes neither board rank nor merge preference. Waits up to ${FORCE_START_REQUEST_WINDOW_MS / 1000} seconds for the daemon. ` +
+      "Prints the request id and state. Exits 0 only on started. Refused prints its code and prerequisite. " +
+      "Pending reports no outcome and prints the recovery command. " +
+      "Use --request to read an existing request without creating another. " +
+      "After an unsettled transport failure, repeat with the printed --key to recover the same request.",
+    arguments: (z) => ({
+      issue: z
+        .string({ min: 1 })
+        .describe("Issue key whose run to start, or whose request to recover."),
+      request: z
+        .string({ min: 1 })
+        .describe("Read this request id without creating a Force start request.")
+        .optional(),
+      key: z
+        .string({ min: 1 })
+        .describe(
+          "Retry the original create under this Idempotency-Key after an unsettled transport failure."
+        )
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const { request, key } = value as { readonly request?: unknown; readonly key?: unknown };
+        return request === undefined || key === undefined;
+      },
+      message: "Use --request for a recovery read or --key for a keyed retry, not both.",
+    },
+  },
   {
     name: "dispatch_issue",
     example: { project: "DSP", title: "Native workspace" },

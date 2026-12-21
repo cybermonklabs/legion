@@ -15,8 +15,8 @@ import (
 )
 
 // These steps read the same public projects through Dispatch, the daemons, the merge window,
-// the merge bot and the real next-issue command. Every level is non-P0. The P0 admission
-// exception stays on.
+// the merge bot and the real next-issue command. These rows use non-P0 levels; the admission
+// case c-dependencies-p0 checks P0 at the same ceiling.
 
 // nextIssue compares the actual command's printed keys with Dispatch's answer for its candidates.
 // cliShell gives the command its own home and session, with only this step's Dispatch credential.

@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "started"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "issue",
+    "state"
+  ],
+  "type": "object"
+}

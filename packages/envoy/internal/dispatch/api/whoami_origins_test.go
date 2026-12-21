@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -48,9 +49,12 @@ func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 		agentKey  = "dispatch-whoami-origins-fixture"
 	)
 	every := []string{canonical, served, former}
+	// The credential answer reads the cookie person's explicit grants.
+	database := storetest.Open(t)
 
 	mount := func(origins []string) http.Handler {
 		deps, err := NewDeps(withDocumentService(t, DepsInput{
+			Store:         database,
 			Identity:      identity.HeaderIdentity{People: unrecordedPeople{}},
 			AgentTokens:   sharedAgentTokens(t, agentKey),
 			ServerURL:     canonical,

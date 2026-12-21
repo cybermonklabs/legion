@@ -63,6 +63,8 @@ type runAt struct {
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
 // (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
 // the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
+// owesSlot says a held retro may need its permitted run's row back (SlotOwedInFact).
+// beforeSettle reads the standing the admission pass used before settlement writes change it.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -70,8 +72,9 @@ type factRuns struct {
 	handOffs      []handOff
 	after         []afterStart
 	settled       bool
-	owesSlot      bool
 	parentChanged bool
+	owesSlot      bool
+	beforeSettle  func(context.Context, pgx.Tx) error
 	endedRuns     map[string]bool
 	slotStarts    []string
 }
@@ -135,6 +138,61 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	return record.WithIssueWrites(ctx)
 }
 
+// StartTargetFact isolates a tentative start from the surrounding fact. The caller runs it under
+// a savepoint (pg.Savepoint), so a refusal discards both the writes and the isolated bookkeeping.
+// A root's re-admission may return members of its own tree; a write outside that tree is an error.
+// The workflow core materializes the handed starts and ends over runs before verify proves the
+// start, but no general settlement releases held parents or hands agents to other work.
+func (e *Engine) StartTargetFact(ctx context.Context, tx pgx.Tx, key string, start, verify func(context.Context, pgx.Tx) error) error {
+	target, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if target == nil {
+		return fmt.Errorf("target start of %s found no issue", key)
+	}
+	runs := &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}, endedRuns: map[string]bool{}}
+	ctx = record.WithFreshIssueWrites(context.WithValue(ctx, factRunsKey{}, runs))
+	if err := start(ctx, tx); err != nil {
+		return err
+	}
+	handed := runs.handedOffIssues()
+	if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
+		return err
+	}
+	if len(runs.closed) != 0 || len(runs.unrested) != 0 {
+		return fmt.Errorf("target start of %s attempted a tree continuation", key)
+	}
+	var settled []string
+	for _, written := range slices.Concat([]string{key}, record.IssuesWritten(ctx), handed, runs.named()) {
+		if slices.Contains(settled, written) {
+			continue
+		}
+		member, err := e.store.Issue(ctx, tx, written)
+		if err != nil {
+			return err
+		}
+		if member == nil || member.Tree != target.Tree {
+			return fmt.Errorf("target start of %s wrote issue %s outside its tree %s", key, written, target.Tree)
+		}
+		if written == key && member.Lingers() {
+			return fmt.Errorf("target start of %s left no live issue", key)
+		}
+		settled = append(settled, written)
+	}
+	for _, written := range settled {
+		// An empty task and place match no run. This event ends over runs without
+		// applying the core's general settle or releasing any of its waits.
+		if err := e.settleStart(ctx, tx, written, "", record.TaskPlace{}, 0, ""); err != nil {
+			return err
+		}
+	}
+	if verify != nil {
+		return verify(ctx, tx)
+	}
+	return nil
+}
+
 // DispatchParentChangedInFact says the workflow saw a newer observation change its issue's
 // parent, or first recorded an issue as a child of a live tree. That first recording can make
 // queued roots adoptable even when their Dispatch ancestry is unchanged. Admission reads this
@@ -145,8 +203,38 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 	return runs != nil && runs.parentChanged
 }
 
+// SlotOwedInFact reports whether the fact started a run whose phase keeps a slot that no
+// admission pass of the fact may have given a row: the retro of a held parent its settle released
+// (StartHeldRetro). Admission's settlement of a transaction in which no admission operation ran
+// reads the project only then (admit's Admission.SettleFact), and still reads whether the run
+// holds a permit for its row.
+func SlotOwedInFact(ctx context.Context) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && runs.owesSlot
+}
+
+// noteSlotOwed records that the fact owes a slot at its settle (SlotOwedInFact). A transaction no
+// fact opened records nothing.
+func noteSlotOwed(ctx context.Context) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.owesSlot = true
+	}
+}
+
+// BeforeSettle sets fn to run in the fact's settle (SettleFact), in the fact's transaction, before
+// the settle writes anything: admission reads there whether the read its pass ended on still
+// stands, which the settle's writes can end, and the engine settles as a settler of its own ahead
+// of admission's (admit's Admission.OpenFact, intake.OpenSettlers). A fact holds one such fn, its
+// admission's, so a second call replaces the first. A ctx no fact opened sets nothing.
+func BeforeSettle(ctx context.Context, fn func(context.Context, pgx.Tx) error) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.beforeSettle = fn
+	}
+}
+
 // SettleFact settles the record the fact left, once its last handler has applied it, in its
-// transaction (intake.Settler). The workflow core is the one settler of each issue's own objects:
+// transaction (intake.Settler). BeforeSettle runs before any settlement writes. The workflow core
+// is the one settler of each issue's own objects:
 // for each issue the fact wrote (record.IssuesWritten), and each whose run it named an end for
 // (nameEnd) though it wrote no record of that issue, as the end of a retro after a close names one
 // (retroReported), the starts the fact made of the issue's steps go to the core, which decides each
@@ -170,6 +258,11 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	runs.settled = true
+	if runs.beforeSettle != nil {
+		if err := runs.beforeSettle(ctx, tx); err != nil {
+			return err
+		}
+	}
 	settled := map[string]bool{}
 	lingered := map[string]bool{}
 	for {
@@ -383,28 +476,6 @@ const handedStartRefusedLine = "workflow: the workflow core made nothing of a st
 
 // givenStartKey is the context key of the hand-off giveStarts gives the workflow core.
 type givenStartKey struct{}
-
-// SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
-// the project's owed marks. Admission still reads the binding, which another move may have ended.
-func SlotOwedInFact(ctx context.Context) bool {
-	runs, _ := factRunsOf(ctx)
-	return runs != nil && runs.owesSlot
-}
-
-// SlotOwedAccounted records that admission has checked the project's live issues and cleared
-// their owed marks. A later start of a held retro can set the flag again (noteSlotOwed).
-func SlotOwedAccounted(ctx context.Context) {
-	if runs, err := factRunsOf(ctx); err == nil {
-		runs.owesSlot = false
-	}
-}
-
-// noteSlotOwed records that admission should check for a slot owed by this fact at settle.
-func noteSlotOwed(ctx context.Context) {
-	if runs, err := factRunsOf(ctx); err == nil {
-		runs.owesSlot = true
-	}
-}
 
 // SlotStartsAtSettle is each issue, once, whose start that waits for a slot the fact's settle wrote
 // (startOrOwe): a start the workflow core owed at once for a start handed to it (giveStarts), the

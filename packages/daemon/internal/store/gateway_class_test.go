@@ -22,10 +22,10 @@ import (
 const gatewayClassRelease = "the release that marks pods with their gateway class"
 
 // The runtime's read of one issue's gateway class, and of every issue of a project, agrees with
-// record.Issue.StartsNow on every stored record, carries the cause a mark write's line names (own
+// the issue's effective priority, carries the cause a mark write's line names (own
 // priority, resolved priority and its source issue) and a counter of at least 1, and reads a
 // missing issue or another project's record as not recorded (Recorded false, High false, Seq 0).
-func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
+func TestTheGatewayClassReadFollowsEffectivePriority(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -108,8 +108,8 @@ func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 		if got.Cause() != want.cause {
 			t.Errorf("GatewayClass(%s).Cause() = %q, want %q", issue.Key, got.Cause(), want.cause)
 		}
-		if got.High != stored.StartsNow() {
-			t.Errorf("GatewayClass(%s).High = %t, want StartsNow() = %t", issue.Key, got.High, stored.StartsNow())
+		if wantHigh := stored.AdmissionPriority() == record.P0; got.High != wantHigh {
+			t.Errorf("GatewayClass(%s).High = %t, want %t from effective priority", issue.Key, got.High, wantHigh)
 		}
 		if got.Seq < 1 {
 			t.Errorf("GatewayClass(%s).Seq = %d, want >= 1", issue.Key, got.Seq)

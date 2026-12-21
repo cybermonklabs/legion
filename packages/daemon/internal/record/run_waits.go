@@ -54,7 +54,7 @@ func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token
 }
 
 // EndRunWait ends only id on ref. A late end cannot cancel its replacement. The end owes a pass, as
-// the declaration does (PutRunWait), which gives the issue its row back (LineFacts.DeclaredWaitReturns).
+// the declaration does (PutRunWait), so admission can restore the row on the current run's permit.
 func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error) {
 	if ref.zero() {
 		return false, fmt.Errorf("end a wait: %w", errNoRun)
@@ -69,7 +69,7 @@ func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, c
 	if err != nil {
 		return false, fmt.Errorf("end the wait of %s: %w", ref.describe(), err)
 	}
-	noteRowsWritten(ctx, written)
+	noteIssueRecordRowsWritten(ctx, written, ref.Issue())
 	return written.RowsAffected() == 1, nil
 }
 

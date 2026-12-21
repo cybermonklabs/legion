@@ -9,7 +9,7 @@
 # through Agent Sandbox v1.0.3's controller under gVisor, and Dispatch's issue.updated events reach
 # its real intake over a JetStream of the run's own. Its eight cases each print what they read:
 # (1) the controller's Sandbox and its pod's first watch event carry the label; (2) a P0 root
-# whose record committed while the P0 bound held it, and whose own row then found no Sandbox, is
+# whose record committed while a dependency held it, and whose own row then found no Sandbox, is
 # launched with the label on its pod's first watch event, and a P1 root's pod carries none;
 # (3) a running pod follows its issue's own priority, with and without resolved_priority, within
 # 30 seconds of each commit; (4) an issue with no priority of its own, under a Dispatch parent

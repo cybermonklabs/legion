@@ -25,7 +25,7 @@ func (s *Postgres) StartHandout(ctx context.Context, tx pgx.Tx, issue string) er
 	if err != nil {
 		return fmt.Errorf("start a handout to %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -34,7 +34,7 @@ func (s *Postgres) RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string)
 	if err != nil {
 		return fmt.Errorf("restart the catch-up cursor of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -55,7 +55,7 @@ func (s *Postgres) Declare(ctx context.Context, tx pgx.Tx, issue string, mark Ev
 	if err != nil {
 		return fmt.Errorf("declare a hand-back of %s at %d: %w", issue, mark.Seq, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -67,7 +67,7 @@ func (s *Postgres) TakeInThrough(ctx context.Context, tx pgx.Tx, issue string, s
 	if err != nil {
 		return fmt.Errorf("take in the hand-backs of %s through %d: %w", issue, seq, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -76,7 +76,7 @@ func (s *Postgres) ClearDeclared(ctx context.Context, tx pgx.Tx, issue string) e
 	if err != nil {
 		return fmt.Errorf("clear the hand-back of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -99,7 +99,7 @@ func (s *Postgres) SetCaughtUp(ctx context.Context, tx pgx.Tx, issue string, seq
 	if err != nil {
 		return fmt.Errorf("set the catch-up cursor of %s at %d: %w", issue, seq, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, issue)
 	return nil
 }
 
@@ -127,8 +127,10 @@ func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue strin
 	if seq < 0 {
 		return fmt.Errorf("set the check states cursor of %s: sequence %d is negative", issue, seq)
 	}
-	if _, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2) where key = $1`, issue, seq); err != nil {
+	tag, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2) where key = $1`, issue, seq)
+	if err != nil {
 		return fmt.Errorf("set the check states cursor of %s at %d: %w", issue, seq, err)
 	}
+	noteIssueRecordRows(ctx, tag, issue)
 	return nil
 }

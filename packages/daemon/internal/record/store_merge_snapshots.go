@@ -81,6 +81,7 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 	}
 	if tag.RowsAffected() == 1 {
 		noteIssueWrite(ctx, issue)
+		noteIssueRecords(ctx, issue)
 		return true, nil
 	}
 	var recorded bool
@@ -115,6 +116,7 @@ func (s *Postgres) PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue stri
 		return fmt.Errorf("record the merge %s's next change starts from: the issue has no record", issue)
 	}
 	noteIssueWrite(ctx, issue)
+	noteIssueRecords(ctx, issue)
 	return nil
 }
 
@@ -146,6 +148,7 @@ func (s *Postgres) FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue
 		return false, nil
 	}
 	noteIssueWrite(ctx, issue)
+	noteIssueRecords(ctx, issue)
 	return true, nil
 }
 
@@ -203,6 +206,7 @@ func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue s
 		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s from pull request #%d: %w", issue, merge.Number, err)
 	}
 	noteIssueWrite(ctx, issue)
+	noteIssueRecords(ctx, issue)
 	return stored, true, nil
 }
 
@@ -216,7 +220,7 @@ func (s *Postgres) ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("confirm that the work of %s never merged: the issue has no record", key)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return nil
 }
 
@@ -229,6 +233,6 @@ func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx
 	if err != nil {
 		return false, fmt.Errorf("take the never-merged confirmation of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
+	noteIssueRecordRowsWritten(ctx, tag, key)
 	return tag.RowsAffected() == 1, nil
 }
