@@ -217,15 +217,22 @@ func (l *PG) CheckSchema(ctx context.Context) error {
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
 func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error) {
+	if s.Fork != nil {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: a fork needs CreateFork: %w", ErrWriter)
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return l.create(ctx, id, creator, s, nil)
+}
+
+func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s SessionSpec, open *event.Event) (uuid.UUID, error) {
 	if !creator.CanAct() {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
 	}
 	if s.Depth < 0 {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return uuid.Nil, err
 	}
 	var workspace *string
 	if s.Workspace != nil {
@@ -252,9 +259,26 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 	if s.Key != "" {
 		key = &s.Key
 	}
+	var forkSession *uuid.UUID
+	var forkSeq *int64
+	var keep []string
+	var headSeq int64
+	if s.Fork != nil {
+		forkSession, forkSeq, keep = &s.Fork.Session, &s.Fork.Seq, s.Fork.Keep
+		headSeq = s.Fork.Seq
+	}
+	var parentSeq *int64
+	if s.ParentSeq != 0 {
+		parentSeq = &s.ParentSeq
+	}
 	created := id
 	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		created = id
+		if s.Fork != nil {
+			if err := l.checkForkSource(ctx, tx, creator, *s.Fork); err != nil {
+				return err
+			}
+		}
 		owner := creator
 		ancestors := []uuid.UUID{}
 		root := s.Root
@@ -301,18 +325,30 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 		}
 		ownerText := owner.String()
 		err := tx.QueryRow(ctx, pg.Write(`
-			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors,
+				fork_session, fork_seq, fork_keep, head_seq, one_turn, parent_seq, worktree_pending)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 			on conflict do nothing
 			returning id`,
-			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors)).Scan(&created)
+			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors,
+			forkSession, forkSeq, keep, headSeq, s.OneTurn, parentSeq, s.WorktreePending)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if s.Parent == nil {
-				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
-					ownerText, key)).Scan(&created)
+			if key != nil {
+				if s.Parent == nil {
+					err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
+						ownerText, key)).Scan(&created)
+				} else {
+					err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+						*s.Parent, key)).Scan(&created)
+				}
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
 			}
-			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
-				*s.Parent, key)).Scan(&created)
+			return fmt.Errorf("%w: %s", ErrSessionExists, id)
+		}
+		if err == nil && open != nil {
+			_, _, err = appendEvents(ctx, tx, id, nil, forkDoor, event.Actor{}, nil, AppendOpts{}, []event.Event{*open})
 		}
 		return err
 	})
