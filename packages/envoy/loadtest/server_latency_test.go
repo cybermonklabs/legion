@@ -290,6 +290,33 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		over.wantVerdict(t, questionMapRoute, "FAIL", "2 of 1,000 answers are 5xx")
 	})
 
+	t.Run("a line with aborted=true is a 5xx whatever status it sent", func(t *testing.T) {
+		const download = "GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}"
+		prod := serverLatencyOver(t, readTestdata(t, filepath.Join("accesslog", "production.txt")), "--from", "2026-12-02T00:00:00Z")
+		prod.wantCells(t, download, map[string]string{"count": "1", "5xx": "1", "503": "0"})
+		prod.wantVerdict(t, download, "FAIL", "1 of 1 answers are 5xx")
+
+		base := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")
+		aborted := func(n int) latencyResult {
+			var b strings.Builder
+			at := latencyWindowStart
+			logLines(&b, &at, base, 1000-n, 200, 9)
+			logLines(&b, &at, withFields(base, map[string]string{"stream_end": "write", "aborted": "true"}), n, 200, 9)
+			return serverLatencyOver(t, b.String(), "--from", from, "--routes", routesFile(t, questionMapRoute))
+		}
+		one := aborted(1)
+		one.wantPass(t)
+		one.wantCells(t, questionMapRoute, map[string]string{"count": "1,000", "5xx": "1", "503": "0", "verdict": "pass"})
+		two := aborted(2)
+		two.wantFail(t)
+		two.wantVerdict(t, questionMapRoute, "FAIL", "2 of 1,000 answers are 5xx")
+
+		var b strings.Builder
+		at := latencyWindowStart
+		logLines(&b, &at, withFields(base, map[string]string{"aborted": "maybe"}), 1, 200, 9)
+		serverLatencyOver(t, b.String(), "--from", from).wantFail(t, `malformed request line 1: aborted="maybe" does not parse`)
+	})
+
 	t.Run("a malformed request line is counted and named", func(t *testing.T) {
 		log := readTestdata(t, "request-lines-stack.txt")
 		line := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")

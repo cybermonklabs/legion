@@ -25,6 +25,8 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:go_files",  # keep
         "//packages/envoy/internal/dispatch/legion/legiontest:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:go_files",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed:go_files",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest/listseed:go_files",  # keep
     ],
     deps = [
         ":issuecolumns",

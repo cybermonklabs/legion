@@ -332,7 +332,8 @@ func judgeHeapOnly(t *testing.T, runs []heapOnlyRun) heapOnlyVerdict {
 // update of issues per write, heap-only, fails term (d)(1) of that kind alone, for each kind; one
 // more update of issues that is not heap-only per create fails (d)(2); two writes of
 // issue_last_event per event fail (d)(3); and a third added index of issues fails (c), as does a
-// head without one of the two indexes of the list order.
+// head without one of the two indexes of the list order, and a head without an index of the base,
+// whose size term (b) then does not judge in that head.
 func TestTheHeapOnlyJudgeFailsEachTermOnItsFixtureCase(t *testing.T) {
 	type fixtureCase struct {
 		name   string
@@ -361,6 +362,10 @@ func TestTheHeapOnlyJudgeFailsEachTermOnItsFixtureCase(t *testing.T) {
 			delete(runs[2].object(t, "issues", "indexes"), "issues_project_list_order")
 			delete(runs[2].object(t, "issues", "index_definitions"), "issues_project_list_order")
 		}, termIndexes, ""},
+		fixtureCase{"a head without the base's index issues_repo fails (c)", func(t *testing.T, runs []heapOnlyRun) {
+			delete(runs[2].object(t, "issues", "indexes"), "issues_repo")
+			delete(runs[2].object(t, "issues", "index_definitions"), "issues_repo")
+		}, termIndexes, "the index issues_repo of issues at the first snapshot"},
 	)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -624,10 +629,12 @@ func TestTheHeapOnlyJudgeJudgesTheRowsWithoutPgWalinspect(t *testing.T) {
 // issue_last_event that holds no rows of it for a kind; a kind whose two readings after its driver
 // stopped differ, whose first was read less than 10 s after it, or that was read once; and a head
 // run without the definition of an index the base lacks. It refuses alike the runs whose sizes or
-// builds the terms cannot judge: a run with no size at its first snapshot of the heap of issues or
-// of an index of issues the base has, which term (b) would otherwise read as 0; a run given in the
-// place of the other side's; two base runs of two builds, two head runs of two builds, and head
-// runs of the base runs' build.
+// builds the terms cannot judge: a run with no size at its first snapshot of the heap of issues, a
+// base run with none of an index of issues the base has, and a head run with none of such an index
+// it has, which term (b) would otherwise read as 0; a run given in the place of the other side's;
+// two base runs of two builds, two head runs of two builds, and head runs of the base runs' build;
+// and one run given twice, as a base run or as a head run, since the terms compare two runs of each
+// side.
 func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -658,8 +665,8 @@ func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
 		{"a run without the heap size of issues", func(t *testing.T, runs []heapOnlyRun) {
 			delete(runs[3].object(t, "issues"), "heap_bytes")
 		}, "no size at the first snapshot of heap-only-head-2's heap of issues, which term (b) judges"},
-		{"a run without the size of an index the base has", func(t *testing.T, runs []heapOnlyRun) {
-			delete(runs[2].object(t, "issues", "indexes"), "issues_repo")
+		{"a head run with a null size of an index the base has", func(t *testing.T, runs []heapOnlyRun) {
+			runs[2].object(t, "issues", "indexes")["issues_repo"] = []any{nil, 122880.0}
 		}, "no size at the first snapshot of heap-only-head-1's index issues_repo of issues, which term (b) judges"},
 		{"a base run with a null size of an index", func(t *testing.T, runs []heapOnlyRun) {
 			runs[1].object(t, "issues", "indexes")["issues_pkey"] = []any{nil, 983040.0}
@@ -679,6 +686,12 @@ func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
 		{"head runs of the base runs' build", func(t *testing.T, runs []heapOnlyRun) {
 			runs[2]["dispatch_commit"], runs[3]["dispatch_commit"] = runs[0]["dispatch_commit"], runs[0]["dispatch_commit"]
 		}, "the head runs name the base runs' dispatch_commit 0e86f0fabf735b4a2fa51064d0cd3395b43ffd2a, and must name another"},
+		{"one base run given twice", func(t *testing.T, runs []heapOnlyRun) {
+			runs[1] = heapOnlyFixture(t, "base", "heap-only-base-1")
+		}, "heap-only-base-1 is given more than once"},
+		{"one head run given twice", func(t *testing.T, runs []heapOnlyRun) {
+			runs[3] = heapOnlyFixture(t, "head", "heap-only-head-1")
+		}, "heap-only-head-1 is given more than once"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			runs := heapOnlyRuns(t)

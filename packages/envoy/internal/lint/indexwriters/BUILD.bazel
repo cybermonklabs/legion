@@ -28,6 +28,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/graphstore:go_files",  # keep
         "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
         "//packages/envoy/internal/dispatch/refs:go_files",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest/listseed:go_files",  # keep
     ],
     deps = [
         ":indexwriters",

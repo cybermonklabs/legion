@@ -1,4 +1,4 @@
--- 20261204155007_issues_autovacuum.up.sql
+-- 20261221144802_issues_autovacuum.up.sql
 --
 -- issues carries its own autovacuum settings (dispatch://INFRA-7548, the Design's "Autovacuum of
 -- `issues`"): autovacuum_vacuum_scale_factor = 0 and autovacuum_vacuum_threshold = 100, so

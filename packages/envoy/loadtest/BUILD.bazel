@@ -273,7 +273,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
-        # heaponly_test.go runs this script's heap-only-judge mode.
+        # heaponly_test.go runs this script's heap-only-judge mode, and accesslog_issuelist_test.go its render.
         "job/issue-list-run.sh",  # keep
         # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep

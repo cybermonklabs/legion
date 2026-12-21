@@ -132,7 +132,7 @@ same step before and after its change, and compares the two rows.
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
 | `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `check-stream`, `v1-same`, `lint-counts`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
 | `job/v2-tenfold-count-cap.patch` | c-v2-tenfold's second negative control: Dispatch's `/api/v2` issue list with its `total` capped at 1,000, applied to a scratch commit of the head and never merged (The issue list's checks in a Job, below) |
-| `job/v2-tenfold-start-state.sh` | run-step.sh's `--before-window` script of the `v2-tenfold` mode: c-v2-tenfold's start state of `issues` before the probe and the warm-up, at least 50% of its heap pages not all-visible right after updates that change no value and before any autovacuum, with each build's own settings of `issues` kept, or, with `ISSUE_LIST_V2_START_STATE=skip`, a reading of `issues` at that moment alone (`issue-list-run.sh`'s `v2-start-state` mode) |
+| `job/v2-tenfold-start-state.sh` | run-step.sh's `--before-window` script of the `v2-tenfold` mode: c-v2-tenfold's start state of `issues` before the probe and the warm-up, updates that change no value, read right after them and before any autovacuum (the judge's visibility recovery holds at least 50% of its heap pages not all-visible then), with each build's own settings of `issues` kept, or, with `ISSUE_LIST_V2_START_STATE=skip` on the base side alone, a reading of `issues` at that moment alone (`issue-list-run.sh`'s `v2-start-state` mode) |
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
 | `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
 | `testdata/summary-polls.json` | The `requests.routes` and `set_aside` of the polls capture step's `summary.json`, with the command that captured it, which `server_latency_test.go` reads |
@@ -934,13 +934,15 @@ It reads Dispatch's request lines, the one line each served request writes
 (`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
-the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at
-most 1,000 ms, and 1,000 × 5xx at most the count.
+the 5xx count (a status of 500 to 599, or a line with `aborted=true`, an answer that ended before
+its last byte whatever status it had sent), the 503 count, and the mean of `db_ms`. Each route is
+judged: p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
 
 - `--routes` lists the routes the run must cover, one `<METHOD> <route pattern>` a line, as the
   request line names them (blank lines and `#` lines skipped). A listed route with no line fails
   the run, and a route it does not list is reported as `not listed` and not judged.
-- A request line that does not parse is counted and named by its line number, and fails the run.
+- A request line that does not parse is counted and named by its line number, and fails the run;
+  so does one whose `aborted` is not a boolean.
   A line that is no request line is skipped and counted.
 - `--scheduled` reads the step's `summary.json` and needs `--routes`. Each mix line of
   `requests.routes`, keyed `<caller> GET <template>`, is credited to the one listed route whose
@@ -959,7 +961,8 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
 `server_latency_test.go` holds it to two captured logs: `testdata/request-lines-production.txt`
 (production's request log) and `testdata/request-lines-stack.txt` (a stack's `dispatch.log`), each
 with the command that captured it on its first lines and with `host`, `address` and `peer` replaced
-by documentation values; and to `testdata/summary-polls.json`, the schedule of the polls capture
+by documentation values; to production's aborted download in `testdata/accesslog/production.txt`;
+and to `testdata/summary-polls.json`, the schedule of the polls capture
 step (two minutes at 101.58 requests a second, the head's `loadgen` against the base's server).
 
 ## The document-room steps
@@ -4374,24 +4377,30 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   `at`, `relpages`, `relallvisible` and `autovacuum_count`), the report also gives each reading's
   share of the heap pages of `issues` that are all-visible and the autovacuum runs on `issues`
   between them, and under `-judge` it judges the visibility recovery of `issues` as a verdict of
-  its own: at least one autovacuum of `issues` from the reading after the updates to the window's
-  start, and at least 90% of its heap pages all-visible at the window's start. Where the first
-  reading is `start state skipped` (the Job's `ISSUE_LIST_V2_START_STATE=skip`), the report says
-  the start state was skipped and judges no recovery. It refuses readings without one of the
-  moments, with another, or with both a reading after the updates and a skipped start state. It
-  exits 1 naming each verdict that fails, joined by `; `: `N of M rows of the /api/v2 issue list
-  fail the read limits over` the whole window, the window's last 5 minutes, or each; `N forms of
-  the /api/v2 issue list reached no last page of their answer in the window: <forms>`; and `the
-  visibility of issues did not recover before the window: <the readings>`. It prints `PASS: every
-  one of N rows of the /api/v2 issue list meets the read limits over the whole window, and over
-  the window's last 5 minutes, ..., judged alone (...)` where the rows pass, and a `PASS:` or
-  `FAIL:` line of each other verdict it judges. A mix with a line of `GET /api/v1/issues`, and no
-  mix, are refused. `TestTheV2FormsJudgeHoldsEachFormToTheReadLimits`,
+  its own: at least 50% of its heap pages not all-visible at the reading after the updates, at
+  least one autovacuum of `issues` from that reading to the window's start, and at least 90% of
+  its heap pages all-visible at the window's start. Where the first reading is `start state
+  skipped` (the Job's `ISSUE_LIST_V2_START_STATE=skip`, which the base side alone may take), the
+  report says the start state was skipped and judges no recovery. It refuses readings without one
+  of the moments, with another, or with both a reading after the updates and a skipped start
+  state; readings with no `-from`; a window-start reading taken more than 2 s after `-from`, the
+  reader's wait before it asks again for an analyze of `issues` that an autovacuum holds, since a
+  later reading waited for an autovacuum that may have ended in the window and would count as
+  before it; and under `-expect-head` a skipped start state, since the head's run judges the
+  recovery from its updates. It exits 1 naming each verdict that fails, joined by `; `: `N of M
+  rows of the /api/v2 issue list fail the read limits over` the whole window, the window's last 5
+  minutes, or each; `N forms of the /api/v2 issue list reached no last page of their answer in the
+  window: <forms>`; and `the visibility of issues did not recover before the window: <the
+  readings>`. It prints `PASS: every one of N rows of the /api/v2 issue list meets the read limits
+  over the whole window, and over the window's last 5 minutes, ..., judged alone (...)` where the
+  rows pass, and a `PASS:` or `FAIL:` line of each other verdict it judges. A mix with a line of
+  `GET /api/v1/issues`, and no mix, are refused. `TestTheV2FormsJudgeHoldsEachFormToTheReadLimits`,
   `TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone`,
   `TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage`,
   `TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsStartAndEnd`,
-  `TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover` and
-  `TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState` hold it to its rule.
+  `TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover`,
+  `TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState` and
+  `TestTheV2FormsJudgeRefusesReadingsItCannotJudge` hold it to its rule.
 
 `testdata/accesslog/production.txt` holds one production line of each shape (200, 304, 499, the
 agents list's 503 with `roster_wait_ms`, a session's write with `credential=`, a search with
@@ -4507,9 +4516,10 @@ mode, which the script's header describes in full:
   the mix at `--requests 10.98`, 1,000 sessions, writes at 20.6 a second (ten times production's
   ~177,700 a day), a 5-minute warm-up, a 30-minute window and `LOADTEST_MAX_BUSY_BEFORE=1`; then
   `loadgen accesslog -judge` over the window with the step's `summary.json` and `samples.json`,
-  and `-expect-head` on the head side, into `report.md`, which names both commits, the PostgreSQL
-  version and its extensions, and the container's CPU and memory at the step's start and end. It
-  also writes to the bucket the request lines `TestTheAccessLogJudgeGroupsByFormAndSizeClass`
+  and `-expect-head` on the head side, into `report.md`, which names both commits, the runtime
+  (`go version` of Dispatch's server and of `loadgen`, and `uname -sr`), the PostgreSQL version and
+  its extensions, and the container's CPU and memory at the step's start and end. It also writes to
+  the bucket the request lines `TestTheAccessLogJudgeGroupsByFormAndSizeClass`
   reads from `testdata/accesslog/`, each host, address and peer made a placeholder: at the base
   the first 20 lines of the priority page's forms, `issue-list-base-advances.txt`; at the head, of
   the forms' lines, the first 5 with each of `first_byte_ms`, `stream_end`, `status=499` and
@@ -4682,10 +4692,11 @@ mode, which the script's header describes in full:
   their independent pagers and offset strides are described under The INFRA-7548 mix.
   The step's `--before-window` script, `job/v2-tenfold-start-state.sh`, makes the start state of `issues`
   after the step's reset and before its probe and warm-up (the script's header, `v2-start-state`):
-  at least 50% of its heap pages not all-visible, read right after its updates (the reading `after the updates`),
+  updates that change no value, read right after them (the reading `after the updates`),
   before any autovacuum, and each build's own settings of `issues` back.
   With `ISSUE_LIST_V2_START_STATE=skip` the script makes no update and refuses nothing:
   it takes the reading alone at that moment, named `start state skipped`, and `report.md` and `v2-tenfold.json` say the start state was skipped.
+  The base side alone may skip it: the render and the Job refuse `skip` at `ISSUE_LIST_SIDE=head`, whose run judges the start state and its recovery.
   Beside the step, a reader in the background takes two readings, at the window's start and at its end,
   as common.sh's `wait_for_window` gives them (Acting at a moment of the window, above):
   the share of the heap pages of `issues` that are all-visible, `relallvisible` over `relpages` of `pg_class`,
@@ -4704,8 +4715,11 @@ mode, which the script's header describes in full:
   an incomplete original-value pass or an added value set that missed its first or last page fails;
   and the three readings with the autovacuum runs on `issues` between them,
   the visibility recovery judged as a verdict of its own beside the read limits:
-  at least one autovacuum of `issues` from the reading after the updates to the window's start,
+  at least 50% of the heap pages of `issues` not all-visible at the reading after the updates,
+  at least one autovacuum of `issues` from that reading to the window's start,
   and at least 90% of its heap pages all-visible at the window's start.
+  The judge refuses the readings, giving no verdict, where the window-start reading was taken more than 2 s after the window's start,
+  the reader's wait before it asks again for an analyze that an autovacuum holds.
   No manual vacuum follows the reading after the updates, and a skipped start state's recovery is not judged.
   Then the totals after the window:
   `stack.sh start-dispatch` starts Dispatch again, which the step stopped, on the step's database as the window's writes left it,
@@ -4728,8 +4742,10 @@ mode, which the script's header describes in full:
   each page's `total` must equal its form's count, null for `changed_after`, and a form that did not read the page past its end fails,
   which `loadgen issue-list-totals -forms <the forms> -pages <the pages read> -json <totals.json>` judges,
   printing the totals' table (`TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount` holds it to that rule).
-  It writes `report.md`, the judge's report and then the totals' table,
-  and `v2-tenfold.json`: the run, the commits, the corpus, the window, the all-visible readings,
+  It writes `report.md`: the issues of the seeded template every reset clones, read by `select count(*)`,
+  with the corpus's and the stack's own seed's among them (164,710 at `Tenfold`: the corpus's 163,710 and the seed's 1,000),
+  the judge's report and then the totals' table;
+  and `v2-tenfold.json`: the run, the commits, the corpus, the database's issues (`database_issues`), the window, the all-visible readings,
   the judge's command, rows and verdict (each row over the whole window and its last 5 minutes),
   and each form's count, pages, each page's verdict, and totals,
   beside `totals-pages.jsonl`, `totals-counts.tsv` and the totals' `totals-dispatch.log`.
@@ -4804,14 +4820,15 @@ mode, which the script's header describes in full:
 - `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`
   prints the script's header.
 - `heap-only-judge RUN RUN RUN RUN` is the submitter's too, after four `heap-only` runs:
-  two at the base, then two at the head, each a run's name under `ISSUE_LIST_BUCKET`,
+  two at the base, then two at the head, four different runs, each a run's name under `ISSUE_LIST_BUCKET`,
   whose `heap-only.json` it reads with `gcloud storage cat`.
   It prints the four runs' tables and c-heap-only's verdict term by term, for each head run on its own:
   (a) its HOT share of `issues` updates at least the lower base share less 0.02 percentage point
   (six base runs spanned 0.0115 point, and the widest of their 225 pairings needs 0.0084);
   (b) the heap of `issues` and each index of `issues` that the base has at its first snapshot
   at most the larger base value plus the larger of the two base runs' difference of it and one 8 KiB page (8,192 bytes),
-  its line giving the base values, which allowance it took and each head run's value;
+  its line giving the base values, which allowance it took and each head run's value
+  (a head run that lacks such an index fails (c), and (b) does not judge that index in it);
   (c) its indexes of `issues` the base's and `issues_list_order` and `issues_project_list_order`, which R7's page needs, and no other,
   and each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
   and failed when its definition names a column the append writes
@@ -4837,12 +4854,15 @@ mode, which the script's header describes in full:
   and the measured autovacuum and autoanalyze counts and time of `issues` and `issue_last_event`,
   without attributing any record to an operation or a process.
   Its last line is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1).
-  It refuses (exit 2) four runs it cannot read, a run with no write request or no update of `issues` to judge,
+  It refuses (exit 2) four runs it cannot read, one run given twice,
+  a run with no write request or no update of `issues` to judge,
   a run without the kinds phase's object (any run before the phase),
   a run without the row counts of a kind (any run before those readings),
   a kind whose counts were not read at least 10 s after its driver stopped and again with the two readings equal,
   a head run whose snapshots hold no definition of an index the base lacks,
-  a run with no size at its first snapshot of the heap of `issues` or of an index of `issues` the base has, which (b) would otherwise read as 0,
+  a run with no size at its first snapshot of the heap of `issues`,
+  a base run with none of an index of `issues` the base has, and a head run with none of such an index it has,
+  which (b) would otherwise read as 0,
   a run whose `side` is not its place's (two base, then two head),
   and runs whose builds do not hold apart: the two base runs must name one `dispatch_commit`, and the two head runs another one.
   It touches no cluster.
@@ -4853,7 +4873,8 @@ mode, which the script's header describes in full:
   with each phase's row counts, its two readings after the kind and a few of the relations its records hold blocks of.
   Its fixture cases show that each term can fail, as c-heap-only's negative control names them:
   one more update of `issues` per write fails (1), one more update of `issues` that is not heap-only per create fails (2),
-  two writes of `issue_last_event` per event fail (3), and a third added index of `issues` fails (c).
+  two writes of `issue_last_event` per event fail (3), and a third added index of `issues` fails (c),
+  as does a head without an index of the base.
 
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
@@ -4889,7 +4910,7 @@ compute class, the deadline, the CPU and the memory, each number a placeholder b
 it was estimated from, or beside the run that measured it);
 the render refuses an unset name, a value of the wrong form, and a Job
 that still holds a `${NAME}`.
-`ISSUE_LIST_V2_START_STATE` is `v2-tenfold`'s alone, `skip` or empty: the render and the Job refuse any other value, and any value for another mode.
+`ISSUE_LIST_V2_START_STATE` is `v2-tenfold`'s alone, `skip` or empty: the render and the Job refuse any other value, any value for another mode, and `skip` at `ISSUE_LIST_SIDE=head`.
 `load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
 `heap-only` likewise with a 2-hour deadline, which holds two runs of at most about 51 minutes with the kinds phase, its quiet gate's 10 minutes at most and each kind's row counts' minute at most to settle among them (`render_mode`'s row),

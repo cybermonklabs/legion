@@ -25,4 +25,8 @@ type serverIssueListState struct {
 	// streamIssues, inside the stream's transaction; nil on every deployed server. Only a test
 	// sets it to hold a fetch, terminate the backend, or trigger a timeout between fetches.
 	issueStreamBeforeFetch func(ctx context.Context, fetch int, tx pgx.Tx) error
+	// routeStatusBeforeSummaries runs in each /api/v2 issue-list read filtered by route_status
+	// once it has read its candidates and before it reads its page's summaries; nil on every
+	// deployed server. Only a test sets it, to write to the listed issues between the two reads.
+	routeStatusBeforeSummaries func()
 }

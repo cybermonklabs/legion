@@ -382,6 +382,10 @@ type routeRow struct {
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
+	// DescriptionAtV1 is the route's prose at its /api/v1 mount, for a row whose /api/v1 answer
+	// stays what it was where its /api/v2 answer, which Description states, differs; empty, both
+	// mounts carry Description.
+	DescriptionAtV1 string
 	// Handler answers the route.
 	Handler http.HandlerFunc
 	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
@@ -672,7 +676,8 @@ func documentOwnerOf(pattern string) documentOwnerKind {
 
 // mountRow is the apiRoutes of one routeRow: one at /api/v2, and one at /api/v1 first where its
 // Versions is both, its zero value, whose successor is the /api/v2 one. Each carries the row's
-// own columns, its body bound resolved.
+// own columns, its body bound resolved, and the /api/v1 one carries DescriptionAtV1 as its
+// Description where the row names one.
 func mountRow(row routeRow) []apiRoute {
 	versions := []apiVersion{apiV1, apiV2}
 	if row.Versions == onlyV2 {
@@ -685,6 +690,9 @@ func mountRow(row routeRow) []apiRoute {
 		mounted.BodyLimit = row.bodyLimit()
 		if version == apiV1 {
 			mounted.Successor = successor{Method: row.Method, Pattern: row.Pattern}
+			if row.DescriptionAtV1 != "" {
+				mounted.Description = row.DescriptionAtV1
+			}
 		}
 		routes = append(routes, mounted)
 	}

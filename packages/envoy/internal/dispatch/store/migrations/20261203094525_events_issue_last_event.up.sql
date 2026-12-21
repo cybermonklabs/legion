@@ -1,8 +1,11 @@
 -- 20261203094525_events_issue_last_event.up.sql — keeps 20261203094524's issue_last_event equal
 -- to the largest events.id of each issue, with no row for an issue that has no event, across every
--- writer of events (INFRA-7548).
+-- insert, delete and truncate of events (INFRA-7548).
 --
--- Three statement triggers on events alone cover every path:
+-- Three statement triggers on events alone keep it. No trigger covers an update of
+-- events.issue_key, which would move an event to another issue, and the delete trigger takes no
+-- lock of the issue, so a delete that races an append of the same issue can leave the row below
+-- the issue's newest event. No production statement updates events.issue_key or deletes an event.
 --
 --   - after insert (referencing new table as appended): writes, for each issue the statement
 --     inserted events of, greatest(coalesce(<the issue's stored id>, (select max(e.id) from events
