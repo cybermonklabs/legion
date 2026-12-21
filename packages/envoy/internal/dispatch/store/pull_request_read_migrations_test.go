@@ -23,17 +23,29 @@ var pullRequestReadMigrations = []int{
 }
 
 // catalogOfTheSchema is one line for each column, constraint, index, function and trigger of the
-// store's schema, in one order, so two stores' schemas compare as two strings.
+// store's schema, in one order, so two stores' schemas compare as two strings. It leaves out a
+// partition bound to a value list, a project's partition of a table partitioned by project: a
+// migration makes one for each project that exists when it runs (20261221045323), so it follows
+// the rows of projects, and each of its columns, constraints and indexes is its parent's, which
+// the catalog lists.
 const catalogOfTheSchema = `
+	with project_partitions as (
+		select k.oid from pg_class k
+		where k.relnamespace = current_schema()::regnamespace and k.relispartition
+			and pg_get_expr(k.relpartbound, k.oid) <> 'DEFAULT'
+	)
 	select string_agg(line, E'\n' order by line collate "C") from (
 		select 'column ' || c.table_name || '.' || c.column_name || ' ' || c.data_type || ' ' ||
 			c.is_nullable || ' ' || coalesce(c.column_default, '') as line
 		from information_schema.columns c where c.table_schema = current_schema()
+			and (quote_ident(c.table_schema) || '.' || quote_ident(c.table_name))::regclass not in (select oid from project_partitions)
 		union all
 		select 'constraint ' || r.conrelid::regclass::text || ' ' || r.conname || ' ' || pg_get_constraintdef(r.oid)
 		from pg_constraint r where r.connamespace = current_schema()::regnamespace
+			and r.conrelid not in (select oid from project_partitions)
 		union all
 		select 'index ' || i.indexdef from pg_indexes i where i.schemaname = current_schema()
+			and (quote_ident(i.schemaname) || '.' || quote_ident(i.tablename))::regclass not in (select oid from project_partitions)
 		union all
 		select 'function ' || p.oid::regprocedure::text || ' ' || md5(pg_get_functiondef(p.oid))
 		from pg_proc p where p.pronamespace = current_schema()::regnamespace and p.prokind = 'f'
@@ -41,6 +53,7 @@ const catalogOfTheSchema = `
 		select 'trigger ' || g.tgrelid::regclass::text || ' ' || pg_get_triggerdef(g.oid)
 		from pg_trigger g join pg_class k on k.oid = g.tgrelid
 		where not g.tgisinternal and k.relnamespace = current_schema()::regnamespace
+			and k.oid not in (select oid from project_partitions)
 	) catalog`
 
 // TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem: the runner applies

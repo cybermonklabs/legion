@@ -54,8 +54,11 @@ func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {
 
 func TestTheCheckRowsAgreeWithValidMessageUrgency(t *testing.T) {
 	t.Parallel()
-	holdStringCheckRows(t, storetest.Open(t), "message_deliveries_urgency_check", "urgency", validMessageUrgency,
-		"low", "med", "high", "blocking", "", "Low", "medium")
+	db := storetest.Open(t)
+	for _, check := range []string{"comment_deliveries_urgency_check", "message_deliveries_urgency_check"} {
+		holdStringCheckRows(t, db, check, "urgency", validMessageUrgency,
+			"low", "med", "high", "blocking", "", "Low", "medium")
+	}
 }
 
 func TestTheCheckRowsAgreeWithParseIssuePriority(t *testing.T) {
