@@ -1132,6 +1132,15 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
     .refused 409 "BACKWARD_REFUSED" (backwardNotTheWorkerWords b.by_ b.role s.issue (backwardWorker s t b.role))
   else .applied ti target
 
+/-- Go's `backwardFenced`: whether the refusal `code`, `words` of a move back leaves its fact unspent, so the same
+request is judged again (`Refusal.unspent`): the architect's two fences against a record that moved since it read it,
+which no other refusal answers, and a worker's claim that does not work the step, which no other refusal words. -/
+def backwardFenced (s : State) (b : Backward) (code words : String) : Bool :=
+  if b.role == Architect then code == "BACKWARD_STALE_GENERATION" || code == "BACKWARD_STALE_ENTRY"
+  else
+    let t := s.tasks.getD (backwardScope s b).1 default
+    words == backwardNotTheWorkerWords b.by_ b.role s.issue (backwardWorker s t b.role)
+
 /-- Go's `backwardJudge`: what a move back (`request_backward_move`) decides. The architect's is fenced on the
 generation and the run of accepting its route read; its ownership is the runner's common fence.
 Then the task is read (`backwardScope`), a parent waiting on its children refused, and the
@@ -1187,7 +1196,8 @@ def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : S
 (`applyBackward`). -/
 def backward (s : State) («at» : Core.Time) (b : Backward) : State × List Effect :=
   match backwardJudge s b with
-  | .refused status code words => refuse { s, effects := [], «at» } status code words
+  | .refused status code words =>
+    refuse { s, effects := [], «at» } status code words (backwardFenced s b code words)
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» } ti target b
     (st.s, st.effects)

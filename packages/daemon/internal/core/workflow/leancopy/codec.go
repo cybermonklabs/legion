@@ -1253,15 +1253,16 @@ func PutRefusal(w *leancodec.Writer, f workflow.Refusal) {
 	w.Int64(f.Status)
 	w.String(f.Code)
 	w.String(f.Words)
+	w.Bool(f.Unspent)
 }
 
 func GetRefusal(r *leancodec.Reader) workflow.Refusal {
-	return workflow.Refusal{Status: r.Int64(), Code: r.String(), Words: r.String()}
+	return workflow.Refusal{Status: r.Int64(), Code: r.String(), Words: r.String(), Unspent: r.Bool()}
 }
 
 func MarkRefusal(at int64, f workflow.Refusal) workflow.Refusal {
 	return workflow.Refusal{Status: leancodec.MarkInt64(at+1, f.Status), Code: leancodec.MarkString(at+2, f.Code),
-		Words: leancodec.MarkString(at+3, f.Words)}
+		Words: leancodec.MarkString(at+3, f.Words), Unspent: leancodec.MarkBool(at+4, f.Unspent)}
 }
 
 // PutAgentOccupant writes a as the copy's AgentOccupant: Task, Place, Agent, ClaimAgent and
