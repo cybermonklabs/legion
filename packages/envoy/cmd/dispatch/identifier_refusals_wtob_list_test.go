@@ -306,8 +306,8 @@ type identifierWToBFixture struct {
 	// window, whose own events' interest reads B makes there too (wtobWriteReads).
 	Nested map[string][]string
 	// DirectRoot is the direct message a reply case sent a session, from the values the case sends
-	// it with, which WB-1's person-inbox read (2) of a session's reply in its thread is built from
-	// (wtobDirectRootPerson).
+	// it with, which WB-5 reads on a replay of a session's reply in its thread
+	// (wtobDirectReplyReplay).
 	DirectRoot *identifierWToBDirectRoot
 	// RereadRoutes are the keyed routes whose replay re-reads its post, as B's own route table
 	// names them (identifierKeyedRereadRoutes), and StoredHeaders the headers B's request_keys row
