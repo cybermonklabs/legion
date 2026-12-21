@@ -42,6 +42,9 @@ var _ = declareRow(func(s *server) routeRow {
 				contracts.GitHubSnippetValidityMSHeader:   "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
 			},
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, repositoryPathInvalidRefusal},
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, repositoryPathInvalidRefusal,
+			{Condition: apicode.GitHubSnippetLinkInvalid, Code: apicode.InvalidQuery},
+		},
 	}
 })

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -35,6 +36,8 @@ var _ = declareRow(func(s *server) routeRow {
 			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
 				"they were: a poll that names the tag of the answer it holds is answered 304 with no body.",
 		},
-		Refusals: listRefusals(envoyListenerRefusals()...),
+		Refusals: listRefusals(envoyListenerRefusals(
+			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
+		)...),
 	}
 })
