@@ -1292,8 +1292,11 @@ func r4WB1RuleExpect(t *testing.T, what string, pass bool, res identifierCompari
 // TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs holds WB-1's judgment of B's write answers to
 // the write_recipients each R4 path predicts from its case's inputs, each through the path's own
 // configuration: the shared setup helpers' issue creation (r4NativeHelperWToB), an attempt set's
-// comment and message (r4NativeAttemptWToB, r4NativeMentionAndMessagePredictions), the outputs
-// setup sends' asks, followers, documents and role routes, a broadcast's copy
+// comment and message (r4NativeAttemptWToB, r4NativeMentionAndMessagePredictions), the role
+// targets' unresolved role (r4NativeBucketOpenWToB), unrecorded holder
+// (r4NativeUnrecordedHolderRoutes) and planned role attempts (r4NativeAttemptSet.planMessage,
+// r4NativeListenerReasonWindowsWToB), the outputs setup sends' asks, followers, documents and role
+// routes, a broadcast's copy
 // (r4PreparedBroadcastPredictions), the architecture syncs' failures (r4PreparedArchFailListCase)
 // and imports (r4PreparedArchTitleWToB), a listener reason's message and Retry
 // (r4NativeListenerReasonWToB) and an outage's Retry (r4NativeOutageWToB). B's value as predicted
@@ -1347,7 +1350,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return `{"kind":"session","id":"` + session + `","state":"attempted","attempts":[` + attempt(item, state, kept) + `]}`
 		}
 		judge := func(name, value string, events ...r4TableRow) identifierComparisonResult {
-			plans := r4NativeMentionAndMessagePlans("aside")
+			plans := r4NativeMentionAndMessagePlans(target, "aside")
 			b := r4NativeAttemptSet{plans: plans, predicted: r4NativeMentionAndMessagePredictions("c-1", "m-1", target, plans)}
 			b.obs = r4WB1RuleSide(1, map[string]identifierObservedAnswer{
 				"comment": r4WB1RuleAnswer(1, comment, http.StatusCreated, recipients(`{"id":"c-1"`, value), events...),
@@ -1368,6 +1371,127 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
 			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "pending", false)+`],"event_ids":[7,8]}`,
 				commentCreated, wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "c-1", "target": target, "attempt": json.Number("1")})))
+	})
+
+	t.Run("role-targets", func(t *testing.T) {
+		const role, holder = "r4-rule-role", "r4-rule-holder"
+		post := func(kind string) identifierSentRequest {
+			return identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/" + kind, Path: "/api/v1/issues/IDRF-1/" + kind,
+				ContentType: "application/json", Body: []byte(`{"body":"rule","target":"role:` + role + `"}`), Credential: credPersonCookie}
+		}
+		// side is side n's observation of answer name, a post of kind minting id: W's bare, B's
+		// carrying value, each window adding the post's row beside events.
+		side := func(n int, name, kind, id, value string, events ...r4TableRow) r4Observation {
+			body := `{"id":"` + id + `"}` + "\n"
+			if n == 1 {
+				body = recipients(`{"id":"`+id+`"`, value)
+			}
+			answer := r4WB1RuleAnswer(n, post(kind), http.StatusCreated, body, events...)
+			answer.RequestEffects.Tables[kind] = []r4TableRow{wtobFxRow("id="+id, "added", nil, map[string]any{"id": id})}
+			return r4WB1RuleSide(n, map[string]identifierObservedAnswer{name: answer})
+		}
+		attempt := func(item, state, session string) string {
+			pinned := ""
+			if session != "" {
+				pinned = `,"session_id":"` + session + `"`
+			}
+			return fmt.Sprintf(`{"item_id":%q,"target":"role:%s"%s,"state":%q,"kept":false,"attempt":1,"delivery":"aside"}`, item, role, pinned, state)
+		}
+		roleItem := func(state, session string, attempts ...string) string {
+			item := `{"kind":"role","id":"` + role + `","state":"` + state + `"`
+			if session != "" {
+				item += `,"session_id":"` + session + `"`
+			}
+			if len(attempts) > 0 {
+				item += `,"attempts":[` + strings.Join(attempts, ",") + `]`
+			}
+			return item + "}"
+		}
+		value := func(known bool, events string, items ...string) string {
+			return fmt.Sprintf(`{"known":%t,"items":[%s],"event_ids":[%s]}`, known, strings.Join(items, ","), events)
+		}
+		commentCreated := wtobTestEvent(7, "comment.created", map[string]any{"id": "c-1"})
+		messageCreated := wtobTestEvent(8, "message.created", map[string]any{"id": "m-1"})
+		receipt := wtobTestEvent(9, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("1")})
+		commentReceipt := wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "c-1", "target": "role:" + role, "attempt": json.Number("1")})
+		routed := `{"kind":"session","id":"` + idRefSharedAgentSess + `","state":"routed"}`
+
+		t.Run("holder-bucket-open", func(t *testing.T) {
+			judge := func(v string, events ...r4TableRow) identifierComparisonResult {
+				cfg := r4NativeBucketOpenWToB(r4ComparisonConfig{}, "IDRF-1", role, holder)
+				return r4WB1RuleJudge(t, r4WToBForCase("r4/target-read/holder-bucket-open/ordinary", cfg), "comment",
+					side(0, "comment", "comments", "c-1", ""), side(1, "comment", "comments", "c-1", v, events...))
+			}
+			r4WB1RuleExpect(t, "the seeded holder's unresolved role", true, judge(value(false, "7", roleItem("unknown", holder)), commentCreated))
+			r4WB1RuleExpect(t, "a wrong state", false, judge(value(false, "7", roleItem("pending", holder)), commentCreated))
+			r4WB1RuleExpect(t, "the role item missing", false, judge(value(false, "7"), commentCreated))
+			r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
+				judge(value(false, "7,8", roleItem("unknown", holder)), commentCreated, commentReceipt))
+		})
+
+		t.Run("slot-d-read", func(t *testing.T) {
+			judge := func(name, v string, events ...r4TableRow) identifierComparisonResult {
+				kind, id := "comments", "c-1"
+				if name == "message" {
+					kind, id = "messages", "m-1"
+				}
+				plans := r4NativeMentionAndMessagePlans("role:"+role, "aside")
+				b := r4NativeAttemptSet{plans: plans, predicted: r4NativeMentionAndMessagePredictions("c-1", "m-1", "role:"+role, plans),
+					roleRoutes: r4NativeUnrecordedHolderRoutes(role, holder), obs: side(1, name, kind, id, v, events...)}
+				w := r4NativeAttemptSet{obs: side(0, name, kind, id, "")}
+				return r4WB1RuleJudge(t, r4WToBForCase("r4/native/slot-d/read/ordinary", r4NativeAttemptWToB(t, w, b)), name, w.obs, b.obs)
+			}
+			r4WB1RuleExpect(t, "the comment's routed creator and pending mention to no session", true,
+				judge("comment", value(false, "7", routed, roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated))
+			r4WB1RuleExpect(t, "the message's failed attempt to no session", true,
+				judge("message", value(false, "8,9", roleItem("attempted", "", attempt("m-1", "failed", ""))), messageCreated, receipt))
+			r4WB1RuleExpect(t, "a wrong state", false,
+				judge("message", value(false, "8,9", roleItem("attempted", "", attempt("m-1", "sent", ""))), messageCreated, receipt))
+			r4WB1RuleExpect(t, "an attempt pinned to the claimed holder", false,
+				judge("message", value(false, "8,9", roleItem("attempted", holder, attempt("m-1", "failed", holder))), messageCreated, receipt))
+			r4WB1RuleExpect(t, "the creator missing", false,
+				judge("comment", value(false, "7", roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated))
+			r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
+				judge("comment", value(false, "7,8", routed, roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated, commentReceipt))
+		})
+
+		// message is a post to the role whose attempt plan the case resolves to the holder, as
+		// moved-role-send, slot-d/send and the d27 windows each plan it, judged under cfgOf's
+		// configuration of the case's two attempt sets.
+		message := func(t *testing.T, caseID, name string, cfgOf func(t *testing.T, w, b r4NativeAttemptSet) r4ComparisonConfig, plan identifierWToBPlannedAttempt) {
+			judge := func(v string, events ...r4TableRow) identifierComparisonResult {
+				b := r4NativeAttemptSet{obs: side(1, name, "messages", "m-1", v, events...)}
+				b.planMessage(name, "m-1", "role:"+role, holder, plan)
+				w := r4NativeAttemptSet{obs: side(0, name, "messages", "m-1", "")}
+				return r4WB1RuleJudge(t, r4WToBForCase(caseID, cfgOf(t, w, b)), name, w.obs, b.obs)
+			}
+			settled, other, events := []r4TableRow{messageCreated, receipt}, "pending", "8,9"
+			if plan.State == "pending" {
+				settled, other, events = []r4TableRow{messageCreated}, "failed", "8"
+			}
+			r4WB1RuleExpect(t, "the planned attempt to the holder", true, judge(value(true, events, roleItem("attempted", holder, attempt("m-1", plan.State, holder))), settled...))
+			r4WB1RuleExpect(t, "a wrong state", false, judge(value(true, events, roleItem("attempted", holder, attempt("m-1", other, holder))), settled...))
+			r4WB1RuleExpect(t, "another holder", false, judge(value(true, events, roleItem("attempted", "r4-rule-other", attempt("m-1", plan.State, "r4-rule-other"))), settled...))
+			r4WB1RuleExpect(t, "the role item missing", false, judge(value(true, events), settled...))
+			r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
+				judge(value(true, events+",10", roleItem("attempted", holder, attempt("m-1", plan.State, holder))), append(slices.Clone(settled), wtobTestEvent(10, "issue.updated", nil))...))
+		}
+		t.Run("moved-role-send", func(t *testing.T) {
+			message(t, "r4/target-read/moved-role-send/dispatch-message-attempt/ordinary", "message", r4NativeAttemptWToB,
+				identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"})
+		})
+		t.Run("slot-d-send", func(t *testing.T) {
+			message(t, "r4/native/slot-d/send/ordinary/dispatch-role-marked-send", "create", r4NativeAttemptWToB,
+				identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
+		})
+		windows := func(_ *testing.T, _, b r4NativeAttemptSet) r4ComparisonConfig {
+			return r4NativeListenerReasonWindowsWToB(r4ComparisonConfig{}, b.plans, b.predicted)
+		}
+		for name, roleNotKept := range map[string]bool{"d27-rnk-pref": true, "d27-rnk-bare": true, "d27-ms": false} {
+			t.Run(name, func(t *testing.T) {
+				message(t, "r4/listener-reason/recognized-prefixes-and-opaque", "window:"+name, windows, r4NativeListenerReasonRoleAttempt(roleNotKept))
+			})
+		}
 	})
 
 	t.Run("outputs-setup", func(t *testing.T) {
