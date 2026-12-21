@@ -191,7 +191,7 @@ for tpl in sorted(glob.glob(f'{T}/rec/tpl-c-*.json')):
                   'and tested with bazel test --config=ci --nocache_test_results filtered to the case the control must fail, then the patch '
                   f'taken back out (artifacts at {BUCKET}/<run>/artifacts.tar.gz):', '', '\n\n'.join(cparts)]
         neg_text = ' '.join(neg)
-    results[cid] = dict(ok=ok, run=t['run'], observed='\n'.join(parts), neg=neg_text)
+    results[cid] = dict(ok=ok, run=t['run'], observed='\n'.join(parts).replace('\x00', '\\x00'), neg=neg_text)
     print(cid, 'OK' if ok else 'NOT OK', len(results[cid]['observed']), neg_text[:120])
 
 json.dump(results, open(f'{T}/rec/package-results.json', 'w'))

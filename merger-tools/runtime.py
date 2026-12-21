@@ -103,7 +103,7 @@ for group, (cid, controls) in GROUPS.items():
         parts.append(f'- {name} ({what}): exit {e}; failed rows: {", ".join(names)}. ' + ' | '.join(r[:400] for r in failed[:2]))
         neg.append(f'{name} ({what}) failed {", ".join(n for n in names if not n.endswith(".verdict")) or "the verdict"}.')
     tpl = json.load(open(f'{T}/rec/tpl-{cid}.json'))
-    out[cid] = dict(ok=ok, observed='\n'.join(parts), neg=' '.join(neg) + f' (run {run}).', run=tpl['run'])
+    out[cid] = dict(ok=ok, observed='\n'.join(parts).replace('\x00', '\\x00'), neg=' '.join(neg) + f' (run {run}).', run=tpl['run'])
     print(cid, 'OK' if ok else 'NOT OK', run, len(out[cid]['observed']), out[cid]['neg'][:160])
 
 if RECORD:

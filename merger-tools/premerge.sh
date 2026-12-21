@@ -48,7 +48,8 @@ rm -rf "$WT"
 git worktree prune
 git worktree add --detach -q "$WT" "$H"
 cd "$WT"
-git -c user.name="$NAME" -c user.email="$EMAIL" merge --no-ff --no-commit "$B" >/dev/null 2>&1 || true
+git -c user.name="$NAME" -c user.email="$EMAIL" merge --no-ff --no-commit "$B" >"$WT.merge.log" 2>&1 || true
+git rev-parse -q --verify MERGE_HEAD >/dev/null || { echo "git did not start the merge:"; cat "$WT.merge.log"; exit 5; }
 for f in "${files[@]}"; do
   git show "$REH:$f" >"$f"
   git add "$f"
