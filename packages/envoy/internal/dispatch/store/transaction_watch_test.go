@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -495,8 +496,8 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 			t.Errorf("%s: the log reads back otherwise than its logger was handed it: %v", run.way.name, err)
 		}
 		if run.way.unwatched {
-			if len(lines) > 0 {
-				t.Errorf("%s: logged %d lines of a transaction the log leaves out:\n%s", run.way.name, len(lines), run.log.text.String())
+			if faults := unwatchedFaults(lines); len(faults) > 0 {
+				t.Errorf("%s: %s:\n%s", run.way.name, strings.Join(faults, "; "), run.log.text.String())
 			}
 			continue
 		}
@@ -504,6 +505,103 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 		checkSpan(t, run, run.opened, run.opened.Add(5500*time.Millisecond))
 	}
 	return runs
+}
+
+// unwatchedFaults is how lines, the log of a store whose one transaction is a way the log leaves
+// out, differ from what that store may write: nothing of that transaction. Its observer still reads
+// on a connection of its own, and a loaded runner can hold such a read past observerReadTimeout,
+// which leaves that read's failed record (observerReadPastLimit). That record is the observer's,
+// not the way's, so the check takes it and nothing else.
+func unwatchedFaults(lines []longtx.Line) []string {
+	var faults []string
+	for _, line := range lines {
+		if !observerReadPastLimit(line) {
+			faults = append(faults, fmt.Sprintf("logged %+v of a transaction the log leaves out", line))
+		}
+	}
+	return faults
+}
+
+// observerReadPastLimit is whether line is the failed coverage record of a read for the
+// observer's own connection that ran past observerReadTimeout: the observer's application, and the
+// read's deadline error.
+func observerReadPastLimit(line longtx.Line) bool {
+	return line.Kind == longtx.CoverageLine && line.Reason == longtx.ReasonFailed &&
+		line.Application == observerApplicationName && line.Error == context.DeadlineExceeded.Error()
+}
+
+// A read for the observer's own connection that runs past observerReadTimeout writes a failed
+// coverage record with the read's deadline error, and the check of a way the log leaves out takes
+// that record alone (unwatchedFaults): the same record of another connection, with another error or
+// of another reason, any record of a transaction, and that record beside another, each fail. The
+// test opens a transaction on the observer's connection and closes the connection, which retires its
+// candidate and asks for a read of its backend, and the observer's reader then waits for its
+// context, so that read ends at the observer's own deadline.
+func TestAWayTheLogLeavesOutTakesOnlyTheObserversOwnReadPastItsLimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	text := &logtest.Buffer{}
+	watch := newTransactionWatch(slog.New(slog.NewTextHandler(text, nil)), 0)
+	var stalled atomic.Bool
+	read := watch.observer.read
+	watch.observer.readBackends = func(ctx context.Context, pids []int32) (map[uint32]backendView, error) {
+		if stalled.Load() {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return read(ctx, pids)
+	}
+	store, err := openWith(ctx, watchedDatabase(t), nil, watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the store's pools to come back, so they close", store.Pool.Close)
+	})
+	conn, err := store.Pool.observer.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, _ := conn.Conn().PgConn().CustomData()[transactionWatchKey].(*watchedConn)
+	if own == nil || !own.own {
+		conn.Release()
+		t.Fatalf("the observer's connection carries no watch of its own connection: %+v", own)
+	}
+	if _, err := conn.Exec(ctx, "begin"); err != nil {
+		conn.Release()
+		t.Fatalf("open a transaction on the observer's connection: %v", err)
+	}
+	stalled.Store(true)
+	closeErr := conn.Conn().Close(ctx)
+	conn.Release()
+	if closeErr != nil {
+		t.Fatalf("close the observer's connection: %v", closeErr)
+	}
+	lines := testwait.Until(t, "the read for the observer's retired connection to fail", func() ([]longtx.Line, bool) {
+		lines := readLines(t, text.String(), time.Time{}, endOfTime)
+		return lines, len(lines) > 0
+	})
+	stalled.Store(false)
+	if len(lines) != 1 || lines[0].Kind != longtx.CoverageLine || lines[0].Reason != longtx.ReasonFailed ||
+		lines[0].Application != observerApplicationName || lines[0].Error != context.DeadlineExceeded.Error() {
+		t.Fatalf("the read for the observer's retired connection, held past its limit, logged %+v; want one failed record of the observer's application with the read's deadline error", lines)
+	}
+	reportFaults(t, unwatchedFaults(lines))
+	pastLimit := lines[0]
+	otherError, otherConnection, otherReason := pastLimit, pastLimit, pastLimit
+	otherError.Error = "read tcp: connection reset by peer"
+	otherConnection.Application = dedicatedApplicationName
+	otherReason.Reason = longtx.ReasonUnresolved
+	open := longtx.Line{Kind: longtx.OpenLine, Tx: "1@2#3/4", AgeMs: 5001, Application: dedicatedApplicationName}
+	for what, lines := range map[string][]longtx.Line{
+		"a failed record with another error":          {otherError},
+		"a failed record of another connection":       {otherConnection},
+		"an unresolved record of the observer":        {otherReason},
+		"a transaction's open record":                 {open},
+		"the observer's read past its limit and more": {pastLimit, open},
+	} {
+		requireFails(t, what, unwatchedFaults(lines))
+	}
 }
 
 // endOfTime is past every line a test reads.
