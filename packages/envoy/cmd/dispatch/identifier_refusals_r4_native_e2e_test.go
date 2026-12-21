@@ -55,19 +55,22 @@ func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, comment
 		if entry.id == "" {
 			continue
 		}
-		var columns []string
-		if err := s.Pool.QueryRow(context.Background(), `
-			SELECT array_agg(column_name::text ORDER BY ordinal_position)
-			FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1
-		`, entry.table).Scan(&columns); err != nil {
-			t.Fatalf("%s capture %s columns: %v", s.Role, entry.table, err)
+		columnsOf := func(table string) []string {
+			var columns []string
+			if err := s.Pool.QueryRow(context.Background(), `
+				SELECT array_agg(column_name::text ORDER BY ordinal_position)
+				FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1
+			`, table).Scan(&columns); err != nil {
+				t.Fatalf("%s capture %s columns: %v", s.Role, table, err)
+			}
+			return columns
 		}
-		rows := captureR4TableRows(t, s.Pool, entry.table, []string{"attempt"}, columns, entry.idColumn+" = $1", entry.id)
+		rows := captureR4TableRows(t, s.Pool, entry.table, []string{"attempt"}, columnsOf(entry.table), entry.idColumn+" = $1", entry.id)
 		if len(rows) == 0 {
 			t.Fatalf("%s %s has no attempt row", s.Role, entry.table)
 		}
 		out.obs.Tables[entry.table] = rows
-		receipts := captureR4TableRows(t, s.Pool, "events", []string{"id"}, []string{"id", "type", "created_at", "payload"},
+		receipts := captureR4TableRows(t, s.Pool, "events", []string{"id"}, columnsOf("events"),
 			"type = $1 AND payload->>$2 = $3 AND id > $4", entry.receiptType, entry.idColumn, entry.id, after)
 		for i := range receipts {
 			receipts[i].Key = fmt.Sprintf("receipt=%d", i+1)
@@ -154,7 +157,7 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 				}
 				cfg.TableIDPaths[root+field] = source
 			}
-			for _, field := range []string{"created_at", "claimed_at", "accepted_at", "withdrawn_at"} {
+			for _, field := range []string{"created_at", "claimed_at", "accepted_at", "withdrawn_at", "published_at", "next_attempt_at"} {
 				l, lok := row.Columns[field].(string)
 				r, rok := other.Columns[field].(string)
 				if !lok || !rok {
@@ -184,14 +187,158 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 			}
 		}
 	}
+	r4NativeBindAnswerValues(&cfg, left.obs, right.obs)
 	r4BindWindows(&cfg, left.obs, right.obs)
 	if r4NativeHoldsLoneCR(slot) {
 		for _, c := range r4WindowCopies(left.obs, right.obs, []string{"comment_deliveries", "message_deliveries", "events"}, "error", "resolve_error", "payload.error", "payload.title") {
 			permit(c.location(), c.value)
 		}
+		for _, name := range sortedMapKeys(left.obs.Answers, nil) {
+			if body, err := decodeStrictJSON(left.obs.Answers[name].Body); err == nil {
+				r4NativeEachText("$", body, func(path, text string) { permit(r4JSONLocation(name, path), text) })
+			}
+		}
 		r4AddEffectCopies(t, &cfg, left.obs, right.obs, r4PermitSources(cfg.Permitted), r4EventPayloadError, r4EventPayloadTitle)
 	}
 	return cfg
+}
+
+// r4NativeBindAnswerValues adds to cfg, which compares left with right, a binding at each path of
+// each answer both sides hold under one name where the two values differ: the pair's own source
+// where cfg's binder already pairs the two values, an id each side's own row holds, or where each
+// is an id of one column of a row its own answer's window wrote (r4NativeWindowValueSources); the
+// window binding where both are times inside their own answers' windows, so written by the
+// requests that answered them; and the source binding where both are the two sides' times of one
+// column cfg's table bindings hold (TableTimestamps). Any other pair stays a difference.
+func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation) {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	var stored []identifierTimestampBinding
+	for _, path := range slices.Sorted(maps.Keys(cfg.TableTimestamps)) {
+		if bind := cfg.TableTimestamps[path]; bind.SourceColumn != "" && !bind.LeftExpected.IsZero() && !bind.RightExpected.IsZero() {
+			stored = append(stored, bind)
+		}
+	}
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name], right.Answers[name]
+		lBody, lErr := decodeStrictJSON(l.Body)
+		rBody, rErr := decodeStrictJSON(r.Body)
+		if len(l.Body) == 0 || len(r.Body) == 0 || lErr != nil || rErr != nil {
+			continue
+		}
+		answer := cfg.AnswerConfigs[name]
+		answer.IDPaths = maps.Clone(answer.IDPaths)
+		if answer.IDPaths == nil {
+			answer.IDPaths = map[string]string{}
+		}
+		answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+		if answer.TimestampPaths == nil {
+			answer.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		var walk func(path string, lNode, rNode any)
+		walk = func(path string, lNode, rNode any) {
+			switch lv := lNode.(type) {
+			case map[string]any:
+				rv, _ := rNode.(map[string]any)
+				for key, member := range lv {
+					if other, ok := rv[key]; ok {
+						walk(path+"."+key, member, other)
+					}
+				}
+			case []any:
+				rv, _ := rNode.([]any)
+				for index := range min(len(lv), len(rv)) {
+					walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index])
+				}
+			case string:
+				rv, ok := rNode.(string)
+				_, id := answer.IDPaths[path]
+				_, at := answer.TimestampPaths[path]
+				if !ok || lv == rv || id || at {
+					return
+				}
+				if source, paired := cfg.IDBinder.match(lv, rv); paired {
+					answer.IDPaths[path] = source
+					return
+				}
+				for _, source := range r4NativeWindowValueSources(l.RequestEffects, lv) {
+					if slices.Contains(r4NativeWindowValueSources(r.RequestEffects, rv), source) && cfg.IDBinder.BindPair(lv, rv, source) == nil {
+						answer.IDPaths[path] = source
+						return
+					}
+				}
+				lAt, lErr := time.Parse(time.RFC3339Nano, lv)
+				rAt, rErr := time.Parse(time.RFC3339Nano, rv)
+				if lErr != nil || rErr != nil {
+					return
+				}
+				if l.Window.contains(lAt) && r.Window.contains(rAt) {
+					answer.TimestampPaths[path] = identifierTimestampBinding{}
+					return
+				}
+				for _, bind := range stored {
+					if lAt.Equal(bind.LeftExpected) && rAt.Equal(bind.RightExpected) {
+						answer.TimestampPaths[path] = identifierTimestampBinding{SourceColumn: bind.SourceColumn, LeftExpected: lAt, RightExpected: rAt, Preexisting: true}
+						return
+					}
+				}
+			}
+		}
+		walk("$", lBody, rBody)
+		cfg.AnswerConfigs[name] = answer
+	}
+}
+
+// r4NativeWindowValueSources is each id column, table.column, of a row delta's window wrote whose
+// image after the window holds value there, a table's own id column first: an id the window's
+// request drew.
+func r4NativeWindowValueSources(delta *identifierRequestEffectDelta, value string) []string {
+	if delta == nil {
+		return nil
+	}
+	var sources []string
+	for table, rows := range delta.Tables {
+		for _, row := range rows {
+			after, _ := row.Columns["after"].(map[string]any)
+			for column, held := range after {
+				if (column == "id" || strings.HasSuffix(column, "_id")) && fmt.Sprint(held) == value {
+					sources = append(sources, table+"."+column)
+				}
+			}
+		}
+	}
+	slices.SortFunc(sources, func(a, b string) int {
+		if aOwn, bOwn := strings.HasSuffix(a, ".id"), strings.HasSuffix(b, ".id"); aOwn != bOwn {
+			if aOwn {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	return slices.Compact(sources)
+}
+
+// r4NativeEachText calls found with the path and value of each text under node, a decoded JSON
+// value at path.
+func r4NativeEachText(path string, node any, found func(path, text string)) {
+	switch v := node.(type) {
+	case string:
+		found(path, v)
+	case map[string]any:
+		for key, member := range v {
+			r4NativeEachText(path+"."+key, member, found)
+		}
+	case []any:
+		for index, element := range v {
+			r4NativeEachText(fmt.Sprintf("%s[%d]", path, index), element, found)
+		}
+	}
 }
 
 // r4NativeCompareAttemptSets compares head's attempt set with b's, permitting ruleID's kind at
@@ -1276,6 +1423,40 @@ func r4NativeObservedSend(t *testing.T, s *identifierRoleStack, req identifierBu
 	return ans, observed, logs
 }
 
+// r4NativeSetupSend sends req, a step a case takes before what it compares, as r4NativeObservedSend
+// does, and fails t, naming the step, where the answer's status is not want: the case goes on only
+// from the state it set up. The case compares the answer whole beside its others.
+func r4NativeSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
+	t.Helper()
+	ans, observed, _ := r4NativeObservedSend(t, s, req)
+	if err := r4NativeSetupStatus(s.Role, name, ans.status, want); err != nil {
+		t.Fatal(err)
+	}
+	return ans, observed
+}
+
+// r4NativeSetupStatus is the failure of role's setup step name, whose answer's status got is not
+// want, nil where it is.
+func r4NativeSetupStatus(role, name string, got, want int) error {
+	if got != want {
+		return fmt.Errorf("%s setup %s answered status %d, want %d", role, name, got, want)
+	}
+	return nil
+}
+
+// TestIdentifierR4NativeSetupOfAnotherStatusFailsByName holds a case's setup step to the status
+// the case expects of it: a step that answers another status fails, naming the step.
+func TestIdentifierR4NativeSetupOfAnotherStatusFailsByName(t *testing.T) {
+	t.Parallel()
+	if err := r4NativeSetupStatus("H", "seed send-target message", http.StatusCreated, http.StatusCreated); err != nil {
+		t.Fatalf("a setup step of the expected status failed: %v", err)
+	}
+	err := r4NativeSetupStatus("H", "seed send-target message", http.StatusServiceUnavailable, http.StatusCreated)
+	if err == nil || !strings.Contains(err.Error(), "seed send-target message") || !strings.Contains(err.Error(), "503") {
+		t.Errorf("a setup step of another status did not fail by its name and status: %v", err)
+	}
+}
+
 // r4NativeRetryWriteRecipients is the write_recipients value the compatibility list's WB-1 holds
 // B's answer to a fresh Retry (POST /api/v2/messages/{id}/deliveries) of message msgID to role
 // roleName to (identifierWToBFixture.AnswerRecipients), derived from the fixture rather than from
@@ -1427,7 +1608,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		Credential: credPersonCookie,
 		UserAgent:  h.nextUserAgent("cmt-" + tag + "-" + s.Role),
 	}
-	cAns, _, _ := s.sendBuilt(t, commentReq)
+	cAns, cObs, _ := r4NativeObservedSend(t, s, commentReq)
 	if cAns.status != http.StatusCreated {
 		t.Fatalf("%s %s create comment status=%d", s.Role, tag, cAns.status)
 	}
@@ -1455,7 +1636,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 		"delivery": delivery,
 	})
 	messageWindow := beginR4Window(t, s.Pool, s.Role+" "+tag+" message")
-	mAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+	mAns, mObs, _ := r4NativeObservedSend(t, s, identifierBuiltRequest{
 		Method:     http.MethodPost,
 		Path:       "/api/v1/issues/" + issueKey + "/messages",
 		Body:       string(msgBody),
@@ -1491,7 +1672,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 	messageEffects := messageWindow.end(t)
 
 	readWindow := beginR4Window(t, s.Pool, s.Role+" "+tag+" message read")
-	readAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+	readAns, readObs, _ := r4NativeObservedSend(t, s, identifierBuiltRequest{
 		Method:     http.MethodGet,
 		Path:       "/api/v1/messages/" + mOut.ID,
 		Credential: credPersonCookie,
@@ -1513,6 +1694,7 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 	readCopyErr = *msgRead.Message.Deliveries[0].Error
 	readEffects := readWindow.end(t)
 	attempts = r4NativeCaptureAttemptSet(t, s, cOut.ID, mOut.ID, start, sendsBefore)
+	attempts.obs.Answers = map[string]identifierObservedAnswer{"comment": cObs, "message": mObs, "message_read": readObs}
 	r4ObserveWindow(&attempts.obs, "comment", commentEffects)
 	r4ObserveWindow(&attempts.obs, "message", messageEffects)
 	r4ObserveWindow(&attempts.obs, "message_read", readEffects)
@@ -2544,7 +2726,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 				"delivery": "steer",
 			})
 			window := beginR4Window(t, eph.Stack.Pool, role+" cap-drop message")
-			mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			mAns, mObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 				Method:     http.MethodPost,
 				Path:       "/api/v1/issues/" + issueKey + "/messages",
 				Body:       string(msgBody),
@@ -2571,6 +2753,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 				return err == nil && rPtr != nil && *rPtr != ""
 			})
 			attempts = r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+			attempts.obs.Answers = map[string]identifierObservedAnswer{"message": mObs}
 			r4ObserveWindow(&attempts.obs, "message", window.end(t))
 			return *mPtr, *rPtr, attempts, mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
 		}
@@ -2939,7 +3122,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 			mark := r4NativeLogMarkOf(eph.Stack)
 			msgBody, _ := json.Marshal(map[string]any{"body": "unheldRoleTarget queued", "target": "role:" + dispRole, "delivery": "aside"})
 			queuedWindow := beginR4Window(t, eph.Stack.Pool, role+" unheld role queued message")
-			m1, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			m1, m1Obs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-pub-q-" + role),
 			})
@@ -2961,7 +3144,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 			msgBody2, _ := json.Marshal(map[string]any{"body": "unheldRoleTarget refused", "target": "role:" + dispRole, "delivery": "aside"})
 			refusedWindow := beginR4Window(t, eph.Stack.Pool, role+" unheld role refused message")
-			m2, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			m2, m2Obs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody2),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-pub-r-" + role),
 			})
@@ -2982,6 +3165,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 					`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`, m2Out.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
 			})
 			attempts = r4NativeCaptureAttemptSet(t, eph.Stack, "", m2Out.ID, start, sendsBefore)
+			attempts.obs.Answers = map[string]identifierObservedAnswer{"queued": m1Obs, "refused": m2Obs}
 			r4ObserveWindow(&attempts.obs, "queued", queuedEffects)
 			r4ObserveWindow(&attempts.obs, "refused", refusedWindow.end(t))
 			return keptState, *errPtr, *recPtr, int(publishCalls.Load()), attempts, mark.collect(t, nil, r4NativeLogRoleLines(dispRole)...)
@@ -3221,7 +3405,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 
 			msgBody, _ := json.Marshal(map[string]any{"body": "slot D dispatch direct send", "target": "role:" + dispRole, "delivery": "aside"})
 			createWindow := beginR4Window(t, eph.Stack.Pool, role+" role-marked send create")
-			mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			mAns, mObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-" + role),
 			})
@@ -3272,7 +3456,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 					`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`, mOut.ID).Scan(&rPtr) == nil && rPtr != nil && *rPtr != ""
 			})
 			readWindow := beginR4Window(t, eph.Stack.Pool, role+" role-marked send read")
-			readAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			readAns, readObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodGet, Path: "/api/v1/messages/" + mOut.ID,
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("slotd-dispsend-rd-" + role),
 			})
@@ -3288,6 +3472,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				t.Fatalf("%s GET message missing delivery error", role)
 			}
 			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+			attempts.obs.Answers = map[string]identifierObservedAnswer{"create": mObs, "read": readObs}
 			r4ObserveWindow(&attempts.obs, "create", createEffects)
 			r4ObserveWindow(&attempts.obs, "read", readEffects)
 			return dispSendObs{
@@ -4559,7 +4744,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 			msgBody, _ := json.Marshal(map[string]any{"body": "D06 dispatch moved role", "target": "role:" + roleName, "delivery": "aside"})
 			window := beginR4Window(t, eph.Stack.Pool, role+" D06 dispatch message")
-			mAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			mAns, mObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent(fmt.Sprintf("d06-disp-%s-%d", role, attempt)),
 			})
@@ -4608,6 +4793,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 							mOut.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
 					})
 					attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+					attempts.obs.Answers = map[string]identifierObservedAnswer{"message": mObs}
 					r4ObserveWindow(&attempts.obs, "message", window.end(t))
 					return d06DispObs{
 						msgErr:        *mPtr,
@@ -4951,7 +5137,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		beforeLen := len(eph.Stack.Process.Output.String())
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D09 role route comment"})
 		window := beginR4Window(t, eph.Stack.Pool, role+" D09 comment")
-		cmtAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		cmtAns, cmtObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method:     http.MethodPost,
 			Path:       "/api/v1/issues/" + issueKey + "/comments",
 			Body:       string(cmtBody),
@@ -5043,6 +5229,17 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 				"published_destinations": destsAny,
 			},
 		}}
+		obs := r4Observation{
+			Role:    role,
+			Tables:  map[string][]r4TableRow{"events": rows},
+			Answers: map[string]identifierObservedAnswer{"comment": cmtObs},
+			Probes: map[string]int64{
+				"published_dest_count": int64(len(publishedDests)),
+				"backed_off":           1,
+			},
+			Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
+		}
+		r4ObserveWindow(&obs, "comment", effects)
 		return bucketOpenObs{
 			publishErr:   publishErr,
 			otherSent:    otherSent,
@@ -5050,16 +5247,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 			logLines:     logLines,
 			outboxHasLog: hasWords,
 			logs:         logs,
-			obs: r4Observation{
-				Role:    role,
-				Tables:  map[string][]r4TableRow{"events": rows},
-				Answers: map[string]identifierObservedAnswer{"window:comment": {Window: effects.Window, RequestEffects: effects}},
-				Probes: map[string]int64{
-					"published_dest_count": int64(len(publishedDests)),
-					"backed_off":           1,
-				},
-				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
-			},
+			obs:          obs,
 		}
 	}
 
@@ -5127,6 +5315,10 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 			bh.Permitted = append(bh.Permitted, r4PermittedTransform{RuleID: "D09", Location: c.location(), Kind: r4TransformWholeIdentifier, Slot: holderID})
 		}
 	}
+	if wObs != nil && bObs != nil {
+		r4NativeBindAnswerValues(&wb, *wObs, *bObs)
+	}
+	r4NativeBindAnswerValues(&bh, *lObs, hObs.obs)
 	r4NativeFormTriple(t, raw, form, "r4/target-read/holder-bucket-open", wObs, bObs, hObs.obs, wb, bh)
 	if r4NativeHoldsLoneCR(holderID) {
 		r4NativeAssertShown(t, raw, "r4/target-read/holder-bucket-open", "D09", r4NativeShown{lines: bo.logLines}, r4NativeShown{lines: hObs.logLines},
