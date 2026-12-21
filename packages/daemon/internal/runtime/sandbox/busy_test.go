@@ -118,6 +118,7 @@ func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 // otherwise the boot timeout from its first send: the bound each wait of a launch has, never a
 // multiple of it.
 func TestALaunchsRequestStopsWaitingAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	const bootTimeout = 400 * time.Millisecond
 	for name, tc := range map[string]struct {
 		deadline time.Duration // Zero leaves the request's context without a deadline.
