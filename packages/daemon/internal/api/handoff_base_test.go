@@ -378,8 +378,12 @@ func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
 					return run.Out(clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
 				}
 				before := working()
-				if out, err := run.Try(clone, "sh", "-uc", stand); err == nil {
+				out, err := run.Try(clone, "sh", "-uc", stand)
+				if err == nil {
 					t.Fatalf("recovery %q made a merge on a conflicted origin: %s", stand, out)
+				}
+				if !strings.Contains(out, "expected 1 revisions") {
+					t.Fatalf("recovery %q failed for another reason than the origin branch's two tips: %s", stand, out)
 				}
 				if after := working(); after != before {
 					t.Fatalf("refused recovery moved @ from %s to %s", before, after)
