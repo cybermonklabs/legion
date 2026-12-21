@@ -93,7 +93,7 @@ its write marks the issue moved (`putPullRequest`, `workflow/pullrequest.go:139`
 each move of a task does (`arrive`, `engine_transition.go:459`): both set `movedAt`. A decision or refusal written on a
 linked pull request is no news (`classify/run.go:37-42` reads no decision) and marks nothing.
 
-Joins: plan validation refuses every join (`plan/validate_steps.go:138-149`), so the join cases of
+Joins: plan validation refuses every join (`plan/validate_steps.go:254-265`), so the join cases of
 `reviewRoundStands` and `reviewRoundOpen` (`joinsReview`, `scope.go:109-111`), of `reviewerRunsAt` (`scope.go:93-100`)
 and of the settle (`review.go:1743-1751`, `:1763-1765`, `:1772-1774`) are unreachable and the copy's lines hold none.
 

@@ -118,7 +118,8 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 		t.Fatalf("the refused plan recorded versions %+v and tasks %v", versions, tasks)
 	}
 
-	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer"))
+	// A reviewer attests the implementer's work: the workflow refuses a lone implementer.
+	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"))
 	answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("the implementer's plan returned %d: %s", answer.Code, answer.Body)
@@ -128,13 +129,14 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 	}
 	var count int
 	var role, typ string
-	err := w.h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(min(role), ''), coalesce(min(type), '')
+	err := w.h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(min(role) filter (where position = 1), ''),
+		coalesce(min(type) filter (where position = 1), '')
 		from plan_steps where issue = 'LEGION-209' and generation = 1 and task = 'a'`).Scan(&count, &role, &typ)
 	if err != nil {
 		t.Fatalf("read the recorded steps: %v", err)
 	}
-	if count != 1 || role != "implementer" || typ != "implementation" {
-		t.Fatalf("recorded steps: count %d, role %q, type %q; want one implementing step of the implementer", count, role, typ)
+	if count != 2 || role != "implementer" || typ != "implementation" {
+		t.Fatalf("recorded steps: count %d, step 1 role %q, type %q; want two steps, the first the implementer's, of the type implementation", count, role, typ)
 	}
 }
 
