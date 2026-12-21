@@ -2412,22 +2412,15 @@ func r4NativeCaseOutputsNoRoute(t *testing.T, h *identifierRefusalsHarness) {
 func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness) {
 	hRole := h.Inputs.Head.Role
 	raw := r4ExpectsRaw(h)
-	createAsk := func(t *testing.T, s *identifierRoleStack) string {
+	createAsk := func(t *testing.T, s *identifierRoleStack) (string, identifierObservedAnswer) {
 		t.Helper()
 		issue := r4NativeCreateIssue(t, s, "D08 successor link")
 		askBody, _ := json.Marshal(map[string]any{"question": "D08 ask?"})
-		askAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		askAns, observed := r4OutputsSetupSend(t, s, "create D08 ask", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/asks", Body: string(askBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-ask-" + s.Role),
 		})
-		var askOut struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(askAns.body, &askOut)
-		if askOut.ID == "" {
-			t.Fatalf("create D08 ask on %s failed: status=%d", s.Role, askAns.status)
-		}
-		return askOut.ID
+		return r4OutputsSetupID(t, s.Role, "create D08 ask", askAns), observed
 	}
 
 	const (
@@ -2465,6 +2458,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		fieldRowBindAskScope(t, lStack, rStack, lAsk, rAsk, binder)
 		cfg := r4ComparisonConfig{IDBinder: binder, Permitted: perms}
 		r4OutputsRequestLogConfig(&cfg, l.log, r.log, toHead)
+		r4BindWindows(&cfg, l.obs, r.obs)
 		return cfg
 	}
 
@@ -2496,13 +2490,21 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 				defer bEph.stop(t)
 				base = bEph.Stack
 			}
-			hAsk := createAsk(t, head)
-			var wAsk, bAsk string
+			// The ask's creation is compared beside the first comparison each form makes of all three
+			// sides: its follower put, or, for a lone-CR form, whose put H refuses, its ask-id refusal.
+			asks := map[*identifierRoleStack]identifierObservedAnswer{}
+			var hAsk, wAsk, bAsk string
+			hAsk, asks[head] = createAsk(t, head)
 			if warn != nil {
-				wAsk = createAsk(t, warn)
+				wAsk, asks[warn] = createAsk(t, warn)
 			}
 			if base != nil {
-				bAsk = createAsk(t, base)
+				bAsk, asks[base] = createAsk(t, base)
+			}
+			withAsk := func(s *identifierRoleStack, out sent) {
+				if s != nil {
+					out.obs.Answers["setup:ask"] = asks[s]
+				}
 			}
 			caseID := "r4/outputs/successor-link/" + form.name
 			hasCR := r4NativeHoldsLoneCR(form.sess)
@@ -2550,6 +2552,12 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 					t.Errorf("%s %s Link=%q, want %q", side.role, form.name, got, filled(side.ask, form.sess))
 				}
 			}
+			onPut := !hasCR || raw
+			if onPut {
+				withAsk(head, hOut)
+				withAsk(warn, wOut)
+				withAsk(base, bOut)
+			}
 			if hasCR && raw {
 				r4RequireRaw(t, "H "+form.name+" status", "D38", strconv.Itoa(bOut.ans.status), strconv.Itoa(hOut.ans.status))
 				r4NativeAssertShown(t, raw, caseID, "D08, D38",
@@ -2595,6 +2603,10 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			if warn != nil {
 				wRef, _ = follow(t, "W-r4", warn, malformedAsk, form.sess, "foll-ask-id")
 			}
+			if !onPut {
+				withAsk(head, hRef)
+				withAsk(warn, wRef)
+			}
 			unfilled := []r4PermittedTransform{
 				{RuleID: "D08", Location: r4HeaderLocation("foll", "Link"), Kind: r4TransformUnfilledSuccessorLink, Expected: wantUnfilled},
 			}
@@ -2608,6 +2620,9 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 			bRef, bRefLines := follow(t, "B", base, malformedAsk, form.sess, "foll-ask-id")
 			if got := bRef.ans.header.Get("Link"); got != filled(malformedAsk, form.sess) {
 				t.Errorf("B %s malformed-ask refusal Link=%q, want %q", form.name, got, filled(malformedAsk, form.sess))
+			}
+			if !onPut {
+				withAsk(base, bRef)
 			}
 			if raw {
 				r4RequireRaw(t, "H "+form.name+" malformed-ask refusal Link", "D08", bRef.ans.header.Get("Link"), hRef.ans.header.Get("Link"))
@@ -2713,27 +2728,21 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					"name": "d13-seed-clean.md", "content": "# Legacy doc\n",
 					"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 				})
-				upload, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+				upload, uploadObs := r4OutputsSetupSend(t, s, "accesslog seed upload", http.StatusCreated, identifierBuiltRequest{
 					Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/artifacts", Body: string(body),
 					Credential: credPersonalPerson, UserAgent: "r4-d13-upload-" + form.name,
 				})
-				var uploaded struct {
-					ID string `json:"id"`
-				}
-				if upload.status != http.StatusCreated || json.Unmarshal(upload.body, &uploaded) != nil || uploaded.ID == "" {
-					t.Fatalf("%s accesslog seed status=%d", role, upload.status)
-				}
 				name := form.value + ".md"
 				if _, err := s.Pool.Exec(context.Background(),
 					`UPDATE artifacts SET name = $1, slug = $1 WHERE issue_key = $2 AND name = 'd13-seed-clean.md'`, name, issue); err != nil {
 					t.Fatalf("%s seed exact legacy filename: %v", role, err)
 				}
 				out := r4OutputsAccessObservation{
-					obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Answers: map[string]identifierObservedAnswer{}},
+					obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Answers: map[string]identifierObservedAnswer{"setup:upload": uploadObs}},
 					windows:  map[string]identifierTimeWindow{},
 					expected: map[string]map[string]string{},
 					issue:    issue,
-					artifact: uploaded.ID,
+					artifact: r4OutputsSetupID(t, role, "accesslog seed upload", upload),
 				}
 				for _, route := range []struct{ label, path, pattern string }{
 					{"matched", "/api/v1/issues/" + issue + "/artifacts/" + url.PathEscape(name), "/api/v1/issues/{key}/artifacts/{slug}"},
@@ -2961,29 +2970,21 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			DatabaseURL: upgradeDB,
 		})
 		issueKey = r4NativeCreateIssue(t, wEph.Stack, "D11 key paths")
+		setups := map[string]identifierObservedAnswer{}
 		askBody, _ := json.Marshal(map[string]any{"question": "D11 key paths ask?"})
-		askAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+		askAns, askObs := r4OutputsSetupSend(t, wEph.Stack, "D11 create ask", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d11-ask-" + seeder + "-" + role),
 		})
-		if askAns.status != http.StatusCreated {
-			t.Fatalf("%s D11 create ask status=%d", seederRole, askAns.status)
-		}
-		var askOut struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(askAns.body, &askOut)
-		askID = askOut.ID
+		setups["setup:ask"] = askObs
+		askID = r4OutputsSetupID(t, seederRole, "D11 create ask", askAns)
 
 		follReq := identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + askID + "/followers/" + url.PathEscape(badSess),
 			Credential: credPersonCookie, IdempotencyKey: reusedK,
 			UserAgent: h.nextUserAgent("d11-foll-" + seeder + "-" + role),
 		}
-		follAns, _, _ := wEph.Stack.sendBuilt(t, follReq)
-		if follAns.status < 200 || follAns.status >= 300 {
-			t.Fatalf("%s D11 seed keyed v2 follower status=%d", seederRole, follAns.status)
-		}
+		_, setups["setup:follower"] = r4OutputsSetupSend(t, wEph.Stack, "D11 seed keyed v2 follower", http.StatusOK, follReq)
 		if err := wEph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, reusedK).Scan(&reusedBadPath); err != nil {
 			t.Fatalf("%s D11 read stored reused request_key: %v", seederRole, err)
 		}
@@ -2996,13 +2997,10 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			"content": "# Original D11\n",
 			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
-		upAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+		_, setups["setup:upload"] = r4OutputsSetupSend(t, wEph.Stack, "D11 upload lone-CR filename doc", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/artifacts", Body: string(upBody),
 			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d11-doc-" + seeder + "-" + role),
 		})
-		if upAns.status != http.StatusCreated {
-			t.Fatalf("%s D11 upload lone-CR filename doc status=%d", seederRole, upAns.status)
-		}
 		editPath = "/api/v1/issues/" + issueKey + "/artifacts/" + url.PathEscape(docName) + "/versions"
 		editBody, _ = json.Marshal(map[string]any{
 			"summary": "Edited D11",
@@ -3020,14 +3018,11 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		defer eph.stop(t)
 		// Verification places the committed legacy-filename edit on the target build, so its
 		// stored path is the decoded name this build's keyed layer wrote, not W's.
-		firstEdit, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		_, setups["setup:commit"] = r4OutputsSetupSend(t, eph.Stack, "D11 commit legacy filename version", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: editPath, Body: string(editBody),
 			Credential: credPersonalPerson, IdempotencyKey: commitK,
 			UserAgent: h.nextUserAgent("d11-commit1-" + role),
 		})
-		if firstEdit.status < 200 || firstEdit.status >= 300 {
-			t.Fatalf("%s D11 commit legacy filename version status=%d", role, firstEdit.status)
-		}
 		if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, commitK).Scan(&storedDocPath); err != nil {
 			t.Fatalf("%s D11 read stored committed request_key: %v", role, err)
 		}
@@ -3081,6 +3076,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 			},
 		}
+		maps.Copy(out.obs.Answers, setups)
 		r4OutputsObserveRequestLogs(&out.obs, out.logs)
 		return out
 	}
@@ -3126,6 +3122,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 	_ = bh.IDBinder.BindPair(left.ask, hOut.ask, "asks.id")
 	_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 	r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
+	r4BindWindows(&bh, left.obs, hOut.obs)
 	if complete {
 		r4NativeAssertHead(t, raw, "r4/outputs/key-paths", nil, &left.obs, hOut.obs, r4ComparisonConfig{}, bh)
 	} else {
@@ -3158,43 +3155,32 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		defer eph.stop(t)
 		s := eph.Stack
 		out := keyControl{issue: r4NativeCreateIssue(t, s, "D11 key path control")}
-		askAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		setups := map[string]identifierObservedAnswer{}
+		askAns, askObs := r4OutputsSetupSend(t, s, "D11 "+name+" create ask", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/asks", Body: `{"question":"D11 key path control?"}`,
 			Credential: credPersonCookie, UserAgent: "r4-d11-control-ask-" + name,
 		})
-		var askOut struct {
-			ID string `json:"id"`
-		}
-		if askAns.status != http.StatusCreated || json.Unmarshal(askAns.body, &askOut) != nil || askOut.ID == "" {
-			t.Fatalf("%s D11 %s create ask status=%d", role, name, askAns.status)
-		}
-		out.ask = askOut.ID
-		follAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		setups["setup:ask"] = askObs
+		out.ask = r4OutputsSetupID(t, role, "D11 "+name+" create ask", askAns)
+		_, setups["setup:follower"] = r4OutputsSetupSend(t, s, "D11 "+name+" keyed follower", http.StatusOK, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/" + url.PathEscape(value),
 			Credential: credPersonCookie, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-follow-" + name,
 		})
-		if follAns.status < 200 || follAns.status >= 300 {
-			t.Fatalf("%s D11 %s keyed follower status=%d", role, name, follAns.status)
-		}
 		docName := value + ".md"
 		upBody, _ := json.Marshal(map[string]any{
 			"name": docName, "content": "# D11 control\n",
 			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
-		if upAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		_, setups["setup:upload"] = r4OutputsSetupSend(t, s, "D11 "+name+" upload control filename", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/artifacts", Body: string(upBody),
 			Credential: credPersonalPerson, UserAgent: "r4-d11-control-doc-" + name,
-		}); upAns.status != http.StatusCreated {
-			t.Fatalf("%s D11 %s upload control filename status=%d", role, name, upAns.status)
-		}
+		})
 		edit := identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/artifacts/" + url.PathEscape(docName) + "/versions",
 			Body:       `{"summary":"Edited D11 control","actor":{"kind":"session","id":"` + idRefSharedAgentSess + `"}}`,
 			Credential: credPersonalPerson, IdempotencyKey: commitK, UserAgent: "r4-d11-control-commit-" + name,
 		}
-		if first, _, _ := s.sendBuilt(t, edit); first.status < 200 || first.status >= 300 {
-			t.Fatalf("%s D11 %s commit control filename version status=%d", role, name, first.status)
-		}
+		_, setups["setup:commit"] = r4OutputsSetupSend(t, s, "D11 "+name+" commit control filename version", http.StatusCreated, edit)
 		for _, key := range []string{reusedK, commitK} {
 			var path string
 			if err := s.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, key).Scan(&path); err != nil {
@@ -3232,6 +3218,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			Answers: map[string]identifierObservedAnswer{"key_reused": reusedObs, "key_committed": commitObs},
 			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
+		maps.Copy(out.obs.Answers, setups)
 		out.logs = map[string]r4OutputsRequestLog{"key_reused": reusedLog, "key_committed": commitLog}
 		r4OutputsObserveRequestLogs(&out.obs, out.logs)
 		return out
@@ -3272,6 +3259,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 					_ = wb.IDBinder.BindPair(wOut.ask, bOut.ask, "asks.id")
 					_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
 					r4OutputsRequestLogConfig(&wb, wOut.logs, bOut.logs, false)
+					r4BindWindows(&wb, wOut.obs, bOut.obs)
 				}
 				bObs = &bOut.obs
 			} else {
@@ -3283,6 +3271,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			_ = bh.IDBinder.BindPair(left.ask, hOut.ask, "asks.id")
 			_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 			r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
+			r4BindWindows(&bh, left.obs, hOut.obs)
 			r4NativeAssertHead(t, raw, "r4/outputs/key-paths/control/"+ctrl.name, wObs, bObs, hOut.obs, wb, bh)
 			r4OutputsLogControls(t, "r4/outputs/key-paths/control/"+ctrl.name, left.logs, hOut.logs, bh.IDBinder)
 		})
@@ -3750,6 +3739,23 @@ func r4OutputsBackedOff(cfg *r4ComparisonConfig, left, right r4Observation, tabl
 		})
 }
 
+// r4OutputsCommentCreated binds, in cfg, the created_at of answer, a comment's creation compared
+// without a window, to each side's own request: the request wrote it, so on each side it lies
+// inside that request's window.
+func r4OutputsCommentCreated(cfg *r4ComparisonConfig, answer string) {
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	config := cfg.AnswerConfigs[answer]
+	config.TimestampPaths = maps.Clone(config.TimestampPaths)
+	if config.TimestampPaths == nil {
+		config.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	config.TimestampPaths["$.created_at"] = identifierTimestampBinding{SourceColumn: "comments.created_at"}
+	cfg.AnswerConfigs[answer] = config
+}
+
 // r4OutputsHeldFor checks the held_for of a line on each side: how long the producer held what the
 // line reports, rounded to the second (api/comment_mention_held.go warnHeld,
 // outbox/held_copies.go hold), a hold that began and was reported inside that side's window, so no
@@ -4203,29 +4209,23 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D10 destination refusal")
 		askBody, _ := json.Marshal(map[string]any{"question": "D10 destination ask?"})
-		askAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		askAns, askObs := r4OutputsSetupSend(t, eph.Stack, "D10 create ask", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-ask-" + role),
 		})
-		if askAns.status != http.StatusCreated {
-			t.Fatalf("%s D10 create ask status=%d", role, askAns.status)
-		}
-		var askOut struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(askAns.body, &askOut)
+		askID := r4OutputsSetupID(t, role, "D10 create ask", askAns)
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
-			`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1, $2)`, askOut.ID, badSess); err != nil {
+			`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1, $2)`, askID, badSess); err != nil {
 			t.Fatalf("%s seed lone-CR ask_followers: %v", role, err)
 		}
 		// The answer prints the ask the setup made before the window opened, so its creation time
 		// binds to the stored value each side read here, and its scope document to its counterpart.
 		var askCreated time.Time
-		if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT created_at FROM asks WHERE id = $1::uuid`, askOut.ID).Scan(&askCreated); err != nil {
+		if err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT created_at FROM asks WHERE id = $1::uuid`, askID).Scan(&askCreated); err != nil {
 			t.Fatalf("%s read D10 ask created_at: %v", role, err)
 		}
 		var askScope *string
-		if err := eph.Stack.Pool.QueryRow(context.Background(), fieldRowAskScope, askOut.ID).Scan(&askScope); err != nil || askScope == nil {
+		if err := eph.Stack.Pool.QueryRow(context.Background(), fieldRowAskScope, askID).Scan(&askScope); err != nil || askScope == nil {
 			t.Fatalf("%s read D10 ask scope: scope=%v err=%v", role, askScope, err)
 		}
 
@@ -4236,7 +4236,7 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 		// (outbox/publisher.go settleEvent), and the answer's window ends once its events are
 		// published, so the refusal and what it wrote are the answer's effects.
 		cAns, cObs, _ := r4NativeSendRouted(t, eph.Stack, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/asks/" + askOut.ID + "/answer", Body: string(ansBody),
+			Method: http.MethodPost, Path: "/api/v1/asks/" + askID + "/answer", Body: string(ansBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-answer-" + role),
 		}, "/api/v1/asks/{id}/answer")
 		if cAns.status != http.StatusOK && cAns.status != http.StatusCreated {
@@ -4289,7 +4289,7 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 			r4OutputsBackground: r4OutputsBackground{
 				obs: r4Observation{
 					Role:    role,
-					Answers: map[string]identifierObservedAnswer{"answer": cObs},
+					Answers: map[string]identifierObservedAnswer{"answer": cObs, "setup:ask": askObs},
 					Logs: map[string][]r4LogEntry{
 						"dest_refused":         {r4OutputsLine(firstLine, win), r4OutputsLine(secondLine, win)},
 						r4OutputsMetricsStream: {r4OutputsMetrics(t, eph.Stack, win)},
@@ -4304,7 +4304,7 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 					},
 					Window: win,
 				},
-				ids: map[string][]string{"asks.id": {askOut.ID}, "issues.key": {issueKey}, "events.id": {strconv.FormatInt(eventID, 10)}, "artifacts.id": {*askScope}},
+				ids: map[string][]string{"asks.id": {askID}, "issues.key": {issueKey}, "events.id": {strconv.FormatInt(eventID, 10)}, "artifacts.id": {*askScope}},
 			},
 			firstLine:  firstLine,
 			secondLine: secondLine,
@@ -4457,54 +4457,35 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		s := eph.Stack
 		issueKey := r4NativeCreateIssueForced(t, s, "D30 fallback destination")
 
-		cmtBody, _ := json.Marshal(map[string]any{"body": "D30 fallback refused comment"})
-		cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
-			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d30-cmt-ref-" + s.Role),
-		})
-		var cOut struct {
-			ID string `json:"id"`
+		setups := map[string]identifierObservedAnswer{}
+		comment := func(name, text string) string {
+			ans, observed := r4OutputsSetupSend(t, s, "D30 "+name+" comment", http.StatusCreated, identifierBuiltRequest{
+				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: `{"body":` + strconv.Quote(text) + `}`,
+				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d30-" + name + "-" + s.Role),
+			})
+			setups["setup:"+name] = observed
+			return r4OutputsSetupID(t, s.Role, "D30 "+name+" comment", ans)
 		}
-		_ = json.Unmarshal(cAns.body, &cOut)
+		var cOut, dcOut, decideComment struct{ ID string }
+		cOut.ID = comment("refused", "D30 fallback refused comment")
 		var eventID int64
 		if err := s.Pool.QueryRow(context.Background(),
 			`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`, issueKey).Scan(&eventID); err != nil {
 			t.Fatalf("%s find D30 refused event_id: %v", s.Role, err)
 		}
 
-		delCmtBody, _ := json.Marshal(map[string]any{"body": "D30 fallback withdrawn comment"})
-		dcAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(delCmtBody),
-			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d30-cmt-del-" + s.Role),
-		})
-		var dcOut struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(dcAns.body, &dcOut)
+		dcOut.ID = comment("withdrawn", "D30 fallback withdrawn comment")
 		var delEventID int64
 		if err := s.Pool.QueryRow(context.Background(),
 			`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`, issueKey).Scan(&delEventID); err != nil {
 			t.Fatalf("%s find D30 withdrawn event_id: %v", s.Role, err)
 		}
-		delAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		_, setups["setup:withdraw"] = r4OutputsSetupSend(t, s, "D30 withdraw comment", http.StatusOK, identifierBuiltRequest{
 			Method: http.MethodDelete, Path: "/api/v1/comments/" + dcOut.ID,
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d30-del-" + s.Role),
 		})
-		if delAns.status != http.StatusOK && delAns.status != http.StatusNoContent {
-			t.Fatalf("%s delete comment for D30 withdrawn status=%d", s.Role, delAns.status)
-		}
 
-		decideAnswer, _, _ := s.sendBuilt(t, identifierBuiltRequest{
-			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments",
-			Body: `{"body":"D30 fallback envelope failure"}`, Credential: credPersonCookie,
-			UserAgent: h.nextUserAgent("d30-decide-" + s.Role),
-		})
-		var decideComment struct {
-			ID string `json:"id"`
-		}
-		if decideAnswer.status != http.StatusCreated || json.Unmarshal(decideAnswer.body, &decideComment) != nil {
-			t.Fatalf("%s create D30 decide comment status=%d", s.Role, decideAnswer.status)
-		}
+		decideComment.ID = comment("decide", "D30 fallback envelope failure")
 		var decideEventID int64
 		r4NativeWaitUntil(t, 15*time.Second, s.Role+" D30 decide event's initial publication", func() bool {
 			return s.Pool.QueryRow(context.Background(), `
@@ -4611,7 +4592,8 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		}
 		win := identifierTimeWindow{Start: start, End: time.Now().UTC()}
 		obs := r4Observation{
-			Role: role,
+			Role:    role,
+			Answers: setups,
 			Logs: map[string][]r4LogEntry{
 				"fallback":             {r4OutputsLine(refusedLine, win), r4OutputsLine(withdrawnLine, win)},
 				"dead_letter":          {r4OutputsLine(deadLetterLine, win)},
@@ -4757,6 +4739,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		outboxLines map[string]string
 		allLines    []string
 		rows        map[string]map[string][]r4TableRow
+		setups      map[string]identifierObservedAnswer
 		metrics     r4LogEntry
 		ids         map[string][]string
 		window      identifierTimeWindow
@@ -4823,6 +4806,11 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		beforeLen := len(eph.Stack.Process.Output.String())
+		// Each comment's event and mention send wait behind its issue's staged event on purpose, so
+		// no setup window waits for their publication or delivery. Every copy is seeded once the
+		// comments are made, so no comment's window holds a fallback pass over an earlier copy.
+		release := r4HoldEffects(eph.Stack.Pool, r4HeldPublication|r4HeldDeliveries)
+		setups := map[string]identifierObservedAnswer{}
 		for _, tc := range controls {
 			ikey := issueByCtrl[tc.name]
 			cmtBody, _ := json.Marshal(map[string]any{
@@ -4830,24 +4818,22 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				"delivery": "aside",
 				"mentions": []map[string]any{{"target": "session:" + sid}},
 			})
-			cAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			name := "D36 create comment " + tc.name
+			cAns, observed := r4OutputsSetupSend(t, eph.Stack, name, http.StatusCreated, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + ikey + "/comments", Body: string(cmtBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d36-cmt-" + role + "-" + tc.name),
 			})
-			if cAns.status != http.StatusCreated {
-				t.Fatalf("%s D36 create comment %s status=%d", role, tc.name, cAns.status)
-			}
-			var cOut struct {
-				ID string `json:"id"`
-			}
-			_ = json.Unmarshal(cAns.body, &cOut)
-			commentByCtrl[tc.name] = cOut.ID
+			setups[tc.name] = observed
+			commentByCtrl[tc.name] = r4OutputsSetupID(t, role, name, cAns)
 			var cmtEventID int64
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
 				`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`, ikey).Scan(&cmtEventID); err != nil {
 				t.Fatalf("%s find D36 comment event %s: %v", role, tc.name, err)
 			}
 			commentEventByCtrl[tc.name] = cmtEventID
+		}
+		release()
+		for _, tc := range controls {
 			fbDest := contracts.AgentTopicPrefix + "r4-d36-fb-" + tc.name
 			if tc.destLoneCR {
 				fbDest = badDest
@@ -4855,7 +4841,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			if _, err := eph.Stack.Pool.Exec(context.Background(), `
 				INSERT INTO comment_fallback_copies (comment_id, destination, event_id, session_id, next_attempt_at)
 				VALUES ($1, $2, $3, $4, now())
-			`, cOut.ID, fbDest, cmtEventID, "r4-d36-fb-"+tc.name); err != nil {
+			`, commentByCtrl[tc.name], fbDest, commentEventByCtrl[tc.name], "r4-d36-fb-"+tc.name); err != nil {
 				t.Fatalf("%s seed D36 fallback copy %s: %v", role, tc.name, err)
 			}
 		}
@@ -4925,6 +4911,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			outboxLines: outboxLines,
 			allLines:    strings.Split(eph.Stack.Process.Output.String()[beforeLen:], "\n"),
 			rows:        rows,
+			setups:      setups,
 			metrics:     metrics,
 			ids:         ids,
 			window:      window,
@@ -4992,7 +4979,8 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		observation := func(role string, res heldResult) r4OutputsBackground {
 			return r4OutputsBackground{
 				obs: r4Observation{
-					Role: role,
+					Role:    role,
+					Answers: map[string]identifierObservedAnswer{"setup:comment": res.setups[tc.name]},
 					Logs: map[string][]r4LogEntry{
 						"held_warn":            {r4OutputsLine(res.apiLines[tc.name], res.window), r4OutputsLine(res.outboxLines[tc.name], res.window)},
 						r4OutputsMetricsStream: {res.metrics},
@@ -5083,13 +5071,10 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		s := eph.Stack
 		issueKey := r4NativeCreateIssueForced(t, s, "D32 outbox holder")
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
-		rAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		_, routeObs := r4OutputsSetupSend(t, s, "D32 set issue route", http.StatusOK, identifierBuiltRequest{
 			Method: http.MethodPatch, Path: "/api/v1/issues/" + issueKey, Body: string(routeBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-route-" + s.Role),
 		})
-		if rAns.status != http.StatusOK {
-			t.Fatalf("%s D32 set issue route status=%d", s.Role, rAns.status)
-		}
 		r4NativeWaitUntil(t, 10*time.Second, s.Role+" D32 issue.updated published before seeding lone-CR holder", func() bool {
 			var pub bool
 			return s.Pool.QueryRow(context.Background(),
@@ -5103,17 +5088,20 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		})
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
+		// The outbox retries the comment's event from its commit on, at times of its own, so a
+		// window around the comment would end holding one of those retries or another: the answer
+		// is compared alone, its creation time bound to its own request (r4OutputsCommentCreated).
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D32 outbox event on role-routed issue"})
 		cAns, cWin, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-cmt-" + s.Role),
 		})
-		var comment struct {
-			ID string `json:"id"`
+		if err := r4OutputsSetupStatus(s.Role, "D32 create comment", cAns.status, http.StatusCreated); err != nil {
+			t.Fatal(err)
 		}
-		if cAns.status != http.StatusCreated || json.Unmarshal(cAns.body, &comment) != nil || comment.ID == "" {
-			t.Fatalf("%s D32 create comment status=%d", s.Role, cAns.status)
-		}
+		commentID := r4OutputsSetupID(t, s.Role, "D32 create comment", cAns)
+		commentObs := r4NativeObservedFromAnswer(http.MethodPost, cAns, nil, cWin, s.Health.Commit)
+		commentObs.BuiltCommit = s.Input.DispatchCommit
 
 		waitsFor := func(line string, eventID int64) bool {
 			f := parseSlogTextLine(line)
@@ -5173,12 +5161,12 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 			r4OutputsBackground: r4OutputsBackground{
 				obs: r4Observation{
 					Role:    role,
-					Answers: map[string]identifierObservedAnswer{"comment": r4NativeObservedFromAnswer(http.MethodPost, cAns, nil, cWin, "")},
+					Answers: map[string]identifierObservedAnswer{"setup:route": routeObs, "setup:comment": commentObs},
 					Logs:    map[string][]r4LogEntry{"holder": {r4OutputsLine(lapsedLine, win), r4OutputsLine(waitsLine, win)}},
 					Tables:  map[string][]r4TableRow{"events": event, r4OutputsEnvelopesTable: envelopes},
 					Window:  win,
 				},
-				ids: map[string][]string{"events.id": {strconv.FormatInt(eventID, 10)}, "issues.key": {issueKey}, "comments.id": {comment.ID}},
+				ids: map[string][]string{"events.id": {strconv.FormatInt(eventID, 10)}, "issues.key": {issueKey}, "comments.id": {commentID}},
 			},
 			publishErr: publishErr,
 			lapsedLine: lapsedLine,
@@ -5237,6 +5225,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
 	r4OutputsConfigsBind(&wb, &bh, wSide, bSide, hOut.r4OutputsBackground, func(cfg *r4ComparisonConfig, left, right r4Observation) {
 		r4OutputsBackedOff(cfg, left, right, "events")
+		r4OutputsCommentCreated(cfg, "setup:comment")
 	})
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/outbox-holder/"+form.name, wObs, bObs, hOut.obs, wb, bh)
@@ -5534,6 +5523,10 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		issue   string
 		reqLogs map[string]r4OutputsRequestLog
 		obs     r4Observation
+		// facts is what the case expects of the head's answers, read from each answer: its status,
+		// code and replay mark, and whether its changed issue's claim is the caller's read of the
+		// stored claim, holder spelled as stored.
+		facts map[string]map[string]any
 		// replaySent is the replay as sent, statusEvents the events the first status change
 		// appended and subjects each one's dispatch subjects: the stored audience the replay
 		// answers from, which its window does not hold.
@@ -5556,56 +5549,49 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			Credential: credPersonCookie, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
 		}
 		eventsBefore := r4NativeEventsHighWater(t, s)
-		if first, _, _ := s.sendBuilt(t, change); first.status != http.StatusOK {
-			code, _ := r4NativeJSONErrorField(t, first.body)
-			t.Fatalf("%s keyed status change status=%d code=%q", role, first.status, code)
-		}
+		_, firstObs := r4OutputsSetupSend(t, s, "keyed status change", http.StatusOK, change)
 		eventsWritten := r4NativeEventsHighWater(t, s)
-		readAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		readAns, readObs := r4OutputsSetupSend(t, s, "caller read of the claimed issue", http.StatusOK, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/issues/" + issue, Credential: credPersonalPerson, UserAgent: "r4-d38-read-" + role,
 		})
 		var read struct {
 			Claim json.RawMessage `json:"claim"`
 		}
-		if readAns.status != http.StatusOK || json.Unmarshal(readAns.body, &read) != nil || len(read.Claim) == 0 {
-			t.Fatalf("%s caller read of the claimed issue status=%d", role, readAns.status)
+		if json.Unmarshal(readAns.body, &read) != nil || len(read.Claim) == 0 {
+			t.Fatalf("%s caller read of the claimed issue holds no claim", role)
 		}
 		change.UserAgent = "r4-d38-status-change-replay-" + role
-		replayWindow := beginR4Window(t, s.Pool, role+" status change replay")
-		replay, replayWin, replayLogs := s.sendBuilt(t, change)
-		replayEffects := replayWindow.end(t)
+		replay, replayObs, replayLogs := r4NativeSendObserved(t, s, change)
 		replaySent := s.sentRequest(change, "/api/v1/issues/{key}/status-change")
 		statusEvents, subjects := r4NativeEventSubjects(t, s, eventsBefore, eventsWritten)
-		replayLog := r4OutputsRequestLogOf(t, role, change, replay, replayWin, replayLogs)
+		replayLog := r4OutputsRequestLogOf(t, role, change, replay, replayObs.Window, replayLogs)
 		if _, err := s.Pool.Exec(context.Background(), `
 			UPDATE request_keys SET status = NULL, headers = NULL, response = NULL, leased_at = now()
 			WHERE idempotency_key = $1`, idem); err != nil {
 			t.Fatalf("%s hold the status change key in flight: %v", role, err)
 		}
 		change.UserAgent = "r4-d38-status-change-in-flight-" + role
-		inFlightWindow := beginR4Window(t, s.Pool, role+" status change in flight")
-		inFlight, inFlightWin, inFlightLogs := s.sendBuilt(t, change)
-		inFlightEffects := inFlightWindow.end(t)
+		inFlight, inFlightObs, inFlightLogs := r4NativeSendObserved(t, s, change)
 		out := changedOut{
-			answers:      map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
-			logs:         append(replayLogs, inFlightLogs...),
-			issue:        issue,
-			reqLogs:      map[string]r4OutputsRequestLog{"replay": replayLog, "in_flight": r4OutputsRequestLogOf(t, role, change, inFlight, inFlightWin, inFlightLogs)},
-			obs:          r4Observation{Role: role, Tables: map[string][]r4TableRow{}},
+			answers: map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
+			logs:    append(replayLogs, inFlightLogs...),
+			issue:   issue,
+			reqLogs: map[string]r4OutputsRequestLog{"replay": replayLog, "in_flight": r4OutputsRequestLogOf(t, role, change, inFlight, inFlightObs.Window, inFlightLogs)},
+			obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{
+				"window:replay": replayObs, "window:in_flight": inFlightObs,
+				"setup:status-change": firstObs, "setup:caller-read": readObs,
+			}},
+			facts:        map[string]map[string]any{},
 			replaySent:   replaySent,
 			statusEvents: statusEvents,
 			subjects:     subjects,
 		}
-		r4ObserveWindow(&out.obs, "replay", replayEffects)
-		r4ObserveWindow(&out.obs, "in_flight", inFlightEffects)
 		r4OutputsObserveRequestLogs(&out.obs, out.reqLogs)
 		for _, label := range []string{"replay", "in_flight"} {
 			ans := out.answers[label]
 			var body struct {
 				Code    string `json:"code"`
-				Error   string `json:"error"`
 				Changed []struct {
-					Key    string          `json:"key"`
 					Status string          `json:"status"`
 					Issue  json.RawMessage `json:"issue"`
 				} `json:"changed"`
@@ -5616,9 +5602,7 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			var snapshot struct {
 				Claim json.RawMessage `json:"claim"`
 			}
-			var changedStatus string
 			if len(body.Changed) == 1 {
-				changedStatus = body.Changed[0].Status
 				_ = json.Unmarshal(body.Changed[0].Issue, &snapshot)
 			}
 			var claim struct {
@@ -5627,13 +5611,12 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 				} `json:"actor"`
 			}
 			_ = json.Unmarshal(snapshot.Claim, &claim)
-			out.obs.Tables["status_change"] = append(out.obs.Tables["status_change"], r4TableRow{Key: "answer=" + label, Columns: map[string]any{
-				"status": float64(ans.status), "code": body.Code, "error": strings.ReplaceAll(body.Error, issue, "<issue>"),
-				"replayed": ans.header.Get(contracts.IdempotencyReplayedHeader), "retry_after": ans.header.Get("Retry-After"),
-				"changed": float64(len(body.Changed)), "changed_status": changedStatus,
+			out.facts["answer="+label] = map[string]any{
+				"status": ans.status, "code": body.Code, "replayed": ans.header.Get(contracts.IdempotencyReplayedHeader),
+				"changed":                   len(body.Changed),
 				"claim_is_caller_read":      r4NativeSameJSON(snapshot.Claim, read.Claim),
 				"holder_is_stored_spelling": claim.Actor.ID == holderCR,
-			}})
+			}
 		}
 		return out
 	}
@@ -5652,17 +5635,18 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 	}
 	hOut := probe("H", h.Inputs.Head)
 	want := map[string]map[string]any{
-		"answer=replay":    {"status": float64(http.StatusOK), "replayed": "?1"},
-		"answer=in_flight": {"status": float64(http.StatusConflict), "code": "KEY_IN_FLIGHT"},
+		"answer=replay":    {"status": http.StatusOK, "replayed": "?1"},
+		"answer=in_flight": {"status": http.StatusConflict, "code": "KEY_IN_FLIGHT"},
 	}
-	for _, row := range hOut.obs.Tables["status_change"] {
-		for column, value := range want[row.Key] {
-			if row.Columns[column] != value {
-				t.Errorf("H D38 status change %s %s=%v, want %v", row.Key, column, row.Columns[column], value)
+	for _, key := range slices.Sorted(maps.Keys(hOut.facts)) {
+		facts := hOut.facts[key]
+		for column, value := range want[key] {
+			if facts[column] != value {
+				t.Errorf("H D38 status change %s %s=%v, want %v", key, column, facts[column], value)
 			}
 		}
-		if row.Columns["changed"] != float64(1) || row.Columns["claim_is_caller_read"] != true || row.Columns["holder_is_stored_spelling"] != true {
-			t.Errorf("H D38 status change %s changed[].issue.claim is not the caller's read of the stored claim", row.Key)
+		if facts["changed"] != 1 || facts["claim_is_caller_read"] != true || facts["holder_is_stored_spelling"] != true {
+			t.Errorf("H D38 status change %s changed[].issue.claim is not the caller's read of the stored claim", key)
 		}
 	}
 	// The replay repeats the key the first status change wrote on its own build, which answers it
@@ -6200,7 +6184,19 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		if ans.status != http.StatusConflict || json.Unmarshal(ans.body, &refusal) != nil || refusal.Code != "ID_AMBIGUOUS" {
 			t.Fatalf("%s D38 prefix read status=%d, want 409 ID_AMBIGUOUS", s.Role, ans.status)
 		}
-		read := deletedBy(s, target)
+		readAns, readObs, _ := r4NativeSendObserved(t, s, identifierBuiltRequest{
+			Method: http.MethodGet, Path: "/api/v1/comments/" + target,
+			Credential: credPersonalPerson, UserAgent: "r4-d38-ambiguous-read-" + s.Role,
+		})
+		var caller struct {
+			Comment struct {
+				DeletedBy json.RawMessage `json:"deleted_by"`
+			} `json:"comment"`
+		}
+		if readAns.status != http.StatusOK || json.Unmarshal(readAns.body, &caller) != nil {
+			t.Fatalf("%s caller read of the deleted comment status=%d", s.Role, readAns.status)
+		}
+		read := caller.Comment.DeletedBy
 		at := -1
 		var ids []string
 		for i, candidate := range refusal.Candidates {
@@ -6222,7 +6218,7 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 			t.Errorf("%s D38 caller-readable deleted_by is not the stored writer", s.Role)
 		}
 		out := ambiguousOut{ans: ans, logs: logs, at: at, reqLogs: map[string]r4OutputsRequestLog{"prefix": reqLog}, obs: r4Observation{
-			Role: s.Role, Answers: map[string]identifierObservedAnswer{"prefix": obs},
+			Role: s.Role, Answers: map[string]identifierObservedAnswer{"prefix": obs, "caller_read": readObs},
 		}}
 		r4OutputsObserveRequestLogs(&out.obs, out.reqLogs)
 		return out
