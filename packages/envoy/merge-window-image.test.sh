@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # packages/envoy/merge-window-image.test.sh
 #
-# Tests merge-window-image.sh, the build //packages/envoy:merge_window_image runs. A stand-in
-# `docker` first on PATH records its arguments, its working directory and the MERGE_WINDOW_IMAGE it
-# was given, and exits with DOCKER_STATUS, so no image is built. Each case runs a copy of the script
-# at its repository path in a scratch checkout of this test's own, started from another directory:
+# Tests merge-window-image.sh, the harness //packages/envoy:merge_window_image runs. Each case runs
+# a copy of the script at its repository path in a scratch tree of this test's own, beside a
+# stand-in bazel/images/build-offline.sh that records its arguments, marks the tag it was given as
+# an image Docker holds where BUILD_MAKES_IMAGE is 1, and exits with BUILD_STATUS, and a stand-in
+# `docker` first on PATH that answers `image inspect` from those marks and records `image rm`
+# (failing it where RM_STATUS is set), so no image is built:
 #
-#   1. in a checkout with a commit, it exports MERGE_WINDOW_IMAGE=legion-merge-window:<HEAD> and runs
-#      `docker buildx build --tag <that tag>` with its own arguments after it, from the checkout's
-#      root, and exits 0;
-#   2. docker's failure is its failure: the stand-in exits 3, and so does the script;
-#   3. in a checkout with no commit, and 4. in a directory that is no checkout, it exits 1 naming
-#      MERGE_WINDOW_IMAGE, and docker does not run;
-#   5. with no argument it exits 2, and docker does not run.
+#   1. it runs build-offline.sh with --tag legion-merge-window:test-<random> and then its own
+#      arguments, exits 0, and removes that image;
+#   2. two runs build under two tags;
+#   3. the build's failure is its failure, and an image the failed build left is removed;
+#   4. a failed build that left no image removes nothing;
+#   5. a passed build whose image cannot be removed exits 1, naming the tag;
+#   6. with no argument it exits 2, and no build runs.
 #
 # It prints a PASS: or FAIL: line per property and then `merge-window-image.test.sh: passed` or
 # `merge-window-image.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -24,14 +26,6 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/packages/envoy/merge-window-image.sh"
 work="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/merge-window-image-test.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
-
-# git reads no configuration of the machine or the user, every commit carries one fixed identity,
-# and git looks for no repository above the scratch directory.
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
-export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
-export GIT_CEILING_DIRECTORIES="$work"
-unset MERGE_WINDOW_IMAGE
 
 passed=0
 failed=0
@@ -47,102 +41,95 @@ check() { # <property> <true|false> <what was seen>
 is() { [ "$1" = "$2" ] && echo true || echo false; }
 holds() { case $1 in *"$2"*) echo true ;; *) echo false ;; esac; }
 
-mkdir -p "$work/bin"
+tree="$work/tree"
+mkdir -p "$work/bin" "$tree/packages/envoy" "$tree/bazel/images"
+cp "$script" "$tree/packages/envoy/merge-window-image.sh"
+cat >"$tree/bazel/images/build-offline.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$BUILD_LOG"
+if [ "${BUILD_MAKES_IMAGE:-1}" = 1 ]; then
+  printf '%s\n' "$2" >>"$IMAGES"
+fi
+exit "${BUILD_STATUS:-0}"
+EOF
 cat >"$work/bin/docker" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$@" >"$DOCKER_LOG"
-printf 'dir=%s\nMERGE_WINDOW_IMAGE=%s\n' "$PWD" "${MERGE_WINDOW_IMAGE-unset}" >"$DOCKER_ENV"
-exit "${DOCKER_STATUS:-0}"
+case "$1 $2" in
+  "image inspect") grep -Fxq -- "$3" "$IMAGES" 2>/dev/null ;;
+  "image rm")
+    printf '%s\n' "$3" >>"$RM_LOG"
+    exit "${RM_STATUS:-0}"
+    ;;
+  *) exit 64 ;;
+esac
 EOF
 chmod +x "$work/bin/docker"
 
-# checkout <name> <commit|empty|none>: a directory holding the script at its repository path; a
-# git checkout with one commit, a git checkout with none, or no checkout at all.
-checkout() {
-  local dir="$work/$1"
-  mkdir -p "$dir/packages/envoy"
-  cp "$script" "$dir/packages/envoy/merge-window-image.sh"
-  case $2 in
-    commit)
-      git init -q "$dir"
-      git -C "$dir" add -A
-      git -C "$dir" commit -q -m 'the image build'
-      ;;
-    empty) git init -q "$dir" ;;
-    none) ;;
-  esac
-  echo "$dir"
-}
-
-# run <case> <checkout> [<VAR=value>...] -- [<argument>...]: the checkout's script, from $work.
+# run <case> [<VAR=value>...] -- [<argument>...]: the tree's script, from the tree's root.
 run() {
-  local case=$1 dir=$2
-  shift 2
+  local case=$1
+  shift
   local -a env=()
   while [ "$1" != -- ]; do
     env+=("$1")
     shift
   done
   shift
-  rm -f "$work/$case.log" "$work/$case.env"
+  rm -f "$work/$case".*
   set +e
-  (cd "$work" && env PATH="$work/bin:$PATH" DOCKER_LOG="$work/$case.log" DOCKER_ENV="$work/$case.env" "${env[@]}" \
-    bash "$dir/packages/envoy/merge-window-image.sh" "$@") >"$work/$case.out" 2>"$work/$case.err"
+  (cd "$tree" && env PATH="$work/bin:$PATH" TEST_TMPDIR="$work" BUILD_LOG="$work/$case.build" \
+    IMAGES="$work/$case.images" RM_LOG="$work/$case.rm" "${env[@]}" \
+    bash packages/envoy/merge-window-image.sh "$@") >"$work/$case.out" 2>"$work/$case.err"
   status=$?
   set -e
   out=$(<"$work/$case.out")
   err=$(<"$work/$case.err")
+  build=$(cat "$work/$case.build" 2>/dev/null || true)
+  removed=$(cat "$work/$case.rm" 2>/dev/null || true)
 }
-ran() { [ -e "$work/$1.log" ] && echo true || echo false; }
 
-args=(--load --provenance=false --file packages/envoy/docker/merge-window.Dockerfile .)
+args=(--file packages/envoy/docker/merge-window.Dockerfile --build-arg GOPROXY=off .)
 
-echo "case 1: a checkout with a commit tags the image legion-merge-window:<HEAD>"
-dir=$(checkout tagged commit)
-head=$(git -C "$dir" rev-parse HEAD)
-run tagged "$dir" -- "${args[@]}"
+echo "case 1: a passed build, under a tag of its own, whose image is removed"
+run passed -- "${args[@]}"
+tag=$(sed -n 2p <<<"$build")
 check "exits 0" "$(is "$status" 0)" "exit $status, stderr $err"
-check "docker runs buildx build --tag legion-merge-window:<HEAD>, then the script's arguments" \
-  "$(is "$(cat "$work/tagged.log" 2>/dev/null)" "$(printf '%s\n' buildx build --tag "legion-merge-window:$head" "${args[@]}")")" \
-  "docker got $(tr '\n' ' ' <"$work/tagged.log" 2>/dev/null)"
-check "docker is given MERGE_WINDOW_IMAGE=legion-merge-window:<HEAD>" \
-  "$(is "$(sed -n 's/^MERGE_WINDOW_IMAGE=//p' "$work/tagged.env" 2>/dev/null)" "legion-merge-window:$head")" \
-  "$(tr '\n' ' ' <"$work/tagged.env" 2>/dev/null)"
-check "docker runs from the checkout's root, though the script was started elsewhere" \
-  "$(is "$(sed -n 's/^dir=//p' "$work/tagged.env" 2>/dev/null)" "$(cd "$dir" && pwd)")" \
-  "$(tr '\n' ' ' <"$work/tagged.env" 2>/dev/null)"
-check "it prints the tag it set" "$(holds "$out" "MERGE_WINDOW_IMAGE=legion-merge-window:$head")" "stdout $out"
+check "runs build-offline.sh with --tag and a legion-merge-window:test-<random> tag" \
+  "$(case $tag in legion-merge-window:test-?*) echo true ;; *) echo false ;; esac)" "tag $tag"
+check "then its own arguments, in order" \
+  "$(is "$build" "$(printf '%s\n' --tag "$tag" "${args[@]}")")" "build-offline.sh got $(tr '\n' ' ' <<<"$build")"
+check "removes that image" "$(is "$removed" "$tag")" "removed '$removed'"
+check "prints the tag" "$(holds "$out" "building under $tag")" "stdout $out"
+first=$tag
 
-echo "case 2: docker's failure is the script's"
-run failing "$dir" DOCKER_STATUS=3 -- "${args[@]}"
-check "exits 3, docker's status" "$(is "$status" 3)" "exit $status, stderr $err"
+echo "case 2: two runs, two tags"
+run again -- "${args[@]}"
+check "the second run's tag is another" "$(is "$([ "$(sed -n 2p <<<"$build")" != "$first" ] && echo yes)" yes)" \
+  "both $first"
 
-echo "case 3: a checkout with no commit"
-dir=$(checkout unborn empty)
-run unborn "$dir" -- "${args[@]}"
+echo "case 3: a failed build that left an image"
+run failed BUILD_STATUS=3 -- "${args[@]}"
+check "exits with the build's status" "$(is "$status" 3)" "exit $status"
+check "removes the image it left" "$(is "$removed" "$(sed -n 2p <<<"$build")")" "removed '$removed'"
+
+echo "case 4: a failed build that left no image"
+run bare BUILD_STATUS=3 BUILD_MAKES_IMAGE=0 -- "${args[@]}"
+check "exits with the build's status" "$(is "$status" 3)" "exit $status"
+check "removes nothing" "$(is "$removed" "")" "removed '$removed'"
+
+echo "case 5: a passed build whose image cannot be removed"
+run stuck RM_STATUS=1 -- "${args[@]}"
 check "exits 1" "$(is "$status" 1)" "exit $status"
-check "names MERGE_WINDOW_IMAGE and the missing HEAD commit" \
-  "$(holds "$err" "MERGE_WINDOW_IMAGE cannot be set: $(cd "$dir" && pwd) has no HEAD commit")" "stderr $err"
-check "docker does not run" "$(is "$(ran unborn)" false)" "docker ran"
+check "names the tag" "$(holds "$err" "the image $(sed -n 2p <<<"$build") could not be removed")" "stderr $err"
 
-echo "case 4: a directory that is no checkout"
-dir=$(checkout plain none)
-run plain "$dir" -- "${args[@]}"
-check "exits 1" "$(is "$status" 1)" "exit $status"
-check "names MERGE_WINDOW_IMAGE and the missing HEAD commit" \
-  "$(holds "$err" "MERGE_WINDOW_IMAGE cannot be set: $(cd "$dir" && pwd) has no HEAD commit")" "stderr $err"
-check "docker does not run" "$(is "$(ran plain)" false)" "docker ran"
-
-echo "case 5: no argument"
-dir=$(checkout bare commit)
-run bare "$dir" --
+echo "case 6: no argument"
+run usage --
 check "exits 2" "$(is "$status" 2)" "exit $status"
-check "prints its usage" "$(holds "$err" "usage: merge-window-image.sh")" "stderr $err"
-check "docker does not run" "$(is "$(ran bare)" false)" "docker ran"
+check "runs no build" "$(is "$build" "")" "build-offline.sh got $build"
 
-if [ "$failed" -eq 0 ]; then
-  echo "merge-window-image.test.sh: passed"
-else
-  echo "merge-window-image.test.sh: failed ($failed of $((passed + failed)))"
+total=$((passed + failed))
+if [ "$failed" -ne 0 ]; then
+  echo "merge-window-image.test.sh: failed ($failed of $total)"
   exit 1
 fi
+echo "merge-window-image.test.sh: passed"

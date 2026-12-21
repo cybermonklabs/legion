@@ -83,16 +83,21 @@
 #     an argument must prove.
 #   * Every IMAGE TARGET is read directly, whatever workflow publishes its image or none: each
 #     test target whose `args` name a Dockerfile after `--file` (bazel/sh/defs.bzl's step_test of
-#     a `docker buildx build`), found with `bazel query` (BAZEL names the command, default
-#     bazel). Its build is read from its own args: the Dockerfile after `--file` and the context,
-#     the last word, both under the step's `--in` directory. Its `data` must hold, as source files,
+#     a `docker buildx build`, or bazel/tools/defs.bzl's tool_harness_test of a requires-docker
+#     image build, whose harness runs bazel/images/build-offline.sh), found with `bazel query`
+#     (BAZEL names the command, default bazel). Its build is read from its own args: the
+#     Dockerfile after `--file` and the context, the last word, both under the step's `--in`
+#     directory. Its `data` must hold, as source files,
 #     each file that build reads (the Dockerfile, the .dockerignore that shapes the context, and
 #     every file each COPY, ADD and RUN bind mount source brings in), and nothing more: each source
 #     file of the data is a file the build reads, a BUILD file, or a file under a directory a COPY
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
 #     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
-#     deadline), nor the check that the action making a declared module tree runs over its
+#     deadline), nor what runs a requires-docker harness (bazel/sh/harness.sh,
+#     bazel/tools/with-tools.sh, the test Docker's setup script that with_tools_test puts in the
+#     data of a test with images, bazel/images/build-offline.sh, and the harness itself, a file
+#     the args name), nor the check that the action making a declared module tree runs over its
 #     download (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
@@ -230,12 +235,22 @@ WORKFLOWS = Path(".github/workflows")
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and a step_test with a deadline holds its runner, checkout.sh
 # (deadline_test puts its src in its data); the image target is a test of the build, not its
-# context. A declared module tree in its data (//packages/envoy:merge_window_image's
+# context. A requires-docker image target (a tool_harness_test) holds what runs its harness:
+# harness.sh, which copies its runfiles into real files and runs the harness there, with-tools.sh,
+# which loads its images first (with_tools_test, under deadline_test), the test Docker's setup
+# script, which with_tools_test adds to the data of a test with images, and the build script its
+# harness runs. A declared module tree in its data (//packages/envoy:merge_window_image's
 # @go_module_proxy_go_licenses), which the build reads as a named context, brings the check the
 # action that makes the tree runs over its download: an input of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
 MODULE_TREE_CHECK = "//bazel/tools:go-module-pinned.sh"
+HARNESS_RUNNERS = (
+    "//bazel/sh:harness.sh",
+    "//bazel/tools:with-tools.sh",
+    "//.github/actions/setup-bazel:test-docker.sh",
+    "//bazel/images:build-offline.sh",
+)
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -326,8 +341,9 @@ def named_context_refusal(args: list[str]) -> str | None:
 def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
-    Bazel pins, the step's runner, a module tree's check and the data of each other image target
-    among them."""
+    Bazel pins, the step's runner, what runs a requires-docker harness (HARNESS_RUNNERS, and the
+    harness, a file of the target's args other than its Dockerfile), a module tree's check and the
+    data of each other image target among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -361,13 +377,16 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
+        excluded = " ".join((PINS, RUNNER, MODULE_TREE_CHECK) + HARNESS_RUNNERS)
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_CHECK})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({excluded})))'
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
             continue
-        found.append((label, build[0], build[1], source_paths(sources)))
+        directory, words = step_words(args)
+        named = {posixpath.normpath(posixpath.join(directory, word)) for word in words} - {build[0], build[1]}
+        found.append((label, build[0], build[1], source_paths(sources) - named))
     return found, refusals
 
 

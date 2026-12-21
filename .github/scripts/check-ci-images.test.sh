@@ -1049,7 +1049,8 @@ for variant in moved-early left-behind moved-together; do
   esac
   sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/Dockerfile"
   if [ "$variant" = moved-together ]; then
-    sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile"
+    sed -i "s|$GOLANG|$from|" "$root/packages/envoy/docker/merge-window.Dockerfile" \
+      "$root/packages/envoy/docker/intake-receiver.Dockerfile"
   fi
   sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=$arg|" "$root/packages/daemon/docker/worker.Dockerfile"
   run_check tree "$root"
@@ -1072,7 +1073,7 @@ for variant in container-on-kept-row from-on-kept-row; do
   root=$(fixture "golang-$variant")
   golang_next_row "$root"
   sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile" \
-    "$root/packages/envoy/docker/merge-window.Dockerfile"
+    "$root/packages/envoy/docker/merge-window.Dockerfile" "$root/packages/envoy/docker/intake-receiver.Dockerfile"
   sed -i "s|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|" "$root/packages/daemon/docker/worker.Dockerfile"
   if [ "$variant" = container-on-kept-row ]; then
     browser_job "$root" "$GOLANG"

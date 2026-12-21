@@ -208,8 +208,10 @@ images:
     tag: bun-1.4.4-slim-1846adf2
     digest: sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
 
-  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
-  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
+  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image, the
+  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile) and the intake
+  # receiver's image (packages/envoy/docker/intake-receiver.Dockerfile); the loader of that name
+  # (bazel/images) gives the last two's image targets this stage in CI's test Docker.
   # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
   # a file where no row carries that version.
   - upstream: docker.io/library/golang:1.27.3-alpine
@@ -224,13 +226,15 @@ images:
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
-  # The Envoy listener image's runtime stage and the worker image's tools stage.
+  # The Envoy listener image's runtime stage, the worker image's tools stage, and the base of the
+  # intake receiver's runtime base (.github/debian-bookworm-certs).
   - upstream: docker.io/library/debian:bookworm-slim
     tag: debian-bookworm-slim-99c0b25c
     digest: sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
-  # The worker image's toolchain and runtime-base stages, and the merge window worker's image,
-  # whose conflict method needs trixie's git 2.47 (packages/envoy/docker/merge-window.Dockerfile).
+  # The worker image's toolchain and runtime-base stages, and the base of the merge window
+  # worker's runtime base (.github/debian-trixie-git), whose conflict method needs trixie's git
+  # 2.47 (packages/envoy/docker/merge-window.Dockerfile).
   # scripts/e2e/tar-pin.sh tests Debian 13's stock tar in this copy.
   - upstream: docker.io/library/debian:trixie-slim
     tag: debian-trixie-slim-f6b08b09
@@ -329,3 +333,21 @@ images:
   - built: .github/tar-build/tar-build.Dockerfile
     tag: tar-build-47667228
     digest: sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
+
+  # The intake receiver's runtime base, bookworm-slim with ca-certificates: image-publish.yaml's
+  # debian-bookworm-certs-image job calls .github/workflows/ci-image-build.yaml to build and push
+  # it. Nothing copies it. packages/envoy/docker/intake-receiver.Dockerfile's runtime stage starts
+  # from it and installs no package, and //packages/envoy:intake_receiver_image_amd64 and _arm64
+  # load it (bazel/images) to build that Dockerfile in CI's test Docker, which reaches no mirror.
+  - built: .github/debian-bookworm-certs/debian-bookworm-certs.Dockerfile
+    tag: debian-bookworm-certs-1d1bf80f
+    digest: sha256:1d1bf80f5b623df5f1fd400f20ef0bf9b1463a40442ea681ea3802e0e69f2685
+
+  # The merge window worker's runtime base, trixie-slim with ca-certificates and git:
+  # image-publish.yaml's debian-trixie-git-image job calls .github/workflows/ci-image-build.yaml to
+  # build and push it. Nothing copies it. packages/envoy/docker/merge-window.Dockerfile's runtime
+  # stage starts from it and installs no package, and //packages/envoy:merge_window_image loads it
+  # (bazel/images) to build that Dockerfile in CI's test Docker, which reaches no mirror.
+  - built: .github/debian-trixie-git/debian-trixie-git.Dockerfile
+    tag: debian-trixie-git-fa6cbf44
+    digest: sha256:fa6cbf442dd04a1a498fd5f9f9b2f2f3e407d399c00689c82baf039ace2128e8

@@ -118,7 +118,6 @@ exports_files(
         "postgres-service-settings.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
-        "test-intake-receiver-image.sh",
         "test-lib.sh",
         "with-legion-base.sh",
         "workflow_expressions.py",

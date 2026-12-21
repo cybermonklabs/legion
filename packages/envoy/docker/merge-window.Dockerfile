@@ -63,16 +63,18 @@ RUN mkdir -p /out \
 
 # The conflict method runs `git merge-tree --write-tree` with `--merge-base` (git 2.40) and
 # `--strategy-option` (git 2.43), so the worker runs on trixie's git 2.47, where bookworm's 2.39.5,
-# the Envoy image's base, has neither. The probe runs both options on a scratch repository of two
-# commits, so a git that lacks either fails this build rather than every question the worker is
-# asked.
-# ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+# the Envoy image's base, has neither. The base is trixie-slim with ca-certificates and git
+# installed (.github/debian-trixie-git/debian-trixie-git.Dockerfile, a `built:` row of
+# .github/ci-images.yaml), so this stage installs no package and reads no Debian mirror: its
+# packages move only with that row's digest. The probe runs both options on a scratch repository
+# of two commits, so a git that lacks either fails this build rather than every question the
+# worker is asked.
+# ghcr.io/cybermonklabs/legion/ci, the debian-trixie-git image (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:fa6cbf442dd04a1a498fd5f9f9b2f2f3e407d399c00689c82baf039ace2128e8
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/* \
-    && probe="$(mktemp -d)" \
+RUN probe="$(mktemp -d)" \
     && git init --quiet --bare --template= "$probe" \
     && tree="$(git -C "$probe" mktree </dev/null)" \
     && one="$(git -C "$probe" -c user.name=probe -c user.email=probe@localhost commit-tree "$tree" -m one)" \

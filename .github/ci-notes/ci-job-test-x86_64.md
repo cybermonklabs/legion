@@ -70,17 +70,21 @@ It is not a pull-request image build.
 Other image targets use their graph inputs and any separately recorded slow hold rather than inheriting the worker image's placement.
 CI builds and probes without publishing; the release workflows own publication and attestation.
 
-## The intake receiver's image
+## The intake receiver's and the merge window worker's images
 
 `//packages/envoy:intake_receiver_image_amd64`, tagged `x86_64`, and `//packages/envoy:intake_receiver_image_arm64`, untagged and so of the arm64 class ([test-arm64](ci-job-test-arm64.md)), each build `packages/envoy/docker/intake-receiver.Dockerfile`, the Dockerfile `release-envoy-listener.yaml` publishes the receiver from, on a runner of its own architecture, so no build runs under emulation.
-Their data declare each Dockerfile input, the command's non-test `go_srcs` among them, so a change to a test file of those packages reaches no image build, and `.github/scripts/check-image-trigger-paths.sh` reads them as image targets.
-Their deps hold the wrapper, `.github/scripts/test-intake-receiver-image.sh`, the checker, `.github/scripts/check-intake-receiver-image.sh`, and `//packages/envoy/cmd/listener:listener`, built through Bazel's cache for the control below and never executed: no build reads those files, so they stay out of the data.
+`//packages/envoy:merge_window_image`, tagged `x86_64`, builds `packages/envoy/docker/merge-window.Dockerfile`, which that workflow releases the merge window worker from.
+All three are `requires-docker` tests (`bazel/sh/defs.bzl`): each builds in the leg's test Docker, which cannot pull and whose containers reach no network (`.github/actions/setup-bazel/test-docker.sh`), so a result depends on the target's inputs alone and Bazel caches it.
+Their harnesses (`packages/envoy/intake-receiver-image.sh`, `packages/envoy/merge-window-image.sh`) build with `bazel/images/build-offline.sh`, which reads each `FROM` of the package by digest from the image the target loaded (its `images`, `bazel/images`) and each named context from the runfiles.
+Nothing the build runs reads a network: each runtime stage starts from a base that already holds its Debian packages (`.github/debian-bookworm-certs`, `.github/debian-trixie-git`, `built:` rows of `.github/ci-images.yaml`), and with `GOPROXY=off` and `GOSUMDB=off` every Go module comes from a declared module tree (`@go_module_proxy`, `@go_module_proxy_go_licenses`), checked against `go.sum`.
+Their data declare each Dockerfile input, the receiver's non-test `go_srcs` among them, so a change to a test file of those packages reaches no image build, and `.github/scripts/check-image-trigger-paths.sh` reads them as image targets.
+The receiver targets' deps hold the checker, `.github/scripts/check-intake-receiver-image.sh`, and `//packages/envoy/cmd/listener:listener`, built through Bazel's cache for the control below and never executed: no build reads those files, so they stay out of the data.
 
-After the normal image passes the checker, the wrapper copies that listener executable into a disposable receiver container, commits it as a local image it never publishes, and requires the same checker to refuse it with exit 65.
+After the normal image passes the checker, the receiver's harness copies that listener executable into a disposable receiver container, commits it as a local image it never publishes, and requires the same checker to refuse it with exit 65.
 That refusal is the image check's negative control: a checker that stopped reading the image's file list would pass both images.
 A tool failure, a wrong entrypoint, a failed normal check or a refusal with another exit fails the target, and none counts as the control's refusal.
-The wrapper tags its image under a name of its own, and removes only its own containers, images and scratch directory, on success and on failure.
-Each target's outputs, kept in its leg's artifact, hold the normal and control checkers' logs and exits, the control's file list, both image descriptions and the listener's path and SHA-256.
+Each harness tags its image under a name of its own, and removes only its own containers, images and scratch directory, on success and on failure.
+Each receiver target's outputs, kept in its leg's artifact, hold the normal and control checkers' logs and exits, the control's file list, both image descriptions and the listener's path and SHA-256.
 
-On a runner with Docker, `bazel test --config=ci //packages/envoy:intake_receiver_image_amd64` (or `_arm64` on arm64) runs it.
+On a machine with Docker, `bazel test --config=ci //packages/envoy:intake_receiver_image_amd64` (or `_arm64` on arm64) or `//packages/envoy:merge_window_image` runs one; outside CI it builds in that machine's Docker, which can pull, so only CI's run shows that the build reads no network.
 It needs Docker, so it does not run in an issue pod.

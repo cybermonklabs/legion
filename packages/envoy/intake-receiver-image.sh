@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Build and check the normal receiver image before testing an actual-listener image control.
-# //packages/envoy:intake_receiver_image_{arm64,amd64} run it from the checkout; the listener is in
-# their runfiles (intake_receiver_image_check), where rules_go puts a go_binary at <name>_/<name>.
+# packages/envoy/intake-receiver-image.sh: the harness of //packages/envoy:intake_receiver_image_arm64
+# and _amd64, requires-docker tests (bazel/sh/defs.bzl). It builds the normal receiver image in the
+# test's Docker with bazel/images/build-offline.sh, which reads each base image from the one the
+# test loaded and each named context from the test's runfiles, under a tag of this run's own, then
+# requires the checker to pass it and to refuse an actual-listener image control, and removes both
+# images. The listener is in the harness copy of the runfiles (bazel/sh/harness.sh), from the
+# targets' deps (intake_receiver_image_check), where rules_go puts a go_binary at <name>_/<name>.
+#
+# Usage: packages/envoy/intake-receiver-image.sh --file DOCKERFILE [<docker buildx build argument>...] CONTEXT
+# It runs from the root of its harness copy.
 set -euo pipefail
-usage='usage: test-intake-receiver-image.sh --file DOCKERFILE CONTEXT'
-test "$#" -eq 3 || { echo "$usage" >&2; exit 2; }
+usage='usage: intake-receiver-image.sh --file DOCKERFILE [<docker buildx build argument>...] CONTEXT'
+test "$#" -ge 3 || { echo "$usage" >&2; exit 2; }
 test "$1" = --file || { echo "$usage" >&2; exit 2; }
-dockerfile=$2
-context=$3
-listener=${TEST_SRCDIR:?Bazel must provide the runfiles directory}/_main/packages/envoy/cmd/listener/listener_/listener
+listener=packages/envoy/cmd/listener/listener_/listener
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the test output directory}
 checker=.github/scripts/check-intake-receiver-image.sh
 scratch=$(mktemp -d "${TMPDIR:-${TEST_TMPDIR:?}}/intake-image-control.XXXXXXXX")
@@ -34,7 +39,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$out/normal" "$out/control"
 test -f "$listener" && test -x "$listener" || {
-  echo "test-intake-receiver-image.sh: no executable listener at $listener; the target's deps must hold //packages/envoy/cmd/listener" >&2
+  echo "intake-receiver-image.sh: no executable listener at $listener; the target's deps must hold //packages/envoy/cmd/listener" >&2
   exit 1
 }
 printf 'target: //packages/envoy/cmd/listener:listener\npath: %s\n' "$listener" > "$out/listener.txt"
@@ -51,7 +56,7 @@ check_image() {
 }
 
 # The unique tag belongs to this invocation. Never replace or remove a caller's existing tag.
-docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" "$context"
+bash bazel/images/build-offline.sh --tag "$image" "$@"
 check_image "$image" "$out/normal"
 test "$checker_status" -eq 0
 

@@ -118,6 +118,43 @@ oci.pull(
         "linux/arm64",
     ],
 )
+
+# The golang-1.27.3-alpine row: the Go build stage the merge window worker's and the intake
+# receiver's Dockerfiles start from, which their image targets (//packages/envoy:merge_window_image,
+# intake_receiver_image_amd64 and _arm64) build in the test Docker (bazel/images/build-offline.sh).
+oci.pull(
+    name = "ci_golang_1_27_3_alpine",
+    digest = "sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The debian-bookworm-certs row: the intake receiver's runtime base, which its image targets build
+# that Dockerfile's runtime stage on.
+oci.pull(
+    name = "ci_debian_bookworm_certs",
+    digest = "sha256:1d1bf80f5b623df5f1fd400f20ef0bf9b1463a40442ea681ea3802e0e69f2685",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# The debian-trixie-git row: the merge window worker's runtime base, which its image target builds
+# that Dockerfile's runtime stage on.
+oci.pull(
+    name = "ci_debian_trixie_git",
+    digest = "sha256:fa6cbf442dd04a1a498fd5f9f9b2f2f3e407d399c00689c82baf039ace2128e8",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
@@ -126,6 +163,15 @@ use_repo(
     "ci_clickhouse_server",
     "ci_clickhouse_server_linux_amd64",
     "ci_clickhouse_server_linux_arm64",
+    "ci_debian_bookworm_certs",
+    "ci_debian_bookworm_certs_linux_amd64",
+    "ci_debian_bookworm_certs_linux_arm64",
+    "ci_debian_trixie_git",
+    "ci_debian_trixie_git_linux_amd64",
+    "ci_debian_trixie_git_linux_arm64",
+    "ci_golang_1_27_3_alpine",
+    "ci_golang_1_27_3_alpine_linux_amd64",
+    "ci_golang_1_27_3_alpine_linux_arm64_v8",
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",

@@ -6,11 +6,30 @@
 # is added with the first test that starts its image: an entry in tags.bzl and an oci.pull of its
 # name in MODULE.bazel. That oci.pull also needs its per-platform repositories in MODULE.bazel's
 # use_repo call, which `bazel mod tidy` adds.
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "ci_image_loaders")
 
 exports_files(
     ["tags.bzl"],
     visibility = ["//visibility:public"],
+)
+
+# The Dockerfile build of an image target that builds in its requires-docker test's Docker, from
+# the images the test loaded and the files it declares (//packages/envoy:merge_window_image and
+# intake_receiver_image_amd64 and _arm64 run it).
+# keep
+exports_files(
+    ["build-offline.sh"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# Job test-arm64: build-offline.sh's harness (bash bazel/images/build-offline.test.sh), over a
+# stand-in docker and scratch trees of its own.
+# keep
+harness_test(
+    name = "build_offline_test",
+    src = "build-offline.test.sh",
+    data = ["build-offline.sh"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

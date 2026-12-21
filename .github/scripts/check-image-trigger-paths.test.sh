@@ -2697,16 +2697,34 @@ check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 fi
 check "  the other's data left out of each target's" \
   "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
 
-echo "case: the Bazel pins, the step's runner and a module tree's check are no input of the build"
+echo "case: the Bazel pins, the step's runner, a harness's runners and a module tree's check are no input of the build"
 # A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
-# puts its src there), as every test holds the Bazel pins, and a declared module tree the build
-# reads as a named context brings the check its own action runs: the query of the data leaves the
-# three out.
+# puts its src there), as every test holds the Bazel pins, a requires-docker image target holds
+# what runs its harness (harness.sh, with-tools.sh, the test Docker's setup script and the build
+# script), and a declared module tree the build reads as a named context brings the check its own
+# action runs: the query of the data leaves them out.
 root=$(fixture image-target-runner)
 run_check "$root"
 check "passes" "$(is "$status" 0)"
-check "  the query leaves the pins, the runner and the module tree's check out of the data" \
-  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/tools:go-module-pinned.sh)))')"
+check "  the query leaves the pins, the runners and the module tree's check out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/tools:go-module-pinned.sh //bazel/sh:harness.sh //bazel/tools:with-tools.sh //.github/actions/setup-bazel:test-docker.sh //bazel/images:build-offline.sh)))')"
+
+echo "case: a requires-docker harness's own file is no input of the build"
+# A tool_harness_test of an image build names its harness among its args, after deadline.sh's
+# deadline and with-tools.sh: the harness runs the build and is no file the build reads, so the
+# data may hold it. Any other file the build does not read is still refused.
+root=$(fixture image-target-harness)
+echo 'echo build' > "$root/image/build.sh"
+printf '{"type":"RULE","rule":{"name":"//image:image","attribute":[{"name":"args","stringListValue":["900","$(rootpath //bazel/tools:with-tools.sh)","image/build.sh","--file","image/Dockerfile","image"]}]}}\n' \
+  > "$root/.standin/rules.jsonl"
+printf '%s\n' //image:Dockerfile //image:tool.sh //image:build.sh > "$root/.standin/data/__image_image"
+run_check "$root"
+check "the harness in the data passes" "$(is "$status" 0)"
+echo 'notes' > "$root/image/notes.txt"
+printf '%s\n' //image:Dockerfile //image:tool.sh //image:build.sh //image:notes.txt > "$root/.standin/data/__image_image"
+run_check "$root"
+check "a file beside it that the build does not read fails" "$(is "$status" 1)"
+check "  naming that file" "$(contains "$out" "holds image/notes.txt in its data")"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)
