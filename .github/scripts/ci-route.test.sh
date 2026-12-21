@@ -345,6 +345,10 @@ CASES = [
          inputs={"two-builds-previous": "legion-envoy-v1.2.2"}, route="release"),
     Case("release on a branch", "workflow_dispatch", "refs/heads/feature",
          inputs={"two-builds-previous": "2" * 40}, route="release"),
+    # A newline or a carriage return in the input the route's line quotes starts no workflow
+    # command line of its own.
+    Case("release whose two-builds-previous holds a newline", "workflow_dispatch", "refs/heads/feature",
+         inputs={"two-builds-previous": "2" * 40 + "\n::warning::not ci-route's\r::warning::nor this"}, route="release"),
     *[Case(f"named {job} on a branch", "workflow_dispatch", "refs/heads/feature",
            inputs={"job": job, "fresh": True}, route="named", job=job) for job in sorted(WORK_JOBS)],
     Case("named job on main", "workflow_dispatch", "refs/heads/main", inputs={"job": "test-browser"},
@@ -360,10 +364,11 @@ CASES = [
          inputs={"two-builds-previous": "2" * 40, "labels": "//a:x_test"}, refusal="labels is read only beside job"),
     Case("labels on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
          inputs={"labels": "//a:x_test"}, refusal="labels is read only beside job"),
-    # A newline in an input the refusal quotes starts no workflow command line of its own.
+    # A newline or a carriage return in an input the refusal quotes starts no workflow command line
+    # of its own.
     Case("labels without a job holding a newline", "workflow_dispatch", "refs/heads/main",
-         inputs={"migration-base": "1" * 40, "labels": "//a:x_test\n::warning::not ci-route's"},
-         refusal="beside labels '//a:x_test ::warning::not ci-route's'"),
+         inputs={"migration-base": "1" * 40, "labels": "//a:x_test\n::warning::not ci-route's\r::warning::nor this"},
+         refusal="beside labels '//a:x_test ::warning::not ci-route's ::warning::nor this'"),
     # A blank labels is no labels, as targets.py reads it.
     Case("dispatch of main with blank labels", "workflow_dispatch", "refs/heads/main",
          inputs={"migration-base": "1" * 40, "labels": " \t"}, route="full"),
@@ -433,14 +438,15 @@ PLANNING_FAULT_VARIANTS = [(name, targets) for name in (
     "dispatch of main with blank labels")
     for targets in ("failure", "skipped")]
 # The admitted routes whose ci-ok does not start, each the fixture of a case above: every named
-# dispatch and both releases. After a planning fault no build or test job may start. A failed
+# dispatch and every release. After a planning fault no build or test job may start. A failed
 # targets fails the run; a run whose every job skipped concludes skipped, which GitHub counts as a
 # pass, so targets' own `if:` must start it on each of them, and only a planted skip reaches that
 # run.
 UNJUDGED_FAULTS = [(name, targets) for name in (
     "named test-arm64 on a branch", "named test-browser on a branch", "named test-x86_64 on a branch",
     "named job on main", "named job on a force-march ref by another actor", "named test-arm64 with daily-comparison",
-    "named test-arm64 with labels", "release at a tag", "release on a branch")
+    "named test-arm64 with labels", "release at a tag", "release on a branch",
+    "release whose two-builds-previous holds a newline")
     for targets in ("failure", "skipped")]
 
 
@@ -464,18 +470,23 @@ def mismatches(document, case):
     faults = []
     result = case.run_route(document)
     refused = case.refusal is not None
+    lines = result.stderr.splitlines()
+    commands = [line for line in lines if line.startswith("::")]
     if refused:
         if result.returncode == 0:
             faults.append(f"ci-route.sh admitted it as {result.stdout.strip()!r}")
-        elif f"::error::" not in result.stderr or case.refusal not in result.stderr:
+        elif case.refusal not in result.stderr:
             faults.append(f"ci-route.sh's refusal does not say {case.refusal!r}: {result.stderr.strip()}")
-        elif [line for line in result.stderr.splitlines() if line.startswith("::")] != [
-                next(line for line in result.stderr.splitlines() if line.startswith("::error::"))]:
+        elif not any(line.startswith("::error::") for line in lines):
+            faults.append(f"ci-route.sh's refusal prints no line that starts with ::error::: {result.stderr.strip()}")
+        elif len(commands) != 1:
             faults.append(f"ci-route.sh's refusal prints a workflow command line besides its ::error::: "
                           f"{result.stderr.strip()}")
     elif result.returncode != 0 or result.stdout != f"{case.route}\n":
         faults.append(f"ci-route.sh printed {result.stdout!r}, exit {result.returncode}, not {case.route!r}: "
                       f"{result.stderr.strip()}")
+    elif commands:
+        faults.append(f"ci-route.sh's admission prints a workflow command line: {result.stderr.strip()}")
     results = started(document, case, refused)
     begun = {name for name, outcome in results.items() if outcome != "skipped"}
     if refused:
@@ -1531,6 +1542,7 @@ class Shape(unittest.TestCase):
         "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
         "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
+        "release whose two-builds-previous holds a newline": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16, "named test-arm64 with labels": 13,

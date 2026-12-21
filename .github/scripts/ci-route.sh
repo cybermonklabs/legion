@@ -68,16 +68,20 @@ job=${CI_JOB:-}
 labels=${CI_LABELS:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 
-# A refusal quotes dispatch inputs (job, labels); a newline in one would start a workflow command
-# line of its own, so the message is one line.
-refuse() {
+# A message quotes dispatch inputs (job, labels, two-builds-previous); a newline or a carriage return
+# in one would start a workflow command line of its own, so each message is one line.
+say() {
   local message="$*"
-  echo "::error::ci-route refuses this run, so no job of it starts: ${message//[$'\r\n']/ }" >&2
+  echo "${message//[$'\r\n']/ }" >&2
+}
+
+refuse() {
+  say "::error::ci-route refuses this run, so no job of it starts: $*"
   exit 1
 }
 
 route() {
-  echo "ci-route: $1 ($2)" >&2
+  say "ci-route: $1 ($2)"
   echo "$1"
   exit 0
 }

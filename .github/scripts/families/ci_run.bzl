@@ -309,6 +309,7 @@ def ci_run_targets():
         data = [
             "ci-ok-judge.sh",
             "ci-route.sh",
+            "ci-targets/bazel_query.py",
             "ci-targets/cancel-runs.sh",
             "ci-targets/fake-gh.py",
             "ci-targets/gate.py",
@@ -339,6 +340,7 @@ def ci_run_targets():
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
         data = [
+            "ci-targets/bazel_query.py",
             "ci-targets/impacted.sh",
             "ci-targets/targets.py",
             "//:.bazelrc",
@@ -406,6 +408,7 @@ def ci_run_targets():
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",
         data = [
+            "ci-targets/bazel_query.py",
             "ci-targets/targets.py",
             "graph_inputs.py",
             "test-lib.sh",
