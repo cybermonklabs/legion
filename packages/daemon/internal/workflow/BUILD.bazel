@@ -584,6 +584,7 @@ go_test(
         "wake_test.go",
         "who_approved_test.go",
         "work_on_main_approval_test.go",
+        "work_on_main_binding_test.go",
         "work_on_main_cross_path_test.go",
         "work_on_main_defect_key_test.go",
         "work_on_main_inputs_test.go",

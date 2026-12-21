@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -186,19 +187,37 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			return e.waitAttestation(ctx, tx, s, trigger, handoff)
 		}
 	}
-	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
-		// The entry the approval was of is the one the reviewer's run stands on where the task
-		// stands (entryRunOn): the reviewer's entry is its run's.
-		reviewed, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleReviewer)
+	if trigger == TriggerReviewApproved && pr != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
+		// The binding is of the effective review approval of the task's head: GitHub's approval
+		// where GitHub decides the step, and where it does not (githubDecides false: the task's own
+		// work, or every input it attests, is on main) the report's, at the head the report decides
+		// at (reportedReviewHead), never a request for changes or an approval GitHub holds beside it.
+		decides, err := e.githubDecides(ctx, tx, s, pr)
 		if err != nil {
 			return err
 		}
-		binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
-			PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
-		if err := e.oweSlot(ctx, tx, &s.issue, binding); err != nil {
-			return err
+		head := ""
+		switch {
+		case !decides:
+			task, _ := s.plan.TaskOf(w.Task)
+			head = cmp.Or(reportedReviewHead(s, pr, task, handoff, ""), pr.HeadSHA)
+		case handoff.Decision != nil:
+			head = handoff.Decision.Head
 		}
-		issue = s.issue
+		if head != "" {
+			// The entry the approval was of is the one the reviewer's run stands on where the task
+			// stands (entryRunOn): the reviewer's entry is its run's.
+			reviewed, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleReviewer)
+			if err != nil {
+				return err
+			}
+			binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
+				PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: head, ApprovedAt: e.now()}
+			if err := e.oweSlot(ctx, tx, &s.issue, binding); err != nil {
+				return err
+			}
+			issue = s.issue
+		}
 	}
 	// Every move back to an earlier phase counts the task a pass: the tester's fail, a review's
 	// request for changes and a worker's backward move. The pass tells each pass through a phase
