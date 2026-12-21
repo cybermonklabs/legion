@@ -1500,6 +1500,9 @@ test("a lazy picture that loads above a read reply standing above the column's v
     loading.inView,
     "cannot decide: the picture stood in the column's view, where the opening hold keeps the turn"
   ).toBe(false);
+  await page.addStyleTag({
+    content: "[data-inbox-pane-scroller] { overflow-anchor: none !important; }",
+  });
   const { first, stop } = await watchOpeningLine(page, turnOf(unread), words, image);
   expect(
     first.reply,
