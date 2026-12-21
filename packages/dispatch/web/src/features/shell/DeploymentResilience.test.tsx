@@ -757,8 +757,10 @@ test("the notice's Reload keeps a page whose save reports input not saved, and a
     const unsaved = await screen.findByRole("region", { name: "Edits not saved" });
     expect(within(unsaved).getByText("refused by the store")).not.toBeNull();
     expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
-    expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
-      "not saved"
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
+        "not saved"
+      )
     );
     expect(reload).not.toHaveBeenCalled();
 

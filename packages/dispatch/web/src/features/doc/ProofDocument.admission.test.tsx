@@ -1001,6 +1001,7 @@ test("ProofDocument shows input the store refused as not saved, with Copy text, 
     expect(within(notice).getByText("typed as it closed")).not.toBeNull();
     await user.click(within(notice).getByRole("button", { name: "Copy text" }));
     await waitFor(() => expect(copied).toEqual(["typed as it closed"]));
+    await within(notice).findByText("Copied");
   } finally {
     view.unmount();
     writeText.mockRestore();

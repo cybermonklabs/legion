@@ -46,7 +46,7 @@ import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
-import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel } from "./KeptEdits";
+import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
 import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
 
 let next = 0;
@@ -546,7 +546,6 @@ test("a panel whose connection the server closes for a refused update offers no 
   );
   const transport = scriptedTransport(server);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
-  const reads = spyOn(pendingStore, "readKeptRows");
   try {
     renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
     const panel = await screen.findByTestId("kept-edits");
@@ -560,18 +559,18 @@ test("a panel whose connection the server closes for a refused update offers no 
     await waitFor(() =>
       expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull()
     );
-    const readsBefore = reads.mock.calls.length;
+    // Model the store's drop before reporting its completion to the panel. The parked heading
+    // can only render after the panel's refetch has finished, not merely when its read starts.
+    await parkAll(artifactId, "alice");
+    const parkedHeading = { name: "Saved edits that no longer fit this document" };
+    expect(within(panel).queryByRole("heading", parkedHeading)).toBeNull();
     await act(async () => {
       dropped.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
       await dropped.promise;
     });
-    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(readsBefore));
-    // The drop leaves edits no store holds, which the connection reports once more
-    // (`pending-sync.ts`, `report`): the panel reads that report after the rows, so the row lets
-    // React apply it rather than leave it for the next one.
-    await act(async () => {});
+    await within(panel).findByRole("heading", parkedHeading);
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
   } finally {
-    reads.mockRestore();
     getArtifactText.mockRestore();
   }
 });
@@ -893,12 +892,14 @@ test("the Inbox line shows while a document's kept rows wait, and not for anothe
     expect(line.getAttribute("href")).toBe("/unsent-edits");
     forAlice.view.unmount();
 
-    const forBob = renderSignedIn("bob", <KeptEditsLine />);
-    await waitFor(() =>
-      expect(forBob.queryClient.getQueryState(["kept-edits", "documents", "bob"])?.status).toBe(
-        "success"
-      )
+    const forBob = renderSignedIn(
+      "bob",
+      <>
+        <KeptEditsLine />
+        <KeptEditsView artifactId={undefined} waitingReadOnly={false} />
+      </>
     );
+    await screen.findByText("No unsent edits are kept in this browser.");
     expect(screen.queryByTestId("kept-edits-line")).toBeNull();
     forBob.view.unmount();
   } finally {
@@ -912,12 +913,14 @@ test("the Inbox line is not shown for rows that wait only on a document that is 
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(0));
 
   try {
-    const { queryClient } = renderSignedIn("alice", <KeptEditsLine />);
-    await waitFor(() =>
-      expect(queryClient.getQueryState(["kept-edits", "documents", "alice"])?.status).toBe(
-        "success"
-      )
+    renderSignedIn(
+      "alice",
+      <>
+        <KeptEditsLine />
+        <KeptEditsView artifactId={undefined} waitingReadOnly={false} />
+      </>
     );
+    await screen.findByText("No unsent edits are kept in this browser.");
     expect(screen.queryByTestId("kept-edits-line")).toBeNull();
   } finally {
     getArtifactText.mockRestore();
