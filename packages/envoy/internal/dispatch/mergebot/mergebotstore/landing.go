@@ -66,101 +66,9 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 	if request == "" {
 		return errors.New("a stack merge needs its request")
 	}
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges a set stack_request=$2,
-		layers=(select jsonb_agg(l.value - 'watch_started_at' - 'watch_ended_at' - 'watch_clear_pending' order by l.ordinality)
-			from jsonb_array_elements(a.layers) with ordinality l(value,ordinality))
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set stack_request=$2
 		where id=$1 and confirmed_at is null and jsonb_array_length(layers)>0 and (stack_request='' or stack_request=$2)`, id, request)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or in another stack merge", id))
-}
-
-// StartStackWatch records the possibility of a lost reply before the call reaches GitHub.
-func (s *Store) StartStackWatch(ctx context.Context, id int64) error {
-	tag, err := s.pool.Exec(ctx, `with started as (select clock_timestamp() as at)
-		update merge_bot_merges a set layers=(
-			select jsonb_agg(l.value || jsonb_build_object('watch_started_at',started.at) order by l.ordinality)
-			from jsonb_array_elements(a.layers) with ordinality l(value,ordinality))
-		from started where a.id=$1 and a.action='success_posted' and a.confirmed_at is null
-			and a.stack_request='' and jsonb_array_length(a.layers)>0
-			and not (a.layers->0 ? 'watch_started_at')`, id)
-	return oneRow(tag, err, fmt.Sprintf("merge %d cannot start a stack watch", id))
-}
-
-// ClearStackWatch removes the provisional watch when GitHub definitively refused the call.
-func (s *Store) ClearStackWatch(ctx context.Context, id int64) error {
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges a set layers=(
-		select jsonb_agg(l.value - 'watch_started_at' - 'watch_ended_at' - 'watch_clear_pending' order by l.ordinality)
-		from jsonb_array_elements(a.layers) with ordinality l(value,ordinality))
-		where id=$1 and confirmed_at is null and stack_request='' and jsonb_array_length(layers)>0`, id)
-	return oneRow(tag, err, fmt.Sprintf("merge %d cannot clear its stack watch", id))
-}
-
-// SaveStackWatch records observed commits and the layers whose watches ended. A complete valid
-// stack is confirmed as found done in the same transaction as its last observation.
-func (s *Store) SaveStackWatch(ctx context.Context, id int64, layers []mergebot.MergeLayer, ended []bool, confirm bool) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := scanMerges(tx.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where id=$1 and staging is not null for update`, id))
-	if err != nil {
-		return err
-	}
-	if len(rows) != 1 || len(rows[0].Layers) != len(layers) || len(ended) != len(layers) {
-		return fmt.Errorf("merge %d has no matching stack watch", id)
-	}
-	a := rows[0]
-	if !a.ConfirmedAt.IsZero() {
-		return nil
-	}
-	var now time.Time
-	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
-		return err
-	}
-	for i, layer := range layers {
-		held := &a.Layers[i]
-		if held.Number != layer.Number || held.Head != layer.Head || held.WatchStartedAt.IsZero() {
-			return fmt.Errorf("merge %d has a different watched layer at %d", id, i)
-		}
-		if layer.Commit != "" {
-			if held.Commit != "" && held.Commit != layer.Commit {
-				return fmt.Errorf("merge %d has a different commit at %d", id, i)
-			}
-			held.Commit, held.LandedAt = layer.Commit, layer.LandedAt.UTC()
-		}
-		if ended[i] && held.WatchEndedAt.IsZero() {
-			held.WatchEndedAt = now.UTC()
-		}
-		held.WatchClearPending = layer.WatchClearPending
-		if confirm && held.Commit == "" {
-			return fmt.Errorf("merge %d cannot confirm an unmerged layer", id)
-		}
-	}
-	encoded, err := json.Marshal(a.Layers)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb,
-		action=case when $3 then 'found_done' else action end,
-		confirmed_at=case when $3 then clock_timestamp() else confirmed_at end where id=$1`, id, string(encoded), confirm); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-// NewerMergeHeads names the heads journalled by a unit after id.
-func (s *Store) NewerMergeHeads(ctx context.Context, repo string, id int64) ([]mergebot.MergeLayer, error) {
-	rows, err := s.pool.Query(ctx, `select distinct (l->>'number')::integer,l->>'head'
-		from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-		where a.repo=$1 and a.id>$2`, repo, id)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeLayer, error) {
-		var l mergebot.MergeLayer
-		err := row.Scan(&l.Number, &l.Head)
-		return l, err
-	})
 }
 
 // ConfirmMerge confirms row id's merge with layers, the row's layers bottom first, each with its
@@ -323,11 +231,7 @@ func (s *Store) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]m
 
 func (s *Store) UnsettledMerges(ctx context.Context, repo string) ([]mergebot.MergeAction, error) {
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges
-		where repo=$1 and staging is not null and action in ('merge','success_posted') and confirmed_at is null
-		and (not (layers->0 ? 'watch_started_at') or exists (
-			select 1 from jsonb_array_elements(layers) l where l ? 'watch_started_at'
-				and (not (l ? 'watch_ended_at') or l->>'watch_clear_pending' = 'true')))
-		order by id`, repo))
+		where repo=$1 and staging is not null and action in ('merge','success_posted') and confirmed_at is null order by id`, repo))
 }
 
 // JournalHeads reads the unit rows of repo's journal written after its latest drained row: the
@@ -365,12 +269,8 @@ func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time)
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and (
 		(intended_at >= $2 and intended_at < $3) or (posted_at >= $2 and posted_at < $3) or (confirmed_at >= $2 and confirmed_at < $3)
 		or exists (select 1 from jsonb_array_elements(layers) l where (l->>'landed_at')::timestamptz >= $2 and (l->>'landed_at')::timestamptz < $3)
-		or exists (select 1 from jsonb_array_elements(layers) l where (l->>'watch_ended_at')::timestamptz >= $2 and (l->>'watch_ended_at')::timestamptz < $3)
 		or (staging is not null and intended_at < $2 and (confirmed_at is null or confirmed_at >= $2)
-			and (action <> 'failure_posted' or failure_posted_at >= $2)
-			and (not (layers->0 ? 'watch_started_at') or exists (
-				select 1 from jsonb_array_elements(layers) l where l ? 'watch_started_at'
-					and (not (l ? 'watch_ended_at') or (l->>'watch_ended_at')::timestamptz >= $2)))))
+			and (action <> 'failure_posted' or failure_posted_at >= $2)))
 		order by intended_at,id`, repo, start, end))
 }
 

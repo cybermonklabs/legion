@@ -57,12 +57,12 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 	}
 	// The answer is compared whole, key by key, because clients read these fields by name.
 	layer := func(number int, commit, landed string) string {
-		return fmt.Sprintf(`{"number":%d,"head":"head-%d","commit":%q,"landed_at":%s,"watch_ended_at":null}`, number, number, commit, landed)
+		return fmt.Sprintf(`{"number":%d,"head":"head-%d","commit":%q,"landed_at":%s}`, number, number, commit, landed)
 	}
 	type refusal struct{ kind, reason, at, failed string }
 	none := refusal{at: "null", failed: "null"}
 	entry := func(row, staging, action, main, layers string, refused refusal, intended, posted, confirmed string) string {
-		return fmt.Sprintf(`{"id":%d,"staging":%q,"action":%q,"main_before":%q,"layers":[%s],"refused_kind":%q,"refused_reason":%q,"intended_at":%q,"posted_at":%s,"confirmed_at":%s,"refused_at":%s,"failure_posted_at":%s,"request_lost_at":null}`,
+		return fmt.Sprintf(`{"id":%d,"staging":%q,"action":%q,"main_before":%q,"layers":[%s],"refused_kind":%q,"refused_reason":%q,"intended_at":%q,"posted_at":%s,"confirmed_at":%s,"refused_at":%s,"failure_posted_at":%s}`,
 			ids[row], staging, action, main, layers, refused.kind, refused.reason, intended, posted, confirmed, refused.at, refused.failed)
 	}
 	want := `{"entries":[` +

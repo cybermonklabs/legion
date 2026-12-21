@@ -1,25 +1,9 @@
 kind: Fixed
 body: |-
-  The merge bot's journal keeps the commit the bot read on `main` for a refused merge it then
-  finds done on a same-tree head, instead of writing the staging's base back into the row. For a
-  stack's unit, a run of layers from the lowest one, each merged at its tested head on the commit
-  below it, counts as the bot's merges, keeps its `merge-bot` success and leaves no layer of it
-  departing, when GitHub refuses the unit's `merge-async` call, the call never reached GitHub (the
-  broker refused its grant, the airlock proxy answered 407, or the connection was refused before
-  the request was sent), or a step finds only that run merged; the layers above it get failure and
-  go back for another test. Where the bot recorded no request id for the call (its 202 answer was
-  lost, or the process stopped before it recorded the id), it stops the group and sends the
-  unmerged layers back for another test, but posts no failure on them, and watches each until
-  GitHub shows it merged at its tested head, closed without merging or at a new head, or a newer
-  row journals that layer and head: a layer found merged so, its squash commit on the layer below's
-  from the commit the row read, is the bot's, and the row is confirmed as `found_done` once every
-  layer merged. A watched row does not hold drain: drain posts failure on its open heads, like on
-  any standing success, and writes its `drained` row, and the watch goes on, so a merge GitHub
-  finishes later still counts as found done. `GET /api/v2/merge-bot/journal` answers each row's
-  `request_lost_at` and each layer's `watch_ended_at`, and lists a watched row on each day its
-  watch runs and on the day a layer's watch ends. `merge-bot-check writer` counts a watched layer
-  as one the bot is merging until its watch ends, takes no commit from GitHub for a layer whose
-  watch ended, and accepts a watched layer's merge that GitHub finished after drain's failure.
+  The merge bot's journal keeps the commit it read on `main` when it finds a refused merge done.
+  A stack's lowest layers that merged at their tested heads on the expected commits count as the
+  bot's merges and keep their passing checks. If the bot cannot record a stack merge request, it
+  stops the group and posts failure on every tested head that did not merge.
 time: 2026-12-20T19:34:12Z
 custom:
   Issue: INFRA-7964

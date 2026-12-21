@@ -68,13 +68,11 @@ type writerJournalRow struct {
 	ConfirmedAt     *time.Time            `json:"confirmed_at"`
 	RefusedAt       *time.Time            `json:"refused_at"`
 	FailurePostedAt *time.Time            `json:"failure_posted_at"`
-	RequestLostAt   *time.Time            `json:"request_lost_at"`
 }
 
-// unsettled is whether the journal has not settled the row yet: no merge confirmed, no failure
-// posted, not drained. A refused row the bot can still confirm as found done. The bot also settles a
-// row with request_lost_at once every layer's watch ended; layerCommits reads such a layer by its
-// watch, layer by layer, since a newer row may journal only some of the layers.
+// unsettled is whether the journal has not settled the row yet, as mergebot's MergeAction.settled
+// decides: no merge confirmed, no failure posted, not drained. A refused row the bot can still
+// confirm as found done.
 func (row writerJournalRow) unsettled() bool {
 	return row.ConfirmedAt == nil && row.Action != mergebot.MergeFailurePosted && row.Action != mergebot.MergeDrained
 }
@@ -355,16 +353,12 @@ func mergedRun(commits []string) int {
 
 // layerCommits is the squash commit of each of row's layers: the one the row records, or for a row
 // the journal has not settled, the commit GitHub merged the layer's pull request as at its head,
-// as main's recorded commits show it; "" for a layer that has not merged. A layer whose watch ended
-// (a row whose stack request id the bot did not record) takes no commit from GitHub: a watch that
-// ended on the layer's merge at its tested head recorded the commit, and one that ended on a close,
-// a new head or a newer row's journal of that layer and head holds no merge of its own, so a merge
-// at that head is the newer row's.
+// as main's recorded commits show it; "" for a layer that has not merged.
 func layerCommits(row writerJournalRow, byHead map[string]writerPull) []string {
 	commits := make([]string, len(row.Layers))
 	for i, layer := range row.Layers {
 		commits[i] = layer.Commit
-		if pull, merged := byHead[layer.Head]; commits[i] == "" && row.unsettled() && layer.WatchEndedAt.IsZero() && merged && pull.Number == layer.Number {
+		if pull, merged := byHead[layer.Head]; commits[i] == "" && row.unsettled() && merged && pull.Number == layer.Number {
 			commits[i] = pull.MergeCommitSHA
 		}
 	}
@@ -642,8 +636,7 @@ func (d *writerDay) checkRows(out *result) {
 		}
 		below := row.MainBefore
 		for i := range run {
-			recordedWatchMerge := row.RequestLostAt != nil && row.Layers[i].Commit != "" && !row.Layers[i].WatchEndedAt.IsZero()
-			if d.checkLayer(out, row, prefix, i, commits[i], below) && row.unsettled() && !recordedWatchMerge {
+			if d.checkLayer(out, row, prefix, i, commits[i], below) && row.unsettled() {
 				out.unread("commit %s on main is the merge of #%d at %s, whose journal row the bot has not confirmed", commits[i], row.Layers[i].Number, row.Layers[i].Head)
 			}
 			below = commits[i]
@@ -775,12 +768,7 @@ func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 // checkSuccess holds the merged head of pull, a layer of row, to the merge-bot run GitHub merged
 // it on, the newest of App 5341240's posted no later than the merge: a success, posted no earlier
 // than the row's write. A head that merged keeps that success: no later run of the App replaces it.
-// One exception: on a row whose stack request id the bot did not record (request_lost_at), drain
-// posts failure at the rollback's handover on each layer still watched, and GitHub may then finish
-// the merge it accepted on the success the bot posted before its call (spec v116 "No success
-// stands"). There the run GitHub merged on is that success, posted no later than request_lost_at,
-// with only failures of the App between it and the merge, and no run that is not a success after
-// the merge. It answers that run, or nil where none, and whether all of that holds.
+// It answers that run, or nil where none, and whether all of that holds.
 func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerPull) (*writerCheckRun, bool) {
 	head := pull.Head.SHA
 	runs, read := d.ownRuns(head)
@@ -793,12 +781,7 @@ func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerP
 		out.fail("#%d merged at %s with no merge-bot check run of App 5341240 posted before its merge", pull.Number, head)
 		return nil, false
 	}
-	gate, ok, handedOver := runs[i], true, false
-	if !gate.passed() && row.RequestLostAt != nil {
-		if j := slices.IndexFunc(runs[i:], func(run writerCheckRun) bool { return run.passed() }); j >= 0 && !runs[i+j].StartedAt.After(*row.RequestLostAt) {
-			gate, handedOver = runs[i+j], true
-		}
-	}
+	gate, ok := runs[i], true
 	if !gate.passed() {
 		out.fail("the merge-bot run that let #%d merge (check run %d) is %s, not success", pull.Number, gate.ID, gate.Conclusion)
 		ok = false
@@ -807,12 +790,7 @@ func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerP
 		out.fail("#%d's merge-bot success (check run %d) was posted at %s, before its row read main at %s", pull.Number, gate.ID, gate.StartedAt.Format(time.RFC3339), row.IntendedAt.Format(time.RFC3339Nano))
 		ok = false
 	}
-	replaced := runs[:1]
-	if handedOver {
-		replaced = runs[:i]
-	}
-	if k := slices.IndexFunc(replaced, func(run writerCheckRun) bool { return !run.passed() }); k >= 0 {
-		latest := replaced[k]
+	if latest := runs[0]; !latest.passed() {
 		out.fail("merge-bot %s (check run %d, posted %s) replaced the success that let #%d merge at %s", latest.Conclusion, latest.ID, latest.StartedAt.Format(time.RFC3339), pull.Number, head)
 		ok = false
 	}
@@ -876,12 +854,10 @@ func (d *writerDay) checkStanding(out *result) {
 // it posted runs[i]: a success started no earlier than the row's write, with no run of the App
 // that is not a success after the write and before it. It holds the landing when its merge was
 // confirmed at or after the end, when head is a layer of its merged run that merged then
-// (checkRows), or when the bot gave the merge up (gaveUp) at or after the end. A row whose stack
-// request id the bot did not record before the end (request_lost_at) holds it while head's layer
-// is watched at the end, and gave it up when that layer's watch ended before the end (spec "A
-// merge found done", c-writer). A row that gave it up before the end held nothing, and gaveUp
-// names when. Where a row the journal has not settled could hold it, or a row whose give-up time
-// the journal does not hold and whose success a later run replaced, unknown says so.
+// (checkRows), or when the bot gave the merge up (gaveUp) at or after the end. A row that gave it
+// up before the end held nothing, and gaveUp names when. Where a row the journal has not settled
+// could hold it, or a row whose give-up time the journal does not hold and whose success a later
+// run replaced, unknown says so.
 func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (landing bool, unknown string, gaveUp *time.Time) {
 	for _, row := range d.rows {
 		j := slices.IndexFunc(row.Layers, func(layer mergebot.MergeLayer) bool { return layer.Head == head })
@@ -892,14 +868,6 @@ func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (lan
 		if !runs[i].passed() || runs[i].StartedAt.Before(written) || slices.ContainsFunc(runs[i+1:], func(run writerCheckRun) bool {
 			return !run.passed() && run.StartedAt.After(written)
 		}) {
-			continue
-		}
-		if row.RequestLostAt != nil && row.RequestLostAt.Before(d.end) {
-			end := row.Layers[j].WatchEndedAt
-			if end.IsZero() || !end.Before(d.end) {
-				return true, "", nil
-			}
-			gaveUp = &end
 			continue
 		}
 		commits := layerCommits(row, d.ix.byHead)

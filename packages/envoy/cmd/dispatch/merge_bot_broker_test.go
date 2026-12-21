@@ -576,9 +576,8 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 // The land writes go through the broker's transport, and GitHub's API is https, so a stack's
 // merge-async call opens its tunnel with a CONNECT to the airlock proxy. Once the grant has ended
 // the proxy answers that CONNECT 407 GRANT_NOT_LIVE and opens no tunnel, so no request of the call
-// reaches GitHub. Spec v116 "A merge found done": a call that never reached GitHub, a proxy's 407
-// among them, is a failed call (*mergebot.MergeNotSent), not a lost request id. The control is a
-// proxy port that refuses the connection, read the same way through the same writer.
+// reaches GitHub. The transport reports this as *mergebot.MergeNotSent. The control is a proxy
+// port that refuses the connection, read through the same writer.
 func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	var connects atomic.Int64

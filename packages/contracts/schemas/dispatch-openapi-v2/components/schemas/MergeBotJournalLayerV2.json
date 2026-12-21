@@ -16,21 +16,13 @@
     },
     "number": {
       "type": "integer"
-    },
-    "watch_ended_at": {
-      "format": "date-time",
-      "type": [
-        "null",
-        "string"
-      ]
     }
   },
   "required": [
     "number",
     "head",
     "commit",
-    "landed_at",
-    "watch_ended_at"
+    "landed_at"
   ],
   "type": "object"
 }

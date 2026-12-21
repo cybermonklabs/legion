@@ -14,7 +14,6 @@ go_library(
         "land_guard.go",
         "land_write.go",
         "landing.go",
-        "lost_stack.go",
         "modes.go",
         "order.go",
         "outcome_cause.go",

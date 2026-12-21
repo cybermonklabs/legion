@@ -248,10 +248,8 @@ func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 	return d.next.RoundTrip(r)
 }
 
-// A stack's merge-async call that never reached GitHub is a call GitHub holds no request of (spec
-// v116 "A merge found done"): a grant the broker refused, the airlock proxy's 407 and a connection
-// refused before the request was sent each answer *mergebot.MergeNotSent. GitHub's own answers stay
-// what they were: a 405 is a refusal, and a 502 leaves the outcome unknown, neither of them not sent.
+// A refused grant, a proxy's 407, and a refused connection before the request was sent prove
+// that no request reached GitHub. A GitHub 405 is a refusal and a 502 leaves the outcome unknown.
 func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	handle := func(w http.ResponseWriter, r *http.Request) {

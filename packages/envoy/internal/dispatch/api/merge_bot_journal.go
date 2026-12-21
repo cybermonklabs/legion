@@ -31,9 +31,6 @@ type mergeBotJournalV2 struct {
 // recorded the refusal, and failure_posted_at when it first recorded merge-bot failure posted on
 // each head that did not merge; each is null where the row records none, and on a row that a
 // release before them refused or failed, also once this release records the same refusal again.
-// request_lost_at is when the bot started the merge-async call of a stack's row whose request id
-// it did not record, so it watches the row's layers (mergebot's watchLostStack); null on every
-// other row.
 type mergeBotJournalEntryV2 struct {
 	ID              int64                    `json:"id"`
 	Staging         string                   `json:"staging"`
@@ -47,7 +44,6 @@ type mergeBotJournalEntryV2 struct {
 	ConfirmedAt     *time.Time               `json:"confirmed_at"`
 	RefusedAt       *time.Time               `json:"refused_at"`
 	FailurePostedAt *time.Time               `json:"failure_posted_at"`
-	RequestLostAt   *time.Time               `json:"request_lost_at"`
 }
 
 // mergeBotJournalLayerV2 is one layer of a journalled unit: the pull request at the head its
@@ -55,16 +51,13 @@ type mergeBotJournalEntryV2 struct {
 // merged: GitHub's merged_at, or the committer date of the squash commit the bot's own merge call
 // made, which GitHub sets when it makes that commit, up to a second before the pull request's
 // merged_at. The commit is "" and landed_at null until the bot records the layer's merge, as it
-// confirms the row, posts its failure or finds the layer merged under the watch, also for a layer
-// GitHub already merged; landed_at is also null where the layer did not merge or a release before
-// it confirmed it. watch_ended_at is when the layer's watch ended, null while it runs and on a row
-// with no watch.
+// confirms the row or posts its failure, also for a layer GitHub already merged; landed_at is also
+// null where the layer did not merge or a release before it confirmed it.
 type mergeBotJournalLayerV2 struct {
-	Number       int        `json:"number"`
-	Head         string     `json:"head"`
-	Commit       string     `json:"commit"`
-	LandedAt     *time.Time `json:"landed_at"`
-	WatchEndedAt *time.Time `json:"watch_ended_at"`
+	Number   int        `json:"number"`
+	Head     string     `json:"head"`
+	Commit   string     `json:"commit"`
+	LandedAt *time.Time `json:"landed_at"`
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
@@ -93,15 +86,11 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		layers := make([]mergeBotJournalLayerV2, len(a.Layers))
 		for j, l := range a.Layers {
-			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt), WatchEndedAt: mergeBotTime(l.WatchEndedAt)}
-		}
-		var lostAt time.Time
-		if len(a.Layers) > 0 {
-			lostAt = a.Layers[0].WatchStartedAt
+			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
 		}
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
 			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
-			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt), RequestLostAt: mergeBotTime(lostAt)}
+			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
