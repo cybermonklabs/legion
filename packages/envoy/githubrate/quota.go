@@ -1,7 +1,10 @@
 package githubrate
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"log/slog"
 	"math/bits"
 	"net/http"
@@ -23,6 +26,18 @@ const (
 // no installation or an unknown resource. Neither supplies a budget window.
 type QuotaSource struct {
 	Installation, Resource string
+}
+
+// QuotaResponse is the allowlisted observation of one upstream response. A zero Reset means
+// there was no usable budget tuple. A refusal can be recorded without a tuple or installation.
+type QuotaResponse struct {
+	QuotaSource
+	At                     time.Time
+	Status                 int
+	Used, Remaining, Limit int
+	Reset                  time.Time
+	Kind                   LimitKind
+	RequestID              string
 }
 
 // QuotaWindow pairs one reset's highest observed fraction with the response that supplied it.
@@ -105,15 +120,43 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
 	}
-	at := q.now()
-	header := response.Header
-	source := quotaSource(installation, header.Get("X-RateLimit-Resource"))
-	if !rateLimitPaths[path] && source.Installation != "" && source.Resource != "unknown" {
-		q.observeWindow(source, answerBucket(header), header, at)
+	answer := quotaResponseHeaders(installation, path, response, q.now())
+	if answer.Installation != "" && !answer.Reset.IsZero() {
+		q.storeWindow(answer.QuotaSource, Bucket{Used: answer.Used, Limit: answer.Limit, Reset: answer.Reset}, answer.Remaining, answer.At)
 	}
-	if isRefusalStatus(response.StatusCode) {
-		kind, _ := classifyRefusal(response, at)
-		q.recordRefusal(source, kind, at, quotaRequestID(header))
+	answer.classify(response)
+	q.recordRefusal(answer.QuotaSource, answer.Kind, answer.At, answer.RequestID)
+}
+
+// ReadQuotaResponse reads the same budget and refusal evidence as QuotaObserver without retaining
+// process-local state. It reads no successful body. Call it only on the real upstream reply.
+func ReadQuotaResponse(installation, path string, response *http.Response, at time.Time) QuotaResponse {
+	if response == nil || response.StatusCode == http.StatusNotModified {
+		return QuotaResponse{}
+	}
+	answer := quotaResponseHeaders(installation, path, response, at)
+	answer.classify(response)
+	return answer
+}
+
+func quotaResponseHeaders(installation, path string, response *http.Response, at time.Time) QuotaResponse {
+	header := response.Header
+	answer := QuotaResponse{QuotaSource: quotaSource(installation, header.Get("X-RateLimit-Resource")), At: at, Status: response.StatusCode}
+	if answer.Resource != "unknown" && !rateLimitPaths[path] {
+		bucket := answerBucket(header)
+		if remaining, ok := quotaRemaining(bucket, header, at); ok {
+			answer.Used, answer.Limit, answer.Reset, answer.Remaining = bucket.Used, bucket.Limit, bucket.Reset, remaining
+		}
+	}
+	return answer
+}
+
+func (answer *QuotaResponse) classify(response *http.Response) {
+	if isRefusalStatus(answer.Status) {
+		answer.Kind, _ = classifyRefusal(response, answer.At)
+		if answer.Kind != NoLimit {
+			answer.RequestID = quotaRequestID(response.Header)
+		}
 	}
 }
 
@@ -145,14 +188,23 @@ func answerBucket(header http.Header) Bucket {
 }
 
 func (q *QuotaObserver) observeWindow(source QuotaSource, bucket Bucket, header http.Header, at time.Time) {
-	if source.Installation == "" || source.Resource == "unknown" || bucket.Limit <= 0 || bucket.Used < 0 ||
-		bucket.Reset.IsZero() || !at.Before(bucket.Reset.Add(quotaGrace)) {
+	if source.Installation == "" || source.Resource == "unknown" {
 		return
+	}
+	if remaining, ok := quotaRemaining(bucket, header, at); ok {
+		q.storeWindow(source, bucket, remaining, at)
+	}
+}
+
+func quotaRemaining(bucket Bucket, header http.Header, at time.Time) (int, bool) {
+	if bucket.Limit <= 0 || bucket.Used < 0 || bucket.Reset.IsZero() || !at.Before(bucket.Reset.Add(quotaGrace)) {
+		return 0, false
 	}
 	remaining, err := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
-	if err != nil || remaining < 0 || remaining > bucket.Limit {
-		return
-	}
+	return remaining, err == nil && remaining >= 0 && remaining <= bucket.Limit
+}
+
+func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining int, at time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	w := q.windows[source]
@@ -238,8 +290,24 @@ func classifyRefusal(response *http.Response, at time.Time) (LimitKind, time.Dur
 	// A 429 with no evidence of an exhausted primary budget is secondary without its body.
 	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
 		body = peekBody(response)
+		if strings.EqualFold(response.Header.Get("Content-Encoding"), "gzip") {
+			// The gh relay passes encoded bodies through unchanged. Inspect a bounded prefix
+			// after decoding, while peekBody puts the original bytes back on the response.
+			body = decodedRefusalPrefix(body)
+		}
 	}
 	return ClassifyLimit(response.StatusCode, response.Header, body, at)
+}
+
+func decodedRefusalPrefix(encoded []byte) []byte {
+	reader, err := gzip.NewReader(bytes.NewReader(encoded[:min(len(encoded), limitPeek)]))
+	if err != nil {
+		return nil
+	}
+	defer reader.Close()
+	reader.Multistream(false)
+	decoded, _ := io.ReadAll(io.LimitReader(reader, limitPeek))
+	return decoded
 }
 
 func quotaRequestID(header http.Header) string {
