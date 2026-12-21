@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A read of a linked pull request, or a gate seed, of an issue out of the workflow no longer retries for ever while it fails.
+  The link read ends after its 24th failed attempt, and the gate seed at its first failed attempt a day or more after it was queued, each with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, naming the issue, the kind, the bound and the last error.
+  In the workflow, both retry as before; a re-admission reads the links again and seeds its gates again, and a next change reads the links again.
+time: 2026-12-17T20:04:25Z
+custom:
+    Issue: INFRA-3663

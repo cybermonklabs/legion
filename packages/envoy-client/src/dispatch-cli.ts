@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import type { RequestCredential } from "./bearer";
+import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
   commandName,
@@ -595,6 +596,16 @@ export async function runDispatchCli(
     );
     return refuse(messageFor(refusal), REFUSED, tool);
   }
+  if (parsed.tool === "dispatch_ask") {
+    const problem = askInputProblem(parsed.args);
+    if (problem !== undefined) {
+      return refuse(
+        new ToolInputError(parsed.tool, [problem], { aboutAFlag: false }).message,
+        USAGE,
+        parsed.tool
+      );
+    }
+  }
   for (const field of documentFields) {
     const text = parsed.args[field];
     if (typeof text !== "string") continue;
@@ -795,7 +806,7 @@ export async function runDispatchCli(
   });
 
   // A `dispatch result` record's dry run (`dryRunAsksDispatch`) prints the JSON, then the
-  // pull-request body line the record would print, which Dispatch writes and records nothing
+  // result line the record would print, which Dispatch writes and records nothing
   // for. It needs what the record needs and is refused as the record is, so it runs here, after
   // the same configuration, and through the record's own command. Like every dry run that
   // passed, it leaves no entry in this session's ledger.
