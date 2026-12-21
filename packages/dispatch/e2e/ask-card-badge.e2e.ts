@@ -34,8 +34,8 @@ import { asUser } from "./users";
  * The rewrite badge in the card's top row: on every surface that draws an ask's card, on the
  * desktop's 1440 px window and a phone's own screen, and on two desktop cards at exactly 32rem
  * of ask body - the reading pane's, and the Dashboard tab's inside `NoTooltips` asked by a
- * session that stamps a long title - the badge stands in the top row
- * (`[data-ask-card-end]`), after who asked and the relative time, with stable card content. Each row
+ * session that stamps a long title - the badge stands on the provenance row
+ * after who asked and the relative time, with stable card content. Each row
  * reads the card before Rewrite, then in each badge state in turn: Rewriting… while the stand-in
  * holds a rewrite that breaks a kept part (an option's label), Rewrite failed once the server
  * refuses it, the same with the badge's layout wrapper hidden and then shown again, Rewriting…
@@ -70,8 +70,8 @@ import { asUser } from "./users";
  * Rewrite, and shown again, as it stood in Rewrite failed, the badge too, with nothing left out.
  * Rewritten after the second `w` is Rewritten before the first, part for part, the badge too.
  *
- * The desktop reading-pane fixture at exactly 32rem also requires kind, provenance, state and
- * copy to share one header line before Rewrite and through the full badge cycle.
+ * At exactly 32rem the desktop reading pane also keeps the issue-first head's lines separate
+ * from one provenance line (asker, Asked, time, badge), all above the question.
  */
 
 /** How long the stand-in holds each answer, so the badge is read while it says Rewriting…. */
@@ -85,36 +85,69 @@ const SLACK = 0.5;
  *  whether or not the link is drawn as one. */
 const BODY_WORDS = "The run that found it:";
 
-/**
- * The parts of the card each reading takes, inside the frame the badge is drawn in, by a
- * selector that must match one element there. Current cards mark the asker's own name with
- * `data-ask-asker-name` in both tooltip modes. The negative-control build has no marker inside
- * `NoTooltips`, so its direct name element is selected instead. A fallback wrapper containing a
- * marked name is excluded so only the marked name matches once.
- */
-const PARTS = {
-  "Answer button": "[data-ask-action]",
-  "answer box": "textarea[data-ask-answer]",
-  "relative time": "[data-ask-card-end] time",
-  "top row": "[data-ask-card-end]",
-  "who asked":
-    "[data-ask-card-asked] [data-ask-asker-name], [data-ask-card-asked] > span:last-child > :first-child:not(:has([data-ask-asker-name]))",
-} as const;
+interface HeaderParts {
+  readonly copyInMenu: boolean;
+  readonly optional: Readonly<Record<string, string>>;
+  readonly parts: Readonly<Record<string, string>> & {
+    readonly "relative time": string;
+    readonly "who asked": string;
+  };
+  readonly provenance: string;
+}
 
-/**
- * The parts a surface may not draw, each by a selector inside the top row that matches one
- * element where it is drawn and none where it is not: such a part is recorded as absent. The
- * kind is the group that leads the top row (`AskBody`'s `lead`, the urgency word and the kind's
- * tag), drawn by `CardAskHeader` in a span of its own under the top row's first span, beside the
- * hidden room the label and the copy control are drawn over (`aria-hidden`) and the part that
- * holds who asked and when; a decision block's card has no kind. The card's own label and copy
- * control are the top row's, which keeps out a decision block's own header.
- */
-const OPTIONAL_PARTS = {
-  "copy control": "[data-ask-card-end] [data-copy-ref] button",
-  kind: "[data-ask-card-end] > span:first-child > span:not([aria-hidden]):not([data-ask-card-asked])",
-  "state label": "[data-ask-card-end] [data-ask-state-label]",
-} as const;
+/** Pick the markup the host renders, not the first matching old or new element. */
+function headerParts(surface: Surface, readingPaneBoundary: boolean): HeaderParts {
+  const issuePage = surface === "dashboard tab" || surface === "thread record";
+  const block = surface === "decision block";
+  const blockHeader = ":scope > [data-dispatch-ask-header]";
+  const footer = ":scope > [data-dispatch-ask-footer]";
+  const top = issuePage
+    ? "[data-ask-card-end]"
+    : block
+      ? `${footer} [data-ask-byline]`
+      : "[data-ask-byline]";
+  const provenance = issuePage ? "[data-ask-card-asked]" : top;
+  const head = block ? `${footer} [data-ask-card-head]` : "[data-ask-card-head]";
+  // The legacy negative-control build lacks the name mark inside NoTooltips. Exclude its
+  // fallback wrapper when it contains a marked name, so duplicates still fail the count.
+  const who = `${provenance} [data-ask-asker-name]`;
+  return {
+    copyInMenu: !issuePage && !block,
+    provenance,
+    parts: {
+      ...(readingPaneBoundary
+        ? {
+            asked: `${provenance} [data-byline-asked]`,
+            head,
+            "head issue": `${head} [data-ask-head-issue]`,
+          }
+        : {}),
+      "Answer button": "[data-ask-action]",
+      "answer box": "textarea[data-ask-answer]",
+      "relative time": issuePage ? `${top} time` : `${top} [data-byline-time] time`,
+      "top row": top,
+      "who asked": issuePage
+        ? `${who}, ${provenance} > span:last-child > :first-child:not(:has([data-ask-asker-name]))`
+        : who,
+    },
+    optional: {
+      "copy control": issuePage
+        ? `${top} [data-copy-ref] button`
+        : block
+          ? `${blockHeader} [data-copy-ref] button`
+          : `${head} [data-copy-ref] button`,
+      // A decision block's own heading is not the card's kind. Only measure a card kind.
+      kind: issuePage
+        ? `${top} > span:first-child > span:not([aria-hidden]):not([data-ask-card-asked])`
+        : `${head} [data-ask-kind]`,
+      "state label": issuePage
+        ? `${top} [data-ask-state-label]`
+        : block
+          ? `${blockHeader} [data-ask-state-label]`
+          : `${head} [data-ask-head-status]`,
+    },
+  };
+}
 
 /** A box as the page draws it, in px from the frame's top-left corner: a scroll of what holds
  *  the card - the page, the drawer, the reading view, the margin's sheet - moves the frame and
@@ -150,6 +183,7 @@ interface Reading {
   } | null;
   readonly body: { readonly narrow: boolean; readonly width: number };
   readonly faults: readonly string[];
+  readonly headStacked: boolean;
   readonly parts: Readonly<Record<string, Box>>;
   readonly room: number;
 }
@@ -164,9 +198,17 @@ function questionSelector(surface: Surface, original: boolean): string {
 
 /** Reads every part of `hand`'s card in one pass of the page, so no frame is drawn between two
  *  of its boxes. */
-function readCard(hand: Hand, question: string, pictureExpected: boolean): Promise<Reading> {
+function readCard(
+  hand: Hand,
+  header: HeaderParts,
+  question: string,
+  pictureExpected: boolean
+): Promise<Reading> {
   return hand.frame.evaluate(
-    (frame, { body, optional, options, parts, picture, pictureExpected, question, slack }) => {
+    (
+      frame,
+      { body, copyInMenu, optional, options, parts, picture, pictureExpected, question, slack }
+    ) => {
       const origin = frame.getBoundingClientRect();
       const boxOf = (rect: DOMRect): Box => ({
         height: rect.height,
@@ -242,10 +284,26 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
       const absent: string[] = [];
       for (const [name, selector] of Object.entries(optional)) {
         const all = frame.querySelectorAll(selector);
-        const element = all.item(0);
+        if (name === "copy control" && copyInMenu) {
+          const triggers = frame.querySelectorAll("[data-ask-card-head] [data-ask-more]");
+          if (triggers.length !== 1) {
+            faults.push(`${triggers.length} More controls match the card's copy action`);
+          }
+        }
+        const match = all.item(0);
+        // Count the actual copy actions, but measure the visible control that opens them on a
+        // framed card. The closed menu's copy button has no box on the card.
+        const element =
+          name === "copy control" && copyInMenu
+            ? (match?.closest("[data-ask-more-menu]")?.previousElementSibling ?? null)
+            : match;
         if (all.length > 1) {
           faults.push(`${all.length} elements match the ${name}'s ${selector}`);
-        } else if (element === null || !drawn(element)) {
+        } else if (
+          element === null ||
+          (name === "copy control" && copyInMenu && !element.matches("[data-ask-more]")) ||
+          !drawn(element)
+        ) {
           absent.push(name);
         } else {
           found[name] = boxOf(element.getBoundingClientRect());
@@ -337,15 +395,17 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
               },
         body: { narrow: width < 32 * rem, width },
         faults,
+        headStacked: (found.head?.width ?? Number.POSITIVE_INFINITY) < 44 * rem,
         parts: found,
         room,
       };
     },
     {
       body: BODY_WORDS,
-      optional: OPTIONAL_PARTS,
+      copyInMenu: header.copyInMenu,
+      optional: header.optional,
       options: OPTIONS.length,
-      parts: PARTS,
+      parts: header.parts,
       picture: PICTURE_URL,
       pictureExpected,
       question,
@@ -393,6 +453,7 @@ function sameReading(one: Reading, other: Reading): boolean {
  *  The state is read in the same pass as the boxes, so the boxes are the state's. */
 async function settledReading(
   hand: Hand,
+  header: HeaderParts,
   question: string,
   state: string | null,
   what: string,
@@ -401,7 +462,7 @@ async function settledReading(
   let last: Reading | undefined;
   let settled: Reading | undefined;
   await expect(async () => {
-    const now = await readCard(hand, question, pictureExpected);
+    const now = await readCard(hand, header, question, pictureExpected);
     const before = last;
     last = now;
     expect(now.faults, `${what}: every part is drawn, once`).toEqual([]);
@@ -517,34 +578,80 @@ function expectAskerUnderFirstLine(what: string, reading: Reading): void {
     .toBe(true);
 }
 
-/** The wide fixture's kind, provenance and state/copy share one line, measured from their
- *  boxes, with the entire header no taller than its copy control. */
-function expectOneHeaderLine(what: string, reading: Reading): void {
-  const parts: [string, Box | undefined][] = [
-    ["kind", reading.parts.kind],
-    ["who asked", reading.parts["who asked"]],
-    ["relative time", reading.parts["relative time"]],
-    ["state label", reading.parts["state label"]],
-    ["copy control", reading.parts["copy control"]],
-  ];
-  if (reading.badge !== null) parts.push(["badge", reading.badge.box]);
-  const boxes = parts.map(([, box]) => box);
-  const top = Math.max(...boxes.map((box) => box?.y ?? Number.NaN));
-  const bottom = Math.min(
-    ...boxes.map((box) => (box === undefined ? Number.NaN : box.y + box.height))
+/** At 32rem, check the issue-first head's own lines and the separate provenance row. */
+function expectReadingPaneBoundary(what: string, reading: Reading, before = reading): void {
+  const { parts } = reading;
+  const bottom = (box: Box | undefined) => (box === undefined ? Number.NaN : box.y + box.height);
+  const sameLine = (label: string, names: readonly string[], badge?: Box) => {
+    const boxes = names.map((name) => parts[name]);
+    if (badge !== undefined) boxes.push(badge);
+    const top = Math.max(...boxes.map((box) => box?.y ?? Number.NaN));
+    const end = Math.min(...boxes.map(bottom));
+    const drawn = boxes.map(shownBox).join("; ");
+    expect.soft(end - top, `${what}: ${label} share one line (${drawn})`).toBeGreaterThan(SLACK);
+  };
+  const status = parts["state label"];
+  if (reading.headStacked) {
+    sameLine("the issue and kind", ["head issue", "kind"]);
+    sameLine("status and More", ["state label", "copy control"]);
+    expect
+      .soft(
+        (status?.y ?? Number.NaN) - Math.max(bottom(parts["head issue"]), bottom(parts.kind)),
+        `${what}: the status line starts below the issue and kind`
+      )
+      .toBeGreaterThanOrEqual(-SLACK);
+  } else {
+    sameLine("the issue, kind, status and More", [
+      "head issue",
+      "kind",
+      "state label",
+      "copy control",
+    ]);
+  }
+  sameLine(
+    "the asker, Asked, time and any badge",
+    ["who asked", "asked", "relative time"],
+    reading.badge?.box
   );
-  const row = reading.parts["top row"];
-  const copy = reading.parts["copy control"];
-  const drawn = parts.map(([name, box]) => `${name} ${shownBox(box)}`).join("; ");
-  expect
-    .soft(bottom - top, `${what}: kind, provenance, state and copy share one line (${drawn})`)
-    .toBeGreaterThan(SLACK);
+  const asked = parts.asked;
+  const asker = parts["who asked"];
+  const time = parts["relative time"];
+  const row = parts["top row"];
+  const head = parts.head;
+  const copy = parts["copy control"];
   expect
     .soft(
-      (row?.height ?? Number.NaN) - (copy?.height ?? Number.NaN),
-      `${what}: the header is one copy-control line tall (top row ${shownBox(row)}; copy control ${shownBox(copy)})`
+      Math.min(
+        (asked?.x ?? Number.NaN) - ((asker?.x ?? Number.NaN) + (asker?.width ?? 0)),
+        (time?.x ?? Number.NaN) - ((asked?.x ?? Number.NaN) + (asked?.width ?? 0))
+      ),
+      `${what}: the asker, Asked and time stand in that order`
+    )
+    .toBeGreaterThanOrEqual(-SLACK);
+  expect
+    .soft(
+      (row?.height ?? Number.NaN) - (asked?.height ?? Number.NaN),
+      `${what}: provenance is one line tall (byline ${shownBox(row)}, Asked ${shownBox(asked)})`
     )
     .toBeLessThanOrEqual(SLACK);
+  expect
+    .soft(
+      Math.abs((head?.height ?? Number.NaN) - (before.parts.head?.height ?? Number.NaN)),
+      `${what}: the shared head keeps its height`
+    )
+    .toBeLessThanOrEqual(SLACK);
+  expect
+    .soft(
+      (row?.y ?? Number.NaN) - Math.max(bottom(head), bottom(copy)),
+      `${what}: the byline starts below the shared head`
+    )
+    .toBeGreaterThanOrEqual(-SLACK);
+  expect
+    .soft(
+      (parts.question?.y ?? Number.NaN) - bottom(row),
+      `${what}: the question starts below the byline`
+    )
+    .toBeGreaterThanOrEqual(-SLACK);
 }
 
 /** Holds every part `was` read, and its badge where it drew one, to its box in `now`, leaving
@@ -605,14 +712,14 @@ async function pressRewrite(
 }
 
 /** Optional inputs for one badge sequence: the tester's stamped title, its token owner's
- *  attribution, the ask body's content width, and whether this fixture must keep one header
- *  line. A touch fixture also sets the viewport and browser default font after the surface
+ *  attribution, the ask body's content width, and whether to check the reading pane's head and
+ *  byline at that boundary. A touch fixture sets the viewport and default font after the surface
  *  opens, before any reading. */
 interface BadgeFixture {
   readonly actingFor?: { readonly login: string; readonly token: string };
   readonly askerTitle?: string;
   readonly bodyWidthRem?: number;
-  readonly oneLine?: boolean;
+  readonly readingPaneBoundary?: boolean;
   readonly touchScreen?: {
     readonly height: number;
     readonly rootFontPx: number;
@@ -625,7 +732,13 @@ async function badgeOn(
   page: Page,
   surface: Surface,
   testInfo: TestInfo,
-  { actingFor, askerTitle, bodyWidthRem, oneLine = false, touchScreen }: BadgeFixture = {}
+  {
+    actingFor,
+    askerTitle,
+    bodyWidthRem,
+    readingPaneBoundary = false,
+    touchScreen,
+  }: BadgeFixture = {}
 ): Promise<void> {
   await page.route(PICTURE_URL, (route) =>
     route.fulfill({
@@ -642,6 +755,7 @@ async function badgeOn(
   await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
   const screen: SurfaceScreen = isPhone(page) ? "phone" : "desktop";
   const hand = await openSurface(page, surface, seeded, screen);
+  const header = headerParts(surface, readingPaneBoundary);
   if (touchScreen !== undefined) {
     // A compact default font moves every rem-based text width and container switch, while the
     // coarse pointer's 44 px floors stay fixed. The viewport stays a phone's.
@@ -691,23 +805,21 @@ async function badgeOn(
   }
   if (askerTitle !== undefined) {
     // The stamped title, whole, in who asked as every reading selects it.
-    await expect(hand.frame.locator(PARTS["who asked"])).toContainText(askerTitle);
+    await expect(hand.frame.locator(header.parts["who asked"])).toContainText(askerTitle);
   }
   if (actingFor !== undefined) {
-    await expect(hand.frame.locator("[data-ask-card-asked]")).toContainText(
-      `(for ${actingFor.login})`
-    );
+    await expect(hand.frame.locator(header.provenance)).toContainText(`(for ${actingFor.login})`);
   }
   if (touchScreen !== undefined) {
     for (const control of [
-      hand.frame.locator("[data-ask-card-asked] button[aria-expanded]"),
-      hand.frame.locator('[data-ask-card-asked] a[aria-label^="Open live conversation"]'),
+      hand.frame.locator(`${header.provenance} button[aria-expanded]`),
+      hand.frame.locator(`${header.provenance} a[aria-label^="Open live conversation"]`),
     ]) {
       await expect(control).toHaveCSS("min-width", "44px");
       await expect(control).toHaveCSS("min-height", "44px");
     }
     // The container rule reads exactly 32rem as wide, so the timestamp says its long form.
-    const time = hand.frame.locator("[data-ask-card-end] time");
+    const time = hand.frame.locator(header.parts["relative time"]);
     await expect(time.locator('[data-time-form="long"]')).toBeVisible();
     await expect(time.locator('[data-time-form="long"]')).toHaveText("42 minutes ago");
     await expect(time.locator('[data-time-form="short"]')).toBeHidden();
@@ -731,7 +843,7 @@ async function badgeOn(
   // into it, which may scroll what holds it and draws its focus.
   await hand.grab();
   await expect(badge, at("before Rewrite")).toHaveCount(0);
-  const before = await settledReading(hand, question, null, at("before Rewrite"));
+  const before = await settledReading(hand, header, question, null, at("before Rewrite"));
   if (expectedBodyWidth !== undefined) {
     expect(before.body.width, "the ask body's measured content width reaches the boundary").toBe(
       expectedBodyWidth
@@ -742,12 +854,13 @@ async function badgeOn(
     `${at("before Rewrite")}: the surface's expected absent header parts`
   ).toEqual(surface === "decision block" ? ["kind"] : []);
   expectAskerUnderFirstLine(at("before Rewrite"), before);
-  if (oneLine) expectOneHeaderLine(at("before Rewrite"), before);
+  if (readingPaneBoundary) expectReadingPaneBoundary(at("before Rewrite"), before);
   // Every later reading: who asked on its line as before Rewrite, and each optional part drawn
   // or absent as it was then.
   const read = async (state: string | null, what: string, shown = question) => {
     const reading = await settledReading(
       hand,
+      header,
       shown,
       state,
       what,
@@ -759,7 +872,7 @@ async function badgeOn(
       );
     }
     expectAskerUnderFirstLine(what, reading);
-    if (oneLine) expectOneHeaderLine(what, reading);
+    if (readingPaneBoundary) expectReadingPaneBoundary(what, reading, before);
     expect
       .soft(reading.absent, `${what}: the optional parts not drawn are those before Rewrite`)
       .toEqual(before.absent);
@@ -901,7 +1014,7 @@ test("at exactly 32rem of reading-pane ask body the rewrite badge moves nothing 
   try {
     await badgeOn(await alice.newPage(), "reading pane", testInfo, {
       bodyWidthRem: 32,
-      oneLine: true,
+      readingPaneBoundary: true,
     });
   } finally {
     await alice.close();
@@ -948,9 +1061,8 @@ test("on a touch screen with a 12 px default font, at exactly 32rem of reading-p
 /** The same touch-screen sequence at the browser's own 16 px default font and at a reader's
  *  20 px one, each through a token of its own. The touch floor's 44 px boxes stay fixed while
  *  32rem grows with the font, so they take a different share of the 32rem ask body at each font.
- *  From 32rem the header keeps one line only where that line holds the kind, who asked and when
- *  at its least width, the widest badge state and the label/copy group, and two lines in every
- *  state where it does not (`AskHeader.tsx`'s `CardAskHeader`). */
+ * The byline reserves the widest badge's room before Rewrite, so any wrapping at the boundary
+ * is independent of the badge state (`AskBody.tsx`'s `AskByline`). */
 for (const rootFontPx of [16, 20]) {
   // SLOW(>=2s): a token, a seed and the full reading-pane sequence with two held rewrites.
   test(`on a touch screen with a ${rootFontPx} px default font, at exactly 32rem of reading-pane ask body, an attributed session's provenance and the rewrite badge move nothing in any of its states @phone @phone-only`, async ({

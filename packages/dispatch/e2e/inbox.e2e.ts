@@ -106,21 +106,22 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     await page.goto("/");
 
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    // Each question's own card, where this width draws it: in its own row, or in the reading
-    // column, which draws the row it is given.
-    const blockingAccent = await askCard(page, blocking.id);
-    await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
-    await expect(blockingAccent).not.toContainText("BLOCKING");
-    const highAccent = await askCard(page, high.id);
-    await expect(highAccent).toHaveAccessibleName("Urgency: High");
-    await expect(highAccent).not.toContainText("HIGH");
-    const mediumAccent = await askCard(page, medium.id);
-    await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
-    // The card spends no word on a question's urgency - its accent is the whole mark, and its
-    // accessible name says it - while the row it belongs to wears the urgency
-    // mark the list gained, which is the word itself (`UrgencyBadge`, outside the card).
-    await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
-    await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
+    // Select each question in turn: the reading pane draws only the selected card. The
+    // shared head names urgency once, and the card body does not repeat the head's word.
+    for (const [id, urgency] of [
+      [blocking.id, "Blocking"],
+      [high.id, "High"],
+      [medium.id, "Medium"],
+    ] as const) {
+      const card = await askCard(page, id);
+      await expect(card).toHaveAccessibleName(`Urgency: ${urgency}`);
+      await expect(card).not.toContainText(urgency.toUpperCase());
+      await expect(card.locator("[data-ask-head-urgency]")).toHaveText(urgency);
+      await expect(card.locator("[data-ask-body]").getByText(urgency, { exact: true })).toHaveCount(
+        0
+      );
+      await expect(card.getByText(urgency, { exact: true })).toHaveCount(1);
+    }
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     await askCard(page, blocking.id);
@@ -745,9 +746,8 @@ test("under Waiting on, Sort by priority puts a P0 ask ahead of a P2 ask clarifi
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${p0Issue.key}`);
-    // `Priority of <KEY>` is the issue's own grade; the header also carries the control that
-    // adds a priority the issue advances, whose name holds that word too.
-    const priority = listTrigger(page, `Priority of ${p0Issue.key}`);
+    // The issue's own priority and the card's copy of that control name the same issue.
+    const priority = listTrigger(page.getByTestId("issue-state"), `Priority of ${p0Issue.key}`);
     await pickFromList(priority, "P0");
     await expect(priority).toHaveAccessibleName(`Priority of ${p0Issue.key} P0`);
     await expect.poll(() => getIssue(p0Issue.key)).toMatchObject({ priority: 0 });

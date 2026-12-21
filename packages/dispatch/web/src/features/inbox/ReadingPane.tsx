@@ -19,7 +19,6 @@ import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
-import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -246,8 +245,6 @@ function ApprovalBody({
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
-  // A phone's reading view has a strip of one line and puts the head's controls under More, so
-  // the item draws the request's state itself, where it wraps.
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   // The version the request is marked against: the document's last approval by any person, read
@@ -413,9 +410,8 @@ function ApprovalBody({
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads. So do the replies under it, which the row carries. On a
-    // phone the request's state comes with the document, under the replies. The floor holds
-    // the box below them at its tallest height while the reads land.
+    // on none of the document's reads. So do the replies under it, which the row carries.
+    // The floor holds the box below them at its tallest height while the reads land.
     return (
       <>
         {question}
@@ -425,13 +421,9 @@ function ApprovalBody({
             <LoadingSkeleton label={`Opening ${approval.name}`} />
           ) : (
             <>
-              {onPhone ? (
+              {onPhone && documents.length > 1 && !requestDocumentsApproved(documents) ? (
                 <div className="mb-3 flex flex-wrap empty:hidden">
-                  {documents.length === 1 || requestDocumentsApproved(documents) ? (
-                    <ApprovalChip artifact={artifact} size="compact" />
-                  ) : (
-                    <RequestAwaits documents={documents} />
-                  )}
+                  <RequestAwaits documents={documents} />
                 </div>
               ) : null}
               <VersionView
@@ -517,6 +509,7 @@ function DecisionBody({
           <AskCard
             approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
             ask={ask}
+            documentLoading={!at.ready}
             documentPanel={document}
             head={{
               ...head,
@@ -526,7 +519,6 @@ function DecisionBody({
               },
             }}
             initialThread={{ ask, ...ask.thread }}
-            key={ask.id}
             onAnswered={onAnswered}
             variant="full"
           />
@@ -554,9 +546,8 @@ function DecisionBody({
  * page's rebuild or repair prompts. A Reply or an Agent row is one of four thread bodies
  * (`ThreadPane.tsx`), which fall back the same way.
  *
- * Each flow keys its head by the ask, so the next question selected is drawn under a head of its
- * own. The head holds no write: the Inbox holds each snooze and each Assign to me, by ask, and
- * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
+ * A decision's card stays mounted when the selection moves within its document so the editor
+ * can place the next block without reconnecting. The head and writes follow the selected ask.
  */
 export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");

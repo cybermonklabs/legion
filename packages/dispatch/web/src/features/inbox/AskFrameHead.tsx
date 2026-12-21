@@ -5,18 +5,18 @@ import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { dsGhostControl, dsHeight, MoreIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { PriorityControl, type PriorityUrgentMark } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
-import { UrgencyWord } from "../../components/list/urgency";
+import { UrgencyHeadWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { dsCardHead, dsRedText, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
+import { dsCardHead, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { issuePriority } from "../issue/issue-priority";
@@ -228,29 +228,37 @@ export function IssueUnit({
   return (
     <Link
       aria-label={fullName}
-      className={`${onStrip ? `${stripTextLine} items-center` : "flex min-w-0 items-center overflow-hidden"} text-sm hover:underline ${className}`}
+      className={`ds-control flex ${dsHeight} min-w-0 items-center rounded-sm text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
       title={fullName}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
-      {status === undefined ? null : (
-        <span
-          className={onStrip ? "mr-2 flex min-w-0 shrink-[999] overflow-hidden" : "mr-2 shrink-0"}
-        >
-          <StatusGlyph status={status} />
-        </span>
-      )}
       <span
-        className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
-        {...{ elementtiming: elementTiming }}
+        className={
+          onStrip
+            ? `${stripTextLine} w-full items-center`
+            : "flex min-w-0 w-full items-center overflow-hidden"
+        }
       >
-        {`${issueKey}\u00a0`}
+        {status === undefined ? null : (
+          <span
+            className={onStrip ? "mr-2 flex min-w-0 shrink-[999] overflow-hidden" : "mr-2 shrink-0"}
+          >
+            <StatusGlyph status={status} />
+          </span>
+        )}
+        <span
+          className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
+          {...{ elementtiming: elementTiming }}
+        >
+          {`${issueKey}\u00a0`}
+        </span>
+        {onStrip ? (
+          <StripText className={`font-medium ${pageInkText}`}>{title}</StripText>
+        ) : (
+          <IssueTitle title={title} />
+        )}
       </span>
-      {onStrip ? (
-        <StripText className={`font-medium ${pageInkText}`}>{title}</StripText>
-      ) : (
-        <IssueTitle title={title} />
-      )}
     </Link>
   );
 }
@@ -279,7 +287,7 @@ function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): React
   return (
     <span className="relative inline-flex shrink-0">
       <button
-        aria-label="Assign to me"
+        aria-label={`Assign ${issueKey} to me`}
         className={dsGhostControl}
         {...heldPress(held, () => write.submit(viewer))}
         type="button"
@@ -326,6 +334,7 @@ export function AskMoreMenu({
   const panel = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
+  const [failureHost, setFailureHost] = useState<HTMLSpanElement | null>(null);
   const tooltips = useTooltips();
   usePanelDismiss({
     dialogScope: "[data-ask-card]",
@@ -405,10 +414,22 @@ export function AskMoreMenu({
           </WorkspaceLink>
         )}
         {reference === undefined ? null : (
-          <span className="flex items-center justify-between gap-2 px-2">
-            Copy reference
-            <CopyRefButton route={reference} statusIn={open ? undefined : statusHost} />
-          </span>
+          <>
+            <span className="flex items-center justify-between gap-2 px-2">
+              Copy reference
+              <CopyRefButton
+                copiedMark={open}
+                failureIn={failureHost}
+                route={reference}
+                statusIn={open ? undefined : statusHost}
+              />
+            </span>
+            <span
+              className="block px-2 whitespace-normal [overflow-wrap:anywhere] empty:hidden"
+              data-ask-copy-failure=""
+              ref={setFailureHost}
+            />
+          </>
         )}
         {sessionAuthor === undefined ? null : (
           <span className="flex flex-wrap items-center gap-2 px-2">
@@ -469,14 +490,15 @@ export function AskFrameHead({
   ).data;
   const documentName = ask.document?.name ?? projectDocument?.name;
   const hasRowPriority = "priority" in row || "resolved_priority" in row;
+  const rowStatus = head.status?.issue ?? head.issue?.status ?? row.issue?.status ?? undefined;
   const needsIssue =
     issueKey !== null &&
     ((head.priority === undefined && !hasRowPriority) ||
       (head.issue?.title === undefined && row.issue?.title === undefined) ||
-      (head.status?.issue === undefined && head.issue?.status === undefined));
+      rowStatus === undefined);
   const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
   const issueTitle = head.issue?.title ?? row.issue?.title ?? issue?.title;
-  const issueStatus = head.status?.issue ?? head.issue?.status ?? issue?.status;
+  const issueStatus = rowStatus ?? issue?.status;
   const facts = head.priority ?? (hasRowPriority ? row : issue);
   const priority = issueKey === null || facts === undefined ? undefined : issuePriority(facts);
   const kind = head.kindMark?.kind ?? askKind(ask);
@@ -599,7 +621,7 @@ export function AskFrameHead({
   return (
     <div className="@container/askhead">
       <div
-        className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`}
+        className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:py-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`}
         data-ask-card-actions=""
         data-ask-card-head=""
         data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
@@ -617,7 +639,8 @@ export function AskFrameHead({
               />
             ) : documentOwner === undefined ? null : (
               <Link
-                className={`min-w-0 flex-1 py-1 text-sm hover:underline ${pageInkText}`}
+                className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`}
+                {...{ elementtiming: head.issue?.elementTiming }}
                 to={buildProjectPath({
                   kind: "document",
                   project: documentOwner.project,
@@ -639,7 +662,7 @@ export function AskFrameHead({
           </span>
         ) : null}
         <span
-          className={`flex min-w-0 items-center gap-2 pointer-coarse:gap-3 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
+          className={`flex min-w-0 items-center gap-2 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
           data-ask-head-controls=""
           ref={controls}
         >
@@ -656,14 +679,9 @@ export function AskFrameHead({
               />
             </span>
           )}
-          {state !== "open" ? null : (
-            <UrgencyWord
-              aria-label={`Urgency: ${askUrgency(head.urgency ?? ask.urgency)}`}
-              className={`shrink-0 text-sm font-semibold ${askUrgency(head.urgency ?? ask.urgency) === "blocking" ? dsRedText : pageMutedText}`}
-              data-ask-head-urgency=""
-              urgency={askUrgency(head.urgency ?? ask.urgency)}
-            />
-          )}
+          {state === "open" ? (
+            <UrgencyHeadWord urgency={askUrgency(head.urgency ?? ask.urgency)} />
+          ) : null}
           {issueStatus === undefined && word === undefined ? null : (
             <span
               className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
@@ -679,7 +697,11 @@ export function AskFrameHead({
             </span>
           )}
           {head.replied === undefined ? null : (
-            <span className={`shrink-0 text-xs ${pageMutedText}`}>
+            <span
+              className={`max-w-[40%] min-w-0 truncate text-xs ${pageMutedText}`}
+              data-inbox-reply-chip=""
+              title={`${head.replied.agentName} replied`}
+            >
               {head.replied.agentName} replied
             </span>
           )}
@@ -739,7 +761,7 @@ export function AskFrameHead({
         <span
           className={
             showIssue
-              ? "justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
+              ? "self-start justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
               : "justify-self-end"
           }
         >

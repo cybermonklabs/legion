@@ -386,7 +386,7 @@ function AnsweredAsk({
           {framed ? null : (
             <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           )}
-          {inBlock ? null : (
+          {inBlock || documentPanel !== undefined ? null : (
             <div
               className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}
               data-testid={questionTestId}
@@ -553,7 +553,7 @@ function ResolvedAsk({
             </>
           }
         >
-          {inBlock ? null : (
+          {inBlock || documentPanel !== undefined ? null : (
             <div className={`font-medium ${tones.ink}`} data-testid={questionTestId}>
               {renderText({
                 markdown: ask.question,

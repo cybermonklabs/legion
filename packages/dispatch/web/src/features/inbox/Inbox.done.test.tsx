@@ -741,6 +741,7 @@ test.each(
 // The fields the Answered by you page drew of each answer and reply, in the opened row's record.
 test("the record draws each answer's chosen options from their trees, its text, and the Agree mark", async () => {
   const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
   doneReads({
     answers: () =>
       answersPage([
@@ -797,27 +798,31 @@ test("the record draws each answer's chosen options from their trees, its text, 
       "aria-pressed",
       "true"
     );
-    // One Change answer in the column: the ask's card's own. The head draws Agree and no second
-    // Change answer.
-    await waitFor(() =>
-      expect(
-        within(pane.querySelector('[data-answer-card="ask-1"]') as HTMLElement).getByRole(
-          "button",
-          { name: "Change answer" }
-        )
-      ).toBeTruthy()
-    );
+    // The ask card supplies the column's one Change answer; Done supplies Agree above the record.
+    const card = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>('[data-answer-card="ask-1"]');
+      if (found === null) throw new Error("the answered ask has no card");
+      return found;
+    });
+    expect(await within(card).findByRole("button", { name: "Change answer" })).toBeVisible();
     expect(within(pane).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(pane.querySelector("header [data-done-agree]")).not.toBeNull();
-    // The head opens the ask's own page, as the server names it, and its owner link the issue.
-    expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
-      "href",
-      "/issues/CORE-1/asks/ask-1"
+    const actions = pane.querySelector<HTMLElement>("[data-done-act-line]");
+    if (actions === null) throw new Error("the answered ask has no act line");
+    expect(within(actions).getByRole("button", { name: "Agreed" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
     );
-    const head = pane.querySelector("header") as HTMLElement;
-    expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+    // The head's issue link opens the issue, and More's Open page opens the ask itself.
+    const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the answered card has no head");
+    expect(within(head).getByRole("link", { name: "CORE-1 Release train" })).toHaveAttribute(
       "href",
       "/issues/CORE-1"
+    );
+    await user.click(within(head).getByRole("button", { name: "More" }));
+    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/asks/ask-1"
     );
   } finally {
     unmount();
@@ -1139,6 +1144,11 @@ test.each<[string, "open" | "resolved", string]>([
   "an answer replaced and then %s reads Changed since in the record",
   async (_case, state, reason) => {
     const widthWas = widenToReadingPane();
+    if (state === "open") {
+      answerRequests(
+        http.get("/api/v2/me/marks/ask/ask-1", () => Response.json({ id: "ask-1", kind: "ask" }))
+      );
+    }
     const holdAnswer: AskAnswer = {
       at: "2026-10-08T05:00:00Z",
       selected: ["Hold"],
@@ -1232,9 +1242,9 @@ function pane(): HTMLElement {
 
 // Completeness #2: an answered ask whose thread the reader dismissed is that thread's row, so it
 // keeps what main's Dismissed view drew of the thread: the thread column's own body for an ask's
-// thread (`AskThreadBody`, with the thread's read mark), the record under it, and the head's act
-// line and Move to Inbox. The column's one Change answer is the thread's card's own, which draws
-// the ask's change form there until the form closes.
+// thread (`AskThreadBody`, with the thread's read mark), the record and its act line under it,
+// and Move to Inbox in the card head. The column's one Change answer is the thread's card's own,
+// which draws the ask's change form there until the form closes.
 test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -1254,21 +1264,22 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(pane().getAttribute("aria-label")).toBe("Selected answered ask");
     expect(pane().querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull();
     expect(pane().querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
-    expect(pane().querySelector("[data-inbox-thread-subject]")?.textContent).toContain(
-      "Which release path?"
-    );
+    const thread = () => pane().querySelector('[data-inbox-thread="ask-1"]') as HTMLElement;
+    expect(await within(thread()).findByText("Which release path?")).toBeVisible();
     expect(pane().querySelector("[data-answer-card]")).toBeNull();
     expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
-    const head = () => pane().querySelector("header") as HTMLElement;
-    expect(head().querySelector("[data-done-act-line]")).not.toBeNull();
+    const actions = pane().querySelector<HTMLElement>("[data-done-act-line]");
+    if (actions === null) throw new Error("the answered thread has no act line");
+    expect(within(actions).getByRole("button", { name: "Agree" })).toBeVisible();
+    expect(within(actions).queryByRole("button", { name: "Change answer" })).toBeNull();
+    const head = thread().querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the answered thread has no card head");
     expect(
-      head().querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
-    ).toBe("Move to Inbox: Which release path?");
-    // One Change answer in the column: the thread's card's own, none in the head.
-    const thread = () => pane().querySelector('[data-inbox-thread="ask-1"]') as HTMLElement;
+      await within(head).findByRole("button", { name: "Move to Inbox: Which release path?" })
+    ).toHaveAttribute("data-inbox-dismiss", "reply:ask-1");
+    // One Change answer in the column: the thread's card's own.
     const change = await within(thread()).findByRole("button", { name: "Change answer" });
     expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(head().querySelector("[data-done-change]")).toBeNull();
 
     await user.click(change);
     expect(await within(thread()).findByRole("button", { name: "Save answer" })).toBeTruthy();
@@ -1419,12 +1430,17 @@ test.each([390, 1024])(
     const { unmount } = renderInbox("/?show=done&item=ask-1");
     try {
       const view = await screen.findByTestId("inbox-reading-view");
+      const titleScope =
+        width === 390
+          ? "[data-inbox-reading-title]"
+          : '[data-answer-card="ask-1"] [data-ask-card-head]';
       const owner = await waitFor(() => {
-        const heading = view.querySelector<HTMLElement>(
-          width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
-        );
-        if (heading === null) throw new Error("Done's reading view has drawn no owner");
-        return within(heading).getByText("CORE-1");
+        const title = view.querySelector<HTMLElement>(titleScope);
+        if (title === null) throw new Error("Done's reading view has drawn no owner");
+        const link = within(title).getByRole("link", { name: "CORE-1 Release train" });
+        const key = within(link).getByText("CORE-1");
+        expect(key).toBeVisible();
+        return key;
       });
       expect(owner).toHaveAttribute("elementtiming", "inbox-content");
     } finally {

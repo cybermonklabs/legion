@@ -12,7 +12,7 @@ import { createPortal } from "react-dom";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
-import { askUrgency } from "../../components/list/urgency-words";
+import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -82,6 +82,8 @@ export interface AskCardProps {
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
+  /** Keep the head but wait to draw answer controls while the document opens. */
+  documentLoading?: boolean;
   /** An approval reading owns its question, exchange, document and review controls. */
   documentReading?: { content: ReactNode };
   questionTestId?: string;
@@ -143,6 +145,7 @@ export function AskCard({
   approvalState,
   approvalAwaits,
   documentPanel,
+  documentLoading = false,
   documentReading,
   questionTestId,
   getAskThread: getThread = getAskThread,
@@ -174,7 +177,7 @@ export function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && documentReading === undefined,
+    readThread: nearScreen && documentReading === undefined && !documentLoading,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -383,32 +386,39 @@ export function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  const content =
-    documentReading !== undefined ? (
-      body
-    ) : (
-      <>
-        {questionReads}
-        {body}
-        {readNotice}
-        {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
-          <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
-        ) : null}
-        {completed !== null ? threadNode : null}
-        {referencedByNode}
-      </>
-    );
+  const content = documentLoading ? (
+    documentPanel
+  ) : documentReading !== undefined ? (
+    body
+  ) : (
+    <>
+      {questionReads}
+      {body}
+      {readNotice}
+      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
+        <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
+      ) : null}
+      {completed !== null ? threadNode : null}
+      {referencedByNode}
+    </>
+  );
 
   return (
     <>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-        className={inBlock ? "relative mt-3" : ASK_CARD_FRAME}
+        className={
+          inBlock
+            ? "relative mt-3"
+            : `${ASK_CARD_FRAME} border-l-4 ${urgencyAccent(urgency, palette)}`
+        }
         data-ask-card={displayedAsk.id}
+        data-ask-options-pending={documentLoading ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
+        {...(inBlock ? undefined : urgencyMarks("accent"))}
       >
         {inBlock ? (
           <>
@@ -430,6 +440,7 @@ export function AskCard({
           <>
             <AskFrameHead
               ask={{ ...ask, ...currentAsk }}
+              key={displayedAsk.id}
               head={head}
               owner={askOwner}
               reference={reference}

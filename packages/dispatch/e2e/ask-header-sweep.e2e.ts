@@ -12,7 +12,6 @@ import {
   test,
 } from "@playwright/test";
 import { relativeTimeLabel } from "../web/src/components/list/relative-time";
-import { ASK_LINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
@@ -34,8 +33,6 @@ import { expectHosted } from "./ask-blocks-rows";
 import type { Drawn } from "./ask-header-geometry";
 import {
   drawnField,
-  expectNarrowCard,
-  firstLine,
   holds,
   holdsAt,
   holdsTogether,
@@ -49,7 +46,6 @@ import {
   ANSWERED_BLOCK,
   ASK_BODY_WIDE,
   asker,
-  CARD_HEADER,
   containerWidth,
   DEFAULT_FONT,
   planner,
@@ -86,47 +82,32 @@ import { asUser } from "./users";
  *   baseline, within a pixel, whatever the height of the boxes beside them;
  * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
  *   drawn between them, each line read from what is drawn on it, clipped where a box clips it;
- * - card headers keep kind/state/copy on the top line, with the one-line asker/session group
- *   below at the left edge, or after kind and before state/copy on a shared wide line; time is
- *   one line, after the asker/session group on the same line or on its single next line at
- *   provenance's left edge, with no extra group before or after provenance;
- * - where `Drawn.kindAboveQuestion` is set, the question fills the row below the header and
- *   the bullet stays vertically centred on the kind.
  *
- * Each project sweeps at its own size of control: the desktop's 32 px boxes and the phone's
- * 44 px touch boxes. Every button is a 44 px touch box below `xl` where a pointer is coarse,
- * as on a phone (`web/src/styles.css`). At a 16 px default font `xl` is 1280 px, so the phone
- * sweeps up to 960 px to cover a tablet-width header with the same touch boxes.
+ * On a framed card, the issue and right-aligned kind lead; the named controls stay together,
+ * then the byline shows who asked and when. Copy is in More, not beside the byline. A document
+ * block keeps its own editor header and its footer's byline or record.
  *
- * One row holds the margin card at the widths the margin column draws it at alone, from its own
- * width at a 1280 px window up, for an agent asker with its role control and the widest times a
- * card says in its short form. Below 32rem, kind/state/copy come first, then the one-line asker
- * and session controls, with time beside them or on their next line. From 32rem those groups may
- * share the first line where they fit. Another narrows the margin column with its own handle
- * down to 280 px and widens it again, for a person asker and an agent asker, holding the same
- * ordered groups.
+ * The margin rows sweep every age from its actual width at 1280 px, and also resize the actual
+ * column down to 280 px and back up. The frame and byline must fit at every step.
  *
- * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
- * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
- * 20 px and every width a header's layout switches at moves with it: the ask body's 32rem
- * (`ASK_BODY_WIDE`) and the container size `styles.css`'s `@theme` names
- * (`--container-ask-block-line`), read from `e2e/ask-header-rows.ts`. They also read a 20rem narrow
- * body sample, where the long name must stay on one line. Each width is read just under and at
- * it, on both sides of the touch floor, which switches at `xl` and moves with the font too: at
- * 1279 px and at `xl` (`XL_SIDES`). Both hold the same checks there.
+ * Each project sweeps at its own control size. The phone sweeps up to 960 px to include
+ * tablet-width headers with the same touch targets.
+ *
+ * The sweeps use a 16 px default font. Two rows also read a 20 px default set through
+ * Chromium's `Page.setFontSizes`. They read just under and at the 20rem sample, the
+ * byline's 32rem time-format switch, the decision block's line switch and the card head's
+ * 44rem switch, on both sides of `xl` (`XL_SIDES`).
  *
  * The rows that read headers at the one width a reader meets each at are
- * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same checks there. What the rows of
- * both files share - the session that asks, the answered block they seed, the widths a layout
- * switches at and what a card's and that block's headers draw - is `e2e/ask-header-rows.ts`'s.
+ * `e2e/ask-header-at-width.e2e.ts`'s. Both files use the session, answered-block seed and
+ * breakpoint definitions in `e2e/ask-header-rows.ts`.
  *
  * Each row's failures name the widths they were read at.
  */
 
 test.beforeEach(resetToPlanner);
 
-/** A narrow body sample in rem, where a long agent name must give up width without wrapping.
- *  Time may take provenance's next line. It is not a layout breakpoint. */
+/** A narrow body sample in rem, not a layout breakpoint. */
 const NARROW_BODY_SAMPLE_REM = 20;
 
 /** Just under and at the narrow body sample and each layout switch, at a root whose `rem` is
@@ -151,20 +132,212 @@ function atRem(drawn: Drawn, rem: number): Drawn {
 }
 
 /** The answered and resolved records' own parts (`RecordAskHeader`). */
-function recordHeader(options: { anchored: boolean; notched: boolean }): Drawn {
+const BLOCK_RECORD: Drawn = {
+  fields: {
+    asker: "[data-ask-record-row] [data-agent-name]",
+    copy: "[data-copy-ref] button",
+    label: "[data-ask-state-label]",
+    time: "[data-ask-record-row] time",
+  },
+  row: "[data-ask-record-row]",
+};
+
+const FRAME_HEAD = "[data-ask-card-head]";
+const BYLINE = "[data-ask-byline]";
+const ASKER_NAME = "[data-ask-asker-name]";
+const ASKER_CONTROL = "[data-byline-name] button[aria-expanded]";
+const LIVE_LINK = '[data-byline-name] a[aria-label^="Open live conversation"]';
+const HEAD_MORE = "[data-ask-more]";
+const COPY = "[data-copy-ref] button";
+const CARD_FRAME = "[data-ask-card]";
+
+function frameHead(host: Locator): Locator {
+  return host.locator(FRAME_HEAD).first();
+}
+
+function byline(host: Locator): Locator {
+  return host.locator(BYLINE).first();
+}
+
+function headFields(settled = false): Drawn {
   return {
     fields: {
-      asker: "[data-ask-record-row] [data-agent-name]",
-      copy: "[data-copy-ref] button",
-      label: "[data-ask-state-label]",
-      time: "[data-ask-record-row] time",
-      ...(options.notched ? { urgency: "[data-ask-urgency-notch]" } : {}),
-      ...(options.anchored ? { anchor: ":scope > [data-ask-anchor] > blockquote" } : {}),
+      kind: "[data-ask-kind]",
+      more: HEAD_MORE,
+      priority: "[data-ask-head-priority] button",
+      status: "[data-ask-head-status]",
+      ...(settled
+        ? { label: "[data-ask-head-status] [data-ask-state]" }
+        : { urgency: "[data-ask-head-urgency]" }),
     },
-    row: "[data-ask-record-row]",
+    lines: [[0, 1, 2]],
+    row: FRAME_HEAD,
+    sized: CARD_FRAME,
   };
 }
 
+/** A framed card's provenance is below its head; a live block puts it below the editor's head. */
+function bylineFields(person = false, inBlock = false): Drawn {
+  return {
+    fields: {
+      asked: "[data-byline-asked]",
+      asker: ASKER_NAME,
+      avatar: "[data-ask-avatar]",
+      time: "[data-byline-time] time",
+      ...(person ? {} : { "live link": LIVE_LINK }),
+    },
+    row: "[data-byline-line]",
+    sized: inBlock ? undefined : CARD_FRAME,
+  };
+}
+
+function frameSweeps(
+  host: Locator,
+  what: string,
+  { from, person, settled }: { from?: number; person?: boolean; settled?: boolean } = {}
+): Sweep[] {
+  return [
+    { drawn: headFields(settled), from, header: frameHead(host), what: `${what}: head` },
+    { drawn: bylineFields(person), from, header: byline(host), what: `${what}: byline` },
+  ];
+}
+
+async function changing(host: Locator): Promise<Locator> {
+  await host.getByRole("button", { name: "Change answer" }).click();
+  await expect(host.getByRole("button", { name: "Save answer" })).toBeVisible();
+  return host;
+}
+
+/** Reads related boxes at the same frame width without resizing the page or changing the menu. */
+function frameBoxes<Name extends string>(
+  head: Locator,
+  widths: readonly number[],
+  fields: Readonly<Record<Name, string>>
+) {
+  return head.evaluate(
+    (element, { widths, fields }) => {
+      const card = element.closest<HTMLElement>("[data-ask-card]");
+      if (card === null) throw new Error("the head has no ask card");
+      const boxes = Object.entries<string>(fields).map(([name, selector]) => {
+        const part = card.querySelector(selector);
+        if (part === null) throw new Error(`the card draws no ${name} (${selector})`);
+        return [name, part] as const;
+      });
+      const read = (width: number | null) => {
+        if (width !== null) {
+          card.style.width = `${width}px`;
+          card.style.maxWidth = "none";
+          card.style.minWidth = "0px";
+          card.style.flex = "none";
+        }
+        return Object.fromEntries(
+          boxes.map(([name, part]) => {
+            const { bottom, height, left, right, top, width } = part.getBoundingClientRect();
+            if (width === 0 || height === 0) throw new Error(`the card hides ${name}`);
+            return [name, { bottom, height, left, right, top, width }];
+          })
+        ) as Record<
+          Name,
+          {
+            bottom: number;
+            height: number;
+            left: number;
+            right: number;
+            top: number;
+            width: number;
+          }
+        >;
+      };
+      const style = card.getAttribute("style");
+      try {
+        return [read(null), ...widths.map(read)];
+      } finally {
+        if (style === null) card.removeAttribute("style");
+        else card.setAttribute("style", style);
+      }
+    },
+    { fields, widths }
+  );
+}
+
+async function holdsQuestion(host: Locator, what: string, person = false): Promise<void> {
+  await holdsTogether(frameSweeps(host, what, { person }));
+  const head = frameHead(host);
+  const phoneStrip = (await readingView(host.page()).count()) > 0;
+  const issue = head.locator("[data-ask-head-issue]");
+  if (phoneStrip) await expect(issue).toHaveCount(0);
+  else await expect(issue).toBeVisible();
+  const widest = Math.max(WIDEST, Math.round(await hostWidth(head, headFields())));
+  const widths: number[] = [];
+  for (let width = NARROWEST; width < widest; width += 4) widths.push(width);
+  widths.push(widest);
+  const readings = await frameBoxes(head, widths, {
+    byline: BYLINE,
+    controls: "[data-ask-head-controls]",
+    head: FRAME_HEAD,
+    kind: "[data-ask-kind]",
+    question: "[data-ask-card-words]",
+  });
+  const padding = await head.evaluate((node) =>
+    Number.parseFloat(getComputedStyle(node).paddingRight)
+  );
+  for (const [index, { byline, controls, head, kind, question }] of readings.entries()) {
+    const at = `${what}, at ${index === 0 ? "its host width" : `${widths[index - 1]} px`}`;
+    expect
+      .soft(byline.top, `${at}: the byline is below the head`)
+      .toBeGreaterThanOrEqual(head.bottom - 1);
+    expect
+      .soft(question.top, `${at}: the question is below the byline`)
+      .toBeGreaterThanOrEqual(byline.bottom - 1);
+    expect
+      .soft(Math.abs(question.width - byline.width), `${at}: the question takes the body width`)
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(Math.abs(kind.right - (head.right - padding)), `${at}: the kind aligns right`)
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(kind.top, `${at}: the kind is in the head's first row`)
+      .toBeLessThanOrEqual(head.top + 12);
+    if (!phoneStrip && head.width < 44 * DEFAULT_FONT) {
+      expect
+        .soft(controls.top, `${at}: controls follow the issue and kind row`)
+        .toBeGreaterThanOrEqual(kind.bottom - 1);
+    } else {
+      expect
+        .soft(
+          Math.min(controls.bottom, kind.bottom) - Math.max(controls.top, kind.top),
+          `${at}: controls and kind share the top row`
+        )
+        .toBeGreaterThan(1);
+    }
+  }
+  await expect(host.locator("[data-ask-bullet]")).toHaveCount(0);
+}
+
+async function readsFrame(host: Locator, what: string, person = false, settled = false) {
+  const head = await readAtHostWidth(frameHead(host), headFields(settled));
+  const provenance = await readAtHostWidth(byline(host), bylineFields(person));
+  expect.soft(head.failures, `${what}: head`).toEqual([]);
+  expect.soft(provenance.failures, `${what}: byline`).toEqual([]);
+  expect
+    .soft(provenance.head.top, `${what}: provenance follows the head`)
+    .toBeGreaterThanOrEqual(head.head.bottom - 1);
+  const state = drawnField(head, "status");
+  const more = drawnField(head, "more");
+  expect.soft(more.lines, `${what}: More stays on the status line`).toEqual(state.lines);
+  const asked = drawnField(provenance, "asked");
+  const time = drawnField(provenance, "time");
+  const name = drawnField(provenance, "asker");
+  expect
+    .soft(asked.span.left, `${what}: asked follows the name`)
+    .toBeGreaterThanOrEqual(name.span.right - 1);
+  expect
+    .soft(time.span.left, `${what}: the time follows asked`)
+    .toBeGreaterThanOrEqual(asked.span.right - 1);
+  expect.soft(time.lines, `${what}: the time stays beside asked`).toEqual(asked.lines);
+  expect.soft(time.textLines, `${what}: the time fits on one line`).toBe(1);
+  return provenance;
+}
 /** An open issue holding every state a card and a record draw, each ask anchored in the spec and
  *  asked by the long-titled session: one waiting on the reader, blocking, whose open card draws
  *  an urgency accent and no notch; one whose turn the reader's question handed back to the
@@ -231,7 +404,7 @@ async function seedAsks() {
 async function seedCopyPlaces() {
   const asks = await seedAsks();
   const open = await createIssue({ project: "CORE", spec: BLOCKS, title: "Open blocks" }, asker);
-  await indexedBlockAsk(open.key, "yours");
+  const openBlock = await indexedBlockAsk(open.key, "yours");
   const closed = await createIssue(
     { project: "CORE", spec: BLOCKS, title: "Closed blocks" },
     asker
@@ -243,7 +416,7 @@ async function seedCopyPlaces() {
     text: "Ship it.",
   });
   await patchIssue(closed.key, { status: "done" });
-  return { ...asks, closed, open };
+  return { ...asks, closed, open, openBlock };
 }
 
 /** Opens a page as alice with its clock held 59 minutes after the seed, so every time a header
@@ -253,14 +426,6 @@ async function alicePage(browser: Browser, options: BrowserContextOptions = {}) 
   const page = await alice.newPage();
   await page.clock.setFixedTime(Date.now() + 59 * 60_000);
   return { alice, page };
-}
-
-/** The card a record turns into while its answerer changes the answer: the card's header with
- *  the answered state's label, and no turn. */
-async function changing(host: Locator): Promise<Locator> {
-  await host.getByRole("button", { name: "Change answer" }).click();
-  await expect(host.getByRole("button", { name: "Save answer" })).toBeVisible();
-  return host.locator("[data-ask-header]").first();
 }
 
 // SLOW(>=2s): six asks seeded, then the Inbox and Done each loaded once and three headers swept
@@ -276,20 +441,13 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
       ["waiting on you", yours],
       ["an agent's turn", theirs],
     ] as const) {
-      const card = await askCard(page, ask.id);
-      await holds(
-        card.locator("[data-ask-header]").first(),
-        CARD_HEADER,
-        `the Inbox card, ${state}`
-      );
+      await holdsTogether(frameSweeps(await askCard(page, ask.id), `the Inbox card, ${state}`));
     }
     await page.goto(DONE);
     const card = await pressChangeAnswer(page, answered.id);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
-    await holds(
-      card.locator("[data-ask-header]").first(),
-      CARD_HEADER,
-      "the Inbox card, answered, while the answer changes"
+    await holdsTogether(
+      frameSweeps(card, "the Inbox card, answered, while the answer changes", { settled: true })
     );
   } finally {
     await alice.close();
@@ -300,15 +458,8 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
 const LONG_QUESTION =
   "The mirror replays the ledger on every cold start, and the replay takes about forty minutes on the largest shard. The budget holds until the window closes, but a second replay inside the same window would overrun it. Should the mirror skip the replay when the ledger has not changed since its last snapshot, or replay it anyway and move the window?";
 
-/**
- * The Inbox card's first line for a long question, at each width a sweep reads, asked twice: by
- * an agent session whose end is long - the long-titled session's role control (˅), whom it acts
- * for (" (for alice)", its write made through alice's personal token), its live link, the time
- * and the label - and by a person, bob, whose end is short: his name, the time and the label. At
- * every width the line stands above the question's words, the words across the row's whole
- * width, and the bullet's dot is centred on the kind's line. Each card's header holds the
- * sweep's rules at the same widths (`CARD_HEADER`, `PERSON_CARD`).
- */
+/** One long question from a session acting for Alice and one from Bob. The right-aligned
+ *  kind, attribution, live link and question width are checked across the sweep. */
 // SLOW(>=2s): two asks seeded, one through a personal token, the Inbox loaded once, and each
 // header swept once through its 187 widths, its first line read at each of them.
 test("an open ask's header line stands above the question, and the question takes the row's whole width, from 216 px to its widest, for a long and a short header end @phone", async ({
@@ -320,30 +471,19 @@ test("an open ask's header line stands above the question, and the question take
   const owned = await createAsk(issue.key, { question: LONG_QUESTION }, { ...asker, token });
   const person = await createAsk(issue.key, { question: LONG_QUESTION }, { login: "bob" });
   const { alice, page } = await alicePage(browser);
-  // The question's width, the header's clearance and the bullet's alignment are read by the same
-  // settled reader as the sweep's other guards, in the one sweep of the header, at each width.
-  const holdsFirstLine = (header: Locator, drawn: Drawn, what: string) =>
-    holds(header, { ...drawn, kindAboveQuestion: ASK_LINE_WORDS.kind }, what);
   try {
     await page.goto("/");
-    const ownedHeader = (await askCard(page, owned.id)).locator("[data-ask-header]").first();
-    const asked = ownedHeader.locator("[data-ask-card-asked]");
-    await expect(asked.locator("button[aria-expanded]")).toBeVisible();
+    const ownedCard = await askCard(page, owned.id);
+    const asked = byline(ownedCard);
+    await expect(asked.locator(ASKER_CONTROL)).toBeVisible();
     await expect(asked).toContainText(`${planner.title} (for alice)`);
-    await expect(asked.locator('a[aria-label^="Open live conversation"]')).toBeVisible();
-    await holdsFirstLine(
-      ownedHeader,
-      CARD_HEADER,
-      "the Inbox card, a long question asked by a long-named agent"
-    );
+    await expect(asked.locator(LIVE_LINK)).toBeVisible();
+    await holdsQuestion(ownedCard, "the Inbox card, a long question asked by a long-named agent");
 
-    const personHeader = (await askCard(page, person.id)).locator("[data-ask-header]").first();
-    await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("bob");
-    await holdsFirstLine(
-      personHeader,
-      PERSON_CARD,
-      "the Inbox card, a long question asked by a person"
-    );
+    const personCard = await askCard(page, person.id);
+    await expect(byline(personCard).locator(ASKER_NAME)).toHaveText("bob");
+    await expect(byline(personCard).locator(LIVE_LINK)).toHaveCount(0);
+    await holdsQuestion(personCard, "the Inbox card, a long question asked by a person", true);
   } finally {
     await alice.close();
   }
@@ -360,23 +500,19 @@ test("the compact Inbox card's header holds its layout from 216 px to its widest
     await page.goto(`/issues/${issue.key}/conversation`);
     // The three cards stand on the page at once, each in a turn of its own, so they are swept
     // together once the answered one is changing its answer.
-    const changingHeader = await changing(page.locator(`[data-turn="ask:${answered.id}"]`));
+    const changed = await changing(page.locator(`[data-turn="ask:${answered.id}"]`));
     await holdsTogether([
       ...(
         [
           ["waiting on you", yours],
           ["an agent's turn", theirs],
         ] as const
-      ).map(([state, ask]) => ({
-        drawn: CARD_HEADER,
-        header: page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
-        what: `the compact card, ${state}`,
-      })),
-      {
-        drawn: CARD_HEADER,
-        header: changingHeader,
-        what: "the compact card, answered, while the answer changes",
-      },
+      ).flatMap(([state, ask]) =>
+        frameSweeps(page.locator(`[data-turn="ask:${ask.id}"]`), `the compact card, ${state}`)
+      ),
+      ...frameSweeps(changed, "the compact card, answered, while the answer changes", {
+        settled: true,
+      }),
     ]);
   } finally {
     await alice.close();
@@ -396,23 +532,19 @@ test("the margin card's header holds its layout from 216 px to its widest, whoev
     await setSheet(page, testInfo.project.name, true);
     // The margin stacks the three cards at once, so they are swept together once the answered
     // one is changing its answer.
-    const changingHeader = await changing(marginCard(page, answered.id));
+    const changed = await changing(marginCard(page, answered.id));
     await holdsTogether([
       ...(
         [
           ["waiting on you", yours],
           ["an agent's turn", theirs],
         ] as const
-      ).map(([state, ask]) => ({
-        drawn: CARD_HEADER,
-        header: marginCard(page, ask.id).locator("[data-ask-header]").first(),
-        what: `the margin card, ${state}`,
-      })),
-      {
-        drawn: CARD_HEADER,
-        header: changingHeader,
-        what: "the margin card, answered, while the answer changes",
-      },
+      ).flatMap(([state, ask]) =>
+        frameSweeps(marginCard(page, ask.id), `the margin card, ${state}`)
+      ),
+      ...frameSweeps(changed, "the margin card, answered, while the answer changes", {
+        settled: true,
+      }),
     ]);
   } finally {
     await alice.close();
@@ -433,24 +565,11 @@ const AGES = [
   { age: "40 days ago", interval: "40 days", quote: "The owner signs" },
 ] as const;
 
-/**
- * The margin card's header from its width at a 1280 px window up, at the 16 px default font, for
- * an agent asker drawn as the card's role control (˅) beside its live link, with each label the
- * margin card's header can draw. Those are two (`askStateLabel` through `CardAskHeader`): "Open"
- * on an open ask, whoever's turn it is, and "Answered" on an answered ask while its answerer
- * changes the answer through the card's own Change answer. A body draws its card, and so this
- * header, only while its ask is open or its answer is being changed (`useAskAnswerForm`'s
- * `completed`), and the server closes no answered ask any other way (`closeAskTx`), so every
- * other label - "Resolved", "Withdrawn", "Retracted", "Declined", "Closed" - is drawn on a
- * record (`AskCompletionCard`) or a decision block's own header and never here.
- *
- * Below 32rem both labels keep kind/state/copy on the first line, then the one-line asker and
- * session controls, with time beside them or on the next line. From 32rem provenance may share
- * the first line where the complete group fits with the widest badge state.
- */
+/** Holds the margin's actual narrow layout, short ages and settled-state label before sweeping
+ *  each card from its own width. An open card has no redundant state pill. */
 // SLOW(>=2s): six asks seeded, four backdated and one answered, the issue page loaded once at
 // 1280 px, and six headers swept together from the margin's own width.
-test("the margin card's header from its width at a 1280 px window up keeps kind/state/copy first and provenance in order on open asks of every age and while an answer changes", async ({
+test("the margin card's header from its width at a 1280 px window up keeps its controls first and provenance in order on open asks of every age and while an answer changes", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -489,56 +608,43 @@ test("the margin card's header from its width at a 1280 px window up keeps kind/
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
     await expectRootFont(page, DEFAULT_FONT);
-    /** What every header this row reads draws whatever its label, and the width of its body. */
-    const drawn = async (header: Locator, createdAt: string, what: string): Promise<number> => {
-      // The asker is the session, drawn as the card's role control (˅) beside its live link.
-      await expect(header.locator("[data-ask-card-asked] button[aria-expanded]")).toBeVisible();
-      await expect(
-        header.locator('[data-ask-card-asked] a[aria-label^="Open live conversation"]')
-      ).toBeVisible();
-      // Under 32rem of body the time says its short form; its instant is the ask's. Each is a
-      // check of its own, so a layout that says the long form still reports its sweep.
-      const time = header.locator("[data-ask-card-asked] time");
+    const atAge = async (host: Locator, createdAt: string, what: string, settled = false) => {
+      const provenance = byline(host);
+      await expect(provenance.locator(ASKER_CONTROL)).toBeVisible();
+      await expect(provenance.locator(LIVE_LINK)).toBeVisible();
+      const time = provenance.locator("time");
       await expect.soft(time).toHaveAttribute("datetime", createdAt);
       await expect
         .soft(time)
         .toHaveText(relativeTimeLabel(new Date(createdAt), now, "short") ?? "", {
           useInnerText: true,
         });
-      // The margin's body is below 32rem, where provenance always starts on the second line.
-      const own = await hostWidth(header, CARD_HEADER);
-      expect(own, `${what}: the margin card's body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
-      return Math.floor(own);
+      const reading = await readsFrame(host, what, false, settled);
+      expect(
+        reading.head.right - reading.head.left,
+        `${what}: the byline is under 32rem`
+      ).toBeLessThan(ASK_BODY_WIDE);
+      return Math.floor(reading.width);
     };
 
     // The margin stacks all six cards at once, so their headers are swept together, each from
     // its own width, once each is read where its host draws it.
     const sweeps: Sweep[] = [];
     for (const { age, ask } of asks) {
-      const header = marginCard(page, ask.id).locator("[data-ask-header]").first();
-      await expect(header.locator("[data-ask-state-label]")).toHaveText("Open");
-      const own = await drawn(header, ask.created_at, `asked ${age}`);
-      sweeps.push({
-        drawn: CARD_HEADER,
-        from: own,
-        header,
-        what: `the margin card asked ${age}, from its ${own} px`,
-      });
+      const host = marginCard(page, ask.id);
+      const head = frameHead(host);
+      await expect(head.locator("[data-ask-head-urgency]")).toBeVisible();
+      await expect(head.locator("[data-ask-head-status] [data-ask-state]")).toHaveCount(0);
+      const what = `the margin card asked ${age}`;
+      const from = await atAge(host, ask.created_at, what);
+      sweeps.push(...frameSweeps(host, what, { from }));
     }
 
-    const header = await changing(marginCard(page, answered.id));
-    await expect(header.locator("[data-ask-state-label]")).toHaveText("Answered");
+    const host = await changing(marginCard(page, answered.id));
+    await expect(frameHead(host).locator('[data-ask-state="answered"]')).toHaveText("Answered");
     const what = "the margin card while its answer changes";
-    const own = await drawn(header, answered.created_at, what);
-    // Both labels use the same narrow groups: kind/state/copy, then who asked and when.
-    const reading = await readAtHostWidth(header, CARD_HEADER);
-    expect(reading.failures, `${what}, at its ${own} px`).toEqual([]);
-    expectNarrowCard(reading, what);
-    // From there up, provenance may add only its ordered time line.
-    await holdsTogether([
-      ...sweeps,
-      { drawn: CARD_HEADER, from: own, header, what: `${what}, from its ${own} px` },
-    ]);
+    const from = await atAge(host, answered.created_at, what, true);
+    await holdsTogether([...sweeps, ...frameSweeps(host, what, { from, settled: true })]);
   } finally {
     await alice.close();
   }
@@ -549,28 +655,12 @@ test("the margin card's header from its width at a 1280 px window up keeps kind/
  *  form, at a 1280 px window. */
 const WIDENED_MARGIN = 616;
 
-/**
- * The margin card's header as the reader sets the margin column's width with its own "Resize
- * margin" handle - ArrowRight narrows it a step (`MARGIN_WIDTH_STEP`, 24 px) down to
- * `MIN_MARGIN_WIDTH`'s 280 px, ArrowLeft widens it - from its default 384 px down to 280 px and
- * from there up past the column whose body is 32rem, at a 1280 px window and the 16 px default
- * font, for a person asker (alice, asked 45 minutes ago) and an agent asker drawn as the card's
- * role control (˅) beside its live link (asked 23 hours ago). The app keeps the width a reader
- * sets as a preference, so each width is one the margin column draws the card at.
- *
- * At each step the header holds every check of the sweep at the width the column draws it at.
- * Below 32rem it always draws kind/state/copy on the first line and provenance below, from the
- * header's left edge. The name occupies one text line, whole wherever it fits beside the role
- * control, live link and time, and truncated otherwise with its full tooltip. Time may take the
- * next provenance line; from 32rem the groups may share the first line where they fit.
- *
- * The width who asked and when need with the name whole is read at the default column: their
- * drawn span plus the part of the name that was cut. A provenance line at least that wide draws the
- * name whole.
- */
+/** Resize the real margin from 384 px down to 280 px and up past the byline's 32rem switch.
+ *  The accepted byline may wrap a long name, not clip the name or detach the age from it.
+ *  At the wider columns, once the full group fits, the name must again use one line. */
 // SLOW(>=2s): two asks seeded and backdated, the issue page loaded once at 1280 px, and two
 // headers read at each of twenty widths of the margin column.
-test("the margin card's header, as the reader narrows its column to 280 px and widens it again, keeps its ordered groups and a one-line asker name, for a person and an agent", async ({
+test("the margin card's header, as the reader narrows its column to 280 px and widens it again, keeps its ordered groups and fits person and agent names", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -600,41 +690,28 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
-    const personHeader = marginCard(page, person.id).locator("[data-ask-header]").first();
-    const agentHeader = marginCard(page, agent.id).locator("[data-ask-header]").first();
-    await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("alice");
-    await expect(agentHeader.locator("[data-ask-card-asked] button[aria-expanded]")).toBeVisible();
-    await expect(
-      agentHeader.locator('[data-ask-card-asked] a[aria-label^="Open live conversation"]')
-    ).toBeVisible();
-    const headers = [
-      // A person's name is no session's, and so draws no live link beside it.
-      {
-        drawn: PERSON_CARD,
-        header: personHeader,
-        who: "a person",
-      },
-      { drawn: CARD_HEADER, header: agentHeader, who: "an agent" },
-    ] as const;
+    const personCard = marginCard(page, person.id);
+    const agentCard = marginCard(page, agent.id);
+    await expect(byline(personCard).locator(ASKER_NAME)).toHaveText("alice");
+    await expect(byline(personCard).locator(LIVE_LINK)).toHaveCount(0);
+    await expect(byline(agentCard).locator(ASKER_CONTROL)).toBeVisible();
+    await expect(byline(agentCard).locator(LIVE_LINK)).toBeVisible();
+    await expect(byline(agentCard).locator(ASKER_NAME)).toHaveAttribute(
+      "title",
+      `${planner.title} · ${planner.session_id}`
+    );
+    const cards = [
+      { host: personCard, person: true, who: "a person" },
+      { host: agentCard, person: false, who: "an agent" },
+    ];
 
-    // Read how much room each complete provenance group needs at the default narrow column.
-    const measured: ((typeof headers)[number] & { needs: number })[] = [];
-    for (const entry of headers) {
-      const { drawn, header, who } = entry;
-      // Read after the header's width observers have laid out the default column.
-      const reading = await readAtHostWidth(header, drawn);
+    for (const { host, person, who } of cards) {
       const what = `the margin card asked by ${who}, at its default ${DEFAULT_MARGIN_WIDTH} px column`;
-      expect.soft(reading.failures, what).toEqual([]);
-      expect(reading.width, `${what}: its body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
-      expectNarrowCard(reading, what);
-      const name = drawnField(reading, "asker");
-      const asked = drawnField(reading, "asked").span;
-      if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
-      const cut = name.whole - name.drawn;
-      measured.push({
-        ...entry,
-        needs: asked.right - asked.left + cut,
-      });
+      const reading = await readsFrame(host, what, person);
+      expect(
+        reading.head.right - reading.head.left,
+        `${what}: the byline is under 32rem`
+      ).toBeLessThan(ASK_BODY_WIDE);
     }
 
     // Down to the narrowest column one step at a time, then up past the widest the row reads.
@@ -650,39 +727,16 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
     for (const { column, key } of columns) {
       await handle.press(key);
       await expect(handle).toHaveAttribute("aria-valuenow", String(column));
-      for (const { drawn, header, needs, who } of measured) {
-        // Read the observer-driven layout at the column width the handle now names.
-        const reading = await readAtHostWidth(header, drawn);
-        const body = reading.width;
-        const what = `the margin card asked by ${who}, at a ${column} px column, ${body} px of body`;
-        expect.soft(reading.failures, what).toEqual([]);
-        if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
-        if (body < ASK_BODY_WIDE) expectNarrowCard(reading, what);
-        const label = drawnField(reading, "label");
-        const copy = drawnField(reading, "copy");
-        expect
-          .soft(
-            label.lines.includes(0) && copy.lines.includes(0),
-            `${what}: the label and the copy control are on the first line`
-          )
-          .toBe(true);
-        if (body >= ASK_BODY_WIDE) continue;
-        // Narrow provenance starts at the header's left edge. The name stays whole wherever
-        // the complete provenance group fits that line.
-        const asked = drawnField(reading, "asked");
+      for (const { host, person, who } of cards) {
+        const what = `the margin card asked by ${who}, at a ${column} px column`;
+        const reading = await readsFrame(host, what, person);
         const name = drawnField(reading, "asker");
-        expect.soft(firstLine(asked), `${what}: who asked and when start the second line`).toBe(1);
         expect
-          .soft(
-            Math.abs(asked.span.left - reading.row.left),
-            `${what}: who asked and when start at the header's left edge`
-          )
-          .toBeLessThanOrEqual(1);
-        const room = reading.row.right - reading.row.left;
-        if (needs > room) continue;
-        expect
-          .soft(name.drawn, `${what}: the asker's name is drawn whole`)
+          .soft(name.drawn, `${what}: the complete asker's name is drawn`)
           .toBeGreaterThanOrEqual(name.whole - 0.5);
+        if (person || column === WIDENED_MARGIN) {
+          expect.soft(name.textLines, `${what}: the name fits on one line`).toBe(1);
+        }
       }
     }
   } finally {
@@ -690,19 +744,10 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
   }
 });
 
-/**
- * The margin card's header while its copy control says "Copied", the 1.5 s after a reader copies
- * the ask's reference, at the default column and at the narrowest the reader can set, at a
- * 1280 px window and the 16 px default font, for a person asker and an agent asker drawn as the
- * card's role control. "Copied" is the copy control's own status: it costs the header no line
- * and moves no part off the kind's line. While it shows, the header holds every check of the
- * sweep at the width the column draws it at - the copy control on the line of the kind, no line
- * starting or ending on a dot - draws as many lines as it drew before the press, and keeps the
- * label and the copy control on its first line.
- */
+/** A copy from More keeps the margin card's layout at the default and the minimum column. */
 // SLOW(>=2s): two asks seeded and backdated, the issue page loaded once at 1280 px, and two
 // headers read before and after a copy at two widths of the margin column.
-test("the margin card's header while its copy control says Copied keeps its lines, and the label and the copy control on the kind's line, at the default and the narrowest column, for a person and an agent asker", async ({
+test("the margin card's header while its copy control says Copied keeps its lines, at the default and the narrowest column, for a person and an agent asker", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -734,23 +779,14 @@ test("the margin card's header while its copy control says Copied keeps its line
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
-    const personHeader = marginCard(page, person.id).locator("[data-ask-header]").first();
-    const agentHeader = marginCard(page, agent.id).locator("[data-ask-header]").first();
-    await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("alice");
-    await expect(agentHeader.locator("[data-ask-card-asked] button[aria-expanded]")).toBeVisible();
-    const headers = [
-      {
-        drawn: {
-          ...CARD_HEADER,
-          fields: Object.fromEntries(
-            Object.entries(CARD_HEADER.fields).filter(([name]) => name !== "live link")
-          ),
-        },
-        header: personHeader,
-        who: "a person",
-      },
-      { drawn: CARD_HEADER, header: agentHeader, who: "an agent" },
-    ] as const;
+    const personCard = marginCard(page, person.id);
+    const agentCard = marginCard(page, agent.id);
+    await expect(byline(personCard).locator(ASKER_NAME)).toHaveText("alice");
+    await expect(byline(agentCard).locator(ASKER_CONTROL)).toBeVisible();
+    const cards = [
+      { host: personCard, person: true, who: "a person" },
+      { host: agentCard, person: false, who: "an agent" },
+    ];
 
     for (const column of [DEFAULT_MARGIN_WIDTH, MIN_MARGIN_WIDTH]) {
       // A key press is a discrete event, which React commits before the event returns, so the
@@ -759,29 +795,11 @@ test("the margin card's header while its copy control says Copied keeps its line
         await handle.press("ArrowRight");
       }
       await expect(handle).toHaveAttribute("aria-valuenow", String(column));
-      for (const { drawn, header, who } of headers) {
+      for (const { host, person, who } of cards) {
         const what = `the margin card asked by ${who}, at a ${column} px column`;
-        const before = await readAtHostWidth(header, drawn);
-        expect.soft(before.failures, `${what}, before the copy`).toEqual([]);
-        await header.locator("[data-copy-ref] button").click();
-        const copied = header.locator('[data-copy-status="copied"]');
-        await expect(copied).toBeVisible();
-        // Read in the 1.5 s the status shows: one reading at the column's own width.
-        const after = await readAtHostWidth(header, drawn);
-        await expect(copied).toBeVisible();
-        expect.soft(after.failures, `${what}, while it says Copied`).toEqual([]);
-        expect
-          .soft(after.lines, `${what}: the lines it draws while it says Copied`)
-          .toBe(before.lines);
-        const label = drawnField(after, "label");
-        const copy = drawnField(after, "copy");
-        expect
-          .soft(
-            label.lines.includes(0) && copy.lines.includes(0),
-            `${what}: the label and the copy control are on the first line while it says Copied`
-          )
-          .toBe(true);
-        await expect(copied).toHaveCount(0);
+        await holdsMenuCopy(host, what, { person, widths: [] });
+        await expect(frameHead(host).locator(COPIED)).toHaveCount(0);
+        await frameHead(host).locator(HEAD_MORE).click();
       }
     }
   } finally {
@@ -796,6 +814,33 @@ const CARDED_BLOCK: Drawn = {
   lines: [[0, 1, 1]],
   row: "header",
 };
+
+const BLOCK_COPY: Drawn = {
+  fields: {
+    label: "[data-ask-state-label]",
+    decision: "strong",
+    urgency: "[data-dispatch-ask-pill]",
+    copy: COPY,
+  },
+  lines: [
+    [containerWidth("ask-block-line"), 1, 1],
+    [0, 1, 2],
+  ],
+  row: "header",
+};
+
+const RECORD_ANCHOR = "[data-ask-anchor]";
+
+function settledSweeps(turn: Locator, what: string): Sweep[] {
+  return [
+    ...frameSweeps(turn, what, { settled: true }),
+    {
+      drawn: { fields: { quote: "blockquote" }, row: RECORD_ANCHOR, sized: CARD_FRAME },
+      header: turn.locator(RECORD_ANCHOR).first(),
+      what: `${what}: source quote`,
+    },
+  ];
+}
 
 const BLOCKS =
   'Intro.\n\n:::ask{#yours urgency="blocking" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#theirs urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- Left\n- Right\n:::\n\n:::ask{#answered urgency="high" multiple="false" state="open"}\nShip it?\n\n- Ship\n- Hold\n:::\n\n:::ask{#declined urgency="high" multiple="false" state="open"}\nWho signs?\n\n- Owner\n- Planner\n:::\n';
@@ -833,25 +878,29 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     // The four blocks stand on the page at once, each with its own header and the card or record
     // under it, so all eight headers are swept together.
     const openSweeps: Sweep[] = [];
-    for (const [id, state, hosted] of [
-      ["yours", "waiting on you", "card"],
-      ["theirs", "an agent's turn", "card"],
-      ["answered", "answered", "record"],
-      ["declined", "declined", "record"],
+    for (const [id, state, label] of [
+      ["yours", "waiting on you", "Open"],
+      ["theirs", "an agent's turn", "Open"],
+      ["answered", "answered", "Answered"],
+      ["declined", "declined", "Declined"],
     ] as const) {
       const block = documentEditor(page).locator(`[data-dispatch-ask-block="${id}"]`);
       await expectHosted(block);
+      const header = block.locator("header[data-ask-header]");
+      await expect(header.locator("[data-ask-state-label]")).toHaveText(label);
+      await expect(
+        block.getByRole("button", { name: /^Copy reference dispatch:\/\// })
+      ).toHaveCount(1);
       openSweeps.push(
         {
-          drawn: CARDED_BLOCK,
-          header: block.locator("header[data-ask-header]"),
+          drawn: BLOCK_COPY,
+          header,
           what: `the block's header, ${state}`,
         },
         {
-          drawn:
-            hosted === "card" ? CARD_HEADER : recordHeader({ anchored: false, notched: false }),
-          header: block.locator("article [data-ask-header]").first(),
-          what: `the block's ${hosted}, ${state}`,
+          drawn: bylineFields(false, true),
+          header: byline(block),
+          what: `the block's byline, ${state}`,
         }
       );
     }
@@ -874,7 +923,7 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
         what: "a closed issue's resolved block's header",
       },
       {
-        drawn: recordHeader({ anchored: false, notched: false }),
+        drawn: BLOCK_RECORD,
         header: resolvedBlock.locator("article [data-ask-header]").first(),
         what: "a closed issue's resolved block's record",
       },
@@ -893,19 +942,15 @@ test("the answered, resolved, retracted and declined records' headers hold their
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto(`/issues/${issue.key}/conversation`);
-    for (const [state, ask, notched, label] of [
-      ["answered", answered, true, "Answered"],
-      ["resolved", resolved, false, "Resolved"],
-      ["retracted", retracted, false, "Retracted"],
-      ["declined", declined, false, "Declined"],
+    for (const [state, ask, label] of [
+      ["answered", answered, "Answered"],
+      ["resolved", resolved, "Resolved"],
+      ["retracted", retracted, "Retracted"],
+      ["declined", declined, "Declined"],
     ] as const) {
       const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
-      await expect(turn.locator("[data-ask-state-label]")).toHaveText(label);
-      await holds(
-        turn.locator("[data-ask-header]").first(),
-        recordHeader({ anchored: true, notched }),
-        `the ${state} record`
-      );
+      await expect(frameHead(turn).locator("[data-ask-state]")).toHaveText(label);
+      await holdsTogether(settledSweeps(turn, `the ${state} record`));
     }
   } finally {
     await alice.close();
@@ -927,6 +972,106 @@ async function failCopies(page: Page): Promise<void> {
 
 /** The failed copy's words, `CopyButton`'s status in its failed state. */
 const FAILED_COPY = '[data-copy-status="failed"]';
+const COPIED = '[data-copy-status="copied"]';
+
+async function expectSelectableReference(words: Locator, reference: string, what: string) {
+  const code = words.locator("code");
+  await expect(code).toHaveText(reference);
+  expect(
+    await code.evaluate((node) => getComputedStyle(node).userSelect),
+    `${what}: the reference is text a reader selects`
+  ).not.toBe("none");
+}
+
+/** The open More menu owns copy feedback; neither success nor failure moves the card underneath. */
+async function holdsMenuCopy(
+  host: Locator,
+  what: string,
+  {
+    fails = false,
+    person = false,
+    settled = false,
+    widths = [NARROWEST, WIDEST],
+  }: { fails?: boolean; person?: boolean; settled?: boolean; widths?: readonly number[] } = {}
+) {
+  const beforeByline = await readsFrame(host, what, person, settled);
+  if (widths.length !== 0) {
+    const sweeps = settled ? settledSweeps(host, what) : frameSweeps(host, what, { person });
+    for (const { header, drawn, what } of sweeps) await holdsAt(header, drawn, widths, what);
+  }
+  const head = frameHead(host);
+  await head.locator(HEAD_MORE).click();
+  const menu = head.locator("[data-ask-more-menu]");
+  const reference = await head.getAttribute("data-ask-copy");
+  expect(reference, `${what}: the head's reference`).not.toBeNull();
+  const copy = menu.getByRole("button", { name: `Copy reference ${reference}`, exact: true });
+  await expect(copy).toBeVisible();
+  const fields = {
+    ...headFields(settled).fields,
+    ...bylineFields(person).fields,
+    head: FRAME_HEAD,
+    byline: BYLINE,
+    copy: "[data-ask-more-menu] [data-copy-ref] button",
+  };
+  const before = await frameBoxes(head, widths, fields);
+  await copy.click();
+  const feedback = menu.locator(fails ? FAILED_COPY : COPIED);
+  if (fails) {
+    await expect(feedback).toContainText("Copy failed");
+    await expectSelectableReference(feedback, reference ?? "", what);
+    const positions = await frameBoxes(head, widths, {
+      copy: fields.copy,
+      failure: `[data-ask-more-menu] ${FAILED_COPY}`,
+      menu: "[data-ask-more-menu]",
+    });
+    for (const [index, { copy, failure, menu }] of positions.entries()) {
+      const at = index === 0 ? "its host width" : `${widths[index - 1]} px`;
+      expect
+        .soft(failure.top, `${what} at ${at}: failure has its own row below copy`)
+        .toBeGreaterThanOrEqual(copy.bottom - 1);
+      expect
+        .soft(failure.bottom, `${what} at ${at}: the failure fits inside More`)
+        .toBeLessThanOrEqual(menu.bottom + 1);
+      expect
+        .soft(failure.left, `${what} at ${at}: the failure fits the menu's left edge`)
+        .toBeGreaterThanOrEqual(menu.left - 1);
+      expect
+        .soft(failure.right, `${what} at ${at}: the failure fits the menu's right edge`)
+        .toBeLessThanOrEqual(menu.right + 1);
+    }
+  } else {
+    await expect(feedback).toHaveText("Copied");
+    await expect(copy.locator("[data-copy-mark]")).toBeVisible();
+  }
+  const after = await frameBoxes(head, widths, fields);
+  const afterByline = await readAtHostWidth(byline(host), bylineFields(person));
+  expect.soft(afterByline.failures, `${what}: byline during copy feedback`).toEqual([]);
+  expect
+    .soft(afterByline.lines, `${what}: copy feedback adds no byline line`)
+    .toBe(beforeByline.lines);
+  await expect(feedback, `${what}: feedback was still present when measured`).toHaveCount(1);
+  for (const [index, was] of before.entries()) {
+    const is = after[index];
+    if (is === undefined) throw new Error(`${what}: no layout reading after copy`);
+    const afterFields: Readonly<Record<string, typeof is.head>> = is;
+    const at = index === 0 ? "its host width" : `${widths[index - 1]} px`;
+    for (const [name, from] of Object.entries(was)) {
+      const to = afterFields[name];
+      const movement =
+        to === undefined
+          ? Infinity
+          : Math.max(
+              Math.abs(to.left - is.head.left - (from.left - was.head.left)),
+              Math.abs(to.top - is.head.top - (from.top - was.head.top)),
+              Math.abs(to.width - from.width),
+              Math.abs(to.height - from.height)
+            );
+      expect
+        .soft(movement, `${what} at ${at}: ${name} stays in place during copy feedback`)
+        .toBeLessThanOrEqual(1);
+    }
+  }
+}
 
 /** Presses `header`'s copy control on a page whose copies fail (`failCopies`), and holds it at
  *  the narrowest and the widest width a sweep reads: the failure's words stand on a line of
@@ -934,10 +1079,15 @@ const FAILED_COPY = '[data-copy-status="failed"]';
  *  (`Drawn.alone`, and the reader's own checks); the label and the copy control stand where they
  *  stood before the press; and the reference in the words is the header's own, as text a reader
  *  selects. */
-async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
+async function holdsFailedCopy(
+  header: Locator,
+  drawn: Drawn,
+  what: string,
+  expectedReference?: string
+): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
-  await header.locator("[data-copy-ref] button").first().click();
+  await header.locator(COPY).first().click();
   const words = header.locator(FAILED_COPY);
   await expect(words).toContainText("Copy failed");
   const after = await holdsAt(
@@ -967,14 +1117,9 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
         .toBeLessThanOrEqual(1);
     }
   }
-  const reference = await header.getAttribute("data-ask-copy");
+  const reference = expectedReference ?? (await header.getAttribute("data-ask-copy"));
   expect(reference, `${what}: the header's reference`).not.toBeNull();
-  const code = words.locator("code");
-  await expect(code).toHaveText(reference ?? "");
-  expect(
-    await code.evaluate((node) => getComputedStyle(node).userSelect),
-    `${what}: the reference is text a reader selects`
-  ).not.toBe("none");
+  await expectSelectableReference(words, reference ?? "", what);
 }
 
 // SLOW(>=2s): six asks and two issues of decision blocks seeded, the Inbox, three issue pages and
@@ -983,30 +1128,28 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
 test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
   browser,
 }, testInfo) => {
-  const { answered, closed, issue, open, resolved, yours } = await seedCopyPlaces();
+  const { answered, closed, issue, open, openBlock, resolved, yours } = await seedCopyPlaces();
   const { alice, page } = await alicePage(browser);
   try {
     await failCopies(page);
     await page.goto("/");
     const card = await askCard(page, yours.id);
-    await holdsFailedCopy(card.locator("[data-ask-header]").first(), CARD_HEADER, "the Inbox card");
+    await holdsMenuCopy(card, "the Inbox card", { fails: true });
 
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
     await setSheet(page, testInfo.project.name, true);
-    await holdsFailedCopy(
-      marginCard(page, yours.id).locator("[data-ask-header]").first(),
-      CARD_HEADER,
-      "the margin card"
-    );
+    await holdsMenuCopy(marginCard(page, yours.id), "the margin card", { fails: true });
 
     await page.goto(`/issues/${open.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
-    await expectHosted(block);
+    const blockCard = await expectHosted(block);
+    await holds(byline(blockCard), bylineFields(false, true), "the decision block's byline");
     await holdsFailedCopy(
-      block.locator("article [data-ask-header]").first(),
-      CARD_HEADER,
-      "a decision block's card"
+      block.locator("header[data-ask-header]"),
+      BLOCK_COPY,
+      "a decision block's card",
+      `dispatch://${open.key}/ask/${openBlock.id}`
     );
 
     await page.goto(`/issues/${closed.key}`);
@@ -1019,28 +1162,19 @@ test("a failed copy's words stand on a line of their own under the header's firs
     );
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    for (const [state, ask, notched] of [
-      ["answered", answered, true],
-      ["resolved", resolved, false],
+    for (const [state, ask] of [
+      ["answered", answered],
+      ["resolved", resolved],
     ] as const) {
-      await holdsFailedCopy(
-        page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
-        recordHeader({ anchored: true, notched }),
-        `the ${state} record`
-      );
+      await holdsMenuCopy(page.locator(`[data-turn="ask:${ask.id}"]`), `the ${state} record`, {
+        fails: true,
+        settled: true,
+      });
     }
   } finally {
     await alice.close();
   }
 });
-
-/** A card's header asked by a person, whose name is no session's and draws no live link. */
-const PERSON_CARD: Drawn = {
-  ...CARD_HEADER,
-  fields: Object.fromEntries(
-    Object.entries(CARD_HEADER.fields).filter(([name]) => name !== "live link")
-  ),
-};
 
 /** Presses `header`'s copy control on a page whose copies land, and holds the header to what it
  *  drew before the press while "Copied" shows: at the width its host draws it and at the
@@ -1124,38 +1258,34 @@ test("a press of the copy control changes no line of the header and moves no par
   );
   try {
     await page.goto("/");
-    for (const [who, ask, drawn] of [
-      ["an agent", yours, CARD_HEADER],
-      ["a person", person, PERSON_CARD],
+    for (const [who, ask, isPerson] of [
+      ["an agent", yours, false],
+      ["a person", person, true],
     ] as const) {
-      const card = await askCard(page, ask.id);
-      await holdsCopied(
-        card.locator("[data-ask-header]").first(),
-        drawn,
-        `the Inbox card asked by ${who}`
-      );
+      await holdsMenuCopy(await askCard(page, ask.id), `the Inbox card asked by ${who}`, {
+        person: isPerson,
+      });
     }
 
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Spec" }).click();
     await setSheet(page, testInfo.project.name, true);
-    for (const [who, ask, drawn] of [
-      ["an agent", yours, CARD_HEADER],
-      ["a person", person, PERSON_CARD],
+    for (const [who, ask, isPerson] of [
+      ["an agent", yours, false],
+      ["a person", person, true],
     ] as const) {
-      await holdsCopied(
-        marginCard(page, ask.id).locator("[data-ask-header]").first(),
-        drawn,
-        `the margin card asked by ${who}`
-      );
+      await holdsMenuCopy(marginCard(page, ask.id), `the margin card asked by ${who}`, {
+        person: isPerson,
+      });
     }
 
     await page.goto(`/issues/${open.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
-    await expectHosted(block);
+    const blockCard = await expectHosted(block);
+    await holds(byline(blockCard), bylineFields(false, true), "the decision block's byline");
     await holdsCopied(
-      block.locator("article [data-ask-header]").first(),
-      CARD_HEADER,
+      block.locator("header[data-ask-header]"),
+      BLOCK_COPY,
       "a decision block's card"
     );
 
@@ -1169,15 +1299,13 @@ test("a press of the copy control changes no line of the header and moves no par
     );
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    for (const [state, ask, notched] of [
-      ["answered", answered, true],
-      ["resolved", resolved, false],
+    for (const [state, ask] of [
+      ["answered", answered],
+      ["resolved", resolved],
     ] as const) {
-      await holdsCopied(
-        page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
-        recordHeader({ anchored: true, notched }),
-        `the ${state} record`
-      );
+      await holdsMenuCopy(page.locator(`[data-turn="ask:${ask.id}"]`), `the ${state} record`, {
+        settled: true,
+      });
     }
   } finally {
     await alice.close();
@@ -1186,7 +1314,7 @@ test("a press of the copy control changes no line of the header and moves no par
 
 // SLOW(>=2s): one ask seeded and backdated, the issue page loaded once at 1280 px in German, and
 // its header read at each of six widths of the margin column.
-test("in German the margin card's header, as the reader narrows its column to 280 px, keeps kind/state/copy on the first line, then the one-line asker and at most its next time line, for an agent", async ({
+test("in German the margin card's header, as the reader narrows its column to 280 px, keeps the localized age with the asker below the controls", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1201,8 +1329,7 @@ test("in German the margin card's header, as the reader narrows its column to 28
     asker
   );
   await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
-  // German's short time ("vor 23 Std.") is wider than English's. It follows the one-line
-  // asker beside it or on provenance's next line, while label/copy stay on the first.
+  // German's short time ("vor 23 Std.") is wider than English's.
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();
@@ -1213,22 +1340,19 @@ test("in German the margin card's header, as the reader narrows its column to 28
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
-    const header = marginCard(page, agent.id).locator("[data-ask-header]").first();
-    await expect(header.locator("[data-ask-card-asked] time")).toContainText("vor 23 Std.");
+    const host = marginCard(page, agent.id);
+    await expect(byline(host).locator("time")).toContainText("vor 23 Std.", { useInnerText: true });
     for (let column = DEFAULT_MARGIN_WIDTH; ; ) {
-      const reading = await readAtHostWidth(header, CARD_HEADER);
       const what = `the margin card in German, at a ${column} px column`;
-      expect.soft(reading.failures, what).toEqual([]);
-      expect(reading.width, `${what}: its body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
-      expectNarrowCard(reading, what);
-      const label = drawnField(reading, "label");
-      const copy = drawnField(reading, "copy");
+      const reading = await readsFrame(host, what);
+      expect(
+        reading.head.right - reading.head.left,
+        `${what}: the byline is under 32rem`
+      ).toBeLessThan(ASK_BODY_WIDE);
+      const name = drawnField(reading, "asker");
       expect
-        .soft(
-          label.lines.includes(0) && copy.lines.includes(0),
-          `${what}: the label and the copy control are on the first line`
-        )
-        .toBe(true);
+        .soft(name.drawn, `${what}: the complete asker name is drawn`)
+        .toBeGreaterThanOrEqual(name.whole - 0.5);
       if (column === MIN_MARGIN_WIDTH) break;
       column = Math.max(column - MARGIN_WIDTH_STEP, MIN_MARGIN_WIDTH);
       await handle.press("ArrowRight");
@@ -1251,9 +1375,29 @@ const XL_SIDES = [COMPACT_VIEWPORT_WIDTH - 1, XL * LARGE_FONT] as const;
  *  of the touch floor, fails here rather than passing for this one. */
 async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void> {
   await expectRootFont(header.page(), LARGE_FONT);
-  const copy = header.locator("[data-copy-ref] button").first();
+  const copy = header.locator(COPY).first();
+  await expect(copy).toBeVisible();
   if (compact) await expect(copy).toHaveCSS("min-height", "44px");
   else await expect(copy).not.toHaveCSS("min-height", "44px");
+}
+
+async function holdsFrameAtLargeFont(
+  host: Locator,
+  what: string,
+  widths: readonly number[],
+  compact: boolean,
+  state: "open" | "changing" | "record" = "open"
+) {
+  const head = frameHead(host);
+  const more = head.locator(HEAD_MORE);
+  await more.click();
+  await readsAtLargeFont(head.locator("[data-ask-more-menu]"), compact);
+  await more.click();
+  const sweeps =
+    state === "record"
+      ? settledSweeps(host, what)
+      : frameSweeps(host, what, { settled: state === "changing" });
+  for (const { header, drawn, what } of sweeps) await holdsAt(header, drawn, widths, what);
 }
 
 /** The question's card under the Inbox's reading column at `LARGE_FONT`: the Inbox lists short
@@ -1283,8 +1427,8 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
   const { alice, page } = await alicePage(browser, { hasTouch: true });
   try {
     await setDefaultFont(page, LARGE_FONT);
-    const widths = headerWidths(LARGE_FONT);
-    const card = atRem(CARD_HEADER, LARGE_FONT);
+    const headSwitch = 44 * LARGE_FONT;
+    const widths = [...headerWidths(LARGE_FONT), headSwitch - 1, headSwitch];
     // The shell switches to its compact bar under `xl` at the default font in force
     // (`useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
     // here under `XL * LARGE_FONT`.
@@ -1302,9 +1446,7 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
         // selects the row and reads its card there. Under it the Inbox reads the row a reader
         // opens in place of the list, and the card is that view's (`cardInReadingView`).
         const host = compact ? await cardInReadingView(page, ask.id) : await askCard(page, ask.id);
-        const header = host.locator("[data-ask-header]").first();
-        await readsAtLargeFont(header, compact);
-        await holdsAt(header, card, widths, `the Inbox card, ${state}, ${at}`);
+        await holdsFrameAtLargeFont(host, `the Inbox card, ${state}, ${at}`, widths, compact);
       }
 
       await page.goto(`/issues/${issue.key}/conversation`);
@@ -1312,30 +1454,25 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
         ["waiting on you", yours],
         ["an agent's turn", theirs],
       ] as const) {
-        const header = page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first();
-        await readsAtLargeFont(header, compact);
-        await holdsAt(header, card, widths, `the compact card, ${state}, ${at}`);
+        const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
+        await holdsFrameAtLargeFont(turn, `the compact card, ${state}, ${at}`, widths, compact);
       }
-      for (const [state, ask, notched, label] of [
-        ["answered", answered, true, "Answered"],
-        ["resolved", resolved, false, "Resolved"],
-        ["retracted", retracted, false, "Retracted"],
-        ["declined", declined, false, "Declined"],
+      for (const [state, ask, label] of [
+        ["answered", answered, "Answered"],
+        ["resolved", resolved, "Resolved"],
+        ["retracted", retracted, "Retracted"],
+        ["declined", declined, "Declined"],
       ] as const) {
         const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
-        await expect(turn.locator("[data-ask-state-label]")).toHaveText(label);
-        await holdsAt(
-          turn.locator("[data-ask-header]").first(),
-          atRem(recordHeader({ anchored: true, notched }), LARGE_FONT),
-          widths,
-          `the ${state} record, ${at}`
-        );
+        await expect(frameHead(turn).locator("[data-ask-state]")).toHaveText(label);
+        await holdsFrameAtLargeFont(turn, `the ${state} record, ${at}`, widths, compact, "record");
       }
-      await holdsAt(
+      await holdsFrameAtLargeFont(
         await changing(page.locator(`[data-turn="ask:${answered.id}"]`)),
-        card,
+        `the compact card, answered, while the answer changes, ${at}`,
         widths,
-        `the compact card, answered, while the answer changes, ${at}`
+        compact,
+        "changing"
       );
 
       await page.goto(`/issues/${issue.key}`);
@@ -1352,9 +1489,12 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
         ["waiting on you", yours],
         ["an agent's turn", theirs],
       ] as const) {
-        const header = marginCard(page, ask.id).locator("[data-ask-header]").first();
-        await readsAtLargeFont(header, compact);
-        await holdsAt(header, card, widths, `the margin card, ${state}, ${at}`);
+        await holdsFrameAtLargeFont(
+          marginCard(page, ask.id),
+          `the margin card, ${state}, ${at}`,
+          widths,
+          compact
+        );
       }
     }
   } finally {

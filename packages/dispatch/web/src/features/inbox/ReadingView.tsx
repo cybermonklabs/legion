@@ -4,6 +4,7 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
+import { askAnswerControl } from "./ask-card-keys";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
@@ -51,9 +52,9 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     }
     case "option": {
       const card = view.querySelector(`[data-ask-card="${CSS.escape(askId)}"]`);
-      if (card === null) return null;
-      const option = card.querySelectorAll<HTMLElement>("[data-ask-option]")[target.index];
-      return option === undefined ? scroller() : { press: option };
+      if (card === null || card.hasAttribute("data-ask-options-pending")) return null;
+      const option = askAnswerControl(card, "[data-ask-option]", target.index);
+      return option === null ? scroller() : { press: option };
     }
   }
 }

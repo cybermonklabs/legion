@@ -121,6 +121,7 @@ import {
   mockIssueReads,
   movableReadingPaneWidth,
   narrowIssueOf,
+  pressHeadAssign,
   RouteProbe,
   renderInbox,
   rowIds,
@@ -3833,7 +3834,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     return {
       asks: [x, ...ys],
       press: async (user, pane) => {
-        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await pressHeadAssign(user, pane, "CORE-1");
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       refuse: async () => {
@@ -4215,7 +4216,7 @@ const OWN_TAKES: Record<OwnTakeKind, (twoRows: boolean) => OwnTake> = {
         await save.promise;
       },
       press: async (user, pane) => {
-        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await pressHeadAssign(user, pane, "CORE-1");
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       readFirst: false,
@@ -10846,7 +10847,7 @@ test("a question the reader was answering keeps its text in the column, closed, 
     // The column keeps the question, shows its closed state in place of the answer form, and
     // keeps what the reader typed where they can read and copy it.
     const kept = within(screen.getByTestId("inbox-pane"));
-    expect(kept.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    expect(kept.getByText("Retracted", { selector: "[data-ask-state]" })).toBeInTheDocument();
     expect(kept.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     expect(document.querySelector("[data-ask-answer]")).toBeNull();
     expect(kept.getByTestId("ask-unsent-answer")).toHaveTextContent(typed);
@@ -10874,7 +10875,7 @@ test("a question the reader was answering keeps its text in the column, closed, 
     });
     await waitFor(() => expect(rowIds()).toEqual([]));
     const last = within(screen.getByTestId("inbox-pane"));
-    expect(last.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    expect(last.getByText("Retracted", { selector: "[data-ask-state]" })).toBeInTheDocument();
     expect(last.getByTestId("ask-unsent-answer")).toHaveTextContent(lastTyped);
   } finally {
     unmount();
@@ -10936,7 +10937,7 @@ test("in the reading column, a question withdrawn under the reader's focus hands
     });
     expect(rowIds()).toEqual(["ask-b"]);
     const kept = within(screen.getByTestId("inbox-pane"));
-    expect(kept.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    expect(kept.getByText("Retracted", { selector: "[data-ask-state]" })).toBeInTheDocument();
     expect(draft).not.toBeInTheDocument();
     await afterFrameAndTasks();
 
@@ -11115,7 +11116,7 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
     });
     const kept = within(screen.getByTestId("inbox-pane"));
-    expect(kept.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    expect(kept.getByText("Retracted", { selector: "[data-ask-state]" })).toBeInTheDocument();
     await afterFrameAndTasks();
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -12774,20 +12775,7 @@ test("the answer keys act on the selected decision block, not the first one in t
   });
   const rows = [first, second];
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "",
-    token: "",
-    version: null,
-    unsettled: true,
-  });
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
-    rows.map((row) => ({ ...row, last_reply: null }))
-  );
+  const reads = mockDocumentColumnReads(rows);
   const { unmount } = renderInbox("/?item=ask-b", { runtime: fake.runtime });
 
   try {
@@ -12827,20 +12815,16 @@ test("the answer keys act on the selected decision block, not the first one in t
     // One Enter puts the caret in the selected card's own answer box, which stands in place -
     // not in the first block's, which stands in place too.
     await user.keyboard("{Enter}");
-    const answerBox = selectedCard.querySelector("[data-ask-answer]");
+    const answerBox = selectedCard.querySelector(
+      '[data-ask-answer-form="ask-b"] [data-ask-answer]'
+    );
     expect(answerBox).not.toBeNull();
     expect(firstCard.querySelector("[data-ask-answer]")).not.toHaveFocus();
     expect(answerBox).toHaveFocus();
   } finally {
     unmount();
     narrow();
-    getArtifact.mockRestore();
-    getArtifactBlocks.mockRestore();
-    getArtifactText.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
-    listIssueAsks.mockRestore();
+    reads.restore();
   }
 });
 
@@ -13025,6 +13009,7 @@ test("opening another question arms a placement of its own", async () => {
 
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(fake.editors).toHaveLength(1);
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
   } finally {
     unmount();
@@ -13051,21 +13036,8 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   });
   const rows = [mine];
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
+  const reads = mockDocumentColumnReads(rows);
   const people = mockPeople();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "",
-    token: "",
-    version: null,
-    unsettled: true,
-  });
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
-    rows.map((row) => ({ ...row, last_reply: null }))
-  );
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = answerAskHandOns().mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });
@@ -13115,13 +13087,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     narrow();
     handAskTo.mockRestore();
     people.mockRestore();
-    getArtifact.mockRestore();
-    getArtifactBlocks.mockRestore();
-    getArtifactText.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
-    listIssueAsks.mockRestore();
+    reads.restore();
   }
 });
 

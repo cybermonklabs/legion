@@ -282,7 +282,7 @@ function askHeaderFacts(
   const notch = ask === undefined ? null : <UrgencyNotch ask={ask} inBlock={inBlock} />;
   // A block reads its own attributes alone, so a later withdrawal never shows on a saved version;
   // every other place reads the ask row, whose resolution names how a resolved ask ended.
-  const resolution = block === undefined ? ask?.resolution : undefined;
+  const resolution = block === undefined || framed ? ask?.resolution : undefined;
   const labelAttributes: Record<string, string> = { "data-ask-state-label": "" };
   // The handle the rows that read how an ask ended have always found its badge by.
   if (state === "resolved" && resolution !== undefined) {
@@ -893,7 +893,7 @@ function RecordAskHeader({
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
     <div {...facts.attributes}>
-      {framed ? null : facts.notch}
+      {facts.notch}
       {framed || ask === undefined ? null : (
         <AskAnchorHeader
           ask={ask}

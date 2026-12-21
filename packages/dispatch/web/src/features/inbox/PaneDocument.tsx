@@ -30,7 +30,7 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { holdSection, type SectionHold } from "./pane-placement";
+import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -351,6 +351,7 @@ function useDocumentAtBlock({
       // bar below it is drawn for as long as the document is, placement or none.
       setSectionBlockId(headingId);
       if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
+        const before = column.scrollTop;
         // A block before any heading has no section, so the column opens at the document's
         // start. That write stays for a document the column already shows: the scroller is one
         // element that outlives the row, so a second question of it would otherwise open at the
@@ -367,6 +368,7 @@ function useDocumentAtBlock({
         if (markId !== null) {
           bringMarkIntoView(drawn, markId, column);
         }
+        recordSectionPlacement(column, before);
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
@@ -552,7 +554,10 @@ export function DocumentPane({
   const { artifact, blockFound, failed, user } = document;
 
   const body = (): ReactNode => {
-    if (failed || (anchoredThread !== undefined && blockFound === false)) {
+    if (
+      failed ||
+      (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined))
+    ) {
       return fallback;
     }
     const drawn =

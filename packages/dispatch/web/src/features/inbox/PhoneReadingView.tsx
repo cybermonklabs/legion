@@ -16,6 +16,7 @@ import { IssueUnit } from "./AskFrameHead";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId, threadOwner } from "./list-row";
+import { takeSectionPlacement } from "./pane-placement";
 import { PhoneShape } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
@@ -148,9 +149,8 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
-      // The answer keeper's correction holds the answer under the reader's pointer, so it is no
-      // move of theirs to slide the strip for.
-      if (theAnswerKeeperMovedIt(scroller)) return;
+      // Opening a document at its section or keeping an answer still is not a reader scroll.
+      if (takeSectionPlacement(scroller) || theAnswerKeeperMovedIt(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {

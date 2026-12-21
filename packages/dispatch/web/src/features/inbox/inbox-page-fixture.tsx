@@ -5,7 +5,8 @@
  */
 import { spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -275,6 +276,21 @@ export function address(): string {
 /** The issue read shared by the card head and the reading pane. */
 export function mockIssueReads() {
   return spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
+}
+
+/** Presses the card's Assign action, opening More first when the head is compact. */
+export async function pressHeadAssign(user: UserEvent, pane: HTMLElement, issueKey: string) {
+  const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+  if (head === null) throw new Error("The reading pane has no card head");
+  const controls = within(head);
+  const name = `Assign ${issueKey} to me`;
+  const direct = controls.queryByRole("button", { name });
+  if (direct !== null) {
+    await user.click(direct);
+    return;
+  }
+  await user.click(controls.getByRole("button", { name: /^More(?: for .+)?$/ }));
+  await user.click(controls.getByRole("button", { name }));
 }
 
 /** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */

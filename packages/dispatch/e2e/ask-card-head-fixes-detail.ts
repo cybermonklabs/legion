@@ -28,6 +28,7 @@ const writer = {
   as: "agent" as const,
 };
 const options = [{ label: "Buy the commitment now" }, { label: "Hold until offers settle" }];
+const decisionIssueTitle = "Ledger decisions";
 const openQuestion = "Do we buy the commitment now, or wait for the offers to settle?";
 const answeredQuestion = "Which floor does the mirror move to first?";
 const longQuestion = Array.from(
@@ -102,7 +103,7 @@ export function registerCardHeadDetailStubTests(): void {
   );
 
   const decisionsTest = stubbed(async () => {
-    const issue = await projectIssue("The ledger's decisions are whole cards");
+    const issue = await projectIssue(decisionIssueTitle);
     const open = await createAsk(
       issue.key,
       { options, question: openQuestion, urgency: "high" },
@@ -217,7 +218,7 @@ export function registerCardHeadDetailStubTests(): void {
       .first();
     await expect(issueUnit).toBeVisible();
     await expect(issueUnit).toContainText(issue);
-    await expect(issueUnit).toContainText("The ledger's decisions are whole cards");
+    await expect(issueUnit).toContainText(decisionIssueTitle);
     await expect(head.locator("[data-ask-head-status]").first()).toBeVisible();
     if (state !== "answered") {
       await expect(head.locator("[data-ask-head-urgency]").first()).toContainText(
@@ -237,12 +238,12 @@ export function registerCardHeadDetailStubTests(): void {
       const optionBox =
         state === "answered"
           ? own.getByRole("list", { name: "Options" })
-          : own.locator("[data-ask-options]").first();
+          : own.getByRole("group", { name: "Answer options", exact: true });
       await expect(optionBox).toBeVisible();
       expect(await textCut(optionBox), `${state}: options are not clipped`).toEqual([]);
     }
     if (state === "open") {
-      await expect(own.locator("[data-thread-head]").first()).toContainText("3 replies");
+      await expect(own.getByText("3 replies", { exact: true })).toBeVisible();
       const earlier = own.getByRole("button", { name: /^Show \d+ earlier repl/ });
       if (await earlier.isVisible()) await earlier.click();
       for (const reply of replies) {
@@ -413,12 +414,7 @@ export function registerCardHeadDetailStubTests(): void {
     const author = byline.locator("[data-ask-asker-name]").first();
     await expect(author).toBeVisible();
     await expect(author).toContainText(asker);
-    const link = author.getByRole("link").first();
-    if ((await link.count()) > 0) await expect(link).toHaveAccessibleName(asker);
-    else
-      expect(await author.evaluate((node) => node.closest('[aria-hidden="true"]') === null)).toBe(
-        true
-      );
+    await expect(byline.getByRole("button", { name: asker, exact: true })).toBeVisible();
     const read = await bylineReading(byline);
     expect(read.broken, "no word or issue key breaks").toEqual([]);
     expect(read.clipped, "the asker's name is never clipped or ellipsized").toEqual([]);

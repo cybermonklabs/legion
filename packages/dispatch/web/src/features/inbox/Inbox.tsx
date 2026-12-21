@@ -35,11 +35,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { InboxRowShell, ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
-import { PriorityControl } from "../../components/list/priority";
-import { UrgencyBadge } from "../../components/list/urgency";
-import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
@@ -50,7 +46,6 @@ import {
   type SelectionOverflow,
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -79,7 +74,6 @@ import { declineRefusal } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
-import { issuePriority } from "../issue/issue-priority";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
@@ -138,7 +132,7 @@ import {
 import { answerChangeUnderWay, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { outsideAskCard } from "./ask-card";
-import { askCardActions, useAskCardKeys } from "./ask-card-keys";
+import { askAnswerControl, askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
@@ -217,7 +211,7 @@ import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
+import { type HeadReviews, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
 import {
   PANE_SCROLLER_SELECTOR,
   ReadingView,
@@ -237,7 +231,6 @@ import {
   type InboxSection,
   inAssigneeFilter,
   isOwnList,
-  isUnassigned,
   sectionOf,
   sectionTitles,
   UNASSIGNED_FILTER_VALUE,
@@ -348,35 +341,10 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
   return values.find((value) => value === next);
 }
 
-/** When an agent replied last on a row that still needs the viewer, that reply is surfaced so
- *  the viewer knows to look before answering. Whose turn it is ("Waiting on you" / "Waiting on
- *  <agent>") is the card's own status line. The chip is a label pill's colours in a shape that
- *  may be narrower than its words: it takes at most two fifths of the card head's first line,
- *  so the issue's key and title keep the rest, and a long agent name ends in an ellipsis
- *  inside it, the whole of it in the title. */
-function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
-  const agentText = useAgentText(ask.last_reply?.author, ask.waiting_on);
-  if (ask.waiting_on === "human" && ask.last_reply?.author.kind === "session") {
-    return (
-      <span className={`${pillClassName("label")} min-w-0 max-w-[40%]`} data-inbox-reply-chip="">
-        <TruncatedText title={`${agentText.label(ask.last_reply.author)} replied`}>
-          <AgentName actor={ask.last_reply.author} inline /> replied
-        </TruncatedText>
-      </span>
-    );
-  }
-  return null;
-}
-
 const BULK_PICKER_ATTRIBUTE = "data-inbox-bulk-snooze";
 const BULK_PICKER_MARKS: ListMarks = { trigger: { [BULK_PICKER_ATTRIBUTE]: "" } };
 const PHONE_READING_STRIP = "[data-inbox-reading-bar]";
-const PHONE_ITEM_CONTROLS = [
-  "[data-inbox-back]",
-  "[data-inbox-previous]",
-  "[data-inbox-next]",
-  "[data-inbox-more]",
-];
+const PHONE_ITEM_CONTROLS = ["[data-inbox-back]", "[data-inbox-previous]", "[data-inbox-next]"];
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */
 const BULK_PICKER_SELECTOR = `[${BULK_PICKER_ATTRIBUTE}]`;
@@ -804,16 +772,7 @@ function AnsweredShortRow({
   );
 }
 
-/**
- * The drawer's row: the question's whole card, under a head of two lines, each a named group:
- *
- * - Line one, **Identity**: the mark checkbox, the kind's icon, then the approval mark,
- *   the owner (its key whole, its title cut with an ellipsis) and the reply chip. The owner
- *   wraps under the approval mark if its key cannot fit beside it.
- * - Line two, **Actions**: the urgency, the priority control, "Assign to me" and Snooze, the
- *   controls that defer or reroute the question. Too narrow a line wraps them as whole
- *   controls, and a refusal from Snooze or Assign to me is a full-width line inside the group.
- */
+/** The drawer's question row: all its controls and identity live in the shared card head. */
 function InboxCardRow({
   ask,
   group: groupKey,
@@ -835,10 +794,13 @@ function InboxCardRow({
   viewer: string;
 }): ReactNode {
   const { name, reads } = useControlName(ask, ordinal);
-  // The optimistic assignee takes the issue out of `isUnassigned` at the press, so the row draws
-  // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
-  // Retry.
-  const assign = useAskAssign(ask.id);
+  const approvalGate = rowApprovalGate(row);
+  const author = ask.last_reply?.author;
+  const agentText = useAgentText(author, ask.waiting_on);
+  const replied =
+    ask.waiting_on === "human" && author?.kind === "session"
+      ? { agentName: agentText.label(author) }
+      : undefined;
   return (
     <InboxRowShell
       group={groupKey}
@@ -848,37 +810,20 @@ function InboxCardRow({
       section={section}
       selected={false}
     >
-      <div className="mb-1.5 flex flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
-          {reads}
-          <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
-          <RowKindIcon type={rowType(row)} />
-          <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
-            <RowApprovalMark gate={rowApprovalGate(row)} />
-            <InboxOwnerLink ask={ask} rowOwner sizedByKey />
-            <InboxRowChip ask={ask} />
-          </div>
-        </div>
-        <div
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
-          data-inbox-card-actions=""
-        >
-          <UrgencyBadge urgency={askUrgency(ask.urgency)} />
-          {ask.issue_key === null ? null : (
-            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-          )}
-          {ask.issue_key !== null && (isUnassigned(row) || assign.pending || assign.failed) ? (
-            <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
-          ) : null}
-          <SnoozeControl
-            askId={ask.id}
-            label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-          />
-        </div>
-      </div>
+      {reads}
       <AskCard
+        approvalState={approvalGate?.length ? <RowApprovalMark gate={approvalGate} /> : undefined}
         ask={ask}
+        head={{
+          actions: {
+            assigns: true,
+            openPage: openPagePath(ask, undefined),
+            snoozes: true,
+            viewer,
+          },
+          hostLead: { id: ask.id, marked, name, onMark },
+          replied,
+        }}
         initialThread={{ ask, ...ask.thread }}
         initialThreadUpdatedAt={threadUpdatedAt}
         onAnswered={onAnswered}
@@ -2773,8 +2718,7 @@ function InboxBody({
             `[data-ask-card="${CSS.escape(paneSelection.id)}"]`
           ) ?? null)
       : focusedRow();
-  const inAnswerHand = (selector: string) =>
-    answerHand()?.querySelector<HTMLElement>(selector) ?? null;
+  const inAnswerHand = (selector: string) => askAnswerControl(answerHand(), selector);
   // The bar is reached through its own ref, which holds wherever the header draws it.
   const bulkPicker = () => bulkBarRef.current?.querySelector<HTMLElement>(BULK_PICKER_SELECTOR);
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
@@ -2841,11 +2785,9 @@ function InboxBody({
       id: "option",
       keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
       label: "Pick an option",
-      run: (event) => {
-        const options = cardHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[Number(event.key) - 1]?.click();
-      },
-      when: () => mode !== "list" && cardHand()?.querySelector("[data-ask-option]") != null,
+      run: (event) =>
+        askAnswerControl(cardHand(), "[data-ask-option]", Number(event.key) - 1)?.click(),
+      when: () => mode !== "list" && askAnswerControl(cardHand(), "[data-ask-option]") !== null,
     },
     {
       effect: "moves the reader",
@@ -3071,7 +3013,7 @@ function InboxBody({
       label: "Back to the list",
       palette: false,
       run: () => {
-        if (outsideAskCard()) {
+        if (outsideAskCard() || document.activeElement?.closest("[data-ask-card-head]") != null) {
           paneSelection.close();
           return;
         }
@@ -3237,7 +3179,9 @@ function InboxBody({
       // Inside the column that rule covers the lone Snooze too, the card there being the
       // column's own.
       when: () =>
-        (selectedAsks.length > 0 && outsideAskCard()) ||
+        (selectedAsks.length > 0 &&
+          (outsideAskCard() ||
+            document.activeElement?.matches(`[data-ask-card-head] ${MARK_SELECTOR}`) === true)) ||
         (mode === "list" && focusedAskToSnooze()) ||
         (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard())),
     },

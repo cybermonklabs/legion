@@ -168,13 +168,7 @@ function AnswerBox({
 
 const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
-function BylineWriteStatus({
-  status,
-  failureLabel = "Write failed",
-}: {
-  status: AskBodyStatusLine;
-  failureLabel?: string;
-}): ReactNode {
+function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode {
   const [open, setOpen] = useState(false);
   const description = useId();
   if (status.state === "pending" || status.state === "rewriting") {
@@ -197,12 +191,11 @@ function BylineWriteStatus({
           aria-describedby={description}
           aria-expanded={open}
           className={`rounded-full border px-2 py-px text-xs leading-4 font-medium ${badgeBlocking.bg} ${badgeBlocking.text}`}
-          data-ask-rewrite={failureLabel === "Rewrite failed" ? "failed" : undefined}
           onClick={() => setOpen(!open)}
           title={reason}
           type="button"
         >
-          {failureLabel}
+          Write failed
         </button>
         <span
           aria-live="polite"
@@ -280,7 +273,13 @@ function AskByline({
   );
   const named =
     agentNames === "live" ? (
-      <AgentName actor={author} inline kind="control" control={labelled} />
+      <AgentName
+        actor={author}
+        className="inline-flex max-w-full items-center"
+        control={labelled}
+        inline
+        kind="control"
+      />
     ) : (
       labelled(<AskAgent actor={author} agentNames={agentNames} inline marks={marks} />)
     );
@@ -303,49 +302,37 @@ function AskByline({
           </span>
         </span>
       )}
-      <span className="flex min-w-0 flex-wrap items-start gap-x-2" data-byline-line="">
-        {author.id === "" ? null : (
-          <span
-            className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal]"
-            data-byline-name=""
-          >
-            {named}
-          </span>
-        )}
-        <span
-          className="inline-flex min-h-(--byline-box) shrink-0 items-center whitespace-nowrap"
-          data-byline-asked=""
-          {...marks?.pageChrome}
-        >
+      <span className="flex min-w-0 items-center gap-x-2" data-byline-line="">
+        <span className="inline-flex min-h-(--byline-box) min-w-0 max-w-full items-center gap-x-2">
           {author.id === "" ? null : (
-            <span aria-hidden="true" className="mr-2">
-              ·
+            <span className="min-w-0 font-medium [overflow-wrap:normal]" data-byline-name="">
+              {named}
             </span>
           )}
-          {ASK_LINE_WORDS.asked}
-        </span>
-        <span className="flex min-h-(--byline-box) shrink-0 items-center" data-byline-time-badge="">
+          <span
+            className="inline-flex min-h-(--byline-box) shrink-0 items-center whitespace-nowrap"
+            data-byline-asked=""
+            {...marks?.pageChrome}
+          >
+            {author.id === "" ? null : (
+              <span aria-hidden="true" className="mr-2">
+                ·
+              </span>
+            )}
+            {ASK_LINE_WORDS.asked}
+          </span>
           <span className="shrink-0 whitespace-nowrap" data-byline-time="" {...marks?.authorText}>
             <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
           </span>
-          <span className="relative grid w-max" data-byline-badge-room="">
-            <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
-            <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
-              {status !== undefined ? (
-                <BylineWriteStatus status={status} />
-              ) : rewrite?.rewrite?.state === "failed" ? (
-                <BylineWriteStatus
-                  failureLabel="Rewrite failed"
-                  status={{
-                    state: "failed",
-                    message: rewrite.rewrite.reason,
-                    onRetry: rewrite.onRetry,
-                  }}
-                />
-              ) : rewrite === undefined ? null : (
-                <RewriteBadge {...rewrite} />
-              )}
-            </span>
+        </span>
+        <span className="relative grid w-max shrink-0" data-byline-badge-room="">
+          <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
+          <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
+            {status !== undefined ? (
+              <BylineWriteStatus status={status} />
+            ) : rewrite === undefined ? null : (
+              <RewriteBadge {...rewrite} />
+            )}
           </span>
         </span>
       </span>
@@ -701,7 +688,9 @@ export function AskBody({
   const { original } = rewriting;
   // A decision block's question as its document holds it, with the marks the ask's own plain
   // question leaves out; the body draws it wherever it is not the block itself.
-  const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
+  const blockQuestion = useBlockQuestion(
+    inBlock || documentPanel !== undefined ? {} : displayedAsk
+  );
   // The split button, and the card's other actions behind its chevron and on the card's keys:
   // Rewrite, Ask back, Hand this question to, Decline to answer and Define.
   const menu = useAskCardMenu({
@@ -1255,7 +1244,7 @@ export function AskBody({
   // paragraph after it a step down (`askQuestionProse`), so the decision reads first.
   const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const question =
-    inBlock && original === undefined ? null : (
+    (inBlock || documentPanel !== undefined) && original === undefined ? null : (
       <div
         className={`min-w-0 basis-full ${questionClass}`}
         data-ask-card-words={inBlock ? undefined : ""}

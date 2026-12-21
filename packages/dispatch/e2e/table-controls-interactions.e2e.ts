@@ -54,7 +54,6 @@ import {
   backToList,
   cardHead,
   inboxList,
-  inboxPane,
   inboxRow,
   paneScroller,
   readingView,
@@ -2081,9 +2080,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       .poll(() =>
         page.evaluate((id) => {
           const shown = document.querySelector(`[data-testid="ask-${id}"]`);
-          return (
-            shown === null || shown.querySelector('[data-testid="ask-resolution-badge"]') !== null
-          );
+          return shown === null || shown.querySelector('[data-ask-state="resolved"]') !== null;
         }, withdrawn)
       )
       .toBe(true);
@@ -4925,9 +4922,16 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      const form = turn.locator(`form[data-ask-answer-form="${ask.id}"]`);
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
-      const ship = form.getByRole("radio", { name: "Ship" });
+      // A framed choice sits outside the form but still submits with it.
+      const ship = turn.getByRole("radio", { name: "Ship" });
+      expect(
+        await ship.evaluate((node) =>
+          (node as HTMLInputElement).form?.getAttribute("data-ask-answer-form")
+        ),
+        `${at}: Ship is not part of the answer form`
+      ).toBe(ask.id);
       const whole = await expect
         .poll(() =>
           ship.evaluate((node) => {
@@ -6300,7 +6304,7 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const item = (surface: Locator, name: string) =>
     surface.getByRole("button", { exact: true, name });
-  for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     const control = item(strip, name);
     // An arrow with no row on its side is disabled, and a disabled control takes no focus.
     const state = await settledState(`${name} in the reading strip`, [
@@ -6314,6 +6318,21 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
     await page.keyboard.press("x");
     await expect(control, `${name} back in the reading strip`).toBeFocused();
   }
+
+  // The item's More lives in the card head, which stays on screen during both swaps.
+  const more = readingView(page)
+    .getByTestId(`ask-${scene.id}`)
+    .locator("[data-ask-card-head] [data-ask-more]");
+  await expect(item(strip, "More")).toHaveCount(0);
+  await more.focus();
+  await page.keyboard.press("x");
+  await expect(bar).toBeVisible();
+  await expect(strip).toHaveCount(0);
+  await expect(more, "the card's More stayed focused when the selection bar opened").toBeFocused();
+  await page.keyboard.press("x");
+  await expect(bar).toHaveCount(0);
+  await expect(strip).toBeVisible();
+  await expect(more, "the card's More stayed focused when the strip returned").toBeFocused();
 
   await strip.getByRole("link", { name: new RegExp(scene.issue) }).focus();
   await page.keyboard.press("x");

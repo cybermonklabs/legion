@@ -34,8 +34,8 @@ const SHORT_TITLE = "Ledger cap";
 // Exactly 160 characters, all whole words.
 const LONG_TITLE = `${"ledger ".repeat(22)}window`;
 const MAIN_HEAD = { 1440: 90, 1024: 142, 390: 52 } as const;
-// Body top minus reading-surface top, measured on merge base
-// 8e79a10179f1c7ecc5bdb72e02010c3f33810ec3 with no replies.
+// Body top minus reading-surface top, measured with no replies on main at
+// 901d96f93991b9c6999a43aac54a545979cc5ac3.
 const PHONE_BOUND = 92;
 const WIDTHS = [1440, 1024, 390] as const;
 const OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
@@ -57,7 +57,7 @@ export interface LayoutScene {
 }
 
 async function seedLayout(): Promise<LayoutScene> {
-  // Use the same project, writer and issue as the merge-base measurement.
+  // Use the same project, writer and issue as the main measurement.
   await createProject({ key: "HEAD", name: "Head measurement" });
   const baselineIssue = await createIssue({ project: "HEAD", title: "Head measurement issue" });
   await patchIssue(baselineIssue.key, { priority: 1 });
@@ -280,12 +280,15 @@ async function contentEdges(current: Locator) {
   return current.evaluate((frame) => {
     const body = frame.querySelector("[data-ask-body]");
     const question = frame.querySelector("[data-ask-question]");
-    if (!body || !question) throw new Error("card has no question body");
-    const style = getComputedStyle(frame);
-    const edge =
-      frame.getBoundingClientRect().left +
-      frame.clientLeft +
-      (Number.parseFloat(style.paddingLeft) || 0);
+    const inset = [...frame.children].find((child) => child.contains(body));
+    if (!inset || !question) throw new Error("card has no padded question body");
+    // The card draws the body's padding on a wrapper below the head, not on the article.
+    const frameLeft = frame.getBoundingClientRect().left;
+    const padding = [frame, inset].reduce(
+      (left, node) => left + (Number.parseFloat(getComputedStyle(node).paddingLeft) || 0),
+      0
+    );
+    const edge = frameLeft + frame.clientLeft + padding;
     const bullet = frame.querySelector("[data-ask-bullet]")?.getBoundingClientRect();
     const walker = document.createTreeWalker(question, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
@@ -301,7 +304,7 @@ async function contentEdges(current: Locator) {
     if (!words.length) throw new Error("the question draws no words");
     return {
       edge,
-      frame: frame.getBoundingClientRect().left,
+      frame: frameLeft,
       question: Math.min(...words),
       bullet: bullet ? { left: bullet.left, right: bullet.right } : null,
     };
@@ -385,7 +388,7 @@ export function registerCardHeadLayoutStub(): void {
   test.use({ screenshot: "off" });
   test.describe("card head layout", () => {
     // Control: restore main's head height. The comparison uses the same body-top minus
-    // surface-top measurement as the merge-base run, not the head element's own height.
+    // surface-top measurement as the main run, not the head element's own height.
     test("row 1: the card's head is lower than on main @phone", async ({ page, scene }) => {
       test.setTimeout(240_000);
       for (const width of WIDTHS) {
@@ -403,9 +406,7 @@ export function registerCardHeadLayoutStub(): void {
         if (width === 390)
           expect(space, `${named}: strip and head`).toBeLessThanOrEqual(PHONE_BOUND);
         else
-          expect(space, `${named}: merge-base surface-to-body distance`).toBeLessThan(
-            MAIN_HEAD[width]
-          );
+          expect(space, `${named}: main surface-to-body distance`).toBeLessThan(MAIN_HEAD[width]);
         expect(space, `${named}: at least one control height`).toBeGreaterThanOrEqual(
           width < 768 ? 36 : 28
         );
@@ -586,10 +587,7 @@ export function registerCardHeadLayoutStub(): void {
           const current = await openSurface(page, scene.question, surface, width);
           const h = head(current);
           const headBox = await box(h, `${named}: head`);
-          const first = await box(
-            current.locator("[data-ask-card-asked]").first(),
-            `${named}: byline`
-          );
+          const first = await box(current.locator("[data-ask-byline]").first(), `${named}: byline`);
           const question = await box(
             current.locator("[data-ask-question]").first(),
             `${named}: question`

@@ -5,9 +5,9 @@
 
 // DOM contract: data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
-// data-ask-answer. Only real options carry data-ask-option. The body's type/state/copy group
-// stays first, followed by provenance above the question; time may take provenance's next line.
-// The document frame draws the question and type itself.
+// data-ask-answer. Only real options carry data-ask-option. Framed cards put the kind and
+// controls in the head and the byline above the question. Dashboard and Threads still draw
+// their own first line in the body. A document's own block draws its question and kind.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -67,6 +67,8 @@ import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
 const BODY = "[data-ask-body]";
+const HEAD = "[data-ask-card-head]";
+const BYLINE = "[data-ask-byline]";
 const CARD = "[data-decision-card]";
 const ANSWER = "[data-ask-answer]";
 const OPTION = "[data-ask-option]";
@@ -308,9 +310,13 @@ async function readFirstLine(
  *  provenance on that line where it fits, or under it (always below 32rem). Time follows the
  *  whole asker/session group, beside it or on its single next line. Inside NoTooltips the
  *  group's values may wrap whole. `author` is the name or its own element. */
-async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
+async function expectLegacyRow(
+  body: Locator,
+  question: string,
+  author: string | Locator
+): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
-  const kind = body.getByText(KIND).first();
+  const kind = body.getByText(KIND);
   const asker =
     typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
@@ -416,16 +422,113 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   }
 }
 
-/** The words of an ask take the body's whole column, the box beside the bullet's gutter, their
- *  left and right edges within 2 px of its own; and the ask body draws no inline
- *  `[data-ask-hand-on]` control (Hand this question to… lives in the split button's menu). */
-async function expectWholeColumn(body: Locator, question: string): Promise<void> {
+/** The framed head's mark, status and More stay above the byline and the full-width question.
+ *  The copy control lives in More, not on the byline. */
+async function expectFramedRow(card: Locator, question: string, author?: string): Promise<void> {
+  const head = card.locator(HEAD);
+  const body = card.locator(BODY);
+  const column = body.locator("[data-ask-card-words]");
+  const words = column.getByText(question, { exact: true });
+  const kind = head.locator('[data-ask-kind="question"]');
+  const glyph = kind.locator("[data-ask-glyph]");
+  const status = head.locator("[data-ask-head-status]");
+  const more = head.locator("[data-ask-more]");
+  const byline = body.locator(BYLINE);
+  const named = byline.locator("[data-byline-name]");
+  const asker = named.locator("[data-ask-asker-name]");
+  const asked = byline.locator("[data-byline-asked]");
+  const time = byline.locator("[data-byline-time] time");
+  await expect(glyph).toBeVisible();
+  await expect(glyph).toHaveText("?");
+  await expect(card.locator("[data-ask-kind]")).toHaveCount(1);
+  await expect(card.getByText(KIND)).toHaveCount(1);
+  await expect(kind.getByText(KIND)).toHaveCount(1);
+  await expect(asker).toBeVisible();
+  if (author === undefined) {
+    const attribution = named.getByText("(for carol)", { exact: true });
+    await expect(attribution).toBeVisible();
+  } else {
+    await expect(asker).toHaveText(author);
+  }
+  await expect(time).toHaveAttribute("datetime", /.+/);
+  for (const part of [head, kind, status, more, byline, named, asked, time, words]) {
+    await expect(part).toBeVisible();
+  }
+  const { first, parts } = await readFirstLine(words, [
+    head,
+    kind,
+    status,
+    more,
+    byline,
+    named,
+    asked,
+    time,
+    column,
+    body,
+  ]);
+  const [
+    headBox,
+    kindBox,
+    statusBox,
+    moreBox,
+    bylineBox,
+    namedBox,
+    askedBox,
+    timeBox,
+    columnBox,
+    bodyBox,
+  ] = parts;
+  expect(
+    Math.abs(columnBox.width - bodyBox.width),
+    "the words take the whole row"
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(kindBox.x + kindBox.width - (columnBox.x + columnBox.width)),
+    "kind is at the right edge"
+  ).toBeLessThanOrEqual(1);
+  expect(kindBox.y + kindBox.height, "kind is on the first head line").toBeLessThanOrEqual(
+    headBox.y + Math.min(headBox.height, 44)
+  );
+  for (const box of [headBox, kindBox, statusBox, moreBox]) {
+    expect(box.y + box.height, "the head overlaps the byline").toBeLessThanOrEqual(bylineBox.y + 1);
+  }
+  for (const box of [bylineBox, namedBox, askedBox, timeBox]) {
+    expect(box.y + box.height, "the byline overlaps the words").toBeLessThanOrEqual(first.top + 1);
+  }
+  expect(
+    Math.abs(bylineBox.x - columnBox.x),
+    "the byline starts at the words' left edge"
+  ).toBeLessThanOrEqual(1);
+  expect(moreBox.x, "More follows the status").toBeGreaterThanOrEqual(
+    statusBox.x + statusBox.width - 1
+  );
+  for (const [before, after] of [
+    [namedBox, askedBox],
+    [askedBox, timeBox],
+  ]) {
+    expect(after.x, "the byline runs out of order").toBeGreaterThanOrEqual(
+      before.x + before.width - 1
+    );
+    expect(after.y, "the byline's parts share one line").toBeLessThan(before.y + before.height);
+    expect(before.y, "the byline's parts share one line").toBeLessThan(after.y + after.height);
+  }
+
+  await more.click();
+  await expect(head.locator("[data-ask-more-menu] [data-copy-ref] button")).toBeVisible();
+  await more.click();
+}
+
+/** The words reach both edges of their column, within 2 px. Legacy bodies leave a gutter
+ *  for the bullet. Neither body draws an inline Hand this question to… control. */
+async function expectWholeColumn(body: Locator, question: string, legacy = false): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
   // The words are drawn, waited for above, and the column is drawn with them.
-  const place = await words.evaluate((node) => {
+  const place = await words.evaluate((node, besideBullet) => {
     const root = node.closest("[data-ask-body]");
-    const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
+    const column = besideBullet
+      ? root?.querySelector("[data-ask-bullet]")?.nextElementSibling
+      : root;
     const hasHandOn = root?.querySelector("[data-ask-hand-on]") != null;
     const own = node.getBoundingClientRect();
     const box = column?.getBoundingClientRect();
@@ -434,8 +537,8 @@ async function expectWholeColumn(body: Locator, question: string): Promise<void>
       hasHandOn,
       words: { left: own.left, right: own.right },
     };
-  });
-  if (place.column === null) throw new Error("the ask body draws no column beside its bullet");
+  }, legacy);
+  if (place.column === null) throw new Error("the ask body draws no question column");
   expect(
     Math.abs(place.words.left - place.column.left),
     "the words do not start at the column's left edge"
@@ -487,7 +590,7 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
           block(documentEditor(page)).getByRole("img", { name: ASK_TODAY.picture })
         ).toBeVisible();
       } else {
-        await expectRow(body, surface.question, data.plannerName);
+        await expectFramedRow(card, surface.question, data.plannerName);
       }
 
       const role = surface.multiple ? "checkbox" : "radio";
@@ -552,6 +655,7 @@ async function askAsCarol(key: string): Promise<string> {
  *  390 px in iphone - with the ask it shows, its words and its asker. */
 interface LineSurface {
   readonly name: string;
+  readonly legacy?: true;
   open(
     page: Page,
     seed: AskTodaySeed,
@@ -590,6 +694,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
   {
     // Dashboard only lists unread replies. Open it before either Inbox thread card can mark
     // the reply read.
+    legacy: true,
     name: "Dashboard's reply-thread item",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
@@ -646,6 +751,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    legacy: true,
     name: "Dashboard",
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
@@ -657,6 +763,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    legacy: true,
     name: "the new page's Dashboard",
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
@@ -670,6 +777,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
   {
     // The new page's Threads view, with the ask opened as its record, whose root is the ask body.
     name: "the new page's Threads",
+    legacy: true,
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
       await page.goto(`${threadsPath(seed.key, long)}?issue_page=new`);
@@ -702,16 +810,18 @@ test("the first line stands above the question on every surface @phone", async (
       await expect(shown.card).toBeVisible();
       const body = shown.card.locator(BODY);
       await expect(body).toHaveCount(1);
-      if (shown.asker === undefined) {
+      if (!surface.legacy) {
+        await expectFramedRow(shown.card, shown.question, shown.asker);
+      } else if (shown.asker === undefined) {
         // The session's name and its "(for carol)" attribution are separate in live controls.
         // Measure only the marked name; the provenance still names the person it acted for.
         const asker = askerBesideTheTime(body);
         await expect(body.locator("[data-ask-card-asked]")).toContainText("(for carol)");
-        await expectRow(body, shown.question, asker);
+        await expectLegacyRow(body, shown.question, asker);
       } else {
-        await expectRow(body, shown.question, shown.asker);
+        await expectLegacyRow(body, shown.question, shown.asker);
       }
-      await expectWholeColumn(body, shown.question);
+      await expectWholeColumn(body, shown.question, surface.legacy);
     });
   }
 });
@@ -727,7 +837,7 @@ test("the first line of an answered ask stands above it in change mode @phone", 
   const card = await openChangeAnswer(page, data.records.changed);
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
-  await expectRow(body, "Which batch should run first?", data.plannerName);
+  await expectFramedRow(card, "Which batch should run first?", data.plannerName);
   await expectWholeColumn(body, "Which batch should run first?");
 });
 
@@ -878,22 +988,61 @@ test("the reading pane keeps its approval view and the block draws the body with
     await expect(ask(pane, id).locator(BODY)).toBeVisible();
   }
   await selectRow(page, data.records.block);
-  const frame = block(pane);
-  await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  await expect(frame.locator("[data-dispatch-ask-pill]")).toHaveText("High");
-  const body = ask(frame, data.records.block).locator(BODY);
+  const decision = ask(pane, data.records.block);
+  const head = decision.locator(HEAD);
+  const frame = block(decision);
+  const question = frame.getByText(ASK_TODAY.blockQuestion, { exact: true });
+  await expect(question).toBeVisible();
+  const urgency = head.locator("[data-ask-head-urgency]");
+  await expect(urgency).toHaveText("High");
+  await expect(urgency).toBeVisible();
+  const body = decision.locator(`:scope > div > ${BODY}`);
   await expect(body).toBeVisible();
-  await expect(body).not.toContainText(ASK_TODAY.blockQuestion);
+  // The editor supplies the question. The enclosing card must not draw another copy of it,
+  // and the editor's block must not mount its own answer body beside the enclosing one.
+  await expect(decision.getByText(ASK_TODAY.blockQuestion, { exact: true })).toHaveCount(1);
+  await expect(frame.locator(BODY)).toHaveCount(0);
   await expect(body.getByText(KIND)).toHaveCount(0);
-  // Who asked and when stand in the hosted card's header inside the block's footer (`AskHeader`).
-  await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
-  await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
-  // The awaiting pane uses ApprovalChip's Approve; the same request's earlier approval and
-  // Show diff are drawn on its card in the drawer, not duplicated under the header chip. The card
-  // carries no mark of its kind.
+  await expect(body.locator(BYLINE).getByText(data.plannerName, { exact: true })).toBeVisible();
+  await expect(body.locator(`${BYLINE} time`)).toHaveAttribute("datetime", /.+/);
+
+  const copyName = `Copy reference dispatch://${data.key}/ask/${data.records.block}`;
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await head.locator("[data-ask-more]").click();
+  const paneCopy = button(head.locator("[data-ask-more-menu]"), copyName);
+  await expect(button(decision, copyName)).toHaveCount(1);
+  await paneCopy.click();
+  await expect(paneCopy.locator("[data-copy-mark]")).toBeVisible();
+
+  // The standalone document still draws its urgency and copy control in the block's header,
+  // with the question outside the answer body and the byline in the footer.
+  await page.goto(data.blockPath);
+  const documentBlock = block(documentEditor(page));
+  const documentBody = ask(documentBlock, data.records.block).locator(BODY);
+  await expect(documentBlock.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
+  await expect(documentBlock.locator("[data-dispatch-ask-pill]")).toHaveText("High");
+  await expect(documentBody).toBeVisible();
+  await expect(documentBody).not.toContainText(ASK_TODAY.blockQuestion);
+  await expect(documentBody.getByText(KIND)).toHaveCount(0);
+  await expect(
+    documentBody.locator(BYLINE).getByText(data.plannerName, { exact: true })
+  ).toBeVisible();
+  await expect(documentBody.locator(`${BYLINE} time`)).toHaveAttribute("datetime", /.+/);
+  const blockCopy = button(documentBlock.locator("[data-dispatch-ask-header]"), copyName);
+  await expect(button(documentBlock, copyName)).toHaveCount(1);
+  await blockCopy.click();
+  await expect(blockCopy.locator("[data-copy-mark]")).toBeVisible();
+
+  // The pane uses ApprovalChip's Approve. The drawer keeps the previous approval and Show diff
+  // under the question, and displays the request's kind only in the head.
   await page.goto("/agents");
   await peekTrigger(page).click();
-  const drawerApproval = ask(drawer(page), data.asks.approval.id).locator(BODY);
+  const drawerCard = ask(drawer(page), data.asks.approval.id);
+  const drawerApproval = drawerCard.locator(BODY);
+  await expect(drawerCard.locator("[data-ask-kind]")).toHaveCount(1);
+  await expect(
+    drawerCard.locator(`${HEAD} [data-ask-kind="approval"] [data-ask-glyph]`)
+  ).toBeVisible();
   await expect(drawerApproval.getByText(/^Approved at version /)).toBeVisible();
   await expect(drawerApproval.getByText("Approval requested", { exact: true })).toHaveCount(0);
   await expect(button(drawerApproval, "Show diff")).toBeVisible();
@@ -984,9 +1133,11 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   await expect(open.getByRole("group", { name: "Your answer reads as a question" })).toBeVisible();
   await expect(button(open, "Ask back instead")).toBeVisible();
   await expect(button(open, "Answer with it anyway")).toBeVisible();
-  await expect(turn(page, data.records.declined).getByTestId("ask-resolution-badge")).toHaveText(
-    "Declined"
-  );
+  const declinedCard = page.locator(`[data-turn="ask:${data.records.declined}"]`);
+  const resolution = declinedCard.locator(`${HEAD} [data-ask-state="resolved"]`);
+  await expect(resolution).toHaveText("Declined");
+  await expect(resolution).toBeVisible();
+  await expect(turn(page, data.records.declined).locator(BODY)).toBeVisible();
   await expect(
     turn(page, data.records.changed).getByText("Show 1 earlier answer", { exact: true })
   ).toBeVisible();
@@ -1965,7 +2116,7 @@ test("the first line's shape holds when the Conversation marks the issue read be
   await page.evaluate(() => {
     document.documentElement.dataset.readMarkLands = "armed";
   });
-  await expectRow(body, surface.question, data.plannerName);
+  await expectFramedRow(card, surface.question, data.plannerName);
   // The trap fired and moved the ask: else the row proves nothing about when the check reads.
   const trap = await page.evaluate(() => ({
     hidden: Number(document.documentElement.dataset.readMarkHidden ?? "0"),
