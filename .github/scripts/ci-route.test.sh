@@ -826,8 +826,8 @@ class Routes(unittest.TestCase):
             ("test-x86_64 on the gate's earlier decision",
              [(job_head("test-x86_64"), job_head("test-x86_64").replace("'check'", "'test'"))], "pull request opened"),
             ("selection-report on a merge group",
-             [("github.event_name == 'pull_request' || github.event_name == 'push') }}",
-               "github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') }}")],
+             [("vars.DISPATCH_GROUP_MEMBERS == 'true')) }}",
+               "vars.DISPATCH_GROUP_MEMBERS == 'true') || github.event_name == 'merge_group') }}")],
              "merge group"),
             ("selection-report on a held head",
              [(job_head("selection-report"), job_head("selection-report").replace(DECIDED, ""))],
@@ -1465,7 +1465,7 @@ class Shape(unittest.TestCase):
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
-        "merge bot staging push": 37, "merge bot staging push re-run": 37,
+        "merge bot staging push": 37, "merge bot staging push re-run": 36,
         "merge bot staging push with member reports": 38,
         "merge bot staging push of an upper-case id": 37, "merge bot staging push with no id": 37,
     }
@@ -1698,6 +1698,8 @@ class Shape(unittest.TestCase):
                   if name not in needs and name not in self.VERDICT_EXEMPT]
         faults += [f"{name} is exempt and in ci-ok's needs" for name in needs if name in self.VERDICT_EXEMPT]
         faults += [f"{name} is exempt and no job of ci.yaml" for name in self.VERDICT_EXEMPT if name not in jobs]
+        if jobs.get("selection-report", {}).get("continue-on-error") is not True:
+            faults.append("selection-report may fail the workflow run")
         return faults
 
     def test_every_job_is_in_ci_ok_needs_or_exempt(self):
@@ -1715,6 +1717,9 @@ class Shape(unittest.TestCase):
         needed = load(CI_TEXT)
         needed["jobs"]["ci-ok"]["needs"].append("selection-report")
         self.assertEqual(self.verdict_faults(needed), ["selection-report is exempt and in ci-ok's needs"])
+        unguarded = load(CI_TEXT)
+        unguarded["jobs"]["selection-report"].pop("continue-on-error", None)
+        self.assertEqual(self.verdict_faults(unguarded), ["selection-report may fail the workflow run"])
 
     # ci-ok needs private-names, and private-names runs on a merge group's first attempt and on the
     # merge bot's staging push, so on both ci-ok starts only once the scan has ended: no verdict

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
@@ -73,5 +74,22 @@ func TestOrdinaryQueueCauseForCIOKSetupAndJobTimeoutIsUnchanged(t *testing.T) {
 	jobs, err := reads.RunJobs(t.Context(), repo, 101)
 	if err != nil || len(jobs) != 3 || jobs[2].Conclusion != "cancelled" {
 		t.Fatalf("ordinary queue reader reclassified timeout evidence: %+v %v", jobs, err)
+	}
+}
+
+func TestSelectionRelayDoesNotExplainStagingFailures(t *testing.T) {
+	t.Parallel()
+	for _, conclusion := range []string{"failure", "cancelled", "timed_out"} {
+		t.Run(conclusion, func(t *testing.T) {
+			failures, err := mergebotgithub.RunFailuresOf([]delivery.FetchedJob{
+				{Name: "selection-report", Conclusion: &conclusion, CheckRunID: 555},
+			}, true, func() (map[string]bool, error) {
+				t.Error("the staging relay triggered a failed-target artifact read")
+				return nil, nil
+			}, nil)
+			if err != nil || failures.Cancelled || len(failures.Jobs) != 0 {
+				t.Fatalf("the staging relay changed failure attribution: %+v, error %v", failures, err)
+			}
+		})
 	}
 }
