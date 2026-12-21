@@ -1883,3 +1883,90 @@ def step (s : State) (e : Event) : State × List Effect :=
   else (s, [])
 
 end Workflow
+
+namespace Workflow.JoinedLateReviewWitness
+
+private def testing : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", attests := true, type := TypeTesting }
+
+private def reviewing : LineStep :=
+  { (default : LineStep) with
+    phase := Reviewing, role := Reviewer, claim := "v", attests := true, type := TypeReview, together := true }
+
+private def implementing : LineStep :=
+  { (default : LineStep) with
+    phase := Implementing, role := Implementer, claim := "i", implements := true, type := TypeImplementation }
+
+private def input : Task :=
+  { (default : Task) with
+    id := "a", line := [implementing], «at» := 1, state := TaskRunning, pass := 1,
+    passedHead := "a1", joinedHead := "a1", pullState := PullRequestOpen, pullHead := "a1" }
+
+private def integration : Task :=
+  { (default : Task) with
+    id := "c", line := [testing, reviewing], «at» := 1, state := TaskRunning, needs := ["a"],
+    wait := WaitAttestation, joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }],
+    joinAttempt := 1, pullState := PullRequestOpen, pullHead := "c1" }
+
+private def review : Report :=
+  { (default : Report) with
+    key := "late-review", claim := "v", role := Reviewer, task := "c", serving := 3, generation := 3, entry := 1,
+    commit := "c1", body := "{\"review\":1}", record := "review-rec", version := 1, session := "reviewer" }
+
+private def pull : PullRequest :=
+  { (default : PullRequest) with state := PullRequestOpen, head := "c1", task := "c", mergeState := "clean" }
+
+private def implementerRun : Run :=
+  { (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true }
+
+private def reviewerRun : Run :=
+  { (default : Run) with task := "c", place := 2, role := Reviewer, claim := "v", entry := 1, given := true }
+
+private def decision : ReviewDecision :=
+  { (default : ReviewDecision) with state := DecisionChangesRequested, head := "c1", body := "fix a" }
+
+private def reviewerRow : Row :=
+  { (default : Row) with task := "c", place := 2, role := Reviewer, decision }
+
+private def failedInput : Attestation :=
+  { (default : Attestation) with
+    task := "a", attester := "c", position := 2, entry := 1, attempt := 1,
+    sourceHead := "a1", readHead := "c1", verdict := VerdictFail }
+
+private def afterReturn : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, attests := true, tasks := [input, integration], pullRequest := pull,
+    runs := [implementerRun, reviewerRun], rows := [reviewerRow], evidence := [failedInput] }
+
+private def serial : State :=
+  { afterReturn with tasks := [input, { integration with «at» := 2, line := [testing, { reviewing with together := false }] }] }
+
+private def proposed (s : State) (r : Report) : State × List Effect :=
+  let (ti, m) := reportMember s r
+  let t := s.tasks.getD ti default
+  let view := memberView t m
+  let row := rowAt s.rows t.id m r.role
+  let entry := (entryRun s.runs t.id m r.role).1
+  if m ≥ t.«at» && lateReviewReport s view row entry r then
+    let st : Stepping := { s := { s with tasks := putTask s.tasks ti view }, «at» := 200, effects := [], group := some { place := m } }
+    (afterMemberReport (reportOn st r) ti t.«at»).out
+  else report s 200 r
+
+/-- The hypotheses of `JoinRules.report_lateMember_refused` hold, but the late review must be recorded and told to the input. -/
+theorem refutesLateMemberRefused :
+    0 ≤ review.returnTo ∧ review.serving = afterReturn.generation ∧ review.generation = afterReturn.generation ∧
+    review.serving ≠ 0 ∧ reportMember afterReturn review = (1, 2) ∧ memberStanding integration 2 = false ∧
+    ((report afterReturn 200 review).2.map fun e => (e.kind, e.refuse.code)) = [(EffectRefuse, "HANDOFF_NO_RUN")] ∧
+    ((proposed afterReturn review).2.map (·.kind)) = [EffectLateReview, EffectReportStep] ∧
+    ((proposed afterReturn review).1.applied.map (·.key)) = ["late-review"] ∧
+    ((proposed afterReturn review).1.tasks.getD 1 default).«at» = 1 := by
+  decide +kernel
+
+/-- Without a group, the existing serial rule takes the same late report and tells the same input. -/
+theorem serialControl :
+    (reportMember serial review).2 = 0 ∧ ((report serial 200 review).2.map (·.kind)) = [EffectLateReview, EffectReportStep] ∧
+    ((report serial 200 review).2.headD default).late.task = "a" ∧
+    ((proposed afterReturn review).2.headD default).late.task = "a" := by
+  decide +kernel
+
+end Workflow.JoinedLateReviewWitness
