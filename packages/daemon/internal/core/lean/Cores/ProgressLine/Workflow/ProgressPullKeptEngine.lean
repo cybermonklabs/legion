@@ -166,13 +166,61 @@ theorem KeepsPQ.engineRejoinAttester {ti : Nat} (h : KeepsPQ a x ex) :
     KeepsPQ a (_root_.ProgressLine.Workflow.engineRejoinAttester x ti) ex := by
   have hph : phaseAt (SettleAttest.Rejoined (x.s.tasks.getD ti default)) ≠ Merging := by
     rw [phaseAt_rejoined]; exact phase_firstAttesting (h.lineFacts ti)
-  ok_unfold [_root_.ProgressLine.Workflow.engineRejoinAttester]
-  repeat' kq_step
+  -- The clear of the entered round (`clearRejoinedRound_frame`) writes the rows and the linked pull requests alone, and
+  -- each row it rewrites (`rejoinedRow`) keeps its task, place, role and completion: the rows stay sorted, and the
+  -- merger's row the walk reads at each key keeps its completion.
+  have hmapped : ∀ (y : Stepping) (f : Row → Row) (L : List PullRequest),
+      (∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role ∧ (f r).completed = r.completed) →
+      KeepsPQ a y ex → KeepsPQ a { y with s.rows := y.s.rows.map f, s.linked := L } ex := by
+    intro y f L hf hy
+    have hrowOf : ∀ (task : String) (place : Int64) (role : String) (rows : List Row),
+        (rowOf (rows.map f) task place role).2 = (rowOf rows task place role).2 ∧
+          (rowOf (rows.map f) task place role).1.completed = (rowOf rows task place role).1.completed := by
+      intro task place role rows
+      induction rows with
+      | nil => exact ⟨rfl, rfl⟩
+      | cons r rows ih =>
+        obtain ⟨h1, h2, h3, h4⟩ := hf r
+        rw [List.map_cons, rowOf_cons, rowOf_cons, h1, h2, h3]
+        split
+        · exact ⟨rfl, h4⟩
+        · exact ih
+    have hrowAt : ∀ (task : String) (place : Int64) (role : String),
+        (rowAt (y.s.rows.map f) task place role).completed = (rowAt y.s.rows task place role).completed := by
+      intro task place role
+      obtain ⟨hk, hc⟩ := hrowOf task place role y.s.rows
+      cases hfound : (rowOf y.s.rows task place role).2
+      · rw [hfound] at hk
+        rw [rowAt_completed_of_not_found hk, rowAt_completed_of_not_found hfound]
+      · rw [hfound] at hk
+        rw [rowAt_of_found hk, rowAt_of_found hfound]
+        exact hc
+    refine ⟨KeepsPN.mk hy.pn rfl, hy.roles, hy.pr, ?_, ?_⟩
+    · have hs : Heads.RowsSorted y.s.rows := hy.sorted
+      show Heads.RowsSorted (y.s.rows.map f)
+      unfold Heads.RowsSorted at hs ⊢
+      rw [List.pairwise_map]
+      refine List.Pairwise.imp ?_ hs
+      intro u v huv
+      obtain ⟨a1, a2, a3, -⟩ := hf u
+      obtain ⟨b1, b2, b3, -⟩ := hf v
+      exact Heads.RowBefore.congr ⟨a1, a2, a3⟩ ⟨b1, b2, b3⟩ huv
+    · intro hp u hu hid hd
+      have h3 : (rowAt (y.s.rows.map f) u.id u.«at» Merger).completed ≠ 0 := hd.2.2
+      rw [hrowAt] at h3
+      exact hy.done hp u hu hid ⟨hd.1, hd.2.1, h3⟩
+  have hC : ∀ (y : Stepping) (R : Task) (q : Int64) (st : LineStep), KeepsPQ a y ex →
+      KeepsPQ a (clearRejoinedRound y R q st) ex := by
+    intro y R q st hy
+    rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    exact hmapped y _ _ (fun r => by split <;> exact ⟨rfl, rfl, rfl, rfl⟩) hy
+  unfold _root_.ProgressLine.Workflow.engineRejoinAttester
+  dsimp only [Id.run, pure, bind]
+  repeat' split
   all_goals first
-    | exact KeepsPQ.put h rfl rfl rfl (TaskPN.rejoined (h.pn.task ti)) fun _ _ => nmd_phase hph
-    | exact nmd_phase hph
-    | (intros; exact nmd_phase hph)
-    | skip
+    | exact KeepsPQ.engineWait h
+    | (refine KeepsPQ.arrived (KeepsPQ.engineTell (hC _ _ _ _ ?_))
+       exact KeepsPQ.put h rfl rfl rfl (TaskPN.rejoined (h.pn.task ti)) fun _ _ => nmd_phase hph)
 
 end
 

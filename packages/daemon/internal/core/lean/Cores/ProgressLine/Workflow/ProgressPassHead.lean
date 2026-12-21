@@ -1108,11 +1108,12 @@ theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt
 /-- The rejoin of an attester whose own work is on main writes its task and a join, no evidence
 (`engineRejoinAttester`). -/
 theorem Ph.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineRejoinAttester st ti) := by
-  ok_unfold [_root_.ProgressLine.Workflow.engineRejoinAttester]
-  repeat' ph_step
-  all_goals first
-    | exact Ph.engineWait ‹_›
-    | (unfold _root_.ProgressLine.Workflow.engineTell; repeat' ph_step)
+  unfold _root_.ProgressLine.Workflow.engineRejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Ph.engineWait h
+  · rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    exact h
 
 theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnAttested st ti row) := by
