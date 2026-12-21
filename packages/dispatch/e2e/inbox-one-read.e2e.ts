@@ -33,10 +33,11 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
-import { sql } from "./psql";
 import { expect, type Page, test } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
+
+const reader = { login: "alice@example.com" };
 
 /** The reads the one read replaces, none of which the page may send: the asks read, the Inbox's
  *  threads read (`state=inbox`), the unread count's one-row page (`limit=1`) and the ask count.
@@ -77,7 +78,7 @@ interface Seeded {
 async function seed(): Promise<Seeded> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
-  const hers = await createIssue({ project: "CORE", title: "Alice's rollout" }, { login: "alice" });
+  const hers = await createIssue({ project: "CORE", title: "Alice's rollout" }, reader);
   const question = await createAsk(hers.key, { question: "Which rollout flag?" }, asSession());
   const questionReply = "The flag the canary used last week.";
   await createComment(hers.key, { ask_id: question.id, body: questionReply }, asSession());
@@ -91,11 +92,11 @@ async function seed(): Promise<Seeded> {
       ].join("\n"),
       title: "Rollout order",
     },
-    { login: "alice" }
+    reader
   );
   const runbook = await createIssue(
     { project: "CORE", spec: "# Runbook\n\nThe draft.\n", title: "Runbook" },
-    { login: "alice" }
+    reader
   );
   const approval = await requestApproval(
     runbook.primary_artifact_id,
@@ -106,42 +107,49 @@ async function seed(): Promise<Seeded> {
   const bobs = await createAsk(his.key, { question: "Drop the legacy column?" }, asSession());
   const theirs = await createIssue({ project: "CORE", title: "Carol's audit" }, { login: "carol" });
   const carols = await createAsk(theirs.key, { question: "Keep the audit log?" }, asSession());
-  const answeredThread = await seedAskThread(hers.key, "Ship on Friday?", "Shipped.");
-  const closing = await createIssue({ project: "CORE", title: "Clock fix" }, { login: "alice" });
-  const closedThread = await seedCommentThread(closing.key, "Fix the clock test.", "On it.");
-  await patchIssue(closing.key, { status: "done" });
+  const answeredThread = await seedAskThread(
+    hers.key,
+    "Ship on Friday?",
+    "Shipped.",
+    THREAD_SESSION,
+    reader
+  );
+  const closing = await createIssue({ project: "CORE", title: "Clock fix" }, reader);
+  const closedThread = await seedCommentThread(
+    closing.key,
+    "Fix the clock test.",
+    "On it.",
+    THREAD_SESSION,
+    reader
+  );
+  await patchIssue(closing.key, { status: "done" }, reader);
   await createComment(closing.key, { body: "Green now.", reply_to: closedThread }, asSession());
-  // A mention of alice by bob, written as the mention's own Inbox row (decision 6 of the plan):
-  // the row a write that names a person inserts, unread from the mention.
+  // Bob's comment enrolls Alice before she reads or replies to its thread.
   const mentioned = await createIssue(
     { project: "CORE", title: "Bob's question" },
     { login: "bob" }
   );
   const mention = await createComment(
     mentioned.key,
-    { body: "[@Alice](dispatch://person/alice), can you check this?" },
+    { body: `[@Alice](dispatch://person/${reader.login}), can you check this?` },
     { login: "bob" }
   );
-  await sql(`
-    insert into user_threads
-      (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
-    select 'alice', c.id, 'comment', 'CORE', c.issue_key,
-           c.created_at - interval '1 microsecond', c.created_at, c.id
-    from comments c where c.id = '${mention.id}'
-    on conflict (login, thread_id) do nothing
-  `);
-  const agent = await seedAgentThread({ body: "Status of the rollout?", replies: ["Green."] });
+  const agent = await seedAgentThread({
+    body: "Status of the rollout?",
+    reader,
+    replies: ["Green."],
+  });
   const other = await createIssue({ project: "CORE", title: "A quiet page" }, { login: "carol" });
   await expect
     .poll(async () => {
-      const asks = await getInbox();
+      const asks = await getInbox(reader);
       return {
         approval: asks.some((ask) => ask.kind === "approval"),
         decision: asks.some((ask) => ask.block_id != null),
       };
     })
     .toEqual({ approval: true, decision: true });
-  const asks = await getInbox();
+  const asks = await getInbox(reader);
   const decision = asks.find((ask) => ask.block_id != null && ask.issue_key === blocked.key);
   if (decision === undefined) throw new Error("the decision block's ask was not indexed");
   return {
@@ -175,7 +183,7 @@ test("a cold load of the Inbox sends the one read alone, and the rail draws its 
 }) => {
   test.skip(test.info().project.name === "iphone", "the rail is the desktop's");
   const seeded = await seed();
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, reader.login);
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 950, width: 1440 });
@@ -218,7 +226,7 @@ test("the drawer opened on an issue page reads the list once and draws its numbe
 }) => {
   test.skip(test.info().project.name === "iphone", "the drawer opens from the desktop's rail");
   const seeded = await seed();
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, reader.login);
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 950, width: 1440 });
@@ -251,7 +259,7 @@ test("the rows and the six Type views are the page's own, the mention and the cl
   browser,
 }) => {
   const seeded = await seed();
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, reader.login);
   try {
     const page = await context.newPage();
     await page.goto("/");
@@ -290,7 +298,7 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
 }) => {
   test.skip(test.info().project.name === "iphone", "the rail is the desktop's");
   const seeded = await seed();
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, reader.login);
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 950, width: 1440 });
@@ -359,7 +367,7 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
   const phone = test.info().project.name === "iphone";
   const context = await asUser(
     browser,
-    "alice",
+    reader.login,
     phone ? {} : { viewport: { height: 950, width: 1440 } }
   );
   try {

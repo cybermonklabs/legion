@@ -69,9 +69,10 @@ export async function seedCommentThread(
   issueKey: string,
   root: string,
   reply: string,
-  session: FakeSession = THREAD_SESSION
+  session: FakeSession = THREAD_SESSION,
+  reader?: { login: string }
 ): Promise<string> {
-  const head = await createComment(issueKey, { body: root });
+  const head = await createComment(issueKey, { body: root }, reader);
   await createComment(issueKey, { body: reply, reply_to: head.id }, asSession(session));
   return head.id;
 }
@@ -97,14 +98,15 @@ export async function seedAskThread(
   issueKey: string,
   question: string,
   reply: string,
-  session: FakeSession = THREAD_SESSION
+  session: FakeSession = THREAD_SESSION,
+  reader?: { login: string }
 ): Promise<string> {
   const ask = await createAsk(
     issueKey,
     { options: [{ label: "Ship" }, { label: "Hold" }], question },
     asSession(session)
   );
-  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] }, reader);
   await createComment(issueKey, { ask_id: ask.id, body: reply }, asSession(session));
   return ask.id;
 }
@@ -132,15 +134,17 @@ async function sessionReply(
 export async function seedAgentThread({
   body,
   delivery = "btw",
+  reader,
   replies,
   session = THREAD_SESSION,
 }: {
   body: string;
   delivery?: "aside" | "btw" | "steer";
+  reader?: { login: string };
   replies: readonly string[];
   session?: FakeSession;
 }): Promise<string> {
-  const sent = await createAgentMessage(session.session_id, { body, delivery });
+  const sent = await createAgentMessage(session.session_id, { body, delivery }, reader);
   for (const [index, reply] of replies.entries()) {
     await sessionReply(sent.id, reply, session, index > 0);
   }
