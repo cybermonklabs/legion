@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -290,6 +291,8 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				}
 				return
 			}
+			acceptancePlan(t, r, []string{"implementer"}, 1)
+			recordGateDaemonRun(t, r, number, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, row.head, at(15))
 			results, readiness := r.readinessAt(t, row.head, number)
 			if readiness != row.want || !results.Read || !slices.Equal(results.Failing, row.failing) {
 				t.Fatalf("at #%d's head %s the gate answers %+v and the bot reads %+v; want the results read, failing %v, and %+v",
@@ -353,6 +356,9 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
 	r.head(t, 70, partBranch, headCommit, nil)
 	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	acceptancePlan(t, r, []string{"implementer"}, 1)
+	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
+	recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, at(15))
 	r.pass(t, "p1", headCommit)
 	r.pass(t, "w1", newHeadCommit)
 
@@ -484,17 +490,11 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 
 func TestTheGateFailsAPullRequestDispatchHoldsNoHeadOf(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		verification string
-		wantError    bool
-	}{{gateCheck, true}, {"# Verification\n", false}} {
-		r := newGateRig(t, row.verification)
+	for _, verification := range []string{gateCheck, "# Verification\n"} {
+		r := newGateRig(t, verification)
 		_, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 99, mergebot.SnapshotChecks{})
-		if row.wantError && (err == nil || !strings.Contains(err.Error(), "acme/widgets#99")) {
+		if err == nil || !strings.Contains(err.Error(), "acme/widgets#99") {
 			t.Errorf("missing #99: error %v, want an error naming acme/widgets#99", err)
-		}
-		if !row.wantError && err != nil {
-			t.Errorf("no before_merge checks: error %v, want no error", err)
 		}
 	}
 }

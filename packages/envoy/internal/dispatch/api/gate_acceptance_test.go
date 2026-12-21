@@ -64,27 +64,21 @@ func acceptancePlan(t *testing.T, r gateRig, steps []string, generation int) {
 
 func passOwnerAcceptance(t *testing.T, r gateRig, head string) string {
 	t.Helper()
-	daemon := daemonSessionOf("GATE")
-	id := startRun(t, r.handler, "GATE", r.issue, "a", "acceptance", 2, 1, at(10))
-	putStepOK(t, r.handler, r.issue, id, map[string]any{
-		"actor": daemon, "task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
-		"result": "passed", "ended_at": at(15),
-	})
-	if head != "" {
-		putCommitsOK(t, r.handler, "/api/v1", r.issue, id, map[string]any{"actor": daemon, "end_commit": head})
-	}
-	return id
+	return recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, head, at(15))
 }
 
-func recordProvenGateDaemonRun(t *testing.T, r gateRig, place int, role, head string, now time.Time) {
+func recordGateDaemonRun(t *testing.T, r gateRig, number, place int, role, result, head string, now time.Time) string {
 	t.Helper()
 	step := workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: r.issue, Task: new("a"), Place: new(place),
 		Kind: new(workflowstore.StepKindStep), Role: new(role), Generation: new(int64(1)),
-		StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: r.repo, Number: 70},
+		StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: r.repo, Number: number},
+	}
+	if result != "" {
+		step.Result, step.EndedAt = new(result), new(now)
 	}
 	if head != "" {
-		step.Result, step.EndedAt, step.EndCommit = new(workflowstore.ResultPassed), new(now), new(head)
+		step.EndCommit = new(head)
 	}
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, r.served.deps.Store.Pool, func(tx pgx.Tx) error {
@@ -95,6 +89,7 @@ func recordProvenGateDaemonRun(t *testing.T, r gateRig, place int, role, head st
 	}); err != nil {
 		t.Fatalf("record proven daemon run on %s: %v", r.issue, err)
 	}
+	return step.ID
 }
 
 func requireAcceptanceReadiness(t *testing.T, r gateRig, head string, ready bool) {
@@ -144,7 +139,7 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 				r.head(t, row.number, "b71", accepted, nil)
 			}
 			if row.legion {
-				recordProvenGateDaemonRun(t, r, 1, "implementer", "", h.Clock.Now())
+				recordGateDaemonRun(t, r, 70, 1, "implementer", "", "", h.Clock.Now())
 			}
 			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 				t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
@@ -169,7 +164,11 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 		t.Parallel()
 		r, h := newAcceptanceGateRig(t, true)
 		head := h.Origin.SHA("p11")
-		recordProvenGateDaemonRun(t, r, 3, workflowstore.RoleAcceptance, head, h.Clock.Now())
+		recordGateDaemonRun(t, r, 70, 3, workflowstore.RoleAcceptance, workflowstore.ResultPassed, head, h.Clock.Now())
+		run, found, err := workflowstore.AcceptanceForPR(t.Context(), r.served.deps.Store.Pool, r.issue, r.repo, 70, "b70")
+		if commit, accepted := workflowstore.AcceptedCommit(run); err != nil || !found || !accepted || commit != head {
+			t.Fatalf("per-PR acceptance = %+v, found=%v, err=%v; want a pass at %s before testing the missing plan step", run, found, err, head)
+		}
 
 		results, readiness := r.readinessAt(t, head, 70)
 		if !results.AcceptanceRequired || results.AcceptancePassed || readiness.Ready ||
@@ -251,7 +250,7 @@ func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.
 					t.Fatalf("record the assignee's acceptance: HTTP %d", code)
 				}
 				requireAcceptanceReadiness(t, r, head, false)
-				recordProvenGateDaemonRun(t, r, 2, workflowstore.RoleAcceptance, head, h.Clock.Now())
+				passOwnerAcceptance(t, r, head)
 			} else {
 				if code := writePerson("bob"); code != http.StatusForbidden {
 					t.Fatalf("write an acceptance as a person who is not the assignee: HTTP %d, want 403", code)
@@ -285,6 +284,7 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
 	head := h.Origin.SHA("p11")
+	r.head(t, 70, "legion/"+r.issue, head, nil)
 	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 		t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
 	}
@@ -487,7 +487,7 @@ func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testi
 	}
 }
 
-func TestTheMergeBotDoesNotHoldAnIssueWithNoAcceptanceStep(t *testing.T) {
+func TestTheMergeBotRequiresAnAcceptanceWithoutAPlanAndAfterAPlanChanges(t *testing.T) {
 	t.Parallel()
 	t.Run("no plan", func(t *testing.T) {
 		r := newGateRig(t, "# Verification\n")
@@ -495,12 +495,12 @@ func TestTheMergeBotDoesNotHoldAnIssueWithNoAcceptanceStep(t *testing.T) {
 		if err != nil || plan != nil {
 			t.Fatalf("no-plan fixture has plan=%+v, error=%v; want no plan", plan, err)
 		}
-		requireAcceptanceReadiness(t, r, headCommit, true)
+		requireAcceptanceReadiness(t, r, headCommit, false)
 	})
 	t.Run("default plan without acceptance", func(t *testing.T) {
 		r, h := newAcceptanceGateRig(t, false)
 		head := h.Origin.SHA("p11")
-		requireAcceptanceReadiness(t, r, head, true)
+		requireAcceptanceReadiness(t, r, head, false)
 		passOwnerAcceptance(t, r, head)
 		requireAcceptanceReadiness(t, r, head, true)
 		acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 2)
