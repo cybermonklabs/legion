@@ -1068,7 +1068,7 @@ export type BuildSide = "candidate" | "base";
  * Installs the insertion probe in `page` as `__insertionProbe`. Serialized into the page, so it
  * names nothing outside itself and its arguments: `kinds`, the shared holder list, `side`, the
  * build the page runs, `shown` and `demanded`, the shared in-view and demand rules, `head` and
- * `headTimed`, the pane's head and the one part of it the application times (`PANE_HEAD`,
+ * `headTimed`, the pane's head and the parts of it the application times (`PANE_HEAD`,
  * `PANE_HEAD_TIMED`), `changes`, what changes those rules' answers (`VIEW_CHANGES`), and `moves`,
  * the read-only watch of what the page's layout moves into view (`watchMoves`).
  *
@@ -1077,8 +1077,8 @@ export type BuildSide = "candidate" | "base";
  * build and that carries no `elementtiming` the press's identifier, so Chromium reports that first
  * paint and another tag is never displaced. Each kind's other build's selector names elements this
  * build does not time (`main`'s Send button holds its words; the candidate's holds a text box that
- * does), so it is not read. In the pane's head it tags only Approve and what it holds, as the
- * application does, whether or not the head is part of the result yet. It notes when each tagged
+ * does), so it is not read. In the pane's head it tags only the parts the application times there
+ * and what they hold, whether or not the head is part of the result yet. It notes when each tagged
  * element inside the result was put in, observes element paints, watches each element painted
  * out of view as it moves into view, and reads the view at each mark of the page and, on the
  * candidate, at its arming and in each frame after a change.
