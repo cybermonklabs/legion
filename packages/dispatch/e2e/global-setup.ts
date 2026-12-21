@@ -51,6 +51,13 @@
  *  (`e2e/harness-signin.ts`) the servers have no dev sign-in to check that with; there the one
  *  spec it runs signs a person in through the issuer and asks both processes who they are.
  *
+ *  THE CORPUS RUN'S WAIT. A `DISPATCH_E2E_CORPUS=1` run's stacks boot over a seeded or copied
+ *  database, where each server's first start counts every ask (cybermonklabs/legion#10660) beside
+ *  whatever a row would time. After the preflight it waits, for each stack's database, until that
+ *  count is settled, at most `DISPATCH_E2E_KEPT_SETTLE_SECONDS` (default 1,800), and fails the run
+ *  past it (`e2e/kept-settle.ts`). Every other run boots over a fresh, migrated database and does
+ *  not wait.
+ *
  *  THE COMMAND'S TRANSPILER CACHE. Every run that reaches a server - the stacks this hook starts,
  *  a deployed server, or servers a person started - gets one directory of its own where Bun keeps
  *  the compiled modules of each `dispatch` command a row starts (`e2e/cli-transpiler-cache.ts`
@@ -79,6 +86,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { settleCorpusStacks } from "./kept-settle";
 import { stubSelection } from "./stub/selection";
 
 /** What this module's own lines are prefixed with, as the pool's are with its name. */
@@ -299,6 +307,9 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  // A corpus run's servers booted over a seeded or copied database: no row starts before the ask
+  // kept count is settled there (e2e/kept-settle.ts).
+  await settleCorpusStacks(stacks, process.env);
   // Last, once every check has passed: a hook that throws returns no function to remove it, so a
   // directory made before a check that failed would be left behind.
   return openCliTranspilerCache();
