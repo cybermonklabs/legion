@@ -40,9 +40,9 @@ Read the named steps in `proof.log`:
 
 ## Negative control
 
-The base daemon's [`sendPending`](https://github.com/cybermonklabs/legion/blob/eee112d166fdc13f36c28d5243afa0499d56be9d/packages/daemon/internal/supervise/delivery.go#L1280-L1296) sends only when the claim is ready or idle. The base daemon speaks the prompt protocol, not the Envoy task protocol; swapping in that binary would also prevent this proof from starting the first tool on an Envoy task. The control keeps the test's listener, pane and task protocol intact and restores only the base's working-state hold in `sendPending`.
+On the main-based control branch, the daemon starts the first, idle task with a worker-stream prompt. The driver accepts that carrier for the first task: the store must confirm the task and the pane must start its tool. When the claim is working, main [queues the newer task without sending it](https://github.com/cybermonklabs/legion/blob/4c1f1df4943965bf9f7744cef03b2b0f69e225e1/packages/daemon/internal/supervise/table.go#L1872-L1875). The control branch adds the driver and its fixtures but does not change the daemon.
 
-For a local control, give the same command `--control`. It copies the checkout, applies `controls/mid-turn-task/hold-while-working.patch` there and runs the same test. It accepts only a Go test failure that passed `tool-running` and printed this exact line:
+For a local control on the Envoy branch, give the same command `--control`. It copies the checkout and applies `controls/mid-turn-task/hold-while-working.patch` to restore the working-state hold in `sendPending`, without changing either carrier. Both controls must pass `tool-running` and fail with this exact line:
 
 ```text
 FAIL published-during-tool: the newer task was queued but not published while the tool was running
@@ -50,10 +50,4 @@ FAIL published-during-tool: the newer task was queued but not published while th
 
 That line requires the newer task to exist in the store, no publish of it to have reached the listener front, and the original tool still to be running. A build error or a refused command is not the expected failure.
 
-For the hosted control, apply the patch on a branch of the proof head, commit and push that control branch, and dispatch the same script by name. For example, from the control branch before committing it:
-
-```sh
-git apply scripts/e2e/controls/mid-turn-task/hold-while-working.patch
-```
-
-After pushing, run `gh workflow run e2e.yaml --ref <control-branch> -f script=mid-turn-task`. The job must be red and its downloaded `proof.log` must contain the exact line above. Dispatch the unpatched proof branch with the same script name for the green run.
+Run `gh workflow run e2e.yaml --ref <main-based-control-branch> -f script=mid-turn-task` to observe main's hold. The job must be red and its downloaded `proof.log` must contain the exact line above. Dispatch the unpatched Envoy branch with the same script name for the green run.
