@@ -8,7 +8,7 @@ body: |-
     `connectionBudget` (the instance's `maxConnections`, its `otherDatabases`, each role's budget and
     the other processes that connect), renders both settings from it, counting the app pods a roll
     runs at once, and refuses at preview a server budget under those pods or a sum above the
-    instance, naming every term. Migration `20261221053000_role_statement_timeout` gives the
+    instance, naming every term. Migration `20261221120000_role_statement_timeout` gives the
     server's role a default `statement_timeout` of 30 s in its database, so a statement that runs
     past it fails with SQLSTATE 57014. Transactional migrations use the runner's five-minute bound
     or declare `-- pgmigrate:statement-timeout <Go duration>`; a concurrent index drop runs under
@@ -26,7 +26,9 @@ body: |-
     delete, an upload, an issue's creation, the decisions step's restore) runs that index's reads
     and writes at 150 s and keeps its own bound for the rest; a document's `block_refs` stamp after
     its event, the excerpt reconciliation's record of a document and the marking that owes a stale
-    document's excerpts run at 150 s too; the other statements that
+    document's excerpts run at 150 s too; an ask's count, read or kept, runs at 170 s with the
+    backlink count, the kept count worker's reads of the links included; the repair of a
+    detach-pending `text_trees` partition attaches it again at its detach's 55 s; the other statements that
     no Insights row names, 12 rows of `pg_stat_statements` at 30 to 64 s and one row of 4,809,105
     calls, run under the default. Each statement that only takes a lock, a row or a table lock included, lifts the
     session's default while keeping any bound its transaction set of its own. Two operator passes,

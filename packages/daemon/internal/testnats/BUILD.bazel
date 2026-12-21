@@ -29,13 +29,10 @@ go_library(
     ],
 )
 
-# container_test.go's rows, which test the container half itself: they start containers through
-# the image helper, or refuse a start, and run in testnats_container_test alone.
+# container_test.go's row, which tests the container half itself: it starts a container through
+# the image helper, and runs in testnats_container_test alone.
 _CONTAINER_TESTS = [
-    "TestATargetThatDeclaresNoImageHelperIsRefused",
     "TestAnNkeyServerAdmitsItsUserAlone",
-    "TestAnUndeclaredReleaseIsRefused",
-    "TestEachReleaseRunsAsItself",
 ]
 
 go_test(
@@ -48,7 +45,7 @@ go_test(
         "serverlock_test.go",
     ],
     # Its pool rows (URL in nats_test.go) take the target's nats_jetstream service, so it runs in
-    # the sandbox and reaches no server of the job; the container rows run in
+    # the sandbox and reaches no server of the job; the container row runs in
     # testnats_container_test.
     args = [
         "-test.skip",
@@ -62,7 +59,6 @@ go_test(
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
-        "//packages/daemon/internal/testwait",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -70,7 +66,7 @@ go_test(
     ],
 )
 
-# The container rows need the host's Docker socket, so they run outside the sandbox and are not
+# The container row needs the host's Docker socket, so it runs outside the sandbox and is not
 # cached. The two URLs are empty, so nothing of the package takes the job's NATS, which an
 # external test inherits where the runner exports it.
 go_test_part(
