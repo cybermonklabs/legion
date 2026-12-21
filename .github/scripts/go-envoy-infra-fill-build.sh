@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # ci-caches.yaml's envoy-infra fill, step "Build what this runner's host-go readers of the infra
 # module build", run from packages/envoy/infra. On x86_64, release-envoy-infra.yaml's vet with the
-# live-test tags and the test binaries of its go test, which host_pulumilive_test's build of the
-# provider links too; on arm64, the darwin vet, which runs cmd/vet through go-vet-tool.sh, as
-# //packages/envoy/infra:go_vet_darwin does (bazel/go/defs.bzl, go_vet_darwin).
+# live-test tags and the test binaries of its go test, whose Pulumi SDK compiles
+# host_pulumilive_test's host-go build of an SDK consumer reuses; on arm64, the darwin vet, which
+# runs cmd/vet through go-vet-tool.sh, as //packages/envoy/infra:go_vet_darwin does
+# (bazel/go/defs.bzl, go_vet_darwin).
 set -e
 
 if [ "$RUNNER_ARCH" = X64 ]; then
