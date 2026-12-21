@@ -1,6 +1,7 @@
 package storeaudit_test
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -30,16 +31,25 @@ func register(t *testing.T) storesites.List {
 // build, which records each request's site (Decision 11).
 var builds = []build{untagged, storeaudit}
 
-// countRuns makes t fail when its subtests made no run: a filter that selects none passes nothing.
-func countRuns(t *testing.T) *int {
+// eachBuild runs each build of one process's run as a subtest named by the build, on a cluster of
+// the test's own, and fails t when a filter left it no run: a filter that selects none tests
+// nothing.
+func eachBuild(t *testing.T, name string, run func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result) {
 	t.Helper()
-	runs := new(int)
-	t.Cleanup(func() {
-		if *runs == 0 {
-			t.Error("no subtest of this test made a run: a filter that selects none tests nothing")
-		}
-	})
-	return runs
+	list := register(t)
+	p := processNamed(t, list, name)
+	c := startCluster(t, len(builds))
+	runs := 0
+	for _, b := range builds {
+		t.Run(string(b), func(t *testing.T) {
+			if run(t, c, list, p, b) != nil {
+				runs++
+			}
+		})
+	}
+	if runs == 0 {
+		t.Error("no subtest of this test made a run: a filter that selects none tests nothing")
+	}
 }
 
 // judgeRun fails t on what fails every run: a connection the account read refuses, and in the
@@ -57,13 +67,7 @@ func judgeRun(t *testing.T, res *result) {
 // judgeNoWrites fails t on each write from each of the three sources.
 func judgeNoWrites(t *testing.T, res *result) {
 	t.Helper()
-	for _, source := range slices.Sorted(func(yield func(string) bool) {
-		for source := range res.Writes {
-			if !yield(source) {
-				return
-			}
-		}
-	}) {
+	for _, source := range slices.Sorted(maps.Keys(res.Writes)) {
 		for _, write := range res.Writes[source] {
 			t.Errorf("%s %s on the %s hub %s wrote a store, seen by the %s: %s", res.Process, res.Build, res.Hub, res.Account, source, write)
 		}
@@ -87,104 +91,132 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 	return keys
 }
 
-// TestNoSwitchedProcessWritesOnTheFirstHub: on a hub whose stores the owning code made with the
-// variable unset, with the settings an owning process writes back changed by the hub's admin,
-// each process of R1 with the variable writes no store, from any of the three sources, and
-// reaches each open site of a store it needs under production's settings.
-func TestNoSwitchedProcessWritesOnTheFirstHub(t *testing.T) {
-	list := register(t)
-	c := startCluster(t, len(r1)*len(builds))
-	runs := countRuns(t)
-	for _, name := range r1 {
-		t.Run(name, func(t *testing.T) {
-			p := processNamed(t, list, name)
-			for _, b := range builds {
-				acc := c.account(t)
-				fill := c.fillFirst(t, list, acc)
-				r := productionRun(p, firstHub, b, true)
-				res := c.execute(t, list, acc, r, fill)
-				*runs++
-				judgeRun(t, res)
-				judgeNoWrites(t, res)
-				if b == storeaudit {
-					for _, site := range opensOf(list, name, r.settings) {
-						if !res.reached[site] {
-							t.Errorf("%s on the first hub reached no open site %s", name, site)
-						}
-					}
-				}
-				c.clearAccount(t, acc)
-			}
-		})
-	}
+// Each of the audit's four tests is one top-level test per process of R1, since the repository's
+// shards split a target by top-level test, and one test's runs of the four processes, each in two
+// builds, measure over 450 s together (sw-audit-runs Step 3).
+
+func TestNoSwitchedProcessWritesOnTheFirstHubInTheWebhookListener(t *testing.T) {
+	noSwitchedProcessWritesOnTheFirstHub(t, storesites.WebhookListener)
 }
 
-// TestEachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, each process of
-// R1 with the variable stops or waits, and its output names a store.
-func TestEachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T) {
-	list := register(t)
-	c := startCluster(t, len(r1)*len(builds))
-	runs := countRuns(t)
-	for _, name := range r1 {
-		t.Run(name, func(t *testing.T) {
-			p := processNamed(t, list, name)
-			for _, b := range builds {
-				acc := c.account(t)
-				r := productionRun(p, emptyHub, b, true)
-				r.serving = 45 * time.Second
-				res := c.execute(t, list, acc, r, nil)
-				*runs++
-				judgeRun(t, res)
-				for i, start := range res.Starts {
-					if start.ServedAfter != "" {
-						t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
-					}
-				}
-				if len(res.Waited) == 0 {
-					t.Errorf("%s %s on the empty hub named no store in its output", name, b)
-				}
-				judgeNoWrites(t, res)
-				c.clearAccount(t, acc)
-			}
-		})
-	}
+func TestNoSwitchedProcessWritesOnTheFirstHubInTheListenerBesideDispatch(t *testing.T) {
+	noSwitchedProcessWritesOnTheFirstHub(t, storesites.DispatchListener)
 }
 
-// TestTheMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's
-// Apply and the session listener filled with the variable unset, each process of R1 with the
-// variable opens each store it needs and waits for none, with zero writes.
-func TestTheMakersMakeEveryNeededStore(t *testing.T) {
-	list := register(t)
-	c := startCluster(t, len(r1)*len(builds))
-	runs := countRuns(t)
-	for _, name := range r1 {
-		t.Run(name, func(t *testing.T) {
-			p := processNamed(t, list, name)
-			for _, b := range builds {
-				acc := c.account(t)
-				fill := c.fillApplied(t, list, acc)
-				r := productionRun(p, appliedHub, b, true)
-				res := c.execute(t, list, acc, r, fill)
-				*runs++
-				judgeRun(t, res)
-				judgeNoWrites(t, res)
-				for i, start := range res.Starts {
-					if p.ServingPoint != "" && start.ServedAfter == "" {
-						t.Errorf("%s %s on the applied hub reached no serving point at start %d: it waits for a store", name, b, i+1)
-					}
+func TestNoSwitchedProcessWritesOnTheFirstHubInDispatch(t *testing.T) {
+	noSwitchedProcessWritesOnTheFirstHub(t, storesites.Dispatch)
+}
+
+func TestNoSwitchedProcessWritesOnTheFirstHubInTheReachBackJob(t *testing.T) {
+	noSwitchedProcessWritesOnTheFirstHub(t, storesites.ReachBack)
+}
+
+// noSwitchedProcessWritesOnTheFirstHub: on a hub whose stores the owning code made with the
+// variable unset, with the settings an owning process writes back changed by the hub's admin, the
+// process with the variable writes no store, from any of the three sources, and reaches each open
+// site of a store it needs under production's settings.
+func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name string) {
+	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
+		acc := c.account(t)
+		fill := c.fillFirst(t, list, acc)
+		r := productionRun(p, firstHub, b, true)
+		res := c.execute(t, list, acc, r, fill)
+		judgeRun(t, res)
+		judgeNoWrites(t, res)
+		if b == storeaudit {
+			for _, site := range opensOf(list, name, r.settings) {
+				if !res.reached[site] {
+					t.Errorf("%s on the first hub reached no open site %s", name, site)
 				}
-				for _, failure := range res.Readiness {
-					t.Errorf("%s %s on the applied hub failed a readiness read: %s", name, b, failure)
-				}
-				for _, store := range neededStores(list, name, r.settings) {
-					if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
-						t.Errorf("%s %s on the applied hub never requested %s, a store it needs", name, b, store)
-					}
-				}
-				c.clearAccount(t, acc)
 			}
-		})
-	}
+		}
+		c.clearAccount(t, acc)
+		return res
+	})
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheWebhookListener(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.WebhookListener)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheListenerBesideDispatch(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.DispatchListener)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInDispatch(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.Dispatch)
+}
+
+func TestEachSwitchedProcessNamesAStoreOnTheEmptyHubInTheReachBackJob(t *testing.T) {
+	eachSwitchedProcessNamesAStoreOnTheEmptyHub(t, storesites.ReachBack)
+}
+
+// eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
+// variable stops or waits, and its output names a store.
+func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
+	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
+		acc := c.account(t)
+		r := productionRun(p, emptyHub, b, true)
+		r.serving = 45 * time.Second
+		res := c.execute(t, list, acc, r, nil)
+		judgeRun(t, res)
+		for i, start := range res.Starts {
+			if start.ServedAfter != "" {
+				t.Errorf("%s %s on the empty hub served its point at start %d, %s after it: it neither stopped nor waited", name, b, i+1, start.ServedAfter)
+			}
+		}
+		if len(res.Waited) == 0 {
+			t.Errorf("%s %s on the empty hub named no store in its output", name, b)
+		}
+		judgeNoWrites(t, res)
+		c.clearAccount(t, acc)
+		return res
+	})
+}
+
+func TestTheMakersMakeEveryNeededStoreInTheWebhookListener(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.WebhookListener)
+}
+
+func TestTheMakersMakeEveryNeededStoreInTheListenerBesideDispatch(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.DispatchListener)
+}
+
+func TestTheMakersMakeEveryNeededStoreInDispatch(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.Dispatch)
+}
+
+func TestTheMakersMakeEveryNeededStoreInTheReachBackJob(t *testing.T) {
+	theMakersMakeEveryNeededStore(t, storesites.ReachBack)
+}
+
+// theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
+// the session listener filled with the variable unset, the process with the variable opens each
+// store it needs and waits for none, with zero writes.
+func theMakersMakeEveryNeededStore(t *testing.T, name string) {
+	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
+		acc := c.account(t)
+		fill := c.fillApplied(t, list, acc)
+		r := productionRun(p, appliedHub, b, true)
+		res := c.execute(t, list, acc, r, fill)
+		judgeRun(t, res)
+		judgeNoWrites(t, res)
+		for i, start := range res.Starts {
+			if p.ServingPoint != "" && start.ServedAfter == "" {
+				t.Errorf("%s %s on the applied hub reached no serving point at start %d: it waits for a store", name, b, i+1)
+			}
+		}
+		for _, failure := range res.Readiness {
+			t.Errorf("%s %s on the applied hub failed a readiness read: %s", name, b, failure)
+		}
+		for _, store := range neededStores(list, name, r.settings) {
+			if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
+				t.Errorf("%s %s on the applied hub never requested %s, a store it needs", name, b, store)
+			}
+		}
+		c.clearAccount(t, acc)
+		return res
+	})
 }
 
 // writesOf is whether a site the register lists, reached by p under run, can create or update a
@@ -201,33 +233,41 @@ func writesOf(list storesites.List, p string, run storesites.Settings) bool {
 	return false
 }
 
-// TestTheControlsSeeEachGatedWrite: each process of R1 alone with the variable unset, on an
-// account holding each store it needs at which the register names no create site of it, sends at
-// least one create or update, which the three sources see; a process whose register names no
-// create or update site is skipped by name.
-func TestTheControlsSeeEachGatedWrite(t *testing.T) {
+func TestTheControlsSeeEachGatedWriteInTheWebhookListener(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.WebhookListener)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheListenerBesideDispatch(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.DispatchListener)
+}
+
+func TestTheControlsSeeEachGatedWriteInDispatch(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.Dispatch)
+}
+
+func TestTheControlsSeeEachGatedWriteInTheReachBackJob(t *testing.T) {
+	theControlsSeeEachGatedWrite(t, storesites.ReachBack)
+}
+
+// theControlsSeeEachGatedWrite: the process alone with the variable unset, on an account holding
+// each store it needs at which the register names no create site of it, sends at least one
+// create or update, which the three sources see; a process whose register names no create or
+// update site is skipped by name.
+func theControlsSeeEachGatedWrite(t *testing.T, name string) {
 	list := register(t)
-	c := startCluster(t, len(r1)*len(builds))
-	runs := countRuns(t)
-	for _, name := range r1 {
-		t.Run(name, func(t *testing.T) {
-			p := processNamed(t, list, name)
-			r := productionRun(p, controlHub, untagged, false)
-			if !writesOf(list, name, r.settings) {
-				t.Logf("%s: the register names no create or update site of it under its production settings, so it has no control to see", name)
-			}
-			for _, b := range builds {
-				acc := c.account(t)
-				fill := c.fillControl(t, list, acc, name, r.settings)
-				r.build = b
-				res := c.execute(t, list, acc, r, fill)
-				*runs++
-				judgeRun(t, res)
-				if writesOf(list, name, r.settings) && res.writes() == 0 {
-					t.Errorf("%s %s with the variable unset sent no create or update the three sources saw", name, b)
-				}
-				c.clearAccount(t, acc)
-			}
-		})
+	if production := productionRun(processNamed(t, list, name), controlHub, untagged, false); !writesOf(list, name, production.settings) {
+		t.Skipf("%s: the register names no create or update site of it under its production settings, so it has no control to see", name)
 	}
+	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
+		r := productionRun(p, controlHub, b, false)
+		acc := c.account(t)
+		fill := c.fillControl(t, list, acc, name, r.settings)
+		res := c.execute(t, list, acc, r, fill)
+		judgeRun(t, res)
+		if res.writes() == 0 {
+			t.Errorf("%s %s with the variable unset sent no create or update the three sources saw", name, b)
+		}
+		c.clearAccount(t, acc)
+		return res
+	})
 }
