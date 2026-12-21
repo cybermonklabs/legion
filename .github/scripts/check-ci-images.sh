@@ -160,6 +160,19 @@
 #      every workspace build and in Bazel (MODULE.bazel's go_deps reads go.work), and a second
 #      line that gives ARG NATS_COMMIT a value: a stage's own value overrides the one before the
 #      first FROM, so with two the commit a stage fetches need not be the one this rule reads.
+#  14. a `version` or `git_commit` key on a row that is not built from
+#      .github/nats-hub/nats-hub.Dockerfile, and on the row that is: either key missing or not a
+#      string, a `version` that is not that Dockerfile's ARG NATS_VERSION, a `git_commit` that is
+#      not 7 lowercase hex characters beginning its ARG NATS_COMMIT, and a Dockerfile that gives
+#      ARG NATS_VERSION no value or more than one. The image's build stamps the server with
+#      v${NATS_VERSION} and `git rev-parse --short=7` of NATS_COMMIT, which the server announces,
+#      and a built row names no upstream release to read them from, so the row records that pair
+#      for packages/envoy's testnats tests, which hold the image's server and the nats-server the
+#      tests link to it. A cut that moved the ARGs and the replaces without the row (rule 13 passes
+#      it) would leave those tests comparing with a pair the image does not announce. A copied
+#      image's server announces its upstream release, and no other image this repository builds
+#      is a NATS server, so no other row records one. YAML reads an unquoted run of digits as a
+#      number, so the row writes `git_commit` in double quotes.
 #
 # IN PACKAGE MODE:
 #
@@ -504,6 +517,12 @@ NATS_REPLACE = re.compile(
     rf"^(?:replace\s+)?{re.escape(NATS_SERVER_MODULE)}(?:\s+\S+)?\s+=>\s+(\S+)(?:\s+(\S+))?\s*$"
 )
 PSEUDO_COMMIT = re.compile(r"\d{14}-([0-9a-f]{12})$")
+# Rule 14: the keys of the nats-hub row that record what its image's server announces, the ARG
+# lines of NATS_HUB_DOCKERFILE that give NATS_VERSION a value (the version its build stamps), and
+# the short commit its build stamps, `git rev-parse --short=7` of NATS_COMMIT.
+ANNOUNCED_KEYS = ("version", "git_commit")
+NATS_VERSION_VALUE = re.compile(r"^\s*(?i:ARG)\s+(?:\S+\s+)*NATS_VERSION=(\S*)")
+SHORT_COMMIT = re.compile(r"[0-9a-f]{7}")
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
@@ -2233,6 +2252,106 @@ if NATS_GO_WORK.is_file():
                     f"files hold the fork's replace."
                 )
 
+# ---------------------------------------------------------------- rule 14: the hub row's server
+# The nats-hub row records the version and the git_commit its image's server announces, which that
+# image's build stamps from ARG NATS_VERSION and from ARG NATS_COMMIT, so the row is held to both.
+version_values: list[tuple[int, str]] = []
+if hub_text is not None:
+    for number, text in enumerate(hub_text.splitlines(), 1):
+        found = NATS_VERSION_VALUE.match(text)
+        if found:
+            version_values.append((number, found.group(1)))
+hub_version_line, hub_version = version_values[0] if len(version_values) == 1 else (1, "")
+hub_rows_held = 0
+for row in rows:
+    kind_and_source = row_kind(row)
+    if kind_and_source is None:
+        continue  # rule 1 has refused it
+    kind, source = kind_and_source
+    if kind != BUILT or Path(source) != NATS_HUB_DOCKERFILE:
+        for key in ANNOUNCED_KEYS:
+            if key in row:
+                problems.append(
+                    f"{CI_IMAGES}:{key_line(row, key)}: the row "
+                    f"{'copied' if kind == UPSTREAM else 'built'} from {one_line(source)} carries "
+                    f"{key}, and only the row built from {NATS_HUB_DOCKERFILE} records the server "
+                    f"its image announces: a copied image's server announces its upstream release, "
+                    f"and no other image this repository builds is a NATS server. Delete it."
+                )
+        continue
+    row_line = line_of(row)
+    if hub_text is not None and not version_values:
+        problems.append(
+            f"{NATS_HUB_DOCKERFILE}:1: this file gives ARG NATS_VERSION no value, and the row built "
+            f"from it ({CI_IMAGES}:{row_line}) records the version its build stamps into the "
+            f"server. Give it one value, before the first FROM."
+        )
+    elif len(version_values) > 1:
+        numbers = [number for number, _ in version_values]
+        problems.append(
+            f"{NATS_HUB_DOCKERFILE}:{numbers[1]}: ARG NATS_VERSION is given a value on "
+            f"{len(numbers)} lines ({', '.join(map(str, numbers))}), and the row built from this "
+            f"file ({CI_IMAGES}:{row_line}) records the one version its build stamps into the "
+            f"server. Give it one value, before the first FROM, and bring it into a stage with "
+            f"`ARG NATS_VERSION` alone."
+        )
+    held = True
+    for key in ANNOUNCED_KEYS:
+        value = row.get(key)
+        if value is None or value == "":
+            if key == "version":
+                what, give = "version", f"version: {hub_version or '<ARG NATS_VERSION>'}"
+            else:
+                short = hub_commit[:7] or "<the first 7 hex characters of ARG NATS_COMMIT>"
+                what, give = "short commit", f'git_commit: "{short}"'
+            problems.append(
+                f"{CI_IMAGES}:{row_line}: the row built from {NATS_HUB_DOCKERFILE} has no {key}, the "
+                f"{what} its image's server announces, which packages/envoy's testnats tests hold "
+                f"that server and the nats-server the tests link to. Give it {give}."
+            )
+            held = False
+        elif not isinstance(value, str):
+            read_as = (
+                "a boolean" if isinstance(value, bool)
+                else "a number" if isinstance(value, (int, float))
+                else f"a {type(value).__name__}"
+            )
+            problems.append(
+                f"{CI_IMAGES}:{key_line(row, key)}: YAML reads the {key} of the row built from "
+                f"{NATS_HUB_DOCKERFILE} as {read_as}, not a string, so no reader can compare it "
+                f"with what the server announces. Write it in double quotes."
+            )
+            held = False
+    version, git_commit = row.get("version"), row.get("git_commit")
+    if isinstance(version, str) and version and hub_version and version != hub_version:
+        problems.append(
+            f"{CI_IMAGES}:{key_line(row, 'version')}: the row built from {NATS_HUB_DOCKERFILE} says "
+            f"its image's server announces version {one_line(version)}, and that Dockerfile builds "
+            f"nats-server {hub_version} (ARG NATS_VERSION, line {hub_version_line}), which its build "
+            f"stamps as the version the server announces. Move the row's version with the ARG."
+        )
+        held = False
+    if isinstance(git_commit, str) and git_commit:
+        if not SHORT_COMMIT.fullmatch(git_commit):
+            problems.append(
+                f"{CI_IMAGES}:{key_line(row, 'git_commit')}: the row built from "
+                f"{NATS_HUB_DOCKERFILE} has git_commit {one_line(git_commit)}, which is not 7 "
+                f"lowercase hex characters, the short commit its image's build stamps (git "
+                f"rev-parse --short=7 of ARG NATS_COMMIT) and its server announces."
+            )
+            held = False
+        elif hub_commit and not hub_commit.startswith(git_commit):
+            problems.append(
+                f"{CI_IMAGES}:{key_line(row, 'git_commit')}: the row built from "
+                f"{NATS_HUB_DOCKERFILE} says its image's server announces git_commit {git_commit}, "
+                f"and that Dockerfile builds the fork commit {hub_commit} (ARG NATS_COMMIT, line "
+                f"{hub_line}), which its build stamps as {hub_commit[:7]}. Move the row's git_commit "
+                f"with the ARG and the three replaces."
+            )
+            held = False
+    if held and hub_version and hub_commit:
+        hub_rows_held += 1
+
 # ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The files git tracks (the tracked list above).
 
@@ -2292,6 +2411,7 @@ verdict(
     f"test holds its tag to name that tag's digest; of {len(swept)} tracked text file(s) "
     f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list; the "
     f"nats-hub image's ARG NATS_COMMIT is the fork commit the nats-server replace of "
-    f"{len(nats_replaces)} go.mod file(s) pins",
+    f"{len(nats_replaces)} go.mod file(s) pins; {hub_rows_held} row(s) record the version and "
+    f"git_commit their image's server announces, at the ARGs its Dockerfile builds with",
 )
 PY

@@ -75,13 +75,20 @@ TAR_BUILD=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f
 TAR_BUILD_NEXT=sha256:93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
 TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
 TAR_LABEL=legion.tar-build-image.source-sha256
+# The digest of the fixtures' nats-hub row, a row only main builds, and the version its fixture
+# Dockerfile's ARG NATS_VERSION names, which rule 14 holds the row's `version` to.
+NATS_HUB=sha256:a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
+NATS_HUB_VERSION=2.15.4
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # The nats-server fork commit the fixture's nats-hub Dockerfile builds (ARG NATS_COMMIT), and the
 # pseudo-version of that commit every fixture go.mod replaces nats-server with, which rule 13
-# holds the two to. NATS_FORK_OTHER is another commit's pseudo-version.
+# holds the two to. NATS_FORK_OTHER is another commit's pseudo-version. NATS_FORK_SHORT is the
+# commit's first seven hex characters, the git_commit its image's server announces, which rule 14
+# holds the nats-hub row's `git_commit` to.
 NATS_FORK_COMMIT=0123456789ab0123456789ab0123456789ab0123
 NATS_FORK_VERSION=v2.0.0-20261221025907-0123456789ab
 NATS_FORK_OTHER=v2.0.0-20261222000000-fedcba987654
+NATS_FORK_SHORT=0123456
 # The three go.mod files whose nats-server replace rule 13 reads.
 NATS_GO_MODS="packages/envoy/go.mod packages/daemon/go.mod packages/envoy/infra/go.mod"
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
@@ -237,6 +244,7 @@ RUN echo the CI tools
 YAML
   cat > "$root/.github/nats-hub/nats-hub.Dockerfile" <<YAML
 ARG NATS_COMMIT=$NATS_FORK_COMMIT
+ARG NATS_VERSION=$NATS_HUB_VERSION
 FROM $REGISTRY@$NATS
 RUN echo the clustered hub server
 YAML
@@ -493,6 +501,19 @@ tar_stage() {
 FROM $REGISTRY@$2 AS tar
 RUN echo the tar this image builds
 YAML
+}
+
+# nats_hub_row <root> [<line>...]: appends the nats-hub row, a row only main builds, with each
+# <line> after its digest as written: the `version:` and `git_commit:` a case gives it, or leaves
+# out, or spells wrong.
+nats_hub_row() {
+  local root=$1 line
+  shift
+  printf '  - built: .github/nats-hub/nats-hub.Dockerfile\n    tag: nats-hub-%s\n    digest: %s\n' \
+    "${NATS_HUB:7:8}" "$NATS_HUB" >> "$root/.github/ci-images.yaml"
+  for line in "$@"; do
+    printf '    %s\n' "$line" >> "$root/.github/ci-images.yaml"
+  done
 }
 
 # recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the
@@ -1564,6 +1585,87 @@ run_check tree "$root"
 check "the ARG and the three replaces moved together pass" "$(is "$status" 0)"
 check "and the check says it held them" \
   "$(contains "$out" "the nats-hub image's ARG NATS_COMMIT is the fork commit the nats-server replace of 3 go.mod file(s) pins")"
+
+echo "case: rule 14 — the nats-hub row records the version and the git_commit its server announces"
+# The image's build stamps ARG NATS_VERSION and the first seven hex characters of ARG NATS_COMMIT
+# into the server, which announces them. The row records that pair, which packages/envoy's
+# testnats tests hold the image's server and the linked nats-server to, so each is held to its ARG.
+root=$(fixture nats-hub-row-announces)
+nats_hub_row "$root" "version: $NATS_HUB_VERSION" "git_commit: \"$NATS_FORK_SHORT\""
+run_check tree "$root"
+check "a row whose version and git_commit are the Dockerfile's passes" "$(is "$status" 0)"
+check "and the check says it held them" \
+  "$(contains "$out" "1 row(s) record the version and git_commit their image's server announces")"
+
+# A cut of the fork moves the ARG and the three replaces together, which rule 13 passes. A row
+# left on the commit before names a git_commit the image's server no longer announces.
+root=$(fixture nats-hub-row-commit-left-behind)
+nats_hub_row "$root" "version: $NATS_HUB_VERSION" "git_commit: \"$NATS_FORK_SHORT\""
+sed -i "s|ARG NATS_COMMIT=$NATS_FORK_COMMIT|ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123|" \
+  "$root/.github/nats-hub/nats-hub.Dockerfile"
+for go_mod in $NATS_GO_MODS; do
+  sed -i "s|$NATS_FORK_VERSION|$NATS_FORK_OTHER|" "$root/$go_mod"
+done
+run_check tree "$root"
+check "a git_commit that ARG NATS_COMMIT does not begin with fails" "$(is "$status" 1)"
+check "naming the row's line, its git_commit and the commit the Dockerfile builds" \
+  "$(contains "$out" ".github/ci-images.yaml:20: the row built from .github/nats-hub/nats-hub.Dockerfile says its image's server announces git_commit 0123456, and that Dockerfile builds the fork commit fedcba9876540123456789ab0123456789ab0123 (ARG NATS_COMMIT, line 1), which its build stamps as fedcba9")"
+
+root=$(fixture nats-hub-row-version-moved)
+nats_hub_row "$root" "version: 2.15.5" "git_commit: \"$NATS_FORK_SHORT\""
+run_check tree "$root"
+check "a version that is not ARG NATS_VERSION fails" "$(is "$status" 1)"
+check "naming the row's line, its version and the version the Dockerfile builds" \
+  "$(contains "$out" ".github/ci-images.yaml:19: the row built from .github/nats-hub/nats-hub.Dockerfile says its image's server announces version 2.15.5, and that Dockerfile builds nats-server $NATS_HUB_VERSION (ARG NATS_VERSION, line 2)")"
+
+# The build stamps `git rev-parse --short=7`, so the server announces seven characters, and a
+# longer prefix of the same commit is not what it announces.
+root=$(fixture nats-hub-row-commit-long)
+nats_hub_row "$root" "version: $NATS_HUB_VERSION" 'git_commit: "0123456789ab"'
+run_check tree "$root"
+check "a git_commit longer than 7 hex characters fails" "$(is "$status" 1)"
+check "naming it as not the short commit the build stamps" \
+  "$(contains "$out" ".github/ci-images.yaml:20: the row built from .github/nats-hub/nats-hub.Dockerfile has git_commit 0123456789ab, which is not 7 lowercase hex characters")"
+
+# YAML reads an unquoted run of digits as a number, which no reader compares with the string a
+# server announces, and a leading 0 makes it an octal number of other digits.
+root=$(fixture nats-hub-row-commit-number)
+nats_hub_row "$root" "version: $NATS_HUB_VERSION" "git_commit: $NATS_FORK_SHORT"
+run_check tree "$root"
+check "a git_commit YAML reads as a number fails" "$(is "$status" 1)"
+check "asking for it in double quotes" \
+  "$(contains "$out" ".github/ci-images.yaml:20: YAML reads the git_commit of the row built from .github/nats-hub/nats-hub.Dockerfile as a number, not a string")"
+
+root=$(fixture nats-hub-row-no-commit)
+nats_hub_row "$root" "version: $NATS_HUB_VERSION"
+run_check tree "$root"
+check "a nats-hub row with no git_commit fails" "$(is "$status" 1)"
+check "naming the row and the git_commit to give it" \
+  "$(contains "$out" ".github/ci-images.yaml:16: the row built from .github/nats-hub/nats-hub.Dockerfile has no git_commit, .*Give it git_commit: \"$NATS_FORK_SHORT\"")"
+
+root=$(fixture nats-hub-row-no-version)
+nats_hub_row "$root" "git_commit: \"$NATS_FORK_SHORT\""
+run_check tree "$root"
+check "a nats-hub row with no version fails" "$(is "$status" 1)"
+check "naming the row and the version to give it" \
+  "$(contains "$out" ".github/ci-images.yaml:16: the row built from .github/nats-hub/nats-hub.Dockerfile has no version, .*Give it version: $NATS_HUB_VERSION")"
+
+# A copied image's server announces its upstream release, and no other image this repository
+# builds is a NATS server, so no other row records one.
+root=$(fixture nats-hub-keys-on-another-row)
+sed -i 's|^    tag: nats-2.10-0a1b2c3d$|&\n    version: 2.10.29|' "$root/.github/ci-images.yaml"
+run_check tree "$root"
+check "a version on a row not built from the nats-hub Dockerfile fails" "$(is "$status" 1)"
+check "naming the row and the key" \
+  "$(contains "$out" ".github/ci-images.yaml:6: the row copied from docker.io/library/nats:2.10 carries version, and only the row built from .github/nats-hub/nats-hub.Dockerfile records the server its image announces")"
+
+root=$(fixture nats-hub-row-no-version-arg)
+nats_hub_row "$root" "version: $NATS_HUB_VERSION" "git_commit: \"$NATS_FORK_SHORT\""
+sed -i '/^ARG NATS_VERSION=/d' "$root/.github/nats-hub/nats-hub.Dockerfile"
+run_check tree "$root"
+check "a nats-hub row whose Dockerfile gives ARG NATS_VERSION no value fails" "$(is "$status" 1)"
+check "naming the Dockerfile" \
+  "$(contains "$out" ".github/nats-hub/nats-hub.Dockerfile:1: this file gives ARG NATS_VERSION no value, and the row built from it (.github/ci-images.yaml:16) records the version its build stamps")"
 
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)
