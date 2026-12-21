@@ -59,17 +59,19 @@ theorem plant_at (s0 : State) (r0 : Report) (out : State × List Effect) :
   simp only [plantAt, and_self, ↓reduceIte]
 
 /-- Clause 11 refuses a plant that answers a report rule 14c refuses with other than one effect. -/
-theorem refutes_of {s0 : State} {r0 : Report} {out : State × List Effect} (hR : AttestRefused s0 r0)
+theorem refutes_of {s0 : State} {r0 : Report} {out : State × List Effect}
+    (hG : grouped (Case.task s0 r0) = false) (hR : AttestRefused s0 r0)
     (hlen : out.2.length ≠ 1) : ¬ ValidReportAdvances (plantAt s0 r0 out) := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h11, -⟩ := h.at s0 200 r0
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h11, -⟩ := h.at s0 200 r0 hG
   obtain ⟨-, f, hf, -⟩ := h11 hR
   rw [plant_at] at hf
   exact hlen (by rw [hf]; rfl)
 
-theorem refutes_rule_of {s0 : State} {r0 : Report} {out : State × List Effect} (hR : AttestRefused s0 r0)
+theorem refutes_rule_of {s0 : State} {r0 : Report} {out : State × List Effect}
+    (hG : grouped (Case.task s0 r0) = false) (hR : AttestRefused s0 r0)
     (hlen : out.2.length ≠ 1) : ¬ ValidReportAdvancesRule (plantAt s0 r0 out) := fun h =>
-  refutes_of hR hlen ((validReportAdvancesRule_iff _).1 h)
+  refutes_of hG hR hlen ((validReportAdvancesRule_iff _).1 h)
 
 /-! ## Row 7 and site 3 -/
 
@@ -171,22 +173,30 @@ theorem controls :
     owesAt (step (at_ 2) (NewReport 200 implementer)).2 "a" 3 = true := by
   decide +kernel
 
-theorem refutes_ownTester : ¬ ValidReportAdvances ownTester := refutes_of facts.1 lengths.1
-theorem refutes_ownReviewer : ¬ ValidReportAdvances ownReviewer := refutes_of facts.2.1 lengths.2.1
-theorem refutes_plainTester : ¬ ValidReportAdvances plainTester := refutes_of facts.2.2.1 lengths.2.2.1
-theorem refutes_attesterMerged : ¬ ValidReportAdvances attesterMerged := refutes_of facts.2.2.2.1 lengths.2.2.2.1
+theorem refutes_ownTester : ¬ ValidReportAdvances ownTester :=
+  refutes_of (by decide +kernel) facts.1 lengths.1
+theorem refutes_ownReviewer : ¬ ValidReportAdvances ownReviewer :=
+  refutes_of (by decide +kernel) facts.2.1 lengths.2.1
+theorem refutes_plainTester : ¬ ValidReportAdvances plainTester :=
+  refutes_of (by decide +kernel) facts.2.2.1 lengths.2.2.1
+theorem refutes_attesterMerged : ¬ ValidReportAdvances attesterMerged :=
+  refutes_of (by decide +kernel) facts.2.2.2.1 lengths.2.2.2.1
 theorem refutes_inputsMerged : ¬ ValidReportAdvances inputsMerged :=
-  refutes_of facts.2.2.2.2.1 lengths.2.2.2.2.1
-theorem refutes_closedPull : ¬ ValidReportAdvances closedPull := refutes_of facts.2.2.2.2.2 lengths.2.2.2.2.2
+  refutes_of (by decide +kernel) facts.2.2.2.2.1 lengths.2.2.2.2.1
+theorem refutes_closedPull : ¬ ValidReportAdvances closedPull :=
+  refutes_of (by decide +kernel) facts.2.2.2.2.2 lengths.2.2.2.2.2
 
 /-- The statement with its cases read from doc.go refuses each too. -/
 theorem refutes_rule :
     ¬ ValidReportAdvancesRule ownTester ∧ ¬ ValidReportAdvancesRule ownReviewer ∧
     ¬ ValidReportAdvancesRule plainTester ∧ ¬ ValidReportAdvancesRule attesterMerged ∧
     ¬ ValidReportAdvancesRule inputsMerged ∧ ¬ ValidReportAdvancesRule closedPull :=
-  ⟨refutes_rule_of facts.1 lengths.1, refutes_rule_of facts.2.1 lengths.2.1,
-   refutes_rule_of facts.2.2.1 lengths.2.2.1, refutes_rule_of facts.2.2.2.1 lengths.2.2.2.1,
-   refutes_rule_of facts.2.2.2.2.1 lengths.2.2.2.2.1, refutes_rule_of facts.2.2.2.2.2 lengths.2.2.2.2.2⟩
+  ⟨refutes_rule_of (by decide +kernel) facts.1 lengths.1,
+   refutes_rule_of (by decide +kernel) facts.2.1 lengths.2.1,
+   refutes_rule_of (by decide +kernel) facts.2.2.1 lengths.2.2.1,
+   refutes_rule_of (by decide +kernel) facts.2.2.2.1 lengths.2.2.2.1,
+   refutes_rule_of (by decide +kernel) facts.2.2.2.2.1 lengths.2.2.2.2.1,
+   refutes_rule_of (by decide +kernel) facts.2.2.2.2.2 lengths.2.2.2.2.2⟩
 
 /-- info: 'Workflow.Faults.MergedReturns.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
