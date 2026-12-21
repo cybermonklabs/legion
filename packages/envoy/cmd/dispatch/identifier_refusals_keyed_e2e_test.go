@@ -1635,6 +1635,7 @@ func famKeyedRunInFlight(t *testing.T, h *identifierRefusalsHarness, head *ident
 			firstHeaders.Set(contracts.IdempotencyKeyHeader, key)
 			firstHeaders.Set("User-Agent", h.nextUserAgent("inflight-b-"+tc.name))
 
+			inFlight := identifierTimeWindow{Start: time.Now().UTC()}
 			firstDone := make(chan httpAnswer, 1)
 			go func() {
 				req, err := http.NewRequest(http.MethodPatch, baseOnH.Process.url(path), strings.NewReader(body))
@@ -1658,11 +1659,13 @@ func famKeyedRunInFlight(t *testing.T, h *identifierRefusalsHarness, head *ident
 			famKeyedWaitPatchQueuedBehind(t, head.Pool, holder, firstDone)
 
 			login := famKeyedKeyLogin(t, head.Pool, key)
-			beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key, false)
+			inFlight.End = time.Now().UTC()
+			beforeRow := famKeyedKeyRowObserved(t, head.Pool, "B in flight", login, key, inFlight)
 
 			repeatHeaders := famKeyedCloneHeaders(firstHeaders)
 			repeatAns, _ := famKeyedSendRaw(t, head, http.MethodPatch, path, repeatHeaders, body, h.nextUserAgent("inflight-h-"+tc.name))
-			afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key, false)
+			inFlight.End = time.Now().UTC()
+			afterRow := famKeyedKeyRowObserved(t, head.Pool, h.Inputs.Head.Role+" repeat", login, key, inFlight)
 
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release owner lock: %v", err)
@@ -1678,10 +1681,97 @@ func famKeyedRunInFlight(t *testing.T, h *identifierRefusalsHarness, head *ident
 			if echoed := repeatAns.header.Get(contracts.IdempotencyKeyHeader); echoed != key {
 				t.Errorf("%s repeat on H: %s=%q, want key echoed", tc.name, contracts.IdempotencyKeyHeader, echoed)
 			}
-			if afterRow != beforeRow {
-				t.Errorf("%s repeat on H modified held in-flight key row", tc.name)
+			if res := compareR4BToH(beforeRow, afterRow, famKeyedInFlightRowConfig(login, key)); !res.Equal {
+				t.Errorf("%s repeat on H modified held in-flight key row:\n  %s", tc.name, strings.Join(res.Differences, "\n  "))
 			}
 		})
+	}
+}
+
+// famKeyedKeyRowObserved is login's key's request_keys row and its request_key_steps rows, whole,
+// as role's observation over win.
+func famKeyedKeyRowObserved(t *testing.T, pool *pgxpool.Pool, role, login, key string, win identifierTimeWindow) r4Observation {
+	t.Helper()
+	obs := r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
+		Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}, Window: win}
+	read := func(table, rowKey, query string) {
+		rows, err := pool.Query(context.Background(), query, login, key)
+		if err != nil {
+			t.Fatalf("read %s of the held key: %v", table, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				t.Fatalf("scan %s of the held key: %v", table, err)
+			}
+			decoded, err := decodeStrictJSON([]byte(raw))
+			if err != nil {
+				t.Fatalf("decode %s of the held key: %v", table, err)
+			}
+			columns, _ := decoded.(map[string]any)
+			obs.Tables[table] = append(obs.Tables[table], r4TableRow{Key: fmt.Sprintf("%s=%v", rowKey, columns[rowKey]), Columns: columns})
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read %s of the held key: %v", table, err)
+		}
+	}
+	read("request_keys", "idempotency_key", `SELECT row_to_json(k)::text FROM request_keys k WHERE login = $1 AND idempotency_key = $2`)
+	read("request_key_steps", "id", `SELECT row_to_json(s)::text FROM request_key_steps s WHERE login = $1 AND idempotency_key = $2 ORDER BY id`)
+	if len(obs.Tables["request_keys"]) != 1 {
+		t.Fatalf("%s read %d request_keys rows of the held key, want 1", role, len(obs.Tables["request_keys"]))
+	}
+	return obs
+}
+
+// famKeyedInFlightRowConfig compares the held key's rows from before H's repeat with those after
+// it: every column exactly but the lease's leased_at, which B's in-flight request takes and may
+// renew while it waits, so its value in each image binds inside the in-flight window, from before
+// B's request was sent to the read.
+func famKeyedInFlightRowConfig(login, key string) r4ComparisonConfig {
+	return r4ComparisonConfig{TableTimestamps: map[string]identifierTimestampBinding{
+		"table:request_keys[idempotency_key=" + key + "].leased_at": {SourceColumn: "request_keys.leased_at of " + login + "'s in-flight key"},
+	}}
+}
+
+// TestKeyedInFlightRowComparesTheHeldRowWhole holds the in-flight case's comparison of the held key
+// (famKeyedInFlightRowConfig) to every column of its rows: a lease renewed inside the in-flight
+// window compares equal, and a lease outside it, a stored status and a step row the repeat added
+// each differ.
+func TestKeyedInFlightRowComparesTheHeldRowWhole(t *testing.T) {
+	start := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
+	win := identifierTimeWindow{Start: start, End: start.Add(10 * time.Second)}
+	const login, key = "agent", "fam-inflight-v1-issue-labels-patch-1"
+	observe := func(role string, leased time.Time, status any, steps int) r4Observation {
+		obs := r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
+			Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}, Window: win}
+		obs.Tables["request_keys"] = []r4TableRow{{Key: "idempotency_key=" + key, Columns: map[string]any{
+			"login": login, "idempotency_key": key, "attempt": json.Number("1"), "status": status,
+			"leased_at": leased.Format(time.RFC3339Nano), "created_at": start.Add(time.Second).Format(time.RFC3339Nano),
+		}}}
+		for id := 1; id <= steps; id++ {
+			obs.Tables["request_key_steps"] = append(obs.Tables["request_key_steps"], r4TableRow{Key: fmt.Sprintf("id=%d", id),
+				Columns: map[string]any{"id": json.Number(strconv.Itoa(id)), "entry": map[string]any{"kind": "claimed"}}})
+		}
+		return obs
+	}
+	compare := func(after r4Observation) identifierComparisonResult {
+		return compareR4BToH(observe("B in flight", start.Add(2*time.Second), nil, 1), after, r4Control(famKeyedInFlightRowConfig(login, key)))
+	}
+	if res := compare(observe("H repeat", start.Add(4*time.Second), nil, 1)); !res.Equal {
+		t.Fatalf("a lease renewed inside the in-flight window compared unequal: %v", res.Differences)
+	}
+	for name, c := range map[string]struct {
+		after r4Observation
+		at    string
+	}{
+		"a-lease-outside-the-window": {observe("H repeat", start.Add(20*time.Second), nil, 1), "leased_at"},
+		"a-stored-status":            {observe("H repeat", start.Add(4*time.Second), json.Number("409"), 1), "status"},
+		"a-step-the-repeat-added":    {observe("H repeat", start.Add(4*time.Second), nil, 2), "request_key_steps"},
+	} {
+		if res := compare(c.after); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
+			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
+		}
 	}
 }
 
