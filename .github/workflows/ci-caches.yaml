@@ -96,7 +96,7 @@ jobs:
         working-directory: packages/daemon
 
       # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
-      # reader is the daemon module's forced-order targets in ci.yaml's test-x86_64 legs
+      # reader is forced_order_daemon_test in ci.yaml's test-x86_64 legs
       # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       - name: Build the daemon module's test binaries and race build
         if: runner.arch == 'X64'
@@ -321,12 +321,12 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The race test binaries of the packages the readers build under -race, each built and started
-      # as go test starts it, running no test. They are the forced-order targets' packages, whose
-      # `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of nats-server in a
-      # directory of its own (nats-server, what imports it and the odatrace files compile there), so
-      # those targets read the race standard library, the packages they share and their vet facts.
-      # A `go build -race` would leave no vet facts, so the fill runs `go test`.
+      # The race test binary of consumernames, a package the readers build under -race, built and
+      # started as go test starts it, running no test. The readers are the arm64 forced-order
+      # targets, whose `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of
+      # nats-server in a directory of its own (nats-server, what imports it and the odatrace files
+      # compile there), so they read the race standard library, the packages they share and their
+      # vet facts. A `go build -race` would leave no vet facts, so the fill runs `go test`.
       - name: Build the race test binaries
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
