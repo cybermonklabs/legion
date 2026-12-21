@@ -106,6 +106,14 @@ rules:
             input: {command: "true step {{step}}"}
         repeat: 999
       - text: e2e-steps done
+  - name: file-steps
+    match: e2e-file-steps
+    steps:
+      - calls:
+          - name: read
+            input: {path: e2e-file-steps.txt}
+        repeat: 99
+      - text: e2e-file-steps done
   - name: short-steps
     match: e2e-short-steps
     steps:
