@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -16,9 +17,9 @@ func TestAFirstMessageStartRechecksTheTaskAndRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		stop bool
+		left bool
 	}{
-		{name: "the task stopped", stop: true},
+		{name: "the task left the workflow", left: true},
 		{name: "the role was removed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -35,8 +36,9 @@ func TestAFirstMessageStartRechecksTheTaskAndRole(t *testing.T) {
 				t.Fatalf("queue the first-message start: %v", err)
 			}
 			if err := store.Transact(context.Background(), rig.runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if tc.stop {
-					return rig.runner.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.runner.records, rig.issue.Key, 1, "p"), "the owner stopped it")
+				if tc.left {
+					id := storedTaskID(t, tx, rig.runner.records, rig.issue.Key, 1, "p")
+					return rig.runner.records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskLeft)
 				}
 				_, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 'p' and role = 'reviewer'`, rig.issue.Key)
 				return err

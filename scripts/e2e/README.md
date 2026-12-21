@@ -251,8 +251,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [parent-waits.sh](docs/parent-waits.md)
 
-## [held-merge-close.sh](docs/held-merge-close.md)
-
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)

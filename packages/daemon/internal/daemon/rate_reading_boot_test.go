@@ -50,7 +50,7 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 	held := func(n, repo string) record.Issue {
 		issue := runningRoot(cfg.Project+"-"+n, phase.Held)
 		issue.Repo, issue.GitHubRepo = repo, repo
-		issue.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
+		issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 		return issue
 	}
 	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{held("1", "acme/widgets"), held("2", "globex/gizmos")}})

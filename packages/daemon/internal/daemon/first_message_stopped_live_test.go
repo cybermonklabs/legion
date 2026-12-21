@@ -10,12 +10,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAStoppedTaskCannotTakeAFirstMessage starts with the task already stopped.
-func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
+// The live task proves that the message path can launch an eligible role.
+func TestATaskThatLeftCannotTakeAFirstMessage(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-stopped.sh", "Stopped first-message proof", nil)
 	stopped, live := firstMessageIssue(t, r, "stopped task", false), firstMessageIssue(t, r, "live task", false)
@@ -31,7 +32,8 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 		r.awaitReady(r.token(issue, claim.RoleImplementer))
 	}
 	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped before the wake")
+		id := storedTaskID(t, tx, r.records, stopped, 1, "p")
+		return r.records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskLeft)
 	}); err != nil {
 		t.Fatal(err)
 	}

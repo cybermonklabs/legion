@@ -50,9 +50,9 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 			Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 		}
 		// The project's live record names acme/widgets, which the sampled reader's read lease on
-		// acme names; held, its task stopped, so no role works it.
+		// acme names; held after escalation, so no role works it.
 		live := runningRoot(cfg.Project+"-1", phase.Held)
-		live.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
+		live.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 		putPreviousRun(t, cfg, previousRun{issues: []record.Issue{live}})
 		if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
 			t.Fatal(err)

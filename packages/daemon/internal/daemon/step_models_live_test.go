@@ -693,7 +693,7 @@ const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 // The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
 const (
 	stepModelsEndedByAgent = "agent"
-	stepModelsEndedByStop  = "TaskStopped"
+	stepModelsEndedByStop  = "DispatchIssue"
 )
 
 // stepModelsTask is the one task of each issue's plan (planOf), whose two steps are the
@@ -1549,9 +1549,8 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 // ---- the chain ------------------------------------------------------------------------------------
 
 // driveChain gives each issue its plan of task a, and opens each issue's gate, which starts its
-// implementer. It drives the turns until each issue's task is stopped. Then it waits for each issue
-// to stand held for that task and for each record to reach Dispatch ended. Whatever it reached, it
-// keeps the run's evidence.
+// implementer. It drives the turns until a person closes each issue, then waits for each step's
+// end record to reach Dispatch. Whatever it reached, it keeps the run's evidence.
 func (r *stepModelsLive) driveChain() {
 	defer r.keepEvidence()
 	for _, issue := range r.issues {
@@ -1562,11 +1561,10 @@ func (r *stepModelsLive) driveChain() {
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
-		r.await(issue.key+" held for its stopped task", stepModelsWait, func() bool {
-			got := r.d.state().Issues[issue.key]
-			return string(got.Phase) == string(phase.Held) && got.HoldReason == string(record.HoldTaskStopped)
+		r.await(issue.key+" to be closed by the person", stepModelsWait, func() bool {
+			return r.d.state().Issues[issue.key].Phase == phase.Done
 		})
-		r.note("read back: %s stands held for its stopped task", issue.key)
+		r.note("read back: %s stands done", issue.key)
 	}
 	for _, issue := range r.issues {
 		r.readSteps(issue)
@@ -1649,7 +1647,7 @@ func (r *stepModelsLive) driveTurns() {
 				close(event.written)
 				continue
 			}
-			r.stopTask(issue, event)
+			r.closeIssue(issue, event)
 			stopped[issue.name] = true
 		case <-stall.C:
 			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
@@ -1700,12 +1698,9 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 		event.token, event.step+1, issue.key, word, held.Session, issue.head)
 }
 
-// stopTask is the architect's stop of issue's task a once the claim whose step another fact ends
-// sits idle. The stop also waits until its stand-in has settled for three seconds (settled): no
-// request held, no answer ended in that time and no notice turn owed. So the end read is more than
-// the comparator's two seconds from the claim's last response. That includes the turn Claude Code
-// starts of its own when the step's background subagent ends, after the claim has gone idle.
-func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
+// closeIssue asks Dispatch to end the live step without an agent completion, after the worker's
+// transcript has settled. The comparison reads the end more than two seconds from its last reply.
+func (r *stepModelsLive) closeIssue(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
 	r.await(string(event.token)+" to sit idle with its stand-in settled", stepModelsWait, func() bool {
@@ -1714,13 +1709,13 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		idle := claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)
 		return idle && pane.settled(stepModelsAnswerDelay)
 	})
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
-		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
+	status, body := dispatchAnswerAs(r.t, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue.key,
+		map[string]string{"status": "done"}, asPerson)
 	if status != http.StatusOK {
-		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
+		r.fails("close the issue", "person closing %s = %d %s, want 200", issue.key, status, body)
 	}
-	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled for %s: the architect stopped %s's task %s",
-		event.token, event.step+1, stepModelsAnswerDelay, issue.key, stepModelsTask)
+	r.note("%s's step %d ended its turn, and its stand-in settled for %s: a person closed %s",
+		event.token, event.step+1, stepModelsAnswerDelay, issue.key)
 }
 
 // readSteps reads `dispatch steps --issue <key>` as the person until it holds the issue's records,

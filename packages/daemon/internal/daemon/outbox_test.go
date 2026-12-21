@@ -2746,13 +2746,10 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	}
 }
 
-// The stop of a task ends the session of the step it ran with the session kept (workflow's
-// stopTask holds the issue, then writes the op step_stop): the executor ends the claim's session
-// as an end_session row does, so the runtime's process is stopped once and the claim stands queued
-// with its session kept. The end_session row is the twin: one body serves both ops.
-func TestAStepStopEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
+// An end_session effect ends the claim's process without forgetting its session.
+func TestAnEndSessionEffectEndsTheProcessAndKeepsTheSession(t *testing.T) {
 	t.Parallel()
-	for _, op := range []record.SuperviseOp{"step_stop", "end_session"} {
+	for _, op := range []record.SuperviseOp{"end_session"} {
 		t.Run(string(op), func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
@@ -2785,11 +2782,10 @@ func TestAStepStopEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
 			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-test"}); err != nil {
 				t.Fatalf("ready the tester: %v", err)
 			}
-			// The stop holds the issue before it stops the step, in the fact's transaction.
-			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
+			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing}
 			putOutboxIssue(t, pool, records, issue)
 			stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: claim.RoleTester, Generation: issue.Generation,
-				Reason: "task a of LEGION-208 was stopped by its owner"}, time.Now())
+				Reason: "the testing session ended"}, time.Now())
 			stop.ID = 58
 			if err := runner.execute(ctx, stop); err != nil {
 				t.Fatalf("run the %s row: %v", op, err)

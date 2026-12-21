@@ -285,7 +285,6 @@ func seedTaskState(s *seeding) composition {
 			return err
 		}
 		var issueBranch, reviewBranch string
-		var stopped record.StepRef
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			return err
@@ -321,30 +320,23 @@ func seedTaskState(s *seeding) composition {
 				if err != nil {
 					return err
 				}
-				run, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at,
+				if _, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at,
 					record.RunStart{Claim: token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: 1},
 						Record: func(ref record.StepRef) record.StepRecord {
 							return record.StepRecord{ID: workflow.StepID(key, generation, ref.Place(), ref.Starts()), Task: task.Task,
 								Step: at.Position, Kind: at.Kind, Role: step.Role, Agent: string(token), Generation: generation, StartedAt: &version.GivenAt}
-						}})
-				if err != nil {
+						}}); err != nil {
 					return err
-				}
-				if task.Task == "a" {
-					stopped = run.Ref
 				}
 			}
 		}
-		// Task a's pull request is recorded while its run is open, so the run names it and keeps it
-		// once the stop ends it, as the pull request a's agent opened is.
+		// Task a's pull request is recorded while its run is open, so the run names it, and the
+		// failed claim of its agent holds the task at its place with that run going.
 		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
 			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
 			return err
 		}
-		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
-			return err
-		}
-		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
+		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), ""); err != nil {
 			return err
 		}
 		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {

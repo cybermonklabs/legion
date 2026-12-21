@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // TestBrokerDaemonPublishesProjectController uses the real workflow boot, registration store and
@@ -480,6 +483,16 @@ func TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop(t *testing.T) {
 		t.Helper()
 		r.call(http.MethodPatch, "/api/v1/issues/"+key, true, map[string]any{"status": status}, http.StatusOK, nil)
 	}
+	project, err := claim.ProjectToken(rigP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.NewToken(project, failed, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyEntry := record.RunEntry{Entry: 7, Task: "Keep this exact entry.", Given: "Keep this exact entry."}
+	var oldRun record.Run
 	for i := range items {
 		item := &items[i]
 		personStatus(item.key, "todo")
@@ -507,13 +520,52 @@ func TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop(t *testing.T) {
 			values ($1, 1, 'a', 1, 'Keep the work.', '{}', false, $2, 'step', 1, $3)`, item.key, item.state, item.reason); err != nil {
 			t.Fatal(err)
 		}
+		if item.key == failed {
+			if _, err := pool.Exec(ctx, `insert into plan_steps
+				(issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, 1, 'a', 1, 'implementer', 'implementation', 'implementer', 'implementer')`, failed); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				if _, err := records.OpenTreeLifecycle(ctx, tx, project, failed, treelifecycle.AuthorityWorkflow); err != nil {
+					return err
+				}
+				at := time.Now().UTC()
+				if err := records.PutSlot(ctx, tx, record.Slot{Issue: failed, Index: 0, AdmittedAt: at}); err != nil {
+					return err
+				}
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+				var err error
+				oldRun, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, failed, 1, "a"), place,
+					record.RunStart{Claim: worker, StartedAt: at, Entry: legacyEntry, Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(failed, 1, ref.Place(), ref.Starts()), Task: "a", Step: 1,
+							Kind: place.Kind, Role: "implementer", Agent: string(worker), Generation: 1, StartedAt: &at}
+					}})
+				if err != nil {
+					return err
+				}
+				_, _, err = records.EndRun(ctx, tx, oldRun.Ref, "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.PutClaim(ctx, supervise.Claim{Token: worker, Project: project, Tree: failed, Issue: failed,
+				Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1, Session: "old-worker", ServedEntry: 6}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	personStatus(reentered, "todo")
-	if _, err := st.Migrate(ctx); err != nil {
+	latest, err := client.IssueRow(ctx, reentered)
+	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := claim.ProjectToken(rigP)
-	if err != nil {
+	// Legacy intake already saw the person's later move, but its stopped row still stands.
+	if _, err := pool.Exec(ctx, `update issues set last_dispatch_seq = $2 where key = $1`, reentered, latest.LastSeq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true, StateDir: t.TempDir(),
@@ -526,9 +578,25 @@ func TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.stop()
+		defer w.stop()
+		if err := w.openUncountedRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.booted(ctx, w.bootRecord); err != nil {
+			t.Fatal(err)
+		}
 	}
 	boot()
+	resumed := roleEntryRun(t, pool, failed, claim.RoleImplementer)
+	if resumed.Mark != record.RunOpen || resumed.Ref.Place() != oldRun.Ref.Place() ||
+		resumed.Ref.Generation() != oldRun.Ref.Generation() || resumed.Ref.Starts() != oldRun.Ref.Starts()+1 ||
+		resumed.Entry != legacyEntry || resumed.Claim != worker {
+		t.Fatalf("automatic stop resumed as %+v, want one continuation of %+v at its original entry", resumed, oldRun)
+	}
+	starts := roleStartRows(t, pool, failed, claim.RoleImplementer)
+	if len(starts) != 1 || starts[0].request.Entry != legacyEntry.Entry || starts[0].request.PlanTask != "a" {
+		t.Fatalf("automatic stop queued %+v, want one ordinary start of task a for entry %d", starts, legacyEntry.Entry)
+	}
 	for _, item := range items {
 		issue, err := client.IssueRow(ctx, item.key)
 		want := item.status
@@ -552,6 +620,11 @@ func TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop(t *testing.T) {
 	}
 	personStatus(owner, "todo")
 	boot()
+	again := roleStartRows(t, pool, failed, claim.RoleImplementer)
+	if len(again) != 1 || again[0].row.ID != starts[0].row.ID ||
+		roleEntryRun(t, pool, failed, claim.RoleImplementer).Ref != resumed.Ref {
+		t.Fatalf("second boot replaced or duplicated the resumed run/start: before %+v, after %+v", starts, again)
+	}
 	issue, err := client.IssueRow(ctx, owner)
 	if err != nil || issue.Status != "todo" {
 		t.Fatalf("second boot reapplied the owner stop: status %s, err %v", issue.Status, err)

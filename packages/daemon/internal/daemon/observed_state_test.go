@@ -65,7 +65,7 @@ func newObservedRig(t *testing.T) *observedRig {
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
 	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the fourteen
+	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the thirteen
 	// words of the ladder read the same over these records with nothing promoted.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
@@ -100,7 +100,7 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 }
 
 // seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the fourteen
+// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the thirteen
 // words of admission.held: a member of a closed tree (LEGION-101) and of a parked tree
 // (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
 // live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
@@ -108,11 +108,11 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // issue past its review (LEGION-172, at_work), an issue beneath it (LEGION-173, accepted_ancestor),
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
-// stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
-// a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
+// awaiting_children) and a parent held before its retro for the child at work beneath it
+// (LEGION-195 over LEGION-196, children_before_retro). Its second part is a running tree,
+// LEGION-300, whose members stand in the phases the first part leaves out — planning, testing,
+// reviewing, step (LEGION-308, a child at the step of a role the deployment defines), accepting,
+// retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
 // requests and claims both views of the state
 // read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
@@ -136,8 +136,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 	heldParent := observedIssue("LEGION-195", "LEGION-195", "", "needs_review", phase.Held)
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
-	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 	// The sub-parent holds the start of implementing while its child LEGION-187, which Dispatch
 	// shows at todo under it, is open: it stands in awaiting_children with the held start the
 	// phase requires (issues_children_wait_shape), holding no slot.
@@ -171,7 +169,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		answeredRoot,
 		heldParent,
 		observedIssue("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing),
-		stoppedTask,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
 		waitingParent,
 		observedIssue("LEGION-300", "LEGION-300", "", "in_progress", phase.Implementing),
@@ -256,7 +253,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-300"} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -264,7 +261,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
 			ApprovedVersion: &approved, EverOpened: true}
 		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
+			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-300")} {
 			if err := records.PutGate(ctx, tx, gate); err != nil {
 				return err
 			}

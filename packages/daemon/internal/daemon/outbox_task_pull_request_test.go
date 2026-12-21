@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // legionPullRequest says what is wrong with pull, the one pull request the fake holds, as the one
@@ -153,13 +152,12 @@ func TestASinkWithNoImplementationStepGetsItsPullRequestFromLegion(t *testing.T)
 
 // The opener acts for the current attempt of a task's join alone, since it runs after the
 // executor's check of that attempt: task e has no implementation step and needs d, whose branch
-// holds work main lacks. The row of e's join attempt 1, run after the owner stopped e, opens no
-// pull request on the fake GitHub; the row of attempt 2, after a start again of e, on the same
-// refs, opens one.
+// holds work main lacks. The row of e's join attempt 1, run after a start again of e queued attempt
+// 2, opens no pull request on the fake GitHub; the row of attempt 2, on the same refs, opens one.
 //
-// The fault it catches is a stale row that opens the pull request of a task its owner stopped (its
-// control: taskBranch without its check of the task's state, its wait and its attempt, under which
-// attempt 1's row opens the pull request).
+// The fault it catches is a stale row that opens the pull request of a task that no longer waits
+// for its join (its control: taskBranch without its check of the task's state, its wait and its
+// attempt, under which attempt 1's row opens the pull request).
 func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "d"}, plannedTask{id: "e", needs: []string{"d"}, stepType: stepplan.TypeReview})
@@ -171,30 +169,24 @@ func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asAFact(t, rig, "stop e", func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), "task e of LEGION-208 was stopped by its owner")
-	})
-
-	if err := rig.runner.execute(context.Background(), stale); err != nil {
-		t.Fatalf("the row of attempt 1 after the owner stopped e answered %v, want it finished without a retry", err)
-	}
-	if pulls := rig.github.PullRequests(); len(pulls) != 0 {
-		t.Fatalf("the pull requests GitHub holds after the row of attempt 1 ran = %+v, want none: e was stopped", pulls)
-	}
-	if facts := handler.facts(); len(facts) != 0 {
-		t.Fatalf("the row of attempt 1 applied %#v, want no fact", facts)
-	}
-
 	asAFact(t, rig, "start e again", func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-			return err
-		}
 		_, err := rig.records.WaitForJoin(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "e", time.Now())
 		return err
 	})
 	if attempt := rig.task(t, "e").JoinAttempt; attempt != first+1 {
 		t.Fatalf("premise: e's start again waits for join attempt %d, want one after the stale row's", attempt)
 	}
+
+	if err := rig.runner.execute(context.Background(), stale); err != nil {
+		t.Fatalf("the row of attempt 1 after e started again answered %v, want it finished without a retry", err)
+	}
+	if pulls := rig.github.PullRequests(); len(pulls) != 0 {
+		t.Fatalf("the pull requests GitHub holds after the row of attempt 1 ran = %+v, want none: e waits for attempt 2", pulls)
+	}
+	if facts := handler.facts(); len(facts) != 0 {
+		t.Fatalf("the row of attempt 1 applied %#v, want no fact", facts)
+	}
+
 	rig.run(t, "e")
 
 	pulls := rig.github.PullRequests()

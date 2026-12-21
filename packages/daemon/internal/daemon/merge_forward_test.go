@@ -326,8 +326,8 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 
 // A merge forward's hold or landed to a role of the deployment, queued by the daemon before a
 // restart whose settings no longer define that role, ends undelivered at the restarted daemon's
-// attempt, its suspended claim left suspended: the boot stopped that role's task (the workflow's
-// stopLostRoles), so the message is no work of the issue's. The restarted daemon's outbox is built
+// attempt, its suspended claim left suspended: the deployment defines no such role, so the message
+// is no work of the issue's. The restarted daemon's outbox is built
 // with the deployment its settings read (attach), which is what the restart changes here; the row
 // is in the store from before it. The control is the same row under the deployment of the daemon
 // before the restart, which defines the role: its attempt publishes to the role, which no session

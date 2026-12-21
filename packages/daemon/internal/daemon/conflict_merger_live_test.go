@@ -542,9 +542,8 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // makes, once the move commits (workflow's arrive), naming the phase it left (`from`) and the
 // phase it entered (`to`). A parent held before its retro (holdBeforeRetro) is logged with its
 // retro as `to` while it stands held. No other write of an issue's phase logs the line: a failed
-// claim's hold (claimFailed) and its release (retryPhase); a stopped task's hold (stopTask), its
-// restart at its first step (startAtFirstStep) and its wait for that step again (waitForFirstStep); a
-// held parent's start of its retro (StartHeldRetro); a lingering tree's member closed at its merge
+// claim's hold (claimFailed) and its release (retryPhase); a held parent's start of its retro
+// (StartHeldRetro); a lingering tree's member closed at its merge
 // (closeMerged); a leave that writes done (endTaskWithLeave) and a member an adoption parks at done
 // (moveIntoTree); a root's move into awaiting_person (enterAwaiting) and admission's move of it
 // back to admitted once its wait is answered; a parent's move into awaiting_children
@@ -553,7 +552,7 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // tree (enterChild).
 //
 // The run moves no phase through any of them. Its root is seeded in accepting with no child, and
-// the driver sends no stop, plan, retry, adoption or Dispatch event. GitHub's merge moves the root to
+// the driver sends no plan, retry, adoption or Dispatch event. GitHub's merge moves the root to
 // verifying through the table, and the read of its checks after the merge closes it through the
 // table, because its tree lingers only once the root has left. The root's leave that follows does
 // reach one of them: beginLinger runs endTaskWithLeave, which writes done over the done the move

@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause changes the task after the wake is queued.
-func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
+// A queued start rechecks the task after the project pause clears.
+func TestATaskThatLeftCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-revalidate.sh", "First-message revalidation proof", nil)
 	// The rig names the Kubernetes runtime at the shipped wake pacing; it still runs local worker processes.
@@ -61,7 +62,8 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 				t.Fatalf("paused first-message row %d is due", row.ID)
 			}
 		}
-		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped during the proof")
+		id := storedTaskID(t, tx, r.records, stopped, 1, "p")
+		return r.records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskLeft)
 	}); err != nil {
 		t.Fatal(err)
 	}

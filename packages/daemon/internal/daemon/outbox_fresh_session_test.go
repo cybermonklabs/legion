@@ -42,7 +42,7 @@ type agentStartRig struct {
 
 // newAgentStartRig spawns the claim for earlierAgent, which records that agent as the agent of
 // the session the claim begins, and brings it up to ready in ses-earlier; suspended, the claim is
-// then suspended by the daemon, as the stop of its task suspends it.
+// then suspended by the daemon.
 func newAgentStartRig(t *testing.T, suspended bool) *agentStartRig {
 	t.Helper()
 	return newAgentStartRigOf(t, suspended, earlierAgent)

@@ -88,9 +88,9 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 // which a start of that entry alone stands.
 //
 // The fault it catches is the fence holding a start to the entry the open run's own start raised
-// (its control: matchingRunsSQL comparing `r.entry` with the start's entry): the boot's resume of a
-// queued tester whose stop was cleared then stands no longer, and admission finishes its row
-// (internal/daemon's TestABootResumesNoStoppedStepAndNoHeldParent, its control arm).
+// (its control: matchingRunsSQL comparing `r.entry` with the start's entry): a start of the entry
+// its place raised last then stands no longer on a run that raised none, and admission finishes
+// its row.
 func TestAStartStandsOnARunThatRaisedNoEntryAtTheEntryItsPlaceRaisedLast(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
