@@ -1,0 +1,7 @@
+{
+  "source": { "kind": "probe" },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "deadline_seconds": 120,
+  "test": { "no_textsearch": true },
+  "probe": { "action": "deadline" }
+}
