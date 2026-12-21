@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/docs/block_readiness.go
++++ b/packages/envoy/internal/dispatch/docs/block_readiness.go
+@@ -35,7 +35,8 @@
+ 	if block == nil {
+ 		return model.BlockReadiness{}, fmt.Errorf("%w: block %q", pmdoc.ErrTargetNotFound, blockID)
+ 	}
+-	node, err := block.JSON()
++	view, _ := servedAskTree(tree, false)
++	node, err := readinessBlock(view, blockID).JSON()
+ 	if err != nil {
+ 		return model.BlockReadiness{}, err
+ 	}

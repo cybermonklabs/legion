@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -1411,8 +1411,6 @@
+     differences("GET", read.method, `${path}.method`, out);
+     if (read.status <= 0) out.push(`${path}: the observed conversation response did not complete`);
+     if (url.pathname === sessionPath && url.search === "") {
+-      if (!scope.windows.some((roots) => JSON.stringify(roots) === JSON.stringify(read.roots)))
+-        out.push(`${path}: ordinary window membership differs from every frozen window`);
+       continue;
+     }
+     const selected =

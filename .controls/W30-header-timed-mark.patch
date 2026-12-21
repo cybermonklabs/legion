@@ -1,0 +1,33 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 2e7cbeaed4..9f5b941625 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -185,6 +185,7 @@ function ThreadTurnView({
+   turn: ThreadTurn;
+   unread: boolean;
+ }): ReactNode {
++  const head = useInboxOpenElementTiming();
+   return (
+     <div
+       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+@@ -193,7 +194,7 @@ function ThreadTurnView({
+       data-inbox-thread-unread={unread ? "" : undefined}
+     >
+       <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
+-        <span>
++        <span {...{ elementtiming: head }}>
+           <AgentName actor={turn.author} inline />
+           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
+           <EditedMark at={turn.edited} deleted={turn.deleted} />
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index dea33e72dc..2620dce095 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -397,6 +397,7 @@ function completeContent(
+     if (isOwn(open.prefix, identifier)) witnesses.push(element);
+     if (inboxOpenDemanded(element)) inView.push(element);
+   }
++  inView.splice(1);
+   // A visible body can precede the final text that Chromium is allowed to time. A body's box
+   // can reach into view above its first line, where Chromium paints nothing of it, so a body
+   // with no element carrying the open's identifier in view counts only where any of its words
