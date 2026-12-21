@@ -3096,6 +3096,20 @@ func stepCases() []stepCase {
 		Number: 42, ConflictingHead: "h2"}, false)
 	conflicting.Owed = []workflow.Owed{{Effect: 1, Claim: genClaim(workflow.Reviewer), Task: "a", Place: 4, Role: workflow.Reviewer, Entry: 1}}
 	conflicting.LastEffect = 1
+	readSubject := genIssue + "/a/4/technical-read"
+	readExpiry := workflow.NewWorkPoint(1_800_200, "technical_read", readSubject, 3)
+	mergeAnswer := conflicting.PullRequest
+	mergeAnswer.ConflictingHead = ""
+	mergeAnswer.MergeState, mergeAnswer.Mergeability = workflow.MergeStateBlocked, workflow.MergeabilityMergeable
+	mergeAnswer.HeadChecks, mergeAnswer.ReviewRequestsRead = workflow.HeadChecksRunning, true
+	mergeAnswer.StateReadAt, mergeAnswer.EvidenceReadAt = 1_800_201, 1_800_201
+
+	readyObserved := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	readyObserved.PullRequest.MergeState = ""
+	readyObserved.PullRequestBefore = workflow.PullRequestSnapshot{Head: "h2", State: workflow.PullRequestOpen}
+	joinedLead := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	joinedLead.Rows[3].Commit, joinedLead.Rows[3].Record = "h2", "rec-review"
+	joinedLead.Tasks[0].Line[4] = workflow.LineStep{Role: workflow.Tester, Phase: workflow.Testing, Together: true}
 
 	merger := caseReport("merger", workflow.Merger, 1, "", "merged", "")
 	merger.Commit = "m1"
@@ -3338,17 +3352,50 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name:   "techread_defers_stuck_notice",
-			start:  conflicting,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			name:  "techread_defers_then_tells_once",
+			start: conflicting,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer()), readExpiry,
+				workflow.NewPullRequest(1_800_201, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseMergeState, PullRequest: mergeAnswer})},
+			between: func(s *workflow.State) {
+				s.TechnicalReads = []workflow.WorkPoint{{Kind: "technical_read", Subject: readSubject, Episode: 3}}
+				s.TechnicalReadPull = s.PullRequest
+			},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				// A round that waits on GitHub's merge state holds no obligation, so the completion asks
-				// no round (INFRA-6532 spec R7, revised 2026-12-19; the copy's witness_completion_waits).
 				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose,
-					workflow.EffectReadMergeState)
-				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
-					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
+					workflow.EffectOpen, workflow.EffectReadMergeState)
+				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1, Episode: 3}
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][2].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][2].Read, want, genRepo)
+				}
+				wantKinds(t, "the technical read reaches its work point", effects[1], workflow.EffectMoot, workflow.EffectNotice)
+				if got := effects[1][1].Notice; got.Role != workflow.Reviewer || got.Phase != workflow.Reviewing || got.Place != 4 ||
+					got.Summary != "the wait for a merge-state answer expired" {
+					t.Fatalf("expiry told %+v, want the reviewing notice of the exact reviewer place", got)
+				}
+				wantKinds(t, "a late answer leaves the same undecided finding", effects[2])
+			},
+		},
+		{
+			name:  "same_head_becomes_ready",
+			start: readyObserved,
+			events: []workflow.Event{workflow.NewPullRequest(200, workflow.PullRequestEvent{
+				Task: "a", Cause: workflow.CauseSynchronizedDraftObserved, PullRequest: readyObserved.PullRequest})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "an approved head becomes ready without changing", effects[0], workflow.EffectReadMergeState)
+				if got := states[0].Tasks[0].At; got != 4 {
+					t.Fatalf("the ready observation moved the review to %d, want 4", got)
+				}
+			},
+		},
+		{
+			name:  "joined_review_lead_does_not_settle",
+			start: joinedLead,
+			events: []workflow.Event{workflow.NewPullRequest(200, workflow.PullRequestEvent{
+				Task: "a", Cause: workflow.CauseMergeState, PullRequest: joinedLead.PullRequest})},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the answer to a review at the lead of a join", effects[0])
+				if got := states[0].Tasks[0].At; got != 4 {
+					t.Fatalf("the answer moved the joined review lead to %d, want 4", got)
 				}
 			},
 		},
