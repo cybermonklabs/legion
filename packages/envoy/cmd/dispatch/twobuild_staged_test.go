@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-// A new element is readable one release before it is creatable (README.md, "Two builds at
-// once"). So each element this tree's manifest stages - its creatable_since above its since - and
+// A new element is readable one release before it is creatable
+// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). So each element this tree's manifest stages - its creatable_since above its since - and
 // creates - its creatable_since at or below the manifest's version - is one the previous release's
 // manifest declares: a build of that release reads what this build writes. A manifest that makes
 // a staged element creatable in the release that first reads it fails here, naming it. The check

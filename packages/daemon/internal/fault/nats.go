@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/tlsalert"
 )
 
@@ -18,6 +19,7 @@ const (
 	NATSAsync          Op = "nats_async"
 	NATSStreamGet      Op = "nats_stream_get"
 	NATSConsumerGet    Op = "nats_consumer_get"
+	NATSConsumerCreate Op = "nats_consumer_create"
 	NATSConsumerDelete Op = "nats_consumer_delete"
 	NATSMessageGet     Op = "nats_message_get"
 	NATSAckProgress    Op = "nats_ack_progress"
@@ -35,6 +37,11 @@ var natsPolicy = [...]ruleRow[error]{
 		busError("authorization_violation", Permanent, nats.ErrAuthorization),
 		{input: "tls_alert", class: Permanent, matches: tlsalert.In},
 		busError("no_servers", Transient, nats.ErrNoServers),
+		// Every daemon connection keeps no reconnect buffer (natsauth.Connect), so a request made
+		// while it is cut fails at once with ErrReconnectBufExceeded, and a read of the server's
+		// version made while it is cut answers ErrNotConnected at its deadline: both wait out.
+		busError("reconnect_buffer_exceeded", Transient, nats.ErrReconnectBufExceeded),
+		busError("server_version_not_connected", Transient, natsversion.ErrNotConnected),
 		{input: "network_operation", class: Transient, matches: func(err error) bool {
 			var opErr *net.OpError
 			return errors.As(err, &opErr)
@@ -47,6 +54,9 @@ var natsPolicy = [...]ruleRow[error]{
 	{NATSAsync, Log, []rule[error]{busError("permission_violation", Permanent, nats.ErrPermissionViolation)}},
 	{NATSStreamGet, Controller, []rule[error]{busError("stream_not_found", Gone, jetstream.ErrStreamNotFound)}},
 	{NATSConsumerGet, Controller, []rule[error]{natsConsumerGone}},
+	// A stream that holds its max_consumers refuses every create until one of its consumers goes:
+	// waiting does not clear it (consumernames.ErrConsumerLimit).
+	{NATSConsumerCreate, Controller, []rule[error]{busError("maximum_consumers_limit", Permanent, jetstream.ErrMaximumConsumersLimit)}},
 	// No answer before the deadline is ambiguous: NATS does not answer a
 	// delete the user's grant denies, and a slow server may yet delete it.
 	{NATSConsumerDelete, Controller, []rule[error]{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},

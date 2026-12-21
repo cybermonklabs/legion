@@ -117,7 +117,6 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 		"base": map[string]string{"ref": childPull.Base, "sha": liveBaseSHA},
 		"head": map[string]string{"ref": childPull.Branch, "sha": childPull.HeadSHA},
 	}
-	p.github.also[path+"/reviews"] = []any{}
 	p.github.also["/git/ref/heads/"+childPull.Branch] = map[string]any{
 		"ref": "refs/heads/" + childPull.Branch, "object": map[string]string{"sha": childPull.HeadSHA},
 	}

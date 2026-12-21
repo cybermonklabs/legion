@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Sessions subscribed to a pull request's topics receive a merge-state event when two reads
+  confirm that its head conflicts with its base. The listener records reads owed by head and
+  base pushes, new subscriptions and store readiness; Dispatch reads GitHub through the
+  configured App client, with fresh installation-repository discovery that preserves the
+  ordinary cache. Failed and unknown reads retry while subscription interest remains live.
+  Each head and session has a retained notification identity in the non-expiring
+  `envoy_merge_state` bucket, including across closes, reopens and configured repository moves.
+  Delivery assumes consumption within the stream's 72-hour retention, crash recovery within
+  its 72-hour duplicate window and subscription-interest renewal within 90 seconds.
+  The `stall-notice-envoy` Quint model and Go replays check those assumptions and transitions.
+  Apply the bucket permissions and listener purge grant before deploying the listener and
+  Dispatch reader; preserve the bucket and grants on rollback while upgraded listeners remain.
+time: 2026-12-14T05:50:00Z
+custom:
+  Issue: merge-state-notices

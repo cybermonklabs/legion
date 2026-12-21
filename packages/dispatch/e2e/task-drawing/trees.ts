@@ -2,8 +2,8 @@
  *  node of a tree stands, which of them the shared predicate takes
  *  (`isTaskFormCommentParagraph` in `packages/proof-editor/src/task-form-comment.ts`, restated
  *  here over JSON because that predicate reads ProseMirror nodes and a response's tree is JSON),
- *  the copy of a tree with one identified comment taken out that the pinned page draws as
- *  the reference, and the comparisons the rows make between the tree a response carried and the
+ *  the copy of a tree with one identified comment taken out that the reference's page draws
+ *  (`./builds.ts`), and the comparisons the rows make between the tree a response carried and the
  *  tree a drawing consumed.
  *
  *  Nothing here reads or writes Markdown: a reference tree is the response's own tree with one

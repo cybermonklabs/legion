@@ -57,9 +57,10 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by
 // `envoy-dispatch issue-records`: an absent ReturnedTo, an empty report, commit or fix_check, a nil
-// Rating and a nil Experiment are a run that has none, which the record carries as null, the
-// rating and its reason both, and the experiment and the variant both; a return to place 0
-// carries 0. Answers the node does not hold are null, and an empty list of them is [].
+// Rating, a nil Experiment and a nil PullRequest are a run that has none, which the record carries
+// as null, the rating and its reason both, the experiment and the variant both, and the repo and
+// the pull_request both; a return to place 0 carries 0. Answers the node does not hold are null,
+// and an empty list of them is [].
 func (step StepRead) Record() model.StepRecord {
 	record := model.StepRecord{
 		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
@@ -82,6 +83,10 @@ func (step StepRead) Record() model.StepRecord {
 	if step.Experiment != nil {
 		drawn := *step.Experiment
 		record.Experiment, record.Variant = &drawn.Experiment, &drawn.Variant
+	}
+	if step.PullRequest != nil {
+		pulled := *step.PullRequest
+		record.Repo, record.PullRequest = &pulled.Repo, &pulled.Number
 	}
 	return record
 }
@@ -139,7 +144,7 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, `+count+`
+		select t.to_id, n.id, n.attributes, n.made_by, `+count+`
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
@@ -152,12 +157,12 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 	runs := map[string]IssueRuns{}
 	for rows.Next() {
 		var issue, id string
-		var attributes []byte
+		var attributes, madeBy []byte
 		var tuples int64
-		if err := rows.Scan(&issue, &id, &attributes, &tuples); err != nil {
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &tuples); err != nil {
 			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
-		step, err := stepFrom(id, attributes)
+		step, err := stepFrom(id, attributes, madeBy)
 		if err != nil {
 			return nil, err
 		}
@@ -337,7 +342,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			limit $5::int
 		)
 		select (select count(*) from kept), (select count(*) from finished),
-			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_at
+			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at
 		from (values (1)) as answer (one)
 		left join (listed l
 			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
@@ -363,8 +368,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	for rows.Next() {
 		var key, title, kind, id *string
 		var closed, made *time.Time
-		var attributes []byte
-		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &made); err != nil {
+		var attributes, madeBy []byte
+		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
@@ -377,7 +382,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		switch {
 		case kind == nil:
 		case *kind == KindStep:
-			step, err := stepFrom(*id, attributes)
+			step, err := stepFrom(*id, attributes, madeBy)
 			if err != nil {
 				return PlansRead{}, err
 			}
