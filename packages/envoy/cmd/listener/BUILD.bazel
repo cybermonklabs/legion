@@ -339,7 +339,7 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     # TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts reads the single-node
     # Compose file.
-    "//packages/envoy:deploy/compose/single-node.compose.yml",
+    "//packages/envoy:deploy_compose",
 ]
 
 go_test(
