@@ -684,6 +684,8 @@ go_test_part(
 # Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
 # packages among it. Its builds held 2,469 MB at once (run 50601219288's test-arm64 (9),
 # 08:37:07Z), so it reserves 2,800 MB and two CPUs.
+# The runtime cases complete in about 250 s before the prebuilt commands. Bound the whole
+# test, including service setup and cleanup, without inheriting dispatch_test's hour.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -701,11 +703,13 @@ go_test_part(
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
+    deadline = 600,
     env = {},
     tags = [
         "cpu:2",
         "resources:memory:2800",
     ],
+    timeout = "long",
     tools = [
         "bun",
         "bun_checkout",
