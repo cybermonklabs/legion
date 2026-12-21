@@ -168,7 +168,9 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 		given, held = r.pendingTaskOf(implementer)
 		return held
 	})
-	if given.entry != payload.Entry || given.role != claim.RoleImplementer || !strings.HasPrefix(given.id, outboxDeliveryPrefix) {
+	// pending_task_deliveries.role names a task's role only where it is not the claim's own, and is
+	// '' for a task of the implementer claim's own role (supervise.Delivery.Role).
+	if given.entry != payload.Entry || (given.role != "" && given.role != claim.RoleImplementer) || !strings.HasPrefix(given.id, outboxDeliveryPrefix) {
 		t.Fatalf("after the todo the implementer's claim of %s holds task %+v; want a start row's task of the original entry %d", root.Key, given, payload.Entry)
 	}
 	t.Logf("after the todo %s's implementer holds task %s of entry %d; the held start row was %d", root.Key, given.id, given.entry, start.ID)
