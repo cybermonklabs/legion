@@ -27,8 +27,8 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 	s.row("LEGION-3", "step", 1, "ended")
 	execAll(t, st, `update step_starts set started_at = '2026-12-21T01:02:00Z' where issue in ('LEGION-1', 'LEGION-3')`,
 		`update step_starts set plan_version = 1, plan_artifact = 'selected-owner' where issue = 'LEGION-1'`,
-		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, plan_version, plan_artifact, role)
-			values ('LEGION-3', 1, 'default', 'step', 1, 3, 'later-claim', '2026-12-21T02:00:00Z', 'open', 2, 1, 'later-edit', 'implementer')`)
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, plan_version, plan_artifact, branch, role)
+			values ('LEGION-3', 1, 'default', 'step', 1, 3, 'later-claim', '2026-12-21T02:00:00Z', 'open', 2, 1, 'later-edit', 'legion/LEGION-3', 'implementer')`)
 
 	const draws = `select issue_key || ' ' || plan from experiment_assignments order by issue_key`
 	drawsBefore := rowsAsText(t, st, draws)
