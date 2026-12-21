@@ -78,10 +78,8 @@ _RELEASE_BINARIES = [
 
 def release_targets():
     """Declares the targets."""
-    # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
-    # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
-    # imports, in the sandbox: no case reaches the network, so the result is reused until an input
-    # changes.
+    # Job test-arm64: the release scripts, with declared changie for fold-notes, jq for the
+    # relock upload and PyYAML for workflow conditions. No case reaches the network.
     tool_harness_test(
         name = "release_push_test",
         timeout = "long",
@@ -100,9 +98,13 @@ def release_targets():
             "//:.github/workflows/release.yaml",
             "//:.github/workflows/release-envoy-listener.yaml",
             "//packages/pi-legion:.changie.yaml",
+            # relock-verify writes the relock's marked lines and rows in the run, and relock-tree
+            # writes them again from its upload: the relock-tree cases hold both to this fixture.
+            "//tools/bazelci/cmd/relock-verify:shared_fixture",
         ],
         tools = [
             "changie",
+            "jq",
             "pyyaml",
         ],
     )

@@ -3,11 +3,12 @@
 package smoke
 
 import (
-	"bytes"
 	"context"
-	"debug/buildinfo"
+	"debug/elf"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,23 +16,18 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
-// envoyInfraInImage is where the Envoy image ships envoy-infra (docker/Dockerfile), the path a Job
-// names as its command in place of the image's ENTRYPOINT, envoy-listener.
+// envoyInfraInImage is the path a deployment Job runs instead of the listener entrypoint.
 const envoyInfraInImage = "/usr/local/bin/envoy-infra"
 
-// buildCommitFlag is the linker flag the Dockerfile stamps every binary of the image with, the
-// image's LEGION_COMMIT as internal/buildversion's commit, which each NATS connection of the binary
-// names after its name (legion@<commit>) for legacy-subjects-gate.sh's census.
-const buildCommitFlag = "-X github.com/sjawhar/envoy/internal/buildversion.commit="
+const buildCommitSymbol = "github.com/sjawhar/envoy/internal/buildversion.commit"
 
 // TestEnvoyInfraInImage checks that the image ships envoy-infra at envoyInfraInImage as an
 // executable, and that it runs there as the image's user: `envoy-infra buckets --help`, through
 // PATH as a Job's `command: [envoy-infra, ...]` runs it, exits 0 and prints the buckets usage with
 // create's flags. The control is the same exec of a path the image does not hold, which fails, so
-// a pass is the binary's. It then checks that envoy-infra was built with the -ldflags of the
-// image's other binaries, which stamp its commit: Go records a binary's -ldflags in its build
-// information (`go version -m`), read here from envoy-infra and envoy-listener as the image ships
-// them, and envoy-listener's, which must set buildCommitFlag, is the control.
+// a pass is the binary's. It then checks the actual value of the linker symbol that adds the
+// build commit to NATS connection names. Go build metadata is not a record of the arguments
+// Bazel passes directly to the Go linker.
 func TestEnvoyInfraInImage(t *testing.T) {
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
 	if image == "" {
@@ -77,34 +73,81 @@ func TestEnvoyInfraInImage(t *testing.T) {
 	}
 	t.Logf("envoy-infra buckets --help in the image = 0, %d bytes of usage", len(printed))
 
-	ldflags := func(binary string) string {
-		t.Helper()
+	out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format",
+		`{{index .Config.Labels "org.opencontainers.image.revision"}}`, image).CombinedOutput()
+	if err != nil {
+		t.Fatalf("inspect the image's revision label: %v: %s", err, out)
+	}
+	wantCommit := strings.TrimSpace(string(out))
+	for _, binary := range []string{"/usr/local/bin/envoy-listener", envoyInfraInImage} {
 		shipped, err := container.CopyFileFromContainer(ctx, binary)
 		if err != nil {
 			t.Fatalf("read %s from the image: %v", binary, err)
 		}
-		defer shipped.Close()
-		raw, err := io.ReadAll(shipped)
-		if err != nil {
-			t.Fatalf("read %s from the image: %v", binary, err)
+		checkBinaryCommit(t, binary, shipped, wantCommit)
+	}
+}
+
+func checkBinaryCommit(t *testing.T, binary string, shipped io.ReadCloser, want string) {
+	t.Helper()
+	defer shipped.Close()
+	path := filepath.Join(t.TempDir(), filepath.Base(binary))
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := io.Copy(file, shipped); err != nil {
+		t.Fatalf("copy %s: %v", binary, err)
+	}
+	executable, err := elf.NewFile(file)
+	if err != nil {
+		t.Fatalf("read ELF for %s: %v", binary, err)
+	}
+	if executable.Class != elf.ELFCLASS64 {
+		t.Fatalf("%s: want a 64-bit executable, got %s", binary, executable.Class)
+	}
+	symbols, err := executable.Symbols()
+	if err != nil {
+		t.Fatalf("read symbols for %s: %v", binary, err)
+	}
+	for _, symbol := range symbols {
+		if symbol.Name != buildCommitSymbol {
+			continue
 		}
-		info, err := buildinfo.Read(bytes.NewReader(raw))
-		if err != nil {
-			t.Fatalf("read the build information of %s: %v", binary, err)
+		if int(symbol.Section) >= len(executable.Sections) || symbol.Size != 16 {
+			t.Fatalf("%s: malformed Go string symbol %s", binary, symbol.Name)
 		}
-		for _, setting := range info.Settings {
-			if setting.Key == "-ldflags" {
-				return setting.Value
+		section := executable.Sections[symbol.Section]
+		var header [16]byte
+		if _, err := section.ReadAt(header[:], int64(symbol.Value-section.Addr)); err != nil {
+			t.Fatalf("%s: read commit string header: %v", binary, err)
+		}
+		addr, size := executable.ByteOrder.Uint64(header[:8]), executable.ByteOrder.Uint64(header[8:])
+		if size != uint64(len(want)) || size > 40 {
+			t.Fatalf("%s: commit length %d, want %d", binary, size, len(want))
+		}
+		if size == 0 {
+			return
+		}
+		for _, segment := range executable.Progs {
+			if segment.Type != elf.PT_LOAD || addr < segment.Vaddr {
+				continue
 			}
+			offset := addr - segment.Vaddr
+			if offset > segment.Filesz || size > segment.Filesz-offset {
+				continue
+			}
+			var commit [40]byte
+			if _, err := segment.ReadAt(commit[:size], int64(offset)); err != nil {
+				t.Fatalf("%s: read commit string: %v", binary, err)
+			}
+			if got := string(commit[:size]); got != want {
+				t.Fatalf("%s: NATS build commit %q, want image revision %q", binary, got, want)
+			}
+			return
 		}
-		return ""
+		t.Fatalf("%s: commit string points outside the image's loadable bytes", binary)
 	}
-	listener, infra := ldflags("/usr/local/bin/envoy-listener"), ldflags(envoyInfraInImage)
-	if !strings.Contains(listener, buildCommitFlag) {
-		t.Fatalf("control: /usr/local/bin/envoy-listener was built with -ldflags %q, which do not set %s: the image stamps its binaries some other way", listener, buildCommitFlag)
-	}
-	if infra != listener {
-		t.Fatalf("%s was built with -ldflags %q, want envoy-listener's %q, which stamp the image's commit for its NATS connections' names", envoyInfraInImage, infra, listener)
-	}
-	t.Logf("%s was built with envoy-listener's -ldflags %q", envoyInfraInImage, infra)
+	t.Fatalf("%s: missing build commit symbol %s", binary, buildCommitSymbol)
 }

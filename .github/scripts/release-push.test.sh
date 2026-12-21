@@ -33,7 +33,10 @@
 # legion archive check (`release-push.sh legion-assets`) and
 # go-release-notices.sh run over what it prints and refuses; for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
+# `fold-check` and `fold-orphans`, the changelog fragments; for `release-push.sh
+# relock-tree`, which builds the relock pull request's tree from a relock run's
+# upload over relock-verify's shared fixture, giving the bytes relock-verify
+# writes, and refuses every path, value and record no relock entry admits; and for
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job, and its gate: it names a version only once the image's
 # attestation verifies.
@@ -3634,6 +3637,233 @@ check "fold-orphans: no package directory is refused" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-orphans: no package directory given')" "1||true")"
 
 echo
+echo "Case: relock-tree commits the relock pull request's change from a relock run's upload"
+# Each case runs over a repository whose HEAD holds the shared fixture of
+# tools/bazelci/cmd/relock-verify (its MODULE.bazel, its rows file at image/rows.MODULE.bazel and
+# its entries at bazel/image/relock/<entry>.json, fixture and twin, which share one marked line), a
+# committed lock, and a refresh output holding a file the run's output lacks, and over a copy of the
+# fixture's upload, laid out as the relock workflow's relock-upload is: the lock and the refresh
+# output at their paths, with snapshot.txt and fixture.rows.json beside the lock. relock-verify's
+# own test holds the fixture's date and record to the bytes its writer gives, so the two writers
+# give the same bytes.
+relock_shared="$script_dir/../../tools/bazelci/cmd/relock-verify/testdata/shared"
+relock_count=0
+# relock_repo: a new repository and upload as above, in rr.
+relock_repo() {
+  relock_count=$((relock_count + 1))
+  rr=$work/relock/$relock_count
+  mkdir -p "$rr/repo/bazel/image/relock" "$rr/repo/image/postinst" "$rr/tmp"
+  git -C "$rr/repo" init -q -b main
+  identity "$rr/repo"
+  cp "$relock_shared/MODULE.bazel.txt" "$rr/repo/MODULE.bazel"
+  cp "$relock_shared/rows.MODULE.bazel.txt" "$rr/repo/image/rows.MODULE.bazel"
+  cp "$relock_shared"/*.json "$rr/repo/bazel/image/relock/"
+  printf '{"lockFileVersion": 28, "committed": true}\n' > "$rr/repo/MODULE.bazel.lock"
+  printf 'the committed effects\n' > "$rr/repo/image/postinst/effects.txt"
+  printf 'a file the regenerated tree lacks\n' > "$rr/repo/image/postinst/stale.txt"
+  printf 'not the relock'"'"'s\n' > "$rr/repo/README"
+  git -C "$rr/repo" add -A
+  GIT_COMMITTER_DATE='2026-12-14T21:40:00Z' git -C "$rr/repo" commit -q -m seed
+  cp -R "$relock_shared/artifact" "$rr/artifact"
+}
+# relock_run [<argument>...]: relock-tree over the upload (or the arguments given) from the
+# repository's root, with rc, its stdout in out, its stderr in err, and commit the commit printed.
+relock_run() {
+  [ $# -gt 0 ] || set -- "$rr/artifact"
+  set +e
+  (cd "$rr/repo" && TMPDIR="$rr/tmp" "$release_push" relock-tree "$@") > "$rr/stdout" 2> "$rr/stderr"
+  rc=$?
+  set -e
+  out=$(cat "$rr/stdout")
+  err=$(cat "$rr/stderr")
+  commit=${out#commit=}
+}
+# relock_blob <path>: the bytes the printed commit holds at <path>, in $rr/blob.
+relock_blob() {
+  git -C "$rr/repo" cat-file blob "$commit:$1" > "$rr/blob"
+}
+# relock_untouched: the clone's HEAD, index, work tree and refs are as the seed left them, and its
+# scratch directory is empty.
+relock_untouched() {
+  is "$(git -C "$rr/repo" rev-parse HEAD)|$(git -C "$rr/repo" status --porcelain)|$(git -C "$rr/repo" for-each-ref | wc -l)|$(find "$rr/tmp" -mindepth 1 | wc -l)" \
+    "$(git -C "$rr/repo" rev-parse HEAD)||1|0"
+}
+# relock_refused <pattern>: the run exited non-zero with an ::error:: matching <pattern>, printed
+# nothing on stdout and left the clone as it was.
+relock_refused() {
+  is "$([ "$rc" != 0 ] && echo refused)|$out|$(contains "$err" "^::error::release-push.sh relock-tree: $1")|$(relock_untouched)" "refused||true|true"
+}
+
+relock_repo
+head=$(git -C "$rr/repo" rev-parse HEAD)
+relock_run
+check "relock-tree: an upload laid out as relock-upload is prints one commit and nothing else" \
+  "$(is "$rc|$(contains "$out" '^commit=[0-9a-f]\{40\}$')|$err" "0|true|")"
+check "relock-tree: the commit's one parent is the checkout's HEAD" \
+  "$(is "$(git -C "$rr/repo" rev-list --parents -n 1 "$commit")" "$commit $head")"
+check "relock-tree: the commit is github-actions[bot]'s, both its dates HEAD's committer date" \
+  "$(is "$(git -C "$rr/repo" log -1 --format='%an <%ae>|%cn <%ce>|%aI|%cI|%s' "$commit")" \
+    "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>|github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>|2026-12-14T21:40:00Z|2026-12-14T21:40:00Z|ci(relock): the package locks at snapshot $(cat "$relock_shared/artifact/snapshot.txt")")"
+check "relock-tree: the diff touches the marked lines, the moved row, the lock and the refresh output alone" \
+  "$(is "$(git -C "$rr/repo" diff-tree -r --name-only "$head" "$commit" | tr '\n' ' ')" "MODULE.bazel MODULE.bazel.lock image/postinst/effects.txt image/postinst/stale.txt image/rows.MODULE.bazel ")"
+relock_blob MODULE.bazel
+check "relock-tree: MODULE.bazel is, byte for byte, what relock-verify writes from the shared fixture's date" \
+  "$(cmp -s "$rr/blob" "$relock_shared/want.MODULE.bazel.txt" && echo true || echo false)"
+relock_blob image/rows.MODULE.bazel
+check "relock-tree: the rows file is, byte for byte, what relock-verify writes from the shared fixture's record" \
+  "$(cmp -s "$rr/blob" "$relock_shared/want.rows.MODULE.bazel.txt" && echo true || echo false)"
+relock_blob MODULE.bazel.lock
+check "relock-tree: the lock is the run's" "$(cmp -s "$rr/blob" "$relock_shared/artifact/MODULE.bazel.lock" && echo true || echo false)"
+check "relock-tree: the refresh output is the run's whole tree, a file it lacks gone, and snapshot.txt and the record are no tree path" \
+  "$(is "$(git -C "$rr/repo" ls-tree -r --name-only "$commit" -- image/postinst snapshot.txt fixture.rows.json | tr '\n' ' ')|$(git -C "$rr/repo" cat-file blob "$commit:image/postinst/effects.txt")" \
+    "image/postinst/effects.txt |$(cat "$relock_shared/artifact/image/postinst/effects.txt")")"
+check "relock-tree: the clone's HEAD, index, work tree and refs are untouched, and no scratch is left" "$(relock_untouched)"
+first=$commit
+relock_run
+check "relock-tree: the same upload twice gives the same commit" "$(is "$rc|$commit" "0|$first")"
+amended=$(git -C "$rr/repo" commit-tree "$first^{tree}" -p "$head" -m "ci(relock): the package locks at snapshot $(cat "$relock_shared/artifact/snapshot.txt")")
+check "relock-tree: an amended commit of the same tree is not the commit it gives" "$(is "$([ "$amended" != "$first" ] && echo differs)" differs)"
+
+# A commit on the relock run's own main commit: a later main change to a path the relock writes is
+# a merge conflict of the relock commit, never a silent revert of that change.
+printf '{"lockFileVersion": 28, "a later main": true}\n' > "$rr/repo/MODULE.bazel.lock"
+git -C "$rr/repo" commit -q -am "a later main change to the lock"
+set +e
+git -C "$rr/repo" merge-tree --write-tree HEAD "$first" > /dev/null 2>&1
+merged=$?
+set -e
+check "relock-tree: its commit conflicts with a later main change to the lock" "$(is "$merged" 1)"
+
+relock_repo
+rm -r "$rr/artifact"
+mkdir "$rr/artifact"
+relock_run
+check "relock-tree: an empty upload commits nothing and prints nothing" "$(is "$rc|$out|$(relock_untouched)" "0||true")"
+
+relock_repo
+printf '[]\n' > "$rr/artifact/fixture.rows.json"
+rm -r "$rr/artifact/image"
+relock_run
+relock_blob image/rows.MODULE.bazel
+check "relock-tree: the usual week, a moved date and an empty record, moves the date lines and the lock alone" \
+  "$(is "$rc|$(git -C "$rr/repo" diff-tree -r --name-only HEAD "$commit" | tr '\n' ' ')|$(cmp -s "$rr/blob" "$relock_shared/rows.MODULE.bazel.txt" && echo same)" \
+    "0|MODULE.bazel MODULE.bazel.lock |same")"
+
+relock_repo
+mkdir -p "$rr/artifact/packages"
+printf 'x\n' > "$rr/artifact/packages/other.lock"
+relock_run
+check "relock-tree: an uploaded file outside the entries' paths is refused by name" \
+  "$(relock_refused "the hand-over holds what no relock entry lists as a lock file or under a refresh output: packages packages/other.lock")"
+
+for planted in MODULE.bazel image/rows.MODULE.bazel; do
+  relock_repo
+  printf 'planted\n' > "$rr/artifact/$planted"
+  relock_run
+  check "relock-tree: an uploaded $planted, a change beyond the marked lines and the named rows, is refused" \
+    "$(relock_refused "the hand-over holds what no relock entry lists.*$planted")"
+done
+
+relock_repo
+sed -i 's#"lock_files": \["MODULE.bazel.lock"\]#"lock_files": ["MODULE.bazel.lock", "image/rows.MODULE.bazel"]#' "$rr/repo/bazel/image/relock/fixture.json"
+git -C "$rr/repo" commit -q -am "an entry that hands over a file MODULE.bazel includes"
+relock_run
+check "relock-tree: an entry whose lock files name a file MODULE.bazel includes is refused" \
+  "$(relock_refused "a relock entry names image/rows.MODULE.bazel, which MODULE.bazel is or includes")"
+
+for date in 2026-12-14 20261214T212906 "20261214T212906Z
+x"; do
+  relock_repo
+  printf '%s\n' "$date" > "$rr/artifact/snapshot.txt"
+  relock_run
+  check "relock-tree: the snapshot $(printf '%q' "$date"), of another form, is refused" "$(relock_refused "the snapshot .* of snapshot.txt is not a date YYYYMMDDTHHMMSSZ")"
+done
+relock_repo
+rm "$rr/artifact/snapshot.txt"
+relock_run
+check "relock-tree: an upload with no snapshot.txt is refused" "$(relock_refused "the upload holds no regular file snapshot.txt")"
+
+# relock_record <name> <url> <sha256>: a record of one row.
+relock_record() {
+  printf '[{"name": "%s", "url": "%s", "sha256": "%s"}]\n' "$1" "$2" "$3" > "$rr/artifact/fixture.rows.json"
+}
+relock_sha=62581f79929333b9dbd4b9b93d099e5a345a2d07e4cf9e336f3982eff29860dd
+relock_archive=https://apt-archive.postgresql.org/pub/repos/apt
+relock_repo
+relock_record pgdg_postgresql_common "$relock_archive/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_all.deb" "${relock_sha^^}"
+relock_run
+check "relock-tree: a sha256 of another form is refused" "$(relock_refused "the rows record gives pgdg_postgresql_common the sha256 .* which is not 64 lower-case hex digits")"
+for url in \
+  "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_all.deb" \
+  "https://apt-archive.postgresql.org.example/pub/repos/apt/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_all.deb" \
+  "$relock_archive/pool/main/p/postgresql-common/postgresql-client-common_298.pgdg13+1_all.deb" \
+  "$relock_archive/pool/main/p/postgresql-common/postgresql-common_298.pgdg13+1_amd64.deb" \
+  "$relock_archive/pool/main/../postgresql-common_298.pgdg13+1_all.deb" \
+  "$relock_archive/dists/postgresql-common_298.pgdg13+1_all.deb"; do
+  relock_repo
+  relock_record pgdg_postgresql_common "$url" "$relock_sha"
+  relock_run
+  check "relock-tree: the row URL $url is refused" "$(relock_refused "the rows record gives pgdg_postgresql_common the URL .* which is no pool file of postgresql-common for all under the archive suite's address $relock_archive/")"
+done
+
+relock_repo
+relock_record pgdg_postgresql_18 "$relock_archive/pool/main/p/postgresql-18/postgresql-18_18.8-1.pgdg13+1_amd64.deb" "$relock_sha"
+relock_run
+check "relock-tree: a record row the entry does not name is refused by name" \
+  "$(relock_refused "the rows record of fixture moves the row pgdg_postgresql_18, which the entry does not name")"
+
+relock_repo
+rm "$rr/artifact/fixture.rows.json"
+relock_run
+check "relock-tree: an entry that names rows, with no record in the upload, is refused by name" \
+  "$(relock_refused "the relock entry fixture names rows, and the upload holds no record fixture.rows.json")"
+
+relock_repo
+cp "$rr/artifact/fixture.rows.json" "$rr/artifact/listener.rows.json"
+relock_run
+check "relock-tree: a record of an entry HEAD lacks is refused by name" \
+  "$(relock_refused "the rows record listener.rows.json is of listener, an entry HEAD does not hold")"
+
+relock_repo
+ln -s ../MODULE.bazel "$rr/artifact/image/postinst/link"
+relock_run
+check "relock-tree: a symlink in the upload is refused by name" \
+  "$(relock_refused "image/postinst/link in the hand-over is not a regular file or a directory")"
+
+relock_repo
+git -C "$rr/repo" rm -q MODULE.bazel.lock
+ln -s README "$rr/repo/MODULE.bazel.lock"
+git -C "$rr/repo" add MODULE.bazel.lock
+git -C "$rr/repo" commit -q -m "a lock HEAD holds as a symlink"
+relock_run
+check "relock-tree: an uploaded path HEAD holds as a symlink is refused" \
+  "$(relock_refused "HEAD holds the handed MODULE.bazel.lock as no regular file")"
+
+relock_repo
+sed -i 's/"marker": "fixture"/"marker": "listener"/' "$rr/repo/bazel/image/relock/fixture.json"
+git -C "$rr/repo" commit -q -am "a marker no line names"
+relock_run
+check "relock-tree: an entry no line of MODULE.bazel is marked for is refused" "$(relock_refused "no line of MODULE.bazel is marked # relock:listener")"
+
+relock_repo
+git -C "$rr/repo" rm -q bazel/image/relock/twin.json
+git -C "$rr/repo" commit -q -m "a marked line that names a marker of no entry"
+relock_run
+check "relock-tree: a marked line that names an entry's marker beside a marker of no entry is refused, naming the line and both markers" \
+  "$(relock_refused "MODULE.bazel:15 is marked # relock:fixture,twin, and HEAD holds the relock entry bazel/image/relock/fixture.json, marked fixture, but no entry marked twin: the commit would move the line without relocking twin$")"
+
+relock_repo
+sed -i 's/  # relock:fixture,twin$/  # relock:fixture,twin,fixture/' "$rr/repo/MODULE.bazel"
+git -C "$rr/repo" commit -q -am "a marked line that names one marker twice"
+relock_run
+check "relock-tree: a marked line that names one marker twice is refused, naming the line and the marker" \
+  "$(relock_refused "MODULE.bazel:15 is marked # relock:fixture,twin,fixture, which names fixture twice$")"
+
+relock_repo
+relock_run "$rr/artifact" "$rr/artifact"
+check "relock-tree: a second argument is a usage error" "$(relock_refused "usage: release-push.sh relock-tree <upload-dir>$")"
+
+echo
 echo "Case: release-envoy-listener.yaml's 'Determine latest' reads only buildx's own missing-tag line as no image"
 # The step's image_digest asks `docker buildx imagetools inspect` for <image>:<tag> and reads a
 # refusal as "no such image" only when buildx's last line is the one it prints for a tag the
@@ -3683,4 +3913,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check, fold-orphans and relock-tree, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
