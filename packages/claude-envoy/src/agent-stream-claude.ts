@@ -51,6 +51,7 @@ import {
   isCommandBookkeeping,
 } from "./claude-rows"
 import {
+  type ClaudeNoticeChildren,
   deliveredTaskNotification,
   TASK_NOTIFICATION_ORIGIN,
   taskNotificationEvent,
@@ -260,6 +261,9 @@ export interface ClaudeAgentStreamDeps {
    * record names any such row.
    */
   readonly paneSender?: (row: string) => PaneRowSender
+  /** The children a task notification the mod delivers names
+   *  (`ClaudeSessionRecords.noticeChildren`). */
+  readonly noticeChildren?: ClaudeNoticeChildren
 }
 
 export interface ClaudeAgentStream {
@@ -860,7 +864,12 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       )
       if (notification?.bare === true && door === "delivery" && origin.kind === "engine") return
       if (notification !== undefined) {
-        const projected = taskNotificationEvent(uuid, timestamp, notification.text)
+        const projected = taskNotificationEvent(
+          uuid,
+          timestamp,
+          notification.text,
+          deps.noticeChildren,
+        )
         yield mode === "metadata" && projected.content !== undefined
           ? { ...projected, content: "" }
           : projected

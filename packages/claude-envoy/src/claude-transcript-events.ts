@@ -9,7 +9,11 @@ import {
 } from "@legion/pi-shared/agent-stream"
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import { claudeRenderedText } from "./claude-rows"
-import { taskNotificationEvent, transcriptTaskNotification } from "./claude-task-notifications"
+import {
+  type ClaudeNoticeChildren,
+  taskNotificationEvent,
+  transcriptTaskNotification,
+} from "./claude-task-notifications"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import type { LineAt } from "./file-lines"
 import { waitForTranscript } from "./legion-claim"
@@ -393,11 +397,13 @@ function teammateEvent(
   }
 }
 
-/** Project only main-loop events whose conversation record is not supplied by the mod. */
+/** Project only main-loop events whose conversation record is not supplied by the mod. A task
+ *  notification names the children it is about as `children` reads them. */
 export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
   time: number | undefined,
+  children?: ClaudeNoticeChildren,
 ): AgentStreamEvent | undefined {
   const base = { role: "event", id, timestamp: time } as const
 
@@ -405,7 +411,7 @@ export function readClaudeTranscriptEvent(
     // Claude persists the input to the follow-up turn here. The raw queue and SDK notice are
     // transport records of the same event.
     const text = transcriptTaskNotification(row)
-    return text === undefined ? undefined : taskNotificationEvent(id, time, text)
+    return text === undefined ? undefined : taskNotificationEvent(id, time, text, children)
   }
 
   if (row["type"] !== "attachment") return undefined
@@ -442,7 +448,7 @@ export function readClaudeTranscriptEvent(
     // Any other queued command is the admitted queue delivery, which the mod projects with the
     // person's attribution.
     const text = transcriptTaskNotification(row)
-    return text === undefined ? undefined : taskNotificationEvent(id, time, text)
+    return text === undefined ? undefined : taskNotificationEvent(id, time, text, children)
   }
   if (isPrivateAttachment(type)) return undefined
   if (type === "teammate_mailbox") {
@@ -679,10 +685,12 @@ function drawsContent(row: Record<string, unknown>, type: ClaudeTimelineType): b
  * (`./claude-transcript`) draws it on the active chain, never its place. The transcript follower
  * and the reader both read each row through this, so both place the same rows in the same order
  * (`conversationPlace`), and a row takes one place live, in a replay, after a restart and in a page.
+ * A task notification's event names the children `children` reads it as about.
  */
 export function claudeTimelineRow(
   row: Record<string, unknown>,
   sessionId: string,
+  children?: ClaudeNoticeChildren,
 ): ClaudeTimelineRow | undefined {
   const { timestamp, type, uuid } = row
   if (
@@ -695,7 +703,7 @@ export function claudeTimelineRow(
   if (!isTimelineType(type)) return undefined
   if (typeof uuid !== "string" || uuid === "") return undefined
   const time = timeOf(timestamp)
-  const event = readClaudeTranscriptEvent(row, uuid, time)
+  const event = readClaudeTranscriptEvent(row, uuid, time, children)
   const compaction =
     type === "system" && row["subtype"] === "compact_boundary"
       ? "boundary"
@@ -763,6 +771,22 @@ export function claudeTurnEnds(row: Record<string, unknown>): boolean {
   )
 }
 
+/**
+ * Whether the row `row` of the session's main chain starts a turn: a prompt Claude Code took as a
+ * turn's input, a person's, a program's or its own task notification's, each of which it writes
+ * with the source it took it from (`promptSource`, written by 2.1.310's user-row builder at binary
+ * byte 251725032). A prompt that comes while a turn runs is a `queued_command` attachment of that
+ * turn, and a call's result, a meta row or a command's output carries no source.
+ */
+export function claudeTurnStarts(row: Record<string, unknown>): boolean {
+  return (
+    row["type"] === "user" &&
+    row["isMeta"] !== true &&
+    typeof row["promptSource"] === "string" &&
+    fields(row["message"])?.["role"] === "user"
+  )
+}
+
 export interface ClaudeTranscriptFollower {
   /** Cancel discovery as well as an open file follower. */
   stop(): void
@@ -795,6 +819,9 @@ export interface ClaudeTranscriptFollowing {
    *  line's bytes, which hold only for this call, before the follower places it: what a row's
    *  records say is known when a row waiting for its place goes out. */
   readonly observe?: (row: Record<string, unknown>, at: LineAt) => void
+  /** The children a task notification names, read after `observe` took its row
+   *  (`ClaudeSessionRecords.noticeChildren`). */
+  readonly children?: ClaudeNoticeChildren
   /** Called after the follower places a row of the timeline that ends a turn (`claudeTurnEnds`). */
   readonly turnEnded?: () => void
   readonly warn: (message: string) => void
@@ -810,6 +837,7 @@ export interface ClaudeTranscriptFollowing {
  */
 export function followClaudeTranscriptEvents({
   backfill,
+  children,
   configDir,
   discover = waitForTranscript,
   failed,
@@ -867,7 +895,8 @@ export function followClaudeTranscriptEvents({
           }
           const row = fields(raw)
           if (row !== undefined) observe?.(row, at)
-          const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
+          const timeline =
+            row === undefined ? undefined : claudeTimelineRow(row, sessionId, children)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
           // A compaction's summary row publishes no event of its own: its words finish the

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A Claude Code session's live view: a to-do update's result says what the update changed in the
+  list before it, also on a history page; a subagent call's result names the child it started
+  with its title, kind, state and transcript cursor, and goes out again whenever that entry
+  changes; a task notification names the child it is about by its id; and when the session's
+  next turn starts, a done to-do list leaves the `plan` frame and each subagent an earlier turn
+  ended leaves the `subagents` frame, live and in a session taken up later.
+time: 2026-12-21T02:00:00Z
+custom:
+    Issue: LINUX-2501

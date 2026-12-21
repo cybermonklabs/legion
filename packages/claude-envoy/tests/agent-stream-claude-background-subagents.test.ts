@@ -11,12 +11,14 @@ import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamSubagent,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { ClaudeSessionRecords } from "../src/claude-session-records"
 import { firstLine } from "../src/claude-tool-kinds"
 import {
   BACKGROUND_AGENT,
@@ -158,14 +160,21 @@ async function backgroundSession() {
 }
 
 // The call that started a subagent in the background has its result at once, and the child runs
-// on: the result reads in progress while the child runs, and then as the child ended, when it did.
+// on: the result reads in progress while the child runs, and then as the child ended, when it did,
+// and its view names the child in each state. The notice that ends the child names it by its id
+// and starts a turn, through which the child stays pinned; the next turn's prompt takes it off.
 test("a background subagent runs once its rows grow and ends with its task notification, and its call's result reads as the child", async () => {
   const { launch, live, subagents, transcript } = await backgroundSession()
   try {
     let attempt = 0
     await waitFor(async () => {
       const replay = await replayNaming(live, `_INBOX.running-${attempt++}`, SESSION)
-      return toolResults(replay.frames).get(BACKGROUND_CALL)?.status === "in_progress"
+      const result = toolResults(replay.frames).get(BACKGROUND_CALL)
+      return (
+        result?.status === "in_progress" &&
+        result.view?.kind === "subagent" &&
+        result.view.started?.[0]?.state === "running"
+      )
     }, "the launch's result while its child runs")
     await appendFile(
       transcript,
@@ -191,14 +200,133 @@ test("a background subagent runs once its rows grow and ends with its task notif
     )
     await waitFor(async () => subagents()[0]?.state === "completed", "the notified subagent")
     expect(subagents()[0]).toMatchObject({
+      activity: "The build passed.",
       endedAt: Date.parse("2026-12-18T09:00:00.050Z"),
-      outcome: "The build passed.",
     })
+    expect(subagents()[0]).not.toHaveProperty("outcome")
     await waitFor(async () => launch()?.status === "completed", "the launch's result drawn again")
     expect(launch()?.endedAt).toBe(Date.parse("2026-12-18T09:00:00.050Z"))
+    expect<unknown>(launch()?.view).toEqual({
+      children: [BACKGROUND_AGENT],
+      kind: "subagent",
+      started: [
+        {
+          id: BACKGROUND_AGENT,
+          state: "completed",
+          title: "Watch the build",
+          transcript: subagents()[0]?.transcript,
+        },
+      ],
+    })
+    const notice = live
+      .frames(SESSION)
+      .find((frame) => frame.kind === "message" && frame.message.id === "e:notified")
+    expect(notice?.kind === "message" && notice.message.subagentIds).toEqual([BACKGROUND_AGENT])
+
+    await appendFile(
+      transcript,
+      jsonl([
+        chainRow("next-turn", "notified", 60, {
+          message: { content: "And now?", role: "user" },
+          promptSource: "sdk",
+          turnOrigin: "sdk",
+          type: "user",
+        }),
+      ]),
+    )
+    await waitFor(async () => subagents().length === 0, "the next turn's subagents")
+    expect(launch()?.view).toMatchObject({ started: [{ state: "completed" }] })
   } finally {
     live.runner.stop()
     live.mod.close()
+  }
+})
+
+// A child's entry can change while the status of the call that started it stays: here its kind of
+// agent, which only its meta file names, is read after the call's result went out, while another
+// call's child is still to be found. The result is drawn again with the entry as it is now.
+test("a subagent call's result is drawn again when its child's entry changes and the call's status does not", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const subagentsDir = join(project, SESSION, "subagents")
+  await mkdir(subagentsDir, { recursive: true })
+  const redrawn: string[] = []
+  const lists: (readonly AgentStreamSubagent[])[] = []
+  const records = new ClaudeSessionRecords({
+    configDir,
+    framesSubject: () => "frames",
+    pollMs: 20,
+    publisher: {
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
+      }),
+      mintCursor: () => undefined,
+      redrawCall: () => {},
+      redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
+      setPlan: () => {},
+      setSubagents: (_subject, list) => {
+        lists.push(list)
+        return []
+      },
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const call = (uuid: string, parent: string, offset: number, id: string, description: string) =>
+    chainRow(uuid, parent, offset, {
+      message: {
+        content: [
+          {
+            id,
+            input: { description, prompt: "go", run_in_background: true },
+            name: "Agent",
+            type: "tool_use",
+          },
+        ],
+        id: `msg_${uuid}`,
+        role: "assistant",
+      },
+      type: "assistant",
+    })
+  const fed = (...rows: Row[]) => {
+    for (const row of rows) records.row(row, { body: new Uint8Array(), start: 0 })
+  }
+  try {
+    records.transcript(join(project, `${SESSION}.jsonl`))
+    records.caughtUp()
+    fed(
+      call("call", "prompt", 10, BACKGROUND_CALL, "Watch the build"),
+      chainRow("launched", "call", 20, {
+        message: {
+          content: [{ content: "launched", tool_use_id: BACKGROUND_CALL, type: "tool_result" }],
+          role: "user",
+        },
+        toolUseResult: { agentId: BACKGROUND_AGENT, isAsync: true, status: "async_launched" },
+        type: "user",
+      }),
+      call("second", "launched", 30, "toolu_second", "Watch the tests"),
+    )
+    await waitFor(async () => lists.at(-1)?.[0]?.state === "running", "the launched child")
+    expect(records.startedChild(BACKGROUND_AGENT)).toEqual({
+      id: BACKGROUND_AGENT,
+      state: "running",
+      title: "Watch the build",
+    })
+    redrawn.length = 0
+
+    await writeFile(
+      join(subagentsDir, `agent-${BACKGROUND_AGENT}.meta.json`),
+      JSON.stringify({ agentType: "Explore", toolUseId: BACKGROUND_CALL }),
+    )
+    await waitFor(async () => lists.at(-1)?.[0]?.agent === "Explore", "the child's kind of agent")
+    expect(records.result(BACKGROUND_CALL, { status: "completed" })).toEqual({
+      status: "in_progress",
+    })
+    expect(records.startedChild(BACKGROUND_AGENT)?.agent).toBe("Explore")
+    expect(redrawn).toEqual([BACKGROUND_CALL])
+  } finally {
+    records.stop()
   }
 })
 
@@ -515,12 +643,7 @@ test("a background subagent waiting on a watch of its own reads running through 
     await notify(waiting)
     let shown = await replay()
     expect(subagentsOf(shown.frames)).toMatchObject([
-      {
-        id: WAITING_AGENT,
-        recentCalls: [{ status: "in_progress", toolName: "Monitor" }],
-        state: "running",
-        toolCallId: WAITING_CALL,
-      },
+      { id: WAITING_AGENT, state: "running", toolCallId: WAITING_CALL, toolCount: 1 },
     ])
     expect(subagentsOf(shown.frames)[0]?.endedAt).toBeUndefined()
     expect(toolResults(shown.frames).get(WAITING_CALL)?.status).toBe("in_progress")
@@ -535,15 +658,7 @@ test("a background subagent waiting on a watch of its own reads running through 
     )
     await notify(waitingAgain)
     shown = await replay()
-    expect(subagentsOf(shown.frames)).toMatchObject([
-      {
-        recentCalls: [
-          { status: "completed", toolName: "Monitor" },
-          { status: "in_progress", toolName: "Monitor" },
-        ],
-        state: "running",
-      },
-    ])
+    expect(subagentsOf(shown.frames)).toMatchObject([{ state: "running", toolCount: 2 }])
     expect(toolResults(shown.frames).get(WAITING_CALL)?.status).toBe("in_progress")
     const watches = toolResults((await page(cursor)).frames)
     expect(watches.get(FIRST_WATCH)).toMatchObject({
@@ -560,11 +675,8 @@ test("a background subagent waiting on a watch of its own reads running through 
       "the subagent stopped with no work of its own left",
     )
     expect(subagentsOf(live.frames(WAITING_SESSION))[0]).toMatchObject({
-      recentCalls: [
-        { status: "completed", toolName: "Monitor" },
-        { status: "completed", toolName: "Monitor" },
-      ],
       state: "running",
+      toolCount: 2,
     })
     expect(statesSoFar(live)).toEqual(new Set(["running"]))
     await notify(finished)
@@ -574,10 +686,11 @@ test("a background subagent waiting on a watch of its own reads running through 
     )
     shown = await replay()
     expect(subagentsOf(shown.frames)[0]).toMatchObject({
+      activity: firstLine(lastWords),
       endedAt: timeOfRow(finished),
-      outcome: lastWords,
       state: "completed",
     })
+    expect(subagentsOf(shown.frames)[0]).not.toHaveProperty("outcome")
     expect(toolResults(shown.frames).get(WAITING_CALL)).toMatchObject({
       endedAt: timeOfRow(finished),
       status: "completed",
@@ -684,7 +797,9 @@ function childStopped(uuid: string, offset: number, agent: string, call: string,
 // up. Of its two background subagents, the first finished, a message (`SendMessage`) resumed it,
 // and Claude Code then said it waits on background work of its own, which the process ended
 // with: no record says how it ended, so it reads incomplete, and so does its call. The second
-// finished and nothing ran it again, so it reads completed, at its notification's time.
+// finished and nothing ran it again, so it reads completed, at its notification's time. Each
+// notification starts a turn: a child stays listed through the turn that took its end, and the
+// rows are read in two parts, so each child's state is read before the turn that takes it off.
 test("a taken-up session's background subagent that a message resumed after it finished and its process left waiting reads incomplete, and so does its call, while one that finished reads completed", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
@@ -733,58 +848,54 @@ test("a taken-up session's background subagent that a message resumed after it f
     })
   const prompt = (agent: string, offset: number, uuid: string, text: string) =>
     childRow(agent, offset, uuid, { message: { content: text, role: "user" }, type: "user" })
-  await mkdir(join(project, SESSION, "subagents"), { recursive: true })
-  await writeFile(
-    join(project, `${SESSION}.jsonl`),
-    jsonl(
-      [
-        call("call", 10, BACKGROUND_CALL, "Watch the build"),
-        launched("launched", 20, BACKGROUND_CALL, BACKGROUND_AGENT),
-        call("call-done", 30, doneCall, "Read the log"),
-        launched("launched-done", 40, doneCall, done),
-        childStopped(
-          "finished",
-          1_000,
-          BACKGROUND_AGENT,
-          BACKGROUND_CALL,
-          'Agent "Watch the build" finished',
-        ),
-        childStopped("finished-done", 1_100, done, doneCall, 'Agent "Read the log" finished'),
-        chainRow("resume", null, 2_000, {
-          message: {
-            content: [
-              {
-                id: "toolu_resume",
-                input: { message: "Watch it again.", to: BACKGROUND_AGENT },
-                name: "SendMessage",
-                type: "tool_use",
-              },
-            ],
-            id: "msg_resume",
-            model: "claude-haiku-4-5",
-            role: "assistant",
-          },
-          type: "assistant",
-        }),
-        chainRow("resumed", null, 2_010, {
-          message: {
-            content: [
-              { content: "Message sent.", tool_use_id: "toolu_resume", type: "tool_result" },
-            ],
-            role: "user",
-          },
-          type: "user",
-        }),
-        childStopped(
-          "waiting",
-          3_000,
-          BACKGROUND_AGENT,
-          BACKGROUND_CALL,
-          'Agent "Watch the build" is waiting on its own background work',
-        ),
-      ].map((row, index, rows) => ({ ...row, parentUuid: rows[index - 1]?.["uuid"] ?? null })),
+  const sessionRows: Row[] = [
+    call("call", 10, BACKGROUND_CALL, "Watch the build"),
+    launched("launched", 20, BACKGROUND_CALL, BACKGROUND_AGENT),
+    call("call-done", 30, doneCall, "Read the log"),
+    launched("launched-done", 40, doneCall, done),
+    childStopped(
+      "finished",
+      1_000,
+      BACKGROUND_AGENT,
+      BACKGROUND_CALL,
+      'Agent "Watch the build" finished',
     ),
-  )
+    childStopped("finished-done", 1_100, done, doneCall, 'Agent "Read the log" finished'),
+    chainRow("resume", null, 2_000, {
+      message: {
+        content: [
+          {
+            id: "toolu_resume",
+            input: { message: "Watch it again.", to: BACKGROUND_AGENT },
+            name: "SendMessage",
+            type: "tool_use",
+          },
+        ],
+        id: "msg_resume",
+        model: "claude-haiku-4-5",
+        role: "assistant",
+      },
+      type: "assistant",
+    }),
+    chainRow("resumed", null, 2_010, {
+      message: {
+        content: [{ content: "Message sent.", tool_use_id: "toolu_resume", type: "tool_result" }],
+        role: "user",
+      },
+      type: "user",
+    }),
+    childStopped(
+      "waiting",
+      3_000,
+      BACKGROUND_AGENT,
+      BACKGROUND_CALL,
+      'Agent "Watch the build" is waiting on its own background work',
+    ),
+  ].map((row, index, rows) => ({ ...row, parentUuid: rows[index - 1]?.["uuid"] ?? null }))
+  const resume = sessionRows.findIndex((row) => row["uuid"] === "resume")
+  const transcript = join(project, `${SESSION}.jsonl`)
+  await mkdir(join(project, SESSION, "subagents"), { recursive: true })
+  await writeFile(transcript, jsonl(sessionRows.slice(0, resume)))
   await writeFile(
     join(project, SESSION, "subagents", `agent-${BACKGROUND_AGENT}.jsonl`),
     jsonl([
@@ -811,6 +922,7 @@ test("a taken-up session's background subagent that a message resumed after it f
   try {
     await live.control(SESSION, watchRequest)
     const shown = async () => replayNaming(live, `_INBOX.resumed-${Date.now()}`, SESSION)
+    // Through the turn of the second child's notification, which took its end.
     await waitFor(async () => {
       const children = subagentsOf((await shown()).frames)
       return (
@@ -818,15 +930,35 @@ test("a taken-up session's background subagent that a message resumed after it f
         children.find(({ id }) => id === done)?.activity === "The log is clean."
       )
     }, "both subagents' rows")
-    const { frames } = await shown()
-    expect(subagentsOf(frames)).toMatchObject([
+    const first = await shown()
+    expect(subagentsOf(first.frames)).toMatchObject([
       { id: BACKGROUND_AGENT, state: "incomplete" },
       { endedAt: Date.parse("2026-12-18T09:00:01.100Z"), id: done, state: "completed" },
     ])
+    expect(toolResults(first.frames).get(BACKGROUND_CALL)?.status).toBe("incomplete")
+
+    // The notice that the first child waits starts a later turn: the first child, which ran on
+    // until the process ended, stays listed, and the second, which ended a turn before, leaves,
+    // its call's row keeping its last state.
+    await appendFile(transcript, jsonl(sessionRows.slice(resume)))
+    await waitFor(
+      async () =>
+        live
+          .frames(SESSION)
+          .some((frame) => frame.kind === "message" && frame.message.id === "e:waiting"),
+      "the notice that the first subagent waits",
+    )
+    await waitFor(
+      async () => !subagentsOf((await shown()).frames).some(({ id }) => id === done),
+      "the later turn's subagents",
+    )
+    const { frames } = await shown()
+    expect(subagentsOf(frames)).toMatchObject([{ id: BACKGROUND_AGENT, state: "incomplete" }])
     expect(toolResults(frames).get(BACKGROUND_CALL)?.status).toBe("incomplete")
     expect(toolResults(frames).get(doneCall)).toMatchObject({
       endedAt: Date.parse("2026-12-18T09:00:01.100Z"),
       status: "completed",
+      view: { started: [{ id: done, state: "completed" }] },
     })
   } finally {
     live.runner.stop()
@@ -887,9 +1019,9 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     )
     expect(child()).toMatchObject({
       id: MOVED_AGENT,
-      recentCalls: [{ status: "in_progress", toolName: "Bash" }],
       state: "running",
       toolCallId: MOVED_CALL,
+      toolCount: 1,
     })
 
     await appendFile(childFile, jsonl(childRows.slice(moved + 1, reply + 1)))
@@ -924,10 +1056,11 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     )
     shown = await replay()
     expect(subagentsOf(shown.frames)[0]).toMatchObject({
+      activity: firstLine(lastWords),
       endedAt: timeOfRow(rows[finished]),
-      outcome: lastWords,
       state: "completed",
     })
+    expect(subagentsOf(shown.frames)[0]).not.toHaveProperty("outcome")
     expect(toolResults(shown.frames).get(MOVED_CALL)).toMatchObject({
       endedAt: timeOfRow(rows[finished]),
       status: "completed",
@@ -947,9 +1080,9 @@ const STOPPING_AGENT = "a3785c83e2b21c008"
 const STOPPED_COMMAND = "toolu_01UhCDiQR2wqBk7K49aFUVAc"
 const SUBAGENT_STOP = "toolu_01Srb8FP1YGx4y7LzFUNzppy"
 
-// The subagent's card and its own page draw the command's result as the session's work gives it,
-// in progress until the result of the subagent's `TaskStop`, and then incomplete at that result.
-test("from a fixture of user, assistant and queue-operation rows, a background subagent's command its TaskStop ends reads one status on the subagent's card and on its page", async () => {
+// The subagent's own page draws the command's result as the session's work gives it, in progress
+// until the result of the subagent's `TaskStop`, and then incomplete at that result.
+test("from a fixture of user, assistant and queue-operation rows, a background subagent's command its TaskStop ends reads in progress on the subagent's page until that stop, and incomplete from its result", async () => {
   const { childRows, configDir, launch, live, page } = await recordedSession(
     STOPPING,
     STOPPING_SESSION,
@@ -961,7 +1094,7 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
   const started = childRows.findIndex(resultOf(STOPPED_COMMAND))
   const stopped = childRows.findIndex(resultOf(SUBAGENT_STOP))
   const child = () => subagentsOf(live.frames(STOPPING_SESSION))[0]
-  const card = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")
+  const command = () => child()?.activity === "sleeper-c"
   try {
     await writeFile(
       childFileOf(configDir, STOPPING_SESSION, STOPPING_AGENT, ".meta.json"),
@@ -970,7 +1103,7 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
     await writeFile(childFile, jsonl(childRows.slice(0, started + 1)))
     await launch()
     await waitFor(
-      async () => child()?.transcript !== undefined && card() !== undefined,
+      async () => child()?.transcript !== undefined && command(),
       "the subagent's command",
     )
     const cursor = child()?.transcript ?? ""
@@ -979,10 +1112,12 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       async () => (await onPage())?.status === "in_progress",
       "the command on the subagent's page",
     )
-    expect(card()?.status).toBe("in_progress")
 
     await appendFile(childFile, jsonl(childRows.slice(started + 1, stopped + 1)))
-    await waitFor(async () => card()?.status === "incomplete", "the stopped command on the card")
+    await waitFor(
+      async () => (await onPage())?.status === "incomplete",
+      "the stopped command on the subagent's page",
+    )
     expect(await onPage()).toMatchObject({
       endedAt: timeOfRow(childRows[stopped]),
       status: "incomplete",
@@ -1040,7 +1175,7 @@ function expectResumed(
       toolCallId: RESUME_E,
       transcript: expect.any(String),
       ...(ended
-        ? { endedAt: second, outcome: "DONE-2", state: "completed" }
+        ? { activity: "DONE-2", endedAt: second, state: "completed" }
         : { state: "running" }),
     },
   ])
@@ -1198,18 +1333,13 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
   }
 })
 
-/** The view of case e's files, read whole by a runner started after they were written, with the
- *  resume's record changed by `change`, and `later` user rows written after them. The fixture
- *  dropped the attachment rows the session's chain ran through, so each row whose parent it
- *  dropped follows the row before it, as the session's whole chain did. */
-async function resumedTakenUp(change: (row: Row) => Row = (row) => row, later = 0) {
-  const configDir = temp()
-  await cp(RESUMED, configDir, { recursive: true })
-  const transcript = join(configDir, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`)
-  const recorded = await recordedRows(transcript)
+/** A recorded session's rows with each row whose parent the fixture dropped (the attachment rows
+ *  the session's chain ran through) following the row before it, as the session's whole chain did,
+ *  so the transcript reader draws every kept row on the active chain. */
+function relinked(recorded: readonly Row[]): Row[] {
   const kept = new Set(recorded.map((row) => row["uuid"]))
   let previous: unknown = null
-  const chained = recorded.map((row) => {
+  return recorded.map((row) => {
     if (typeof row["uuid"] !== "string") return row
     const parent = row["parentUuid"]
     const linked =
@@ -1217,6 +1347,17 @@ async function resumedTakenUp(change: (row: Row) => Row = (row) => row, later = 
     previous = row["uuid"]
     return linked
   })
+}
+
+/** The view of case e's files, read whole by a runner started after they were written, with the
+ *  resume's record changed by `change`, and `later` user rows written after them, the session's
+ *  rows relinked (`relinked`). */
+async function resumedTakenUp(change: (row: Row) => Row = (row) => row, later = 0) {
+  const configDir = temp()
+  await cp(RESUMED, configDir, { recursive: true })
+  const transcript = join(configDir, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`)
+  const recorded = await recordedRows(transcript)
+  const chained = relinked(recorded)
   const last = recorded.at(-1)
   const after = Array.from({ length: later }, (_, index) => ({
     isSidechain: false,
@@ -1241,7 +1382,7 @@ test("from a fixture of user, assistant and queue-operation rows read whole afte
   const { live, replay } = await resumedTakenUp()
   try {
     await waitFor(
-      async () => subagentsOf((await replay()).frames)[0]?.outcome === "DONE-2",
+      async () => subagentsOf((await replay()).frames)[0]?.activity === "DONE-2",
       "the subagent's second run read",
     )
     const rows = await recordedRows(join(RESUMED, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`))
@@ -1256,7 +1397,7 @@ test("from a fixture of user, assistant and queue-operation rows read whole with
   const { live, replay } = await resumedTakenUp((row) => row, AGENT_STREAM_LIMITS.historyMessages)
   try {
     await waitFor(
-      async () => subagentsOf((await replay()).frames)[0]?.outcome === "DONE-2",
+      async () => subagentsOf((await replay()).frames)[0]?.activity === "DONE-2",
       "the subagent's second run read",
     )
     const tail = await replay()
@@ -1311,6 +1452,8 @@ test.each([
   },
 )
 
+// The second notification starts a turn after the one that took the child's end, so the child is
+// read from the frame before it, and from the row of the call that started it after it.
 test.each([
   ["whose record names an agent this session did not start", foreignAgent],
   ["whose result is an error", failedResume],
@@ -1319,15 +1462,24 @@ test.each([
   async (_case, change) => {
     const { child, live, notifyAgain, replay } = await resumedLive(change)
     try {
-      await notifyAgain()
-      const { frames } = await replay()
-      expect(toolResults(frames).get(RESUME_E)).toBeDefined()
-      expect(toolResults(frames).get(RESUME_E)?.view).toBeUndefined()
+      await waitFor(
+        async () => toolResults(live.frames(RESUMED_SESSION)).get(RESUME_E) !== undefined,
+        "the SendMessage call's result",
+      )
       expect(child()).toMatchObject({
         activity: "DONE-1",
         id: CHILD_E,
         state: "completed",
         toolCallId: STARTED_E,
+      })
+      await notifyAgain()
+      const { frames } = await replay()
+      expect(toolResults(frames).get(RESUME_E)).toBeDefined()
+      expect(toolResults(frames).get(RESUME_E)?.view).toBeUndefined()
+      expect(child()).toBeUndefined()
+      expect(toolResults(frames).get(STARTED_E)?.view).toMatchObject({
+        children: [CHILD_E],
+        started: [{ id: CHILD_E, state: "completed" }],
       })
     } finally {
       live.runner.stop()
@@ -1347,7 +1499,8 @@ const NESTED = join(import.meta.dir, "fixtures", "claude-2.1.310-nested")
 const NESTED_SESSION = "638c00e3-d9d8-4734-b383-e82cc5632720"
 const CHILD_G = "a1086db7cc924ddaf"
 const GRANDCHILD_G = "a9fc88c7afdbdae4f"
-/** The child's own call that starts the grandchild. */
+/** The session's call that starts the child, and the child's own call that starts the grandchild. */
+const START_G = "toolu_01Y7rZgsf4rMUG866nrnTQVK"
 const OWN_START_G = "toolu_017jFhwmbDzb4zew1yXNvFMJ"
 
 test("from a fixture of user, assistant and queue-operation rows read whole, a subagent a background subagent started in the background is listed under that subagent's call, with its own page, and ends with Claude Code's notice of it", async () => {
@@ -1360,6 +1513,12 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
       String((row["message"] as Row | undefined)?.["content"]).includes(
         `<task-id>${GRANDCHILD_G}</task-id>`,
       ),
+  )
+  // Relinked, so the replay draws the call that started the child, whose row keeps the child's
+  // cursor once the child leaves the frame.
+  await writeFile(
+    join(configDir, "projects", PROJECT, `${NESTED_SESSION}.jsonl`),
+    jsonl(relinked(rows)),
   )
   const live = running(undefined, NESTED_SESSION, {
     transcript: { configDir, sessionId: NESTED_SESSION },
@@ -1377,7 +1536,7 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
   try {
     await live.control(NESTED_SESSION, watchRequest)
     await waitFor(
-      async () => (await listed(GRANDCHILD_G))?.outcome === "DONE-G",
+      async () => (await listed(GRANDCHILD_G))?.activity === "DONE-G",
       "the subagent's own subagent read",
     )
     const grandchild = await listed(GRANDCHILD_G)
@@ -1397,7 +1556,19 @@ test("from a fixture of user, assistant and queue-operation rows read whole, a s
       ),
     ).toContain("DONE-G")
 
-    const childPage = await page((await listed(CHILD_G))?.transcript)
+    // The grandchild's notice starts a turn after the one that took the child's end, so the child
+    // has left the frame, and its cursor is the one the row of the call that started it keeps.
+    let tail = await replay()
+    await waitFor(async () => {
+      tail = await replay()
+      return toolResults(tail.frames).get(START_G) !== undefined
+    }, "the result of the call that started the subagent")
+    expect(subagentsOf(tail.frames).map(({ id }) => id)).toEqual([GRANDCHILD_G])
+    const started = toolResults(tail.frames).get(START_G)?.view
+    expect(started).toMatchObject({ started: [{ id: CHILD_G, state: "completed" }] })
+    const childPage = await page(
+      started?.kind === "subagent" ? started.started?.[0]?.transcript : undefined,
+    )
     expect(toolResults(childPage.frames).get(OWN_START_G)).toMatchObject({
       status: "completed",
       view: { children: [GRANDCHILD_G], kind: "subagent" },
@@ -1439,28 +1610,25 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
     subagentsOf((await replay()).frames).find((child) => child.id === id)
   try {
     await live.control(REFUSED_SESSION, watchRequest)
-    await waitFor(async () => {
-      const child = await listed(CHILD_H)
-      return (
-        child?.state === "completed" &&
-        child.recentCalls?.some(
-          (call) => call.toolName === "TaskStop" && call.status === "failed",
-        ) === true
-      )
-    }, "the child's refused stop and its end")
+    await waitFor(async () => (await listed(CHILD_H))?.state === "completed", "the child's end")
     const grandchild = await listed(GRANDCHILD_H)
     expect(grandchild).toMatchObject({ state: "running", toolCallId: OWN_START_H })
     expect(grandchild?.endedAt).toBeUndefined()
-    const reply = `_INBOX.refused-page-${replies++}`
-    await live.control(
-      REFUSED_SESSION,
-      historyRequest((await listed(CHILD_H))?.transcript ?? ""),
-      reply,
+    const childPage = async () => {
+      const reply = `_INBOX.refused-page-${replies++}`
+      await live.control(
+        REFUSED_SESSION,
+        historyRequest((await listed(CHILD_H))?.transcript ?? ""),
+        reply,
+      )
+      await waitFor(async () => live.answered(reply) !== undefined, `the page on ${reply}`)
+      return toolResults((live.answered(reply) as AgentStreamHistoryPage).frames)
+    }
+    await waitFor(
+      async () => (await childPage()).get(OWN_STOP_H)?.status === "failed",
+      "the child's refused stop on its page",
     )
-    await waitFor(async () => live.answered(reply) !== undefined, `the page on ${reply}`)
-    const childPage = toolResults((live.answered(reply) as AgentStreamHistoryPage).frames)
-    expect(childPage.get(OWN_STOP_H)?.status).toBe("failed")
-    expect(childPage.get(OWN_START_H)?.status).toBe("in_progress")
+    expect((await childPage()).get(OWN_START_H)?.status).toBe("in_progress")
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -1532,8 +1700,8 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   const { launchOnPage, listed, live } = await midTurnRead()
   try {
     expect(await listed(GRANDCHILD_K)).toMatchObject({
+      activity: "DONE-K",
       endedAt: timeOfRow(taken),
-      outcome: "DONE-K",
       state: "completed",
       toolCallId: OWN_START_K,
     })

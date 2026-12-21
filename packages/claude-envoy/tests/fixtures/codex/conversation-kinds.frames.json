@@ -2298,7 +2298,16 @@
       "status": "in_progress",
       "view": {
         "children": ["01a28853-bd72-7e81-abef-00f93d2243c0"],
-        "kind": "subagent"
+        "kind": "subagent",
+        "started": [
+          {
+            "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+            "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+            "agent": "Aquinas",
+            "state": "running",
+            "transcript": "minted"
+          }
+        ]
       }
     },
     "seq": 1794614360000110,
@@ -2318,14 +2327,6 @@
         "startedAt": 1794614362287,
         "toolCount": 1,
         "activity": "date",
-        "recentCalls": [
-          {
-            "toolName": "exec_command",
-            "kind": "execute",
-            "title": "date",
-            "status": "in_progress"
-          }
-        ],
         "transcript": "minted"
       }
     ],
@@ -2343,15 +2344,7 @@
         "agent": "Aquinas",
         "startedAt": 1794614362287,
         "toolCount": 1,
-        "activity": "date",
-        "recentCalls": [
-          {
-            "toolName": "exec_command",
-            "kind": "execute",
-            "title": "date",
-            "status": "completed"
-          }
-        ],
+        "activity": "`date` output:",
         "transcript": "minted"
       }
     ],
@@ -2363,32 +2356,6 @@
     "subagents": [
       {
         "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
-        "state": "running",
-        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
-        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
-        "agent": "Aquinas",
-        "startedAt": 1794614362287,
-        "toolCount": 1,
-        "activity": "`date` output:",
-        "recentCalls": [
-          {
-            "toolName": "exec_command",
-            "kind": "execute",
-            "title": "date",
-            "status": "completed"
-          }
-        ],
-        "transcript": "minted"
-      }
-    ],
-    "v": 1
-  },
-  {
-    "kind": "subagents",
-    "seq": 1794614360000114,
-    "subagents": [
-      {
-        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
         "state": "completed",
         "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
         "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
@@ -2397,14 +2364,6 @@
         "endedAt": 1794614364893,
         "toolCount": 1,
         "activity": "`date` output:",
-        "recentCalls": [
-          {
-            "toolName": "exec_command",
-            "kind": "execute",
-            "title": "date",
-            "status": "completed"
-          }
-        ],
         "transcript": "minted"
       }
     ],
@@ -2422,10 +2381,19 @@
       "endedAt": 1794614364893,
       "view": {
         "children": ["01a28853-bd72-7e81-abef-00f93d2243c0"],
-        "kind": "subagent"
+        "kind": "subagent",
+        "started": [
+          {
+            "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+            "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+            "agent": "Aquinas",
+            "state": "completed",
+            "transcript": "minted"
+          }
+        ]
       }
     },
-    "seq": 1794614360000115,
+    "seq": 1794614360000114,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2449,37 +2417,9 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000116,
+    "seq": 1794614360000115,
     "v": 1,
     "publishedAt": 1794614360000
-  },
-  {
-    "kind": "subagents",
-    "seq": 1794614360000117,
-    "subagents": [
-      {
-        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
-        "state": "completed",
-        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
-        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
-        "agent": "Aquinas",
-        "outcome": "`date` output:\n\n```text\nFri Dec 18 08:45:20 UTC 2026\n```",
-        "startedAt": 1794614362287,
-        "endedAt": 1794614364893,
-        "toolCount": 1,
-        "activity": "`date` output:",
-        "recentCalls": [
-          {
-            "toolName": "exec_command",
-            "kind": "execute",
-            "title": "date",
-            "status": "completed"
-          }
-        ],
-        "transcript": "minted"
-      }
-    ],
-    "v": 1
   },
   {
     "kind": "tool-result",
@@ -2492,7 +2432,7 @@
       "status": "completed",
       "endedAt": 1794614364950
     },
-    "seq": 1794614360000118,
+    "seq": 1794614360000116,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2516,7 +2456,7 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000119,
+    "seq": 1794614360000117,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2531,7 +2471,7 @@
       "status": "completed",
       "endedAt": 1794614365008
     },
-    "seq": 1794614360000120,
+    "seq": 1794614360000118,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2555,7 +2495,7 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000121,
+    "seq": 1794614360000119,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2584,7 +2524,7 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000122,
+    "seq": 1794614360000120,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2603,7 +2543,7 @@
         "exitCode": 0
       }
     },
-    "seq": 1794614360000123,
+    "seq": 1794614360000121,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2618,7 +2558,7 @@
       "status": "completed",
       "endedAt": 1794614365181
     },
-    "seq": 1794614360000124,
+    "seq": 1794614360000122,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2649,7 +2589,7 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000125,
+    "seq": 1794614360000123,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2664,7 +2604,7 @@
       "status": "completed",
       "endedAt": 1794614365300
     },
-    "seq": 1794614360000126,
+    "seq": 1794614360000124,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2692,7 +2632,7 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000127,
+    "seq": 1794614360000125,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2714,7 +2654,7 @@
         }
       ]
     },
-    "seq": 1794614360000128,
+    "seq": 1794614360000126,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2742,7 +2682,7 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000129,
+    "seq": 1794614360000127,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2783,7 +2723,7 @@
         "kind": "edit"
       }
     },
-    "seq": 1794614360000130,
+    "seq": 1794614360000128,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2802,7 +2742,7 @@
       "streaming": false,
       "model": "openai/standin-model"
     },
-    "seq": 1794614360000131,
+    "seq": 1794614360000129,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2824,9 +2764,15 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000132,
+    "seq": 1794614360000130,
     "v": 1,
     "publishedAt": 1794614360000
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000131,
+    "subagents": [],
+    "v": 1
   },
   {
     "kind": "message",
@@ -2846,7 +2792,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000133,
+    "seq": 1794614360000132,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2868,7 +2814,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000134,
+    "seq": 1794614360000133,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2890,7 +2836,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000135,
+    "seq": 1794614360000134,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2912,7 +2858,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000136,
+    "seq": 1794614360000135,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2934,7 +2880,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000137,
+    "seq": 1794614360000136,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2957,7 +2903,7 @@
       "eventKind": "compaction",
       "streaming": false
     },
-    "seq": 1794614360000138,
+    "seq": 1794614360000137,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -2979,7 +2925,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000139,
+    "seq": 1794614360000138,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -3001,7 +2947,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000140,
+    "seq": 1794614360000139,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -3023,7 +2969,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000141,
+    "seq": 1794614360000140,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -3045,7 +2991,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000142,
+    "seq": 1794614360000141,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -3067,7 +3013,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000143,
+    "seq": 1794614360000142,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -3089,7 +3035,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000144,
+    "seq": 1794614360000143,
     "v": 1,
     "publishedAt": 1794614360000
   }

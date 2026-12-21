@@ -7,15 +7,15 @@ body: |-
   task-tool calls, draws `update_plan` as the session's to-do list where Codex has it on, and shows
   nested MCP, client tool, web search, picture and sleep calls; a hosted web search or picture
   is one call, titled by its words. A command stays in progress only while Codex's output says its
-  process runs, so a command Codex refused reads final, in the session's rows, a subagent's rows
-  and its card alike. A call left with no result reads incomplete once Codex records its turn's end
+  process runs, so a command Codex refused reads final, in the session's rows and a subagent's rows
+  alike. A call left with no result reads incomplete once Codex records its turn's end
   (`task_complete`, `turn_aborted`) or the earlier Codex process that wrote it has ended, also in a
-  session taken up later, on a page and, once a subagent has ended, on its card and page; a row
+  session taken up later, on a page and, once a subagent has ended, on its page; a row
   that comes while a call runs ends no turn, and neither does a plugin that starts again while the
   same Codex process runs. A subagent whose turn failed reads failed, and a
   `send_message_to_thread`, a `wait_threads`, a `fork_thread`, or a `create_thread` that failed or
-  was cut off is a call titled by its tool's name that asks for no task, on a subagent's card as
-  on its page; a `send_message_to_thread`
+  was cut off is a call titled by its tool's name that asks for no task, on a subagent's page; a
+  `send_message_to_thread`
   or `wait_threads` result is tied to the task it acted on only where this session started that
   task. A V2 message reads as ciphertext unless its call's record says nothing of it was encrypted
   (an empty `encrypted_function_args`), as Codex decides itself, never by its look. A queued line
@@ -43,7 +43,7 @@ body: |-
   subagent's page drew it as a plain call. A call a person's stop cut, whose whole output is one
   of Codex's own forms for it (`aborted by user after …`, an `exec_command`'s wall time then
   `aborted by user`, or `aborted before dispatch`), reads incomplete, where it read completed.
-  A subagent's page reads a call whose record has come as that record says, as its card does.
+  A subagent's page reads a call whose record has come as that record says.
 time: 2026-12-18T23:35:00Z
 custom:
   Issue: LINUX-2501

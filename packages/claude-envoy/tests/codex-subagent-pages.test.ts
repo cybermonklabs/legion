@@ -91,7 +91,7 @@ const yieldedCommands = [
   ["where an earlier process ran it", 1_800_000_000_000, "incomplete"],
 ] as const
 test.each(yieldedCommands)(
-  "reads a command whose output says its process runs on alike in the session's rows, on a page of earlier turns, and in a task's rows and card, %s",
+  "reads a command whose output says its process runs on alike in the session's rows, on a page of earlier turns, and in a task's rows, %s",
   async (_label, now, status) => {
     const directory = directories()
     const path = join(directory, "rollout.jsonl")
@@ -115,10 +115,10 @@ test.each(yieldedCommands)(
     try {
       await host.watch()
       await host.follow(path, directory)
-      const card = await until("the task's command on its card", () => {
+      const card = await until("the task's command counted on its entry", () => {
         const listed = host.frames().findLast((frame) => frame.kind === "subagents")
         const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-        return task?.recentCalls === undefined ? undefined : task
+        return task?.toolCount === 1 ? task : undefined
       })
       const replay = await host.ask<AgentStreamReplay>(replayRequest)
       expect(rows(replay.frames).map(keyOf)).not.toContain("t:call_yielded")
@@ -131,11 +131,10 @@ test.each(yieldedCommands)(
         return result?.kind === "tool-result" ? result.result.status : undefined
       }
       expect({
-        card: card.recentCalls?.find((call) => call.toolName === "exec_command")?.status,
         page: statusOf(paged, "call_yielded"),
         rows: statusOf(rows(host.frames()), "call_yielded"),
         taskRows: statusOf(rows(taskPage.frames), TASK_COMMAND),
-      }).toEqual({ card: status, page: status, rows: status, taskRows: status })
+      }).toEqual({ page: status, rows: status, taskRows: status })
     } finally {
       await host.stop()
     }
@@ -189,10 +188,15 @@ test("sends again a V2 spawn's result that only a page holds once its child's en
             frame.result.status === "completed",
         ),
     )
-    expect(sent.kind === "tool-result" ? sent.result : undefined).toEqual({
+    // The result sent again carries the child's end in the row it shows of it, too.
+    const { view } = paged.result
+    if (view?.kind !== "subagent") throw new Error("Expected the spawn's children on its page")
+    const resent: unknown = sent.kind === "tool-result" ? sent.result : undefined
+    expect(resent).toEqual({
       ...paged.result,
       endedAt: ended,
       status: "completed",
+      view: { ...view, started: view.started?.map((child) => ({ ...child, state: "completed" })) },
     })
   } finally {
     await host.stop()
@@ -215,9 +219,9 @@ const TASK_PATCH = JSON.stringify({
 })
 
 /**
- * The call of the tool `toolName` on the card of the task the recorded session starts, and the
- * rows of the task's page, read by a host that began to follow the session at `now`, where the
- * task's own rollout ends with `last`, that call with no output.
+ * The rows of the page of the task the recorded session starts, read by a host that began to
+ * follow the session at `now`, where the task's own rollout ends with `last`, a call of the tool
+ * `toolName` with no output.
  */
 async function unansweredTaskCall(now: number, last: string, toolName: string) {
   const directory = directories()
@@ -231,37 +235,29 @@ async function unansweredTaskCall(now: number, last: string, toolName: string) {
   try {
     await host.watch()
     await host.follow(path, directory)
-    const card = await until(`the task's ${toolName} call on its card`, () => {
+    const card = await until(`the task's ${toolName} call counted on its entry`, () => {
       const listed = host.frames().findLast((frame) => frame.kind === "subagents")
       const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-      return task?.recentCalls?.some((call) => call.toolName === toolName) === true
-        ? task
-        : undefined
+      return task?.toolCount === 1 ? task : undefined
     })
     const taskPage = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
-    return {
-      call: card.recentCalls?.find((call) => call.toolName === toolName),
-      page: rows(taskPage.frames),
-    }
+    return rows(taskPage.frames)
   } finally {
     await host.stop()
   }
 }
 
-// A task whose process ended during its `apply_patch` has ended, so its page and its card read
-// the call it left with no result `incomplete`; while that process runs, the call runs.
+// A task whose process ended during its `apply_patch` has ended, so its page reads the call it
+// left with no result `incomplete`; while that process runs, the call runs.
 const patchingTasks = [
   ["while its process runs", NOW, "in_progress"],
   ["once the earlier process that ran it ended", 1_800_000_000_000, "incomplete"],
 ] as const
 test.each(patchingTasks)(
-  "reads a task's apply_patch call with no result alike on its page and its card, %s",
+  "reads a task's apply_patch call with no result on its page, %s",
   async (_label, now, status) => {
-    const { call, page } = await unansweredTaskCall(now, TASK_PATCH, "apply_patch")
-    expect({ card: call?.status, page: callStatusIn(page, "call_task_patch") }).toEqual({
-      card: status,
-      page: status,
-    })
+    const page = await unansweredTaskCall(now, TASK_PATCH, "apply_patch")
+    expect(callStatusIn(page, "call_task_patch")).toBe(status)
   },
 )
 
@@ -281,27 +277,25 @@ const TASK_SPAWN = JSON.stringify({
 })
 
 // A subagent call whose turn ended with no result started no task its records name, so it is
-// titled by its tool's name, on the task's card as on its page.
+// titled by its tool's name on the task's page.
 const spawningTasks = [
   ["while its process runs", NOW, "in_progress", "Count the lines of notes.txt."],
   ["once the earlier process that ran it ended", 1_800_000_000_000, "incomplete", "spawn_agent"],
 ] as const
 test.each(spawningTasks)(
-  "titles a task's own spawn_agent call with no result alike on its page and its card, %s",
+  "titles a task's own spawn_agent call with no result on its page, %s",
   async (_label, now, status, title) => {
-    const { call, page } = await unansweredTaskCall(now, TASK_SPAWN, "spawn_agent")
+    const page = await unansweredTaskCall(now, TASK_SPAWN, "spawn_agent")
     const part = callPartIn(page, "call_task_spawn")
-    expect({
-      card: { kind: call?.kind, status: call?.status, title: call?.title ?? call?.toolName },
-      page: { kind: part?.kind, status: part?.status, title: part?.title },
-    }).toEqual({
-      card: { kind: "subagent", status, title },
-      page: { kind: "subagent", status, title },
+    expect({ kind: part?.kind, status: part?.status, title: part?.title }).toEqual({
+      kind: "subagent",
+      status,
+      title,
     })
   },
 )
 
-/** How the call of `toolName` with id `CUT_POLL` reads on the card and the page of the task the
+/** How the call of `toolName` with id `CUT_POLL` reads on the page of the task the
  *  recorded session starts, whose own rollout goes on with the interrupted turn of `interrupt`. */
 async function taskWriteStdin(interrupt: readonly string[], toolName = "write_stdin") {
   const directory = directories()
@@ -315,47 +309,35 @@ async function taskWriteStdin(interrupt: readonly string[], toolName = "write_st
   try {
     await host.watch()
     await host.follow(path, directory)
-    const card = await until(`the task's ${toolName} on its card`, () => {
+    const card = await until(`the task's ${toolName} counted and its turn's end`, () => {
       const listed = host.frames().findLast((frame) => frame.kind === "subagents")
       const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-      return task?.recentCalls?.some((call) => call.toolName === toolName) === true
-        ? task
-        : undefined
+      return task?.toolCount === 2 && task.state !== "running" ? task : undefined
     })
     const page = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
-    return {
-      card: card.recentCalls?.findLast((call) => call.toolName === toolName)?.status,
-      page: resultStatusIn(rows(page.frames), CUT_POLL),
-    }
+    return resultStatusIn(rows(page.frames), CUT_POLL)
   } finally {
     await host.stop()
   }
 }
 
-// A task's own call a person's stop cut reads incomplete on the task's card as on its page.
-test("reads a task's own write_stdin a person's stop cut as incomplete alike on its page and its card", async () => {
-  expect(await taskWriteStdin(INTERRUPT)).toEqual({ card: "incomplete", page: "incomplete" })
+// A task's own call a person's stop cut reads incomplete on the task's page.
+test("reads a task's own write_stdin a person's stop cut as incomplete on its page", async () => {
+  expect(await taskWriteStdin(INTERRUPT)).toBe("incomplete")
 })
 
-// An output close to Codex's words for a stopped call is the call's own, on the task's card as
-// on its page.
+// An output close to Codex's words for a stopped call is the call's own, on the task's page.
 test.each(NEAR_STOPPED_OUTPUTS)(
-  "reads a task's own %s whose whole output is %p, close to but not Codex's words for a stopped call, as completed alike on its page and its card",
+  "reads a task's own %s whose whole output is %p, close to but not Codex's words for a stopped call, as completed on its page",
   async (toolName, output) => {
-    expect(await taskWriteStdin(interruptWith(output, toolName), toolName)).toEqual({
-      card: "completed",
-      page: "completed",
-    })
+    expect(await taskWriteStdin(interruptWith(output, toolName), toolName)).toBe("completed")
   },
 )
 
 test.each(OTHER_STOPPED_OUTPUTS)(
-  "reads a task's stopped %s whose whole output is %p as incomplete on its card and its page",
+  "reads a task's stopped %s whose whole output is %p as incomplete on its page",
   async (toolName, output) => {
-    expect(await taskWriteStdin(interruptWith(output, toolName), toolName)).toEqual({
-      card: "incomplete",
-      page: "incomplete",
-    })
+    expect(await taskWriteStdin(interruptWith(output, toolName), toolName)).toBe("incomplete")
   },
 )
 
@@ -417,9 +399,8 @@ const V2_CHILD_SPAWNS = [V2_SESSION[11], V2_SESSION[12], V2_CHILD_ROLLOUT.at(-1)
 // A V2 session's child gets `spawn_agent` where its model's catalog entry names multi-agent V2
 // (core/src/tools/spec_plan.rs:767-779, :1513-1573, models-manager/models.json:184-201 at
 // rust-v0.171.0). The record of a grandchild's start under the child's call ends no call: once
-// the child's turn ended, the call it left with no output reads incomplete on its card as on its
-// page.
-test("reads a V2 session's child's own spawn_agent whose grandchild started, with no output, incomplete alike on its page and its card once the child ended", async () => {
+// the child's turn ended, the call it left with no output reads incomplete on its page.
+test("reads a V2 session's child's own spawn_agent whose grandchild started, with no output, incomplete on its page once the child ended", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
   await writeFile(path, rollout(V2_SESSION.slice(0, 13)))
@@ -431,24 +412,12 @@ test("reads a V2 session's child's own spawn_agent whose grandchild started, wit
   try {
     await host.watch()
     await host.follow(path, directory)
-    const child = await until("the V2 child's ended card", () =>
-      lastSubagents(host).find(
-        (each) =>
-          each.id === V2_THREAD &&
-          each.state === "completed" &&
-          each.recentCalls?.some((call) => call.toolName === "spawn_agent"),
-      ),
+    const child = await until("the V2 child's end on its entry", () =>
+      lastSubagents(host).find((each) => each.id === V2_THREAD && each.state === "completed"),
     )
-    const call = child.recentCalls?.find((each) => each.toolName === "spawn_agent")
     const page = await host.ask<AgentStreamHistoryPage>(historyRequest(child.transcript ?? ""))
     const part = callPartIn(rows(page.frames), V2_CHILD_SPAWN)
-    expect({
-      card: { status: call?.status, title: call?.title ?? call?.toolName },
-      page: { status: part?.status, title: part?.title },
-    }).toEqual({
-      card: { status: "incomplete", title: part?.title },
-      page: { status: "incomplete", title: part?.title },
-    })
+    expect(part?.status).toBe("incomplete")
     expect(part?.title).toBeString()
   } finally {
     await host.stop()
@@ -628,9 +597,9 @@ test("lists the fork a subagent's own fork_thread made under that call, among th
 })
 
 // Codex completes the record of a subagent's own `create_thread`, which names the task it
-// started, before the call's output: the card and the page read the call as that record does,
+// started, before the call's output: the page reads the call as that record does,
 // not as the task it started, which runs on.
-test("reads a subagent's own create_thread whose record came before its output as the record says, alike on the subagent's page and its card, while the task it started runs", async () => {
+test("reads a subagent's own create_thread whose record came before its output as the record says on the subagent's page, while the task it started runs", async () => {
   const host = await nestedHost(
     directories(),
     NESTED_CHILD_ROLLOUT.slice(0, NESTED_CREATE_RECORD),
@@ -642,10 +611,7 @@ test("reads a subagent's own create_thread whose record came before its output a
     )
     const carson = lastSubagents(host).find((each) => each.id === NESTED_CHILD)
     const page = await host.ask<AgentStreamHistoryPage>(historyRequest(carson?.transcript ?? ""))
-    expect({
-      card: carson?.recentCalls?.find((call) => call.toolName === "create_thread")?.status,
-      page: callStatusIn(rows(page.frames), NESTED_CREATE),
-    }).toEqual({ card: "completed", page: "completed" })
+    expect(callStatusIn(rows(page.frames), NESTED_CREATE)).toBe("completed")
   } finally {
     await host.stop()
   }
@@ -656,6 +622,20 @@ const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
 const PICTURE =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
+/** The keys of the rows of the committed subagent rollout's page, oldest first: its prompt, its
+ *  `date` call and that call's result, and its last words. */
+const CHILD_ROWS = [
+  "01a28853-bd90-7c21-b09c-099bd1cbeb9e",
+  "fc_067d557cc854685d016b24f2a02fc887d1a8df3d5eb615e34d",
+  "t:call_BxV0vFyWvCVfcALdOMM87UiS",
+  "msg_067d557cc854685d016b24f2a16afc87d1b2daf1c98c5cbdc6",
+]
+
+// The committed rollout's session waits for its subagent and later starts a turn after the
+// subagent ended, which takes the subagent out of the `subagents` frame: the rollout is written up
+// to that wait first, so the frame shows the subagent while it runs, with its own call counted and
+// its latest words, and then whole, and the subagent's cursor is read from the row of its spawn
+// call's result.
 test("follows the subagent's own rollout beside the session's, and answers its rows and a picture's bytes through the cursors the frames carry", async () => {
   const directory = directories()
   const path = join(
@@ -663,7 +643,8 @@ test("follows the subagent's own rollout beside the session's, and answers its r
     "rollout-2026-11-13T23-59-00-01a1d759-d095-7453-9f17-07e18e58c9be.jsonl",
   )
   const inbox = codexInboxDirectory(directory, SESSION)
-  await writeFile(path, rollout(kinds))
+  const waited = kinds.findIndex((line) => line.includes("call_kQHISmugl0v6Uvu2ZjvgX2CJ"))
+  await writeFile(path, rollout(kinds.slice(0, waited)))
   await writeFile(
     join(directory, `rollout-2026-11-13T23-59-22-${CHILD_THREAD}.jsonl`),
     readFileSync(join(FIXTURES, "rollout-kinds-child.jsonl")),
@@ -673,25 +654,35 @@ test("follows the subagent's own rollout beside the session's, and answers its r
   try {
     await host.watch()
     await host.follow(path, directory)
-    const subagent = await until("the subagent's own rollout read to its end", () => {
-      const last = host.frames().findLast((frame) => frame.kind === "subagents")
-      const entry = last?.kind === "subagents" ? last.subagents[0] : undefined
-      return entry?.recentCalls?.[0]?.status === "completed" && entry.state === "completed"
-        ? entry
-        : undefined
-    })
-    expect(subagent).toMatchObject({
+    const running = await until("the subagent running with its own call and its words", () =>
+      host
+        .frames()
+        .flatMap((frame) => (frame.kind === "subagents" ? frame.subagents : []))
+        .find((entry) => entry.state === "running" && entry.activity === "`date` output:"),
+    )
+    expect(running).toMatchObject({
       id: CHILD_THREAD,
       toolCallId: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
       toolCount: 1,
     })
+    await appendFile(path, rollout(kinds.slice(waited)))
+    await host.read()
+    const subagent = await until("the subagent's end on its spawn call's row", () => {
+      const spawned = rows(host.frames()).findLast(
+        (frame) =>
+          frame.kind === "tool-result" &&
+          frame.result.toolCallId === "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      )
+      const view = spawned?.kind === "tool-result" ? spawned.result.view : undefined
+      const entry = view?.kind === "subagent" ? view.started?.[0] : undefined
+      return entry?.state === "completed" && entry.transcript !== undefined ? entry : undefined
+    })
+    expect(subagent).toMatchObject({ id: CHILD_THREAD })
+    expect(host.frames().findLast((frame) => frame.kind === "subagents")).toMatchObject({
+      subagents: [],
+    })
     const page = await host.ask<AgentStreamHistoryPage>(historyRequest(subagent.transcript ?? ""))
-    expect(rows(page.frames).map(keyOf)).toEqual([
-      "01a28853-bd90-7c21-b09c-099bd1cbeb9e",
-      "fc_067d557cc854685d016b24f2a02fc887d1a8df3d5eb615e34d",
-      "t:call_BxV0vFyWvCVfcALdOMM87UiS",
-      "msg_067d557cc854685d016b24f2a16afc87d1b2daf1c98c5cbdc6",
-    ])
+    expect(rows(page.frames).map(keyOf)).toEqual(CHILD_ROWS)
     const result = rows(host.frames()).findLast(
       (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_pinned_view",
     )
@@ -734,12 +725,10 @@ async function taskPicture(directory: string, view: readonly string[] = TASK_VIE
   const host = viewer()
   await host.watch()
   await host.follow(path, directory)
-  const card = await until("the task's view_image call on its card", () => {
+  const card = await until("the task's view_image call counted on its entry", () => {
     const listed = host.frames().findLast((frame) => frame.kind === "subagents")
     const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-    return task?.recentCalls?.some((call) => call.toolName === "view_image") === true
-      ? task
-      : undefined
+    return (task?.toolCount ?? 0) > 0 ? task : undefined
   })
   const page = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
   const result = rows(page.frames).find(
@@ -804,27 +793,142 @@ const LATER_TURN = JSON.stringify({
   payload: { turn_id: "turn-later", type: "task_started" },
 })
 
+/** How the task's later turn reaches its rollout's path after its follower let the file go: in the
+ *  same file; in a whole copy put back at the path, as Codex puts one where it appends to a rollout
+ *  it compressed (rollout/src/compression.rs:115-180 at rust-v0.171.0); and alone in a new file at
+ *  the path, as Codex's recorder makes one when it reopens the path after a write failed
+ *  (rollout/src/recorder.rs:1843-1904, :1740-1760). Only the same file is read on from where its
+ *  last follower stood, with no byte before it read again. */
+const laterTurns = [
+  [
+    "in the same file",
+    async (childPath: string): Promise<void> => {
+      await appendFile(childPath, rollout([LATER_TURN]))
+    },
+    Buffer.byteLength(rollout([LATER_TURN])),
+  ],
+  [
+    "in a copy put back at its path",
+    async (childPath: string): Promise<void> => {
+      await writeFile(`${childPath}.copy`, rollout([...TASK_ROLLOUT, LATER_TURN]))
+      await rename(`${childPath}.copy`, childPath)
+    },
+    undefined,
+  ],
+  [
+    "alone in a new file at its path",
+    async (childPath: string): Promise<void> => {
+      // Longer than the file it takes the place of, so a read from where the last follower stood
+      // in that file would start inside this one's lines.
+      const words = JSON.stringify({
+        timestamp: "2026-12-18T18:58:01.000Z",
+        type: "response_item",
+        payload: {
+          content: [
+            {
+              text: "w".repeat(Buffer.byteLength(rollout(TASK_ROLLOUT))),
+              type: "output_text",
+            },
+          ],
+          id: "msg_later_words",
+          role: "assistant",
+          type: "message",
+        },
+      })
+      await writeFile(`${childPath}.new`, rollout([LATER_TURN, words]))
+      await rename(`${childPath}.new`, childPath)
+    },
+    undefined,
+  ],
+] as const
+
 // A rollout's follower holds the file it reads until it stops (`followTranscript`), so the
 // follower of a task's rollout lets it go once the session's work has ended the task and its
 // lines are read through, as a Claude Code subagent's does. A later record that names the task,
 // here the session's `wait_threads`, follows it again from the line after the last it read, so a
 // later turn runs the task again and no call of it is counted twice.
-test("lets an ended task's rollout go once it is read through, and follows it again from where it stopped when a record names the task", async () => {
-  const directory = directories()
-  const path = join(directory, "rollout.jsonl")
-  const childPath = join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`)
-  await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
-  await writeFile(childPath, rollout(TASK_ROLLOUT))
-  /** The handles this process opened on the task's rollout and has not closed. */
+test.each(laterTurns)(
+  "lets an ended task's rollout go once it is read through, and follows it again from where it stopped when a record names the task, its later turn %s",
+  async (_form, writeLaterTurn, readAgain) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    const childPath = join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`)
+    await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
+    await writeFile(childPath, rollout(TASK_ROLLOUT))
+    /** The handles this process opened on the task's rollout and has not closed. */
+    const held = new Set<FileHandle>()
+    let opened = 0
+    /** The bytes read through those handles. */
+    let bytesRead = 0
+    const realOpen = fsPromises.open
+    const opens = spyOn(fsPromises, "open").mockImplementation((async (
+      ...args: Parameters<typeof fsPromises.open>
+    ) => {
+      const handle = await realOpen(...args)
+      if (String(args[0]) === childPath) {
+        opened += 1
+        held.add(handle)
+        const close = handle.close.bind(handle)
+        handle.close = () => {
+          held.delete(handle)
+          return close()
+        }
+        const read = handle.read.bind(handle) as (
+          ...readArgs: unknown[]
+        ) => Promise<{ bytesRead: number }>
+        handle.read = (async (...readArgs: unknown[]) => {
+          const result = await read(...readArgs)
+          bytesRead += result.bytesRead
+          return result
+        }) as FileHandle["read"]
+      }
+      return handle
+    }) as typeof fsPromises.open)
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      await until("the task's end on its entry", () =>
+        taskEntry(host.frames())?.state === "completed" ? true : undefined,
+      )
+      expect(opened).toBeGreaterThan(0)
+      await until("the task's rollout let go", () => (held.size === 0 ? true : undefined))
+      bytesRead = 0
+      await writeLaterTurn(childPath)
+      await appendFile(path, rollout(TASK_SESSION.slice(5, 7)))
+      const later = await until("the task's later turn on its entry", () => {
+        const entry = taskEntry(host.frames())
+        return entry?.state === "running" ? entry : undefined
+      })
+      expect(later.toolCount).toBe(1)
+      if (readAgain !== undefined) expect(bytesRead).toBe(readAgain)
+    } finally {
+      opens.mockRestore()
+      await host.stop()
+    }
+  },
+)
+
+/** The opens of the subagent rollout at `childPath`: the handles opened on it and not closed yet
+ *  (`held`), and, once `holdNext` is called, its next open, which waits until the test restores
+ *  `fsPromises.open` (`restore`) and says that it waits (`holding`). */
+function rolloutOpens(childPath: string) {
   const held = new Set<FileHandle>()
-  let opened = 0
+  const release = Promise.withResolvers<void>()
+  let armed = false
+  let holding = false
   const realOpen = fsPromises.open
   const opens = spyOn(fsPromises, "open").mockImplementation((async (
     ...args: Parameters<typeof fsPromises.open>
   ) => {
+    const ours = String(args[0]) === childPath
+    if (ours && armed) {
+      armed = false
+      holding = true
+      await release.promise
+    }
     const handle = await realOpen(...args)
-    if (String(args[0]) === childPath) {
-      opened += 1
+    if (ours) {
       held.add(handle)
       const close = handle.close.bind(handle)
       handle.close = () => {
@@ -834,24 +938,150 @@ test("lets an ended task's rollout go once it is read through, and follows it ag
     }
     return handle
   }) as typeof fsPromises.open)
+  return {
+    held,
+    holdNext: (): void => {
+      armed = true
+    },
+    holding: (): boolean => holding,
+    restore: (): void => {
+      release.resolve()
+      opens.mockRestore()
+    },
+  }
+}
+
+// A follower holds no file until its first read opens one (`followTranscript`), so a page asked
+// for after a later record followed an ended subagent again, and before that follower opened the
+// subagent's rollout, is read from the file at the rollout's path, which that follower opens. The
+// subagent's own rollout ends it, so its follower lets the file go; the session's wait for it,
+// written after, follows it again, and the test holds that follower's open.
+test("answers a subagent's page from its rollout while the follower a later record started again has not opened it", async () => {
+  const directory = directories()
+  const path = join(
+    directory,
+    "rollout-2026-11-13T23-59-00-01a1d759-d095-7453-9f17-07e18e58c9be.jsonl",
+  )
+  const childPath = join(directory, `rollout-2026-11-13T23-59-22-${CHILD_THREAD}.jsonl`)
+  const waited = kinds.findIndex((line) => line.includes("call_kQHISmugl0v6Uvu2ZjvgX2CJ"))
+  await writeFile(path, rollout(kinds.slice(0, waited)))
+  await writeFile(childPath, readFileSync(join(FIXTURES, "rollout-kinds-child.jsonl")))
+  await keepDeliveries(codexInboxDirectory(directory, SESSION))
+  const opens = rolloutOpens(childPath)
   const host = viewer()
   try {
     await host.watch()
     await host.follow(path, directory)
-    await until("the task's end on its card", () =>
-      taskEntry(host.frames())?.state === "completed" ? true : undefined,
-    )
-    expect(opened).toBeGreaterThan(0)
-    await until("the task's rollout let go", () => (held.size === 0 ? true : undefined))
-    await appendFile(childPath, rollout([LATER_TURN]))
-    await appendFile(path, rollout(TASK_SESSION.slice(5, 7)))
-    const later = await until("the task's later turn on its card", () => {
-      const entry = taskEntry(host.frames())
-      return entry?.state === "running" ? entry : undefined
+    const cursor = await until("the subagent's end on its entry", () => {
+      const listed = host.frames().findLast((frame) => frame.kind === "subagents")
+      const entry =
+        listed?.kind === "subagents"
+          ? listed.subagents.find((each) => each.id === CHILD_THREAD)
+          : undefined
+      return entry?.state === "completed" ? entry.transcript : undefined
     })
-    expect(later.toolCount).toBe(1)
+    await until("the subagent's rollout let go", () => opens.held.size === 0)
+    opens.holdNext()
+    await appendFile(path, rollout(kinds.slice(waited)))
+    await until("the subagent's rollout followed again", opens.holding)
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(cursor))
+    expect(rows(page.frames).map(keyOf)).toEqual(CHILD_ROWS)
   } finally {
-    opens.mockRestore()
+    opens.restore()
+    await host.stop()
+  }
+})
+
+/** An `update_plan` call `id` of the task's own at `at`, whose list is `plan`, each `[step,
+ *  status]`, and its output a tenth of a second later, the words Codex 0.171.0 answers it with
+ *  (core/src/tools/handlers/plan.rs:22). */
+function taskPlanUpdate(
+  at: number,
+  id: string,
+  plan: readonly (readonly [string, string])[],
+): string[] {
+  return [
+    {
+      timestamp: new Date(at).toISOString(),
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify({ plan: plan.map(([step, status]) => ({ status, step })) }),
+        call_id: `call_${id}`,
+        id: `fc_${id}`,
+        name: "update_plan",
+        type: "function_call",
+      },
+    },
+    {
+      timestamp: new Date(at + 100).toISOString(),
+      type: "response_item",
+      payload: { call_id: `call_${id}`, output: "Plan updated", type: "function_call_output" },
+    },
+  ].map((line) => JSON.stringify(line))
+}
+
+// A subagent's own to-do update reads on its page as the session's does in the session's rows:
+// with what it changed in the subagent's own list before it. `update_plan` built from its source
+// (protocol/src/plan_tool.rs:6-29 at rust-v0.171.0), between the task's recorded command and its
+// last words.
+test("draws each of a task's own to-do updates on its page with what it changed in the task's own list before it", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
+  const at = Date.parse("2026-12-18T18:57:01.000Z")
+  await writeFile(
+    join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
+    rollout([
+      ...TASK_ROLLOUT.slice(0, 6),
+      ...taskPlanUpdate(at, "own_plan_1", [["Count the lines", "in_progress"]]),
+      ...taskPlanUpdate(at + 200, "own_plan_2", [
+        ["Count the lines", "completed"],
+        ["Report the count", "pending"],
+      ]),
+      ...TASK_ROLLOUT.slice(6),
+    ]),
+  )
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const card = await until("the task's end on its entry", () => {
+      const entry = taskEntry(host.frames())
+      return entry?.state === "completed" ? entry : undefined
+    })
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
+    const views = rows(page.frames).flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.toolName === "update_plan"
+        ? [[frame.result.toolCallId, frame.result.view]]
+        : [],
+    )
+    expect(views).toEqual([
+      [
+        "call_own_plan_1",
+        {
+          changes: [{ content: "Count the lines", to: "in_progress" }],
+          kind: "plan",
+          plan: { entries: [{ content: "Count the lines", status: "in_progress" }] },
+        },
+      ],
+      [
+        "call_own_plan_2",
+        {
+          changes: [
+            { content: "Count the lines", from: "in_progress", to: "completed" },
+            { content: "Report the count", to: "pending" },
+          ],
+          kind: "plan",
+          plan: {
+            entries: [
+              { content: "Count the lines", status: "completed" },
+              { content: "Report the count", status: "pending" },
+            ],
+          },
+        },
+      ],
+    ])
+  } finally {
     await host.stop()
   }
 })

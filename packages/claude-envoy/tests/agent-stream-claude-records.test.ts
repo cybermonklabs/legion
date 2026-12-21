@@ -120,7 +120,6 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
   const rows = await recordedRows(transcriptFile(configDir))
-  const childRows = await recordedRows(subagentFile(configDir, ".jsonl"))
   const stored = await storedList()
   const live = running(undefined, SESSION_ID, { transcript: { configDir, sessionId: SESSION_ID } })
   try {
@@ -138,20 +137,11 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
       [{ plan: { entries: stored }, toolCallId: LAST_UPDATE }],
     )
     const [child] = lastSubagents(live)
-    const lastWords = String(
-      blocks(childRows.at(-1) ?? {}).find((block) => block["type"] === "text")?.["text"],
-    )
     expect(child).toEqual({
       activity: "Done! Here's what I completed:",
       agent: "general-purpose",
       endedAt: rowTime(rows, resultRow(AGENT_CALL)),
       id: AGENT,
-      outcome: lastWords,
-      recentCalls: [
-        { kind: "execute", status: "completed", title: "Print today's date", toolName: "Bash" },
-        { kind: "plan", status: "completed", title: "check date", toolName: "TaskCreate" },
-        { kind: "plan", status: "completed", toolName: "TaskUpdate" },
-      ],
       startedAt: rowTime(rows, callRow(AGENT_CALL)),
       state: "completed",
       title: "Print the date and create a task",
@@ -200,6 +190,7 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
       endedAt: rowTime(rows, resultRow(FIRST_CREATE)),
       status: "completed",
       view: {
+        changes: [{ content: "Read a.txt", to: "pending" }],
         kind: "plan",
         plan: {
           entries: [
@@ -208,8 +199,28 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
         },
       },
     })
-    expect(results.get(LAST_UPDATE)?.view).toEqual({ kind: "plan", plan: { entries: stored } })
-    expect(results.get(AGENT_CALL)?.view).toEqual({ children: [AGENT], kind: "subagent" })
+    // A replay draws each update with what it changed in the list before it, read from the
+    // updates before it, so a page that lacks the earlier list still says what changed.
+    expect(results.get(LAST_UPDATE)?.view).toEqual({
+      changes: [{ content: "Report the findings", from: "in_progress", to: "completed" }],
+      kind: "plan",
+      plan: { entries: stored },
+    })
+    // The call's row keeps its child's title, kind, state and cursor once the child leaves the
+    // frame.
+    expect<unknown>(results.get(AGENT_CALL)?.view).toEqual({
+      children: [AGENT],
+      kind: "subagent",
+      started: [
+        {
+          agent: "general-purpose",
+          id: AGENT,
+          state: "completed",
+          title: "Print the date and create a task",
+          transcript: child?.transcript,
+        },
+      ],
+    })
     expect(results.get(READ)).toMatchObject({ status: "completed" })
     expect(results.get(READ)?.view).toBeUndefined()
     expect(frames.find((frame) => frame.kind === "plan")).toMatchObject({
@@ -357,13 +368,10 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
       {
         activity: "Print today's date",
         id: AGENT,
-        recentCalls: [
-          { kind: "other", status: "completed", toolName: "ToolSearch" },
-          { kind: "execute", status: "completed", title: "Print today's date", toolName: "Bash" },
-        ],
         state: "running",
         title: "Print the date and create a task",
         toolCallId: AGENT_CALL,
+        toolCount: 2,
       },
     ])
     expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
@@ -410,7 +418,7 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     )
     expect(lastSubagents(live)[0]).toMatchObject({ state: "running", toolCount: 4 })
     expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
-    expect(lastSubagents(live)[0]?.outcome).toBeUndefined()
+    expect(lastSubagents(live)[0]).not.toHaveProperty("outcome")
 
     const agentResult = rows.find(resultRow(AGENT_CALL))?.["toolUseResult"] as Row | undefined
     expect(agentResult?.["status"]).toBe("completed")
@@ -421,8 +429,8 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
     )
     await waitFor(async () => lastSubagents(live)[0]?.state === "completed", "the call's result")
     expect(lastSubagents(live)[0]).toMatchObject({
+      activity: firstLine(lastWords),
       endedAt: rowTime(rows, resultRow(AGENT_CALL)),
-      outcome: lastWords,
       toolCount: 4,
     })
 
@@ -473,7 +481,7 @@ test("a subagent of an earlier process that no record of Claude Code's ended rea
       "the subagent's rows",
     )
     expect(lastSubagents(live)).toMatchObject([{ id: AGENT, state: "incomplete" }])
-    expect(lastSubagents(live)[0]?.outcome).toBeUndefined()
+    expect(lastSubagents(live)[0]).not.toHaveProperty("outcome")
     expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
   } finally {
     live.runner.stop()
@@ -483,8 +491,8 @@ test("a subagent of an earlier process that no record of Claude Code's ended rea
 
 // A session taken up by a Claude Code process that started while its subagent's foreground `Bash`
 // ran: the subagent ended with the earlier process, and so did that call, which has no result. Its
-// card and its own page read the call incomplete, as the session's own call that started it does.
-test("a subagent of an earlier process cut during its foreground Bash reads that call incomplete on its card and on its page", async () => {
+// own page reads the call incomplete, as the session's own call that started it does.
+test("a subagent of an earlier process cut during its foreground Bash reads that call incomplete on its page", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
   const session = await recordedRows(transcriptFile(configDir))
@@ -504,13 +512,14 @@ test("a subagent of an earlier process cut during its foreground Bash reads that
       sessionId: SESSION_ID,
     },
   })
-  const bash = () =>
-    lastSubagents(live)[0]?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
+  const calls = childRows.flatMap(blocks).filter((block) => block["type"] === "tool_use").length
   try {
     await live.control(SESSION_ID, watchRequest)
-    await waitFor(async () => bash() !== undefined, "the subagent's Bash call")
+    await waitFor(
+      async () => lastSubagents(live)[0]?.toolCount === calls,
+      "the subagent's Bash call",
+    )
     expect(lastSubagents(live)[0]?.state).toBe("incomplete")
-    expect(bash()).toBe("incomplete")
 
     await live.control(
       SESSION_ID,
@@ -525,5 +534,76 @@ test("a subagent of an earlier process cut during its foreground Bash reads that
   } finally {
     live.runner.stop()
     live.mod.close()
+  }
+})
+
+// The recorded session's one turn closes every task and ends its subagent. Both stay pinned through
+// that turn; the prompt of the next one takes the done list and the ended subagent off the frames,
+// live and for a process that takes the session up after it, and the subagent's call keeps its row.
+test("the session's next turn takes its done list and its ended subagent off the frames, live and after a reload, and the subagent's call keeps its last state", async () => {
+  const configDir = temp()
+  await cp(RECORDED, configDir, { recursive: true })
+  const rows = await recordedRows(transcriptFile(configDir))
+  const stored = await storedList()
+  const last = rows.at(-1)
+  const nextTurn = {
+    isSidechain: false,
+    message: { content: "What did you find?", role: "user" },
+    parentUuid: last?.["uuid"],
+    promptSource: "sdk",
+    sessionId: SESSION_ID,
+    timestamp: new Date(Date.parse(String(last?.["timestamp"])) + 1_000).toISOString(),
+    turnOrigin: "sdk",
+    type: "user",
+    uuid: "0b7a3f8e-5d0c-4d1e-9a2b-3c4d5e6f7a8b",
+  }
+  const live = running(undefined, SESSION_ID, { transcript: { configDir, sessionId: SESSION_ID } })
+  try {
+    await live.control(SESSION_ID, watchRequest)
+    await waitFor(
+      async () =>
+        stateFrames(live, "plan").at(-1)?.toolCallId === LAST_UPDATE &&
+        lastSubagents(live)[0]?.state === "completed",
+      "the turn's done list and its ended subagent",
+    )
+    expect(stateFrames(live, "plan").at(-1)?.plan).toEqual({ entries: stored })
+
+    await appendFile(transcriptFile(configDir), jsonl([nextTurn]))
+    await waitFor(
+      async () =>
+        stateFrames(live, "plan").at(-1)?.plan.entries.length === 0 &&
+        stateFrames(live, "subagents").at(-1)?.subagents.length === 0,
+      "the next turn's frames",
+      () => JSON.stringify([stateFrames(live, "plan").at(-1), lastSubagents(live)]),
+    )
+    expect(stateFrames(live, "plan").at(-1)).not.toHaveProperty("toolCallId")
+    const replay = await replayNaming(live, "_INBOX.next-turn", SESSION_ID)
+    expect(toolResults(replay.frames).get(AGENT_CALL)?.view).toMatchObject({
+      started: [{ id: AGENT, state: "completed", title: "Print the date and create a task" }],
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  const reloaded = running(undefined, SESSION_ID, {
+    transcript: { configDir, sessionId: SESSION_ID },
+  })
+  try {
+    await reloaded.control(SESSION_ID, watchRequest)
+    await waitFor(
+      async () => stateFrames(reloaded, "plan").length > 0,
+      "the taken-up session's list",
+    )
+    const replay = await replayNaming(reloaded, "_INBOX.reloaded", SESSION_ID)
+    expect(replay.frames.find((frame) => frame.kind === "plan")).toMatchObject({
+      plan: { entries: [] },
+    })
+    expect(replay.frames.find((frame) => frame.kind === "subagents")).toMatchObject({
+      subagents: [],
+    })
+  } finally {
+    reloaded.runner.stop()
+    reloaded.mod.close()
   }
 })

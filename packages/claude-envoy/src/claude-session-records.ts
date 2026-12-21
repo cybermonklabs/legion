@@ -4,8 +4,13 @@
 // the follower reads it, Claude Code's task store, and each subagent's files beside the transcript.
 import {
   type AgentStreamHistoryPage,
+  type AgentStreamPlan,
+  type AgentStreamStartedChild,
   type AgentStreamToolResultView,
   agentStreamChildrenView,
+  agentStreamPlanDone,
+  agentStreamPlanUpdate,
+  agentStreamSubagentPinned,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -36,6 +41,7 @@ import {
   stringOf,
   todoWriteEntries,
 } from "./claude-tool-kinds"
+import { claudeTurnStarts } from "./claude-transcript-events"
 import { type FileLine, fileLineAt, type LineAt, readFileLine } from "./file-lines"
 import { timeOf, when } from "./record-times"
 
@@ -155,6 +161,13 @@ export class ClaudeSessionRecords {
   /** How many times a live change has published the list, which a restore's store read that
    *  started before one of them must not undo. */
   #planPublished = 0
+  /** When the session's newest turn started, the time of its prompt's row: the frames hold no
+   *  done list it found and no child an earlier turn ended (`#setPlan`,
+   *  `agentStreamSubagentPinned`). */
+  #turnStartedAt: number | undefined
+  /** The child entries each result that lists children showed when it was last drawn
+   *  (`#startedOf`), its newest `RECORDS_MAX`, so a change of one draws that result again. */
+  readonly #startedDrawn = new Map<string, string>()
 
   constructor(options: ClaudeSessionRecordsOptions) {
     this.#options = options
@@ -201,6 +214,7 @@ export class ClaudeSessionRecords {
       return
     }
     const time = timeOf(row["timestamp"])
+    if (claudeTurnStarts(row)) this.#turnStarted(time)
     const message = fieldsOf(row["message"])
     const content = message?.["content"]
     if (row["type"] === "assistant") {
@@ -300,10 +314,28 @@ export class ClaudeSessionRecords {
     return this.#work.listedChildren(toolCallId, children)
   }
 
-  /** The session's whole list right after the update the call `toolCallId` made. */
+  /** The child `id` as the row of a result that lists it shows it, where the records keep it
+   *  (`ClaudeSubagents.startedChild`). */
+  startedChild(id: string): AgentStreamStartedChild | undefined {
+    return this.#subagents.startedChild(id)
+  }
+
+  /** The children the task notification `text` is about: the child its `<task-id>` or its
+   *  `<tool-use-id>` names, as the records read the notice's end of it (`ClaudeSubagents`'
+   *  `notified`); undefined for a notice of no child, such as a background command's. */
+  noticeChildren(text: string): readonly string[] | undefined {
+    const child = this.#subagents.childNamed(
+      taskNotificationField(text, "tool-use-id"),
+      taskNotificationField(text, "task-id"),
+    )
+    return child === undefined ? undefined : [child]
+  }
+
+  /** The session's whole list right after the update the call `toolCallId` made, and what that
+   *  update changed in the list before it (`agentStreamPlanUpdate`). */
   planView(toolCallId: string): AgentStreamToolResultView | undefined {
-    const plan = this.#tasks.after(toolCallId)
-    return plan === undefined ? undefined : { kind: "plan", plan }
+    const update = this.#tasks.update(toolCallId)
+    return update === undefined ? undefined : agentStreamPlanUpdate(update.previous, update.plan)
   }
 
   /**
@@ -365,6 +397,7 @@ export class ClaudeSessionRecords {
     if (call === undefined) return
     if (isClaudeSubagentTool(call.name)) {
       this.#subagents.result(toolCallId, toolUseResult, failed, at)
+      this.#drawnStarted(toolCallId)
       return
     }
     const record = fieldsOf(toolUseResult)
@@ -401,6 +434,24 @@ export class ClaudeSessionRecords {
       agentStreamChildrenView([child]),
       RECORDS_MAX,
     )
+    this.#drawnStarted(toolCallId)
+  }
+
+  /** The child entries the result of the call `toolCallId` lists now, as its view shows them
+   *  (`claudeToolDescriber`), or undefined for a result that lists no children. */
+  #startedOf(toolCallId: string): string | undefined {
+    const view = this.#resultViews.get(toolCallId)
+    if (view?.kind !== "subagent") return undefined
+    const listed = this.#work.listedChildren(toolCallId, view.children)
+    return JSON.stringify(listed.map((id) => this.#subagents.startedChild(id)))
+  }
+
+  /** The result of the call `toolCallId` is drawn with the child entries it lists now. */
+  #drawnStarted(toolCallId: string): void {
+    const started = this.#startedOf(toolCallId)
+    if (started !== undefined) {
+      rememberBoundedEntry(this.#startedDrawn, toolCallId, started, RECORDS_MAX)
+    }
   }
 
   /** The call `toolCallId` started a job at `at`, the session's or the child `owner`'s, which its
@@ -488,6 +539,7 @@ export class ClaudeSessionRecords {
     const subject = this.#options.framesSubject()
     for (const toolCallId of toolCallIds) {
       this.#options.publisher.redrawResult(subject, toolCallId)
+      this.#drawnStarted(toolCallId)
       if (this.#jobs.get(toolCallId)?.owner !== undefined) this.#childrenChanged = true
     }
     if (this.#childrenChanged) this.#schedule()
@@ -619,10 +671,36 @@ export class ClaudeSessionRecords {
     if (this.#stopped || published !== this.#planPublished) return
     const { plan, toolCallId } = this.#tasks.latest()
     if (stored !== undefined && (stored.length > 0 || !this.#tasks.empty)) {
-      this.#options.publisher.setPlan(this.#options.framesSubject(), storedPlan(stored), toolCallId)
+      this.#setPlan(storedPlan(stored), toolCallId)
     } else if (!this.#tasks.empty) {
-      this.#options.publisher.setPlan(this.#options.framesSubject(), plan, toolCallId)
+      this.#setPlan(plan, toolCallId)
     }
+  }
+
+  /** Pins `plan`, the session's list, with the call of its newest update; a done list whose newest
+   *  update a turn started after leaves the frame (`agentStreamPlanDone`). */
+  #setPlan(plan: AgentStreamPlan, toolCallId: string | undefined): void {
+    const updatedAt = this.#tasks.updatedAt
+    const left =
+      this.#turnStartedAt !== undefined &&
+      updatedAt !== undefined &&
+      updatedAt < this.#turnStartedAt &&
+      agentStreamPlanDone(plan)
+    this.#options.publisher.setPlan(
+      this.#options.framesSubject(),
+      left ? { entries: [] } : plan,
+      left ? undefined : toolCallId,
+    )
+  }
+
+  /** The session's next turn started at `at`, the time of its prompt's row: a done list leaves the
+   *  `plan` frame, and each child an earlier turn ended the `subagents` frame. */
+  #turnStarted(at: number | undefined): void {
+    if (at === undefined) return
+    this.#turnStartedAt = at
+    if (this.#caughtUp && agentStreamPlanDone(this.#tasks.latest().plan)) this.#planChanged = true
+    this.#childrenChanged = true
+    this.#schedule()
   }
 
   #schedule(): void {
@@ -641,13 +719,21 @@ export class ClaudeSessionRecords {
       this.#planChanged = false
       this.#planPublished += 1
       const { plan, toolCallId } = this.#tasks.latest()
-      this.#options.publisher.setPlan(subject, plan, toolCallId)
+      this.#setPlan(plan, toolCallId)
     }
     if (this.#childrenChanged) {
       this.#childrenChanged = false
+      for (const toolCallId of this.#resultViews.keys()) {
+        const started = this.#startedOf(toolCallId)
+        if (started === undefined || this.#startedDrawn.get(toolCallId) === started) continue
+        rememberBoundedEntry(this.#startedDrawn, toolCallId, started, RECORDS_MAX)
+        this.#options.publisher.redrawResult(subject, toolCallId)
+      }
       this.#options.publisher.setSubagents(
         subject,
-        this.#subagents.list(),
+        this.#subagents
+          .list()
+          .filter((child) => agentStreamSubagentPinned(child, this.#turnStartedAt)),
         this.#work.omitted,
         this.#work.runningOmitted,
       )

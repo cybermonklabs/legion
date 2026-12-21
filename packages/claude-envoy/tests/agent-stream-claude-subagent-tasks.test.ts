@@ -130,11 +130,9 @@ async function recordsWithChild(
       type: "user",
     }),
   )
-  const created = (count: number) =>
-    lists
-      .at(-1)?.[0]
-      ?.recentCalls?.filter((call) => call.toolName === "TaskCreate" && call.status === "completed")
-      .length === count
+  // The child's file is written whole before it is followed, and one read hands over all its rows,
+  // so a list that counts `count` calls of the child comes after their results too.
+  const created = (count: number) => lists.at(-1)?.[0]?.toolCount === count
   return { created, fed, plans, records, warnings }
 }
 

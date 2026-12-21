@@ -1,3 +1,4 @@
+import type { AgentStreamPlan } from "@legion/contracts"
 import { agentStreamKey } from "@legion/pi-shared/agent-stream"
 import { redactFields } from "../claude-transcript-events"
 import { type FileLine, fileLineAt, fileLines, type LineAt } from "../file-lines"
@@ -6,11 +7,13 @@ import {
   type CodexCallEnd,
   type CodexCallFacts,
   type CodexCallItem,
+  type CodexPlanUpdate,
   type CodexResultFacts,
   codexItemEnd,
   codexItemFailed,
   codexItemTool,
   codexStoppedOutput,
+  codexUpdatedPlan,
   isCodexCallItem,
 } from "./codex-tool-kinds"
 import {
@@ -56,16 +59,22 @@ export type CodexRowEvent =
   | { readonly kind: "note"; readonly note: CodexAttachmentNote }
   | { readonly kind: "item-call" | "item-result"; readonly item: CodexCallItemEvent }
 
-/** What the live view knew of a call when it drew one of its rows, beside the row's own record. */
+/** What the live view knew of a call when it drew one of its rows, beside the row's own record,
+ *  and of the children a subagent's notice names. */
 export interface CodexRowFacts {
   /** For a result, the tool its call named; none for an output no call of the session names,
    *  which shows as Codex's own row. */
   readonly toolName?: string
   /** For a result, the record Codex completed for its call. */
   readonly item?: CodexToolItem
+  /** For an `update_plan` call's result, its list and the list before it. */
+  readonly plan?: CodexPlanUpdate
   /** For a call drawn from its arguments, how the record Codex completed for it says it ended,
    *  where that record came (a subagent's page, as its card reads that record). */
   readonly end?: CodexCallEnd
+  /** For a subagent's notice to its parent, the child it is about, as the `subagents` frame names
+   *  it (`CodexSubagents.threadOf`). */
+  readonly subagentIds?: readonly string[]
 }
 
 /** A row's message, as the shared publisher reads a host's message. */
@@ -151,6 +160,7 @@ export function codexRow(
             ? {}
             : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
           ...(event.eventKind === undefined ? {} : { eventKind: event.eventKind }),
+          ...(facts.subagentIds === undefined ? {} : { subagentIds: facts.subagentIds }),
         },
       }
     case "note": {
@@ -251,10 +261,11 @@ export function codexRow(
           },
         }
       }
-      const { item } = facts
+      const { item, plan } = facts
       const tool: CodexResultFacts = {
         at: event.at,
         ...(item !== undefined && { item }),
+        ...(plan !== undefined && { plan }),
         ...(event.images !== undefined && { images: event.images }),
         ...(codexStoppedOutput(event.output) && { stopped: true }),
       }
@@ -308,7 +319,8 @@ export function codexRow(
 }
 
 /** A row of a subagent's rollout, and where its line is in that rollout where the row holds a
- *  picture, which a picture of it is read again from (`readFileLine`). */
+ *  picture, which a picture of it is read again from, through the file its rollout's follower
+ *  holds (`CodexRollout.withChildFile`, `lineBytes`). */
 export interface CodexChildRow {
   readonly message: CodexRowMessage
   readonly picture?: FileLine
@@ -354,14 +366,23 @@ export function codexChildPicture(body: Uint8Array, key: string): FileLine | und
  * and drawn by its projection, each at its own time or a millisecond after the row before it. A
  * call's record reaches its result as it does live, and a command whose record has yet to come
  * reads as the session's work says (`codexToolDescriber`); a nested call is a call and a result
- * of its own. Each row names `thread`, which its pictures are listed under (`codexImageLocator`).
+ * of its own; a to-do update's result says what it changed in the subagent's own list before it.
+ * Each row names `thread`, which its pictures are listed under (`codexImageLocator`).
  */
 export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[] {
   const events = [...childEvents(body)]
   const names = new Map<string, string>()
   const items = new Map<string, CodexToolItem>()
+  /** The list each `update_plan` call wrote, and the subagent's list before it. */
+  const plans = new Map<string, CodexPlanUpdate>()
+  let plan: AgentStreamPlan | undefined
   for (const { event } of events) {
-    if (event.kind === "tool-call") names.set(event.callId, event.name)
+    if (event.kind !== "tool-call") continue
+    names.set(event.callId, event.name)
+    const written = codexUpdatedPlan(event)
+    if (written === undefined) continue
+    plans.set(event.callId, { plan: written, ...(plan !== undefined && { previous: plan }) })
+    plan = written
   }
   for (const { event } of events) {
     if (event.kind === "tool-item" && names.has(event.id)) items.set(event.id, event.item)
@@ -417,9 +438,11 @@ export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[
       case "tool-result": {
         const toolName = names.get(event.callId)
         const item = items.get(event.callId)
+        const update = plans.get(event.callId)
         const facts: CodexRowFacts = {
           ...(toolName !== undefined && { toolName }),
           ...(item !== undefined && { item }),
+          ...(update !== undefined && { plan: update }),
         }
         push(codexRow(event, place(event.at), context, facts), line)
         break

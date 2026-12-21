@@ -126,6 +126,9 @@ export type CodexTranscriptEvent =
       readonly take?: TakenMessage
       /** What kind of row the runtime records: a compaction, which the view draws as a divider. */
       readonly eventKind?: "compaction"
+      /** For a subagent's notice to its parent, the subagent as its JSON body names it
+       *  (`agent_path`, `notifiedAgentPath`). */
+      readonly agentPath?: string
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -348,6 +351,33 @@ function legacyContextOrigin(words: string): string | undefined {
     return "Codex context"
   }
   return undefined
+}
+
+/** The tags Codex writes a subagent's notice to its parent between, around a JSON body of the
+ *  subagent's `agent_path` and its `status` (core/src/context/subagent_notification.rs:37-47 at
+ *  rust-v0.171.0). */
+const SUBAGENT_NOTIFICATION_OPEN = "<subagent_notification>"
+const SUBAGENT_NOTIFICATION_CLOSE = "</subagent_notification>"
+
+/** The subagent a notice of Codex's to its parent names: its place in the tree of agents where it
+ *  has one, else its thread id (`child_reference`, core/src/agent/control/spawn.rs:1038-1048 at
+ *  rust-v0.171.0). Undefined for words that hold no such notice. */
+function notifiedAgentPath(words: string): string | undefined {
+  const trimmed = words.trim()
+  if (
+    !trimmed.startsWith(SUBAGENT_NOTIFICATION_OPEN) ||
+    !trimmed.endsWith(SUBAGENT_NOTIFICATION_CLOSE)
+  ) {
+    return undefined
+  }
+  try {
+    const body: unknown = JSON.parse(
+      trimmed.slice(SUBAGENT_NOTIFICATION_OPEN.length, -SUBAGENT_NOTIFICATION_CLOSE.length),
+    )
+    return text(record(body)?.["agent_path"])
+  } catch {
+    return undefined
+  }
 }
 
 function agentOrigin(author: unknown): string {
@@ -921,6 +951,7 @@ function contextEvents(
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
+    const agentPath = origin === "Codex agent message" ? notifiedAgentPath(words) : undefined
     return [
       {
         at,
@@ -929,6 +960,7 @@ function contextEvents(
         kind: "event",
         origin,
         ...(kind === "compaction.summary" && { eventKind: "compaction" as const }),
+        ...(agentPath !== undefined && { agentPath }),
       },
     ]
   })
@@ -1313,6 +1345,21 @@ export interface TranscriptLineAt extends LineAt {
   readonly file: { readonly dev: number; readonly ino: number }
 }
 
+/** Where a follower stands in a file it read: the file, the byte after the last line it handed
+ *  to `onLine`, and that line's bytes (`TranscriptFileFollower.place`). */
+export interface TranscriptPlace {
+  readonly file: { readonly dev: number; readonly ino: number }
+  readonly next: number
+  readonly line: Uint8Array
+}
+
+/** A follower of one transcript file at its path (`followTranscript`). */
+export interface TranscriptFileFollower extends TranscriptFollower {
+  /** Where it stands in the file it holds, once it has handed a line on; a follower started
+   *  from that place (`from`) reads on after the lines handed on. */
+  place(): TranscriptPlace | undefined
+}
+
 /**
  * Hands every line of the transcript at `path` to `onLine`, from its first line, then each line
  * Codex appends, whole lines only: a line still being written waits for its newline. A line is cut
@@ -1322,14 +1369,18 @@ export interface TranscriptLineAt extends LineAt {
  * rollout it opened, which can be moved away while the session runs. When another file takes the
  * path's place, the file held is first read to its end, and the new file is then read on from
  * after its first line that holds exactly the last line handed to `onLine`, or from its first line
- * where none does: Codex 0.172.0's rollout recorder reopens the path to append after a write
- * fails, which makes a file of new lines alone there. So a copy put back at the path is read on
+ * where none does: Codex's rollout recorder reopens the path to append after a write fails, which
+ * makes a file of new lines alone there (rollout/src/recorder.rs:1843-1904, :1740-1760 at
+ * rust-v0.171.0), and puts a whole copy back at the path when it appends to a rollout it
+ * compressed (rollout/src/compression.rs:115-180). So a copy put back at the path is read on
  * after the lines already handed over only when it holds the last of them; one taken before that
  * line was written is read whole again. Codex numbers each line of a paginated rollout, the
  * default for a new session (`ordinal`), and dates every line to the millisecond in any rollout,
  * so the last line is not expected twice in one file. A file shorter than what was read is read
- * again from its first line. Change notifications wake it early; a poll covers a filesystem that
- * sends none.
+ * again from its first line. A follower started from where an earlier one stood (`from`) reads
+ * that file on from the byte after the last line handed on, and any other file at the path as it
+ * would read one that took the path's place. Change notifications wake it early; a poll covers a
+ * filesystem that sends none.
  */
 export function followTranscript(
   path: string,
@@ -1338,8 +1389,9 @@ export function followTranscript(
     readonly pollMs?: number
     readonly warn?: (text: string) => void
     readonly name?: string
+    readonly from?: TranscriptPlace
   } = {},
-): TranscriptFollower {
+): TranscriptFileFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
   let offset = 0
   /** The bytes read of the line no newline has ended yet, and the byte it starts at. */
@@ -1351,7 +1403,9 @@ export function followTranscript(
   /** The file last opened at `path`, held until another is opened there or the follower stops. */
   let opened: HeldFile | undefined
   /** The last line handed to `onLine`, which a file that takes the path's place is searched for. */
-  let lastLine: Uint8Array | undefined
+  let lastLine: Uint8Array | undefined = options.from?.line
+  /** Where an earlier follower stood, until a file at the path is first opened. */
+  let resumed = options.from
   const release = (): void => {
     letGo(opened)
     opened = undefined
@@ -1430,9 +1484,14 @@ export function followTranscript(
             } else {
               if (opened !== undefined) await handOver(opened.handle, await opened.handle.stat())
               const at =
-                opened === undefined || lastLine === undefined
-                  ? 0
-                  : await afterLine(fresh, found.size, lastLine)
+                resumed !== undefined &&
+                resumed.file.dev === found.dev &&
+                resumed.file.ino === found.ino
+                  ? resumed.next
+                  : lastLine === undefined
+                    ? 0
+                    : await afterLine(fresh, found.size, lastLine)
+              resumed = undefined
               moved = { at, file: found }
             }
           } finally {
@@ -1496,6 +1555,10 @@ export function followTranscript(
         letGo(held)
       }
     },
+    place: () =>
+      opened === undefined || lastLine === undefined
+        ? undefined
+        : { file: { dev: opened.dev, ino: opened.ino }, line: lastLine, next: lineStart },
     stop: () => {
       stopped = true
       clearInterval(timer)

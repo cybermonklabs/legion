@@ -9,6 +9,7 @@ import {
   type AgentStreamPlanEntry,
   type AgentStreamPlanStatus,
   type AgentStreamQuestion,
+  type AgentStreamStartedChild,
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
@@ -441,17 +442,19 @@ export function holdsImage(content: readonly unknown[]): boolean {
 }
 
 /** What the table reads from the session's own records: the view a result row recorded, which a
- *  live result's message does not carry, the session's whole list after a to-do update, the status
- *  and end a result goes out with (`AgentWork`'s `result`): its own, or those of the work the call
- *  started, a subagent or a background job, which its result's row does not say, the children a
- *  result lists (`AgentWork`'s `listedChildren`), and when a call of the session's own started and
- *  its result came, each its row's own time, where the step's or the mod's message does not carry
- *  it (`ClaudeStreamPart.startedAt`). */
+ *  live result's message does not carry, the session's whole list after a to-do update and what
+ *  the update changed, the status and end a result goes out with (`AgentWork`'s `result`): its
+ *  own, or those of the work the call started, a subagent or a background job, which its result's
+ *  row does not say, the children a result lists (`AgentWork`'s `listedChildren`) and each one as
+ *  its row shows it, and when a call of the session's own started and its result came, each its
+ *  row's own time, where the step's or the mod's message does not carry it
+ *  (`ClaudeStreamPart.startedAt`). */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly planView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly result: (toolCallId: string, own: AgentWorkResult) => AgentWorkResult
   readonly listedChildren: (toolCallId: string, children: readonly string[]) => string[]
+  readonly startedChild: (id: string) => AgentStreamStartedChild | undefined
   readonly callStartedAt: (toolCallId: string) => number | undefined
   readonly resultEndedAt: (toolCallId: string) => number | undefined
 }
@@ -474,9 +477,10 @@ interface DescribedMessage {
  * step's snapshot was drawn live. A result is `completed` or `failed` by its `is_error`, at its
  * row's own time, which the session's records read where the mod reported the row live, but for
  * a call that started work that can outlive it, which reads as the session's work says (`result`);
- * its children view lists the children the session's work says it lists (`listedChildren`), and a
- * view left with none goes out as no view. Each image is listed where the session's transcript
- * holds it, and the session's records read its bytes from there.
+ * its children view lists the children the session's work says it lists (`listedChildren`), each
+ * as its row shows it now (`startedChild`), and a view left with none goes out as no view. Each
+ * image is listed where the session's transcript holds it, and the session's records read its
+ * bytes from there.
  */
 export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {
   const at = (message: DescribedMessage): number | undefined =>
@@ -512,7 +516,7 @@ export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamTool
           ? recorded
           : children.length === 0 && recorded.omitted === undefined
             ? undefined
-            : { ...recorded, children }
+            : { ...recorded, ...agentStreamChildrenView(children, records.startedChild) }
       const ended =
         (toolCallId === undefined ? undefined : records.resultEndedAt(toolCallId)) ?? at(message)
       const own: AgentWorkResult = {

@@ -137,6 +137,11 @@ export class ClaudeTaskList {
     return this.#events.at(-1)?.change.kind === "replace"
   }
 
+  /** When the newest update the list holds was made, the time of its result's row. */
+  get updatedAt(): number | undefined {
+    return this.#events.at(-1)?.at
+  }
+
   /** The ids of the tasks the updates created. */
   createdIds(): Set<string> {
     const ids = new Set<string>()
@@ -152,11 +157,17 @@ export class ClaudeTaskList {
     }
   }
 
-  /** The list right after the update the call `toolCallId` made, or undefined for a call that made
-   *  none this list still holds. */
-  after(toolCallId: string): AgentStreamPlan | undefined {
+  /** The list right before and right after the update the call `toolCallId` made, or undefined
+   *  for a call that made none this list still holds. */
+  update(
+    toolCallId: string,
+  ): { readonly previous: AgentStreamPlan; readonly plan: AgentStreamPlan } | undefined {
     const index = this.#events.findLastIndex((event) => event.toolCallId === toolCallId)
-    return index === -1 ? undefined : capAgentStreamPlan(this.#fold(index + 1))
+    if (index === -1) return undefined
+    return {
+      plan: capAgentStreamPlan(this.#fold(index + 1)),
+      previous: capAgentStreamPlan(this.#fold(index)),
+    }
   }
 
   #fold(count: number): AgentStreamPlanEntry[] {

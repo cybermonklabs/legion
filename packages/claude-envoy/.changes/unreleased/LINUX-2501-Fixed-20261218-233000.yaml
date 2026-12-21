@@ -35,10 +35,10 @@ body: |-
   call's work, which its card lists, from the resume, and its later rows are drawn; the call that
   started it keeps its first end and no longer lists the child, where its card read the later
   run's time as its own. A call now starts at the time of the row that holds its own call, live,
-  after a reload, on a page, in a session taken up later and on a subagent's page and card, where
-  it read the time its response began, seconds early after a long thought or the calls written
-  before it in one response; a subagent's card starts with its call. A result now ends at the time
-  of its own row live too, where the live view read the time the plugin handled that row.
+  after a reload, on a page, in a session taken up later and on a subagent's page, where it read
+  the time its response began, seconds early after a long thought or the calls written before it
+  in one response; a subagent's pinned row starts with its call. A result now ends at the time of
+  its own row live too, where the live view read the time the plugin handled that row.
   A subagent run in the foreground ends with its call's result. Each background call of a
   subagent's own, and a `Bash` or `Monitor` of the session's own, reads in progress until the notice
   that ends it, a `TaskStop` call that names its task, for which Claude Code writes no notice, or
@@ -54,8 +54,8 @@ body: |-
   process that ran it - in the live view, in a session taken up later and on a page of earlier
   turns; a prompt, a delivery or a task notification that comes while a call runs ends no turn,
   even one whose words are those of the row a stop writes. A subagent's call with no result reads
-  incomplete on its card and on its page once the subagent ended. A subagent a subagent starts in
-  the background is now listed under that subagent's call, with its own card and page, and drawn
+  incomplete on its page once the subagent ended. A subagent a subagent starts in
+  the background is now listed under that subagent's call, with its own row and page, and drawn
   there on its parent's page, and ends with Claude Code's notice of it, also one its parent took
   mid-turn, where it was only a job of its parent's; and an image a subagent's own row holds now
   goes out on its page with a cursor that answers its bytes, where the page showed `[image]` alone.

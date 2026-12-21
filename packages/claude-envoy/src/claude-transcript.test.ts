@@ -428,6 +428,7 @@ test("a call read from the transcript starts at the time of its own tool_use row
       result: (_toolCallId, own) => own,
       resultEndedAt: () => undefined,
       resultView: () => undefined,
+      startedChild: () => undefined,
     }),
     now: () => AT,
     publish: () => undefined,

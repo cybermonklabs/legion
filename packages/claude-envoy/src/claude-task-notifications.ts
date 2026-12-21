@@ -125,15 +125,22 @@ export function taskNotificationWatchEnd(text: string): "completed" | "failed" |
   return event.startsWith(WATCH_STOPPED) ? "failed" : undefined
 }
 
+/** The ids of the session's children a task notification's words name, as the session's records
+ *  read its `<task-id>` and `<tool-use-id>` (`ClaudeSessionRecords.noticeChildren`); undefined
+ *  for a notice of work that is no child, such as a background command. */
+export type ClaudeNoticeChildren = (notification: string) => readonly string[] | undefined
+
 /** The event of row `id`, a task notification Claude Code delivered with the words `text`, live
  *  and read back alike: its summary alone, since its other fields are task bookkeeping, such as
- *  its output file's local path. */
+ *  its output file's local path, and the children it is about where it names any (`children`). */
 export function taskNotificationEvent(
   id: string,
   timestamp: number | undefined,
   text: string,
+  children?: ClaudeNoticeChildren,
 ): AgentStreamEvent {
   const summary = taskSummary(text)
+  const subagentIds = children?.(text)
   return {
     id,
     origin: "Claude Code task notification",
@@ -142,6 +149,7 @@ export function taskNotificationEvent(
     ...(summary !== undefined && {
       content: capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars),
     }),
+    ...(subagentIds !== undefined && { subagentIds }),
   }
 }
 

@@ -242,6 +242,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       result: (toolCallId, own) => records?.result(toolCallId, own) ?? own,
       resultEndedAt: (toolCallId) => records?.resultEndedAt(toolCallId),
       resultView: (toolCallId) => records?.resultView(toolCallId),
+      startedChild: (id) => records?.startedChild(id),
     }),
     imageData: async (_sessionID, locator) => records?.imageData(locator),
     now,
@@ -277,6 +278,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return undefined
     },
     noteRow: (row) => placement.noteRow(row),
+    noticeChildren: (text) => records?.noticeChildren(text),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -305,6 +307,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       canShowNativeAppend: stream.canShowNativeAppend,
       configDir: options.transcript.configDir,
       sessionId: runtimeSession,
+      children: (text) => records?.noticeChildren(text),
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
       warn,
     })
@@ -408,6 +411,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         earlierEnded()
         owned.caughtUp()
       },
+      children: (text) => owned.noticeChildren(text),
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
         ? {}

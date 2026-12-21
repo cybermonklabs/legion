@@ -8,9 +8,8 @@ import { dirname, join } from "node:path"
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamHistoryPage,
+  type AgentStreamStartedChild,
   type AgentStreamSubagent,
-  type AgentStreamSubagentCall,
-  type AgentStreamToolStatus,
   agentStreamChildrenView,
   agentStreamSubagentEnded,
   capAgentStreamLine,
@@ -19,7 +18,6 @@ import {
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { AgentWork, AgentWorkEnd } from "@legion/pi-shared/agent-work"
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
-import { cardCallStatus } from "@legion/pi-shared/call-status"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
@@ -133,16 +131,6 @@ function startRecord(input: unknown, at: number | undefined, restored: boolean):
   }
 }
 
-interface ChildCall extends AgentStreamSubagentCall {
-  readonly id: string
-  /** In progress until the call's result, then as that result says; the session's work decides
-   *  instead for a call that started work, and one with no result once the child ended reads
-   *  incomplete (`list`). */
-  readonly status: AgentStreamToolStatus
-  /** Its result's row was read. */
-  readonly answered?: true
-}
-
 /** What the records keep of a child the session's work holds, beside the state the work derives. */
 export interface ClaudeChild {
   readonly id: string
@@ -154,10 +142,8 @@ export interface ClaudeChild {
   toolCount: number
   /** The calls of the child's already counted, its newest `RECORDS_MAX`. */
   readonly seen: Set<string>
-  recent: readonly ChildCall[]
   readonly calls: Map<string, CallRecord>
   activity: string | undefined
-  lastText: string | undefined
   follower: TranscriptFollower | undefined
   /** Whether the child's file is still on its first read, from the moment the child is linked. */
   reading: boolean
@@ -361,7 +347,7 @@ export interface ClaudeSubagentsOptions {
  * (`toolUseResult.agentId`), and starts at the time of its call's row. A subagent a child's own
  * call starts to run on in the background is one too, under that call, found by that call's
  * result's words (`agentId: <id>`); Claude Code keeps its files beside its parent's. Its rows are
- * followed, for its activity, calls and outcome, and each row it writes runs it again. Only Claude
+ * followed, for its activity and tool count, and each row it writes runs it again. Only Claude
  * Code's own records end it: a child it runs in the background ends with its task notification
  * (`notified`) or with the result of the session's `TaskStop` of it (`stopped`), and one it runs
  * in the foreground with its call's result (`result`), never with its final response. A call that
@@ -510,13 +496,7 @@ export class ClaudeSubagents {
     at: number | undefined,
     waits: boolean,
   ): void {
-    const { work } = this.#options
-    const id =
-      task !== undefined && work.linked(task)
-        ? task
-        : toolCallId === undefined
-          ? undefined
-          : this.#callChildren.get(toolCallId)
+    const id = this.childNamed(toolCallId, task)
     if (id === undefined) {
       if (task !== undefined) {
         rememberBoundedEntry(this.#unclaimed, task, { at, end, toolCallId, waits }, RECORDS_MAX)
@@ -527,7 +507,14 @@ export class ClaudeSubagents {
       this.#end(id, end, at)
       return
     }
-    if (work.running(id, at)) this.#options.changed()
+    if (this.#options.work.running(id, at)) this.#options.changed()
+  }
+
+  /** The child a task notification names: its `task`, where that is a child the session's work
+   *  knows, else the child of the call `toolCallId`; undefined for a notice of no child. */
+  childNamed(toolCallId: string | undefined, task: string | undefined): string | undefined {
+    if (task !== undefined && this.#options.work.linked(task)) return task
+    return toolCallId === undefined ? undefined : this.#callChildren.get(toolCallId)
   }
 
   /** The session's `TaskStop` call stopped the agent `task`, at `at`: where that is a child this
@@ -540,45 +527,43 @@ export class ClaudeSubagents {
   }
 
   list(): AgentStreamSubagent[] {
-    const { activityChars, entryChars, outcomeChars } = AGENT_STREAM_TOOL_LIMITS
-    const { work } = this.#options
-    return work.children().map(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
-      const finished = state === "completed" || state === "failed"
-      const ended = agentStreamSubagentEnded(state)
-      const transcript = this.#options.publisher.mintCursor(`s:${id}`)
-      return {
-        id,
-        toolCallId,
-        title: capAgentStreamText(child.title ?? child.agent ?? id, entryChars),
-        ...(child.agent === undefined ? {} : { agent: capAgentStreamLine(child.agent) }),
-        state,
-        ...(finished && child.lastText !== undefined
-          ? { outcome: capAgentStreamText(child.lastText, outcomeChars) }
-          : {}),
-        ...(startedAt === undefined ? {} : { startedAt }),
-        ...(endedAt === undefined ? {} : { endedAt }),
-        toolCount: child.toolCount,
-        ...(child.activity === undefined
-          ? {}
-          : { activity: capAgentStreamText(child.activity, activityChars) }),
-        ...(child.recent.length === 0
-          ? {}
-          : {
-              recentCalls: child.recent.map(
-                ({ answered, id: callId, title, toolName, ...call }) => {
-                  const status = cardCallStatus(work, callId, call.status, answered === true, ended)
-                  return {
-                    ...call,
-                    ...(status === undefined ? {} : { status }),
-                    toolName: capAgentStreamLine(toolName),
-                    ...(title === undefined ? {} : { title: capAgentStreamLine(title) }),
-                  }
-                },
-              ),
-            }),
-        ...(transcript === undefined ? {} : { transcript }),
-      }
-    })
+    const { activityChars, entryChars } = AGENT_STREAM_TOOL_LIMITS
+    return this.#options.work
+      .children()
+      .map(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
+        const transcript = this.#options.publisher.mintCursor(`s:${id}`)
+        return {
+          id,
+          toolCallId,
+          title: capAgentStreamText(child.title ?? child.agent ?? id, entryChars),
+          ...(child.agent === undefined ? {} : { agent: capAgentStreamLine(child.agent) }),
+          state,
+          ...(startedAt === undefined ? {} : { startedAt }),
+          ...(endedAt === undefined ? {} : { endedAt }),
+          toolCount: child.toolCount,
+          ...(child.activity === undefined
+            ? {}
+            : { activity: capAgentStreamText(child.activity, activityChars) }),
+          ...(transcript === undefined ? {} : { transcript }),
+        }
+      })
+  }
+
+  /** The child `id` as the row of a result that lists it shows it: its title, kind, state and
+   *  transcript cursor; undefined for a child the session's work does not keep. */
+  startedChild(id: string): AgentStreamStartedChild | undefined {
+    const { publisher, work } = this.#options
+    const child = work.facts(id)
+    const state = work.state(id)?.state
+    if (child === undefined || state === undefined) return undefined
+    const transcript = publisher.mintCursor(`s:${id}`)
+    return {
+      id,
+      title: child.title ?? child.agent ?? id,
+      ...(child.agent === undefined ? {} : { agent: child.agent }),
+      state,
+      ...(transcript === undefined ? {} : { transcript }),
+    }
   }
 
   /** The page of a subagent's own rows a cursor's body after `s:` names: `<agentId>` or
@@ -711,11 +696,9 @@ export class ClaudeSubagents {
         follower: undefined,
         id: agentId,
         imageRows: new PictureRows(),
-        lastText: undefined,
         live,
         next: 0,
         reading: false,
-        recent: [],
         seen: new Set(),
         title: start?.title,
         toolCount: 0,
@@ -847,7 +830,6 @@ export class ClaudeSubagents {
       const { id, input, name, text } = block
       if (row["type"] === "assistant") {
         if (block["type"] === "text" && typeof text === "string" && text.trim() !== "") {
-          child.lastText = text
           child.activity = firstLine(text)
         } else if (
           block["type"] === "tool_use" &&
@@ -857,16 +839,7 @@ export class ClaudeSubagents {
           if (child.seen.has(id)) continue
           rememberBounded(child.seen, id, RECORDS_MAX)
           child.toolCount += 1
-          const { kind, title } = claudeCallFields(name, input)
-          const call: ChildCall = {
-            id,
-            ...(kind === undefined ? {} : { kind }),
-            status: "in_progress",
-            ...(title === undefined ? {} : { title }),
-            toolName: name,
-          }
-          child.recent = [...child.recent, call].slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls)
-          child.activity = title ?? name
+          child.activity = claudeCallFields(name, input).title ?? name
           rememberBoundedEntry(child.calls, id, { ...when(time), input, name }, RECORDS_MAX)
         }
       } else if (row["type"] === "user") {
@@ -890,10 +863,6 @@ export class ClaudeSubagents {
         } else if (started !== undefined) {
           this.#options.jobStarted(child.id, toolCallId, started, time)
         }
-        const status = failed ? "failed" : "completed"
-        child.recent = child.recent.map((recent) =>
-          recent.id === toolCallId ? { ...recent, answered: true, status } : recent,
-        )
         if (call !== undefined) {
           this.#options.callResult(call, toolCallId, failed, time, child.live && this.#caughtUp)
         }

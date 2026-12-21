@@ -4,8 +4,8 @@ body: |-
   view from Claude Code's own arguments and records: a command, a file read or edited with its
   hunks, a search, a fetch, a question, a to-do update and a subagent. It pins the session's one
   to-do list, folded from the task tools of the session and of its subagents, and lists each
-  subagent with its state, times, tool count, latest activity, last three calls and a cursor that
-  pages its own rows. A compaction's frame is marked as one, and an image a prompt or a tool
+  subagent with its state, times, tool count, latest activity and a cursor that pages its own
+  rows. A compaction's frame is marked as one, and an image a prompt or a tool
   result holds carries its type, size and a cursor that answers its bytes.
 time: 2026-12-18T10:58:31Z
 custom:

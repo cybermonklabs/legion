@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
@@ -43,30 +45,31 @@ test("a subagent forgotten past the cap is made again by no later record of its 
   for (let index = 0; index < count; index += 1) {
     subagents.item(started(`thread-${index}`, since + index))
   }
-  const first = subagents.list(() => undefined)
+  const first = subagents.list()
   const kept = first.list.map(({ id }) => id)
   expect(kept).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents)
   expect(kept).not.toContain("thread-0")
   expect(first.omitted).toBe(1)
 
   expect(subagents.item(started("thread-0", since + count))).toBe(false)
-  const later = subagents.list(() => undefined)
+  const later = subagents.list()
   expect(later.list.map(({ id }) => id)).toEqual(kept)
   expect(later.omitted).toBe(1)
 })
 
 // Codex reads a turn stopped for any reason but an interrupt or its budget as its agent erring
 // (core/src/agent/status.rs:13-19 at rust-v0.171.0; the reasons, protocol/src/protocol.rs:
-// 4713-4720), and writes the reason in the turn's `turn_aborted` (:4688-4698).
+// 4713-4720), and writes the reason in the turn's `turn_aborted` (:4688-4698). The entry carries
+// no words of the end: the view shows none.
 const abortReasons = [
-  ["interrupted", "incomplete", undefined],
-  ["budget_limited", "incomplete", undefined],
-  ["replaced", "failed", "replaced"],
-  ["review_ended", "failed", "review_ended"],
+  ["interrupted", "incomplete"],
+  ["budget_limited", "incomplete"],
+  ["replaced", "failed"],
+  ["review_ended", "failed"],
 ] as const
 test.each(abortReasons)(
   "reads a subagent whose turn Codex stopped as %s as %s",
-  (reason, state, outcome) => {
+  (reason, state) => {
     const subagents = new CodexSubagents(1_000)
     subagents.item(started("thread-0", 2_000))
     const read = transcriptReader()
@@ -79,9 +82,9 @@ test.each(abortReasons)(
         subagents.childEvent("thread-0", "/child/rollout.jsonl", event)
       }
     }
-    const [child] = subagents.list(() => undefined).list
+    const [child] = subagents.list().list
     expect(child?.state).toBe(state)
-    expect(child?.outcome).toBe(outcome)
+    expect(child).not.toHaveProperty("outcome")
   },
 )
 
@@ -112,7 +115,9 @@ function childLines(
 /** The first subagent of `SUBAGENTS + 1` V2 subagents started from `since` on, each pending, which
  *  the list left out while it ran; each call whose status a lifecycle event moved goes to `moved`. */
 function pastTheCap(since: number, moved: string[] = []): CodexSubagents {
-  const subagents = new CodexSubagents(since, (toolCallIds) => void moved.push(...toolCallIds))
+  const subagents = new CodexSubagents(since, {
+    callsMoved: (toolCallIds) => void moved.push(...toolCallIds),
+  })
   for (let index = 0; index <= SUBAGENTS; index += 1) {
     subagents.item(started(`thread-${index}`, since + index))
   }
@@ -230,13 +235,13 @@ test.each(endRecords)(
     const since = 1_000
     const moved: string[] = []
     const subagents = pastTheCap(since, moved)
-    expect(subagents.list(() => undefined)).toMatchObject({ omitted: 1, runningOmitted: 1 })
+    expect(subagents.list()).toMatchObject({ omitted: 1, runningOmitted: 1 })
     expect(workStatus(subagents, "call_thread-0")).toBe("in_progress")
     expect(workStatus(subagents, "call_thread-1")).toBe("in_progress")
     moved.length = 0
 
     expect(end(subagents, since + 100)).toBe(true)
-    expect(subagents.list(() => undefined)).toMatchObject({ omitted: 1, runningOmitted: 0 })
+    expect(subagents.list()).toMatchObject({ omitted: 1, runningOmitted: 0 })
     expect(workStatus(subagents, "call_thread-0")).toBe(state)
     expect(moved).toEqual(["call_thread-0"])
   },
@@ -252,11 +257,11 @@ test("a record older than the one that gave a subagent its state when the list l
   for (let index = 1; index <= SUBAGENTS; index += 1) {
     subagents.item(started(`thread-${index}`, since + 600 + index))
   }
-  expect(subagents.list(() => undefined)).toMatchObject({ omitted: 1, runningOmitted: 1 })
+  expect(subagents.list()).toMatchObject({ omitted: 1, runningOmitted: 1 })
 
   const olderWait = JSON.stringify({ status: { "thread-0": { completed: "The first task." } } })
   expect(subagents.waited(olderWait, since + 400)).toBe(false)
-  expect(subagents.list(() => undefined)).toMatchObject({ runningOmitted: 1 })
+  expect(subagents.list()).toMatchObject({ runningOmitted: 1 })
   expect(workStatus(subagents, "call_thread-0")).toBe("in_progress")
 
   expect(
@@ -264,7 +269,7 @@ test("a record older than the one that gave a subagent its state when the list l
       [since + 900, { turn_id: "turn-1", type: "task_complete" }],
     ]),
   ).toBe(true)
-  expect(subagents.list(() => undefined)).toMatchObject({ runningOmitted: 0 })
+  expect(subagents.list()).toMatchObject({ runningOmitted: 0 })
   expect(workStatus(subagents, "call_thread-0")).toBe("completed")
 })
 
@@ -284,7 +289,7 @@ function sentTo(thread: string): CodexToolItem {
 
 test("ties a send_message_to_thread result only to a task this session started, kept or forgotten past the cap", () => {
   const subagents = pastTheCap(1_000)
-  expect(subagents.list(() => undefined).list.map(({ id }) => id)).not.toContain("thread-0")
+  expect(subagents.list().list.map(({ id }) => id)).not.toContain("thread-0")
   expect(subagents.children(sentTo("thread-0"))).toEqual(["thread-0"])
   expect(subagents.children(sentTo("thread-1"))).toEqual(["thread-1"])
   expect(subagents.children(sentTo("01a28a83-0000-7000-8000-0000000000b3"))).toEqual([])
@@ -531,6 +536,14 @@ function resultsOf(frames: readonly AgentStreamFrame[], call: string) {
   )
 }
 
+/** Each status the result of the call `call` was drawn with, in order, one drawn again in a row
+ *  counted once: a result also goes out again at each change of a subagent it lists. */
+function statusRuns(frames: readonly AgentStreamFrame[], call: string): unknown[] {
+  return resultsOf(frames, call)
+    .map(({ status }) => status)
+    .filter((status, index, statuses) => status !== statuses[index - 1])
+}
+
 function lastSubagents(frames: readonly AgentStreamFrame[]) {
   return frames.findLast((frame) => frame.kind === "subagents")
 }
@@ -542,7 +555,7 @@ test.each(startingCalls)(
     const childReaders = new Map<string, RolloutReader>()
     try {
       const first = startPastTheCap(host.stream, start, childReaders)
-      expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual(["in_progress"])
+      expect(statusRuns(host.frames(), first)).toEqual(["in_progress"])
       const leftOut = lastSubagents(host.frames())
       expect(leftOut).toMatchObject({ omitted: 1, runningOmitted: 1 })
       expect(
@@ -551,7 +564,7 @@ test.each(startingCalls)(
 
       childTurn(host.stream, childReaders, threadOf(0), T + 5_000, "task_complete")
       const results = resultsOf(host.frames(), first)
-      expect(results.map(({ status }) => status)).toEqual(["in_progress", "completed"])
+      expect(statusRuns(host.frames(), first)).toEqual(["in_progress", "completed"])
       expect(new Set(results.map(({ at }) => at)).size).toBe(1)
       expect(lastSubagents(host.frames())).toMatchObject({ omitted: 1, runningOmitted: 0 })
     } finally {
@@ -569,7 +582,7 @@ test.each(startingCalls)(
     const host = await watched(T + 60_000)
     try {
       const first = startPastTheCap(host.stream, start, new Map())
-      expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual(["incomplete"])
+      expect(statusRuns(host.frames(), first)).toEqual(["incomplete"])
       expect(lastSubagents(host.frames())).toMatchObject({ omitted: 1, runningOmitted: 0 })
     } finally {
       host.stream.stop()
@@ -633,15 +646,12 @@ test("reads each spawn_agent call whose running subagent the frame's byte bound 
     expect(dropped.length).toBeGreaterThan(0)
     expect(frame).toMatchObject({ omitted: dropped.length, runningOmitted: dropped.length })
     for (const call of dropped) {
-      expect(resultsOf(host.frames(), call).map(({ status }) => status)).toEqual(["in_progress"])
+      expect(statusRuns(host.frames(), call)).toEqual(["in_progress"])
     }
 
     const first = dropped[0] ?? ""
     childTurn(host.stream, childReaders, threadOf(calls.indexOf(first)), T + 5_000, "task_complete")
-    expect(resultsOf(host.frames(), first).map(({ status }) => status)).toEqual([
-      "in_progress",
-      "completed",
-    ])
+    expect(statusRuns(host.frames(), first)).toEqual(["in_progress", "completed"])
     expect(lastSubagents(host.frames())).toMatchObject({
       omitted: dropped.length,
       runningOmitted: dropped.length - 1,
@@ -650,4 +660,191 @@ test("reads each spawn_agent call whose running subagent the frame's byte bound 
     host.stream.stop()
     await host.nats.close()
   }
+})
+
+/** Each draw of the result of the call `call` among `frames`: its status, and the children its
+ *  view shows as their rows do (`started`). */
+function startedDraws(frames: readonly AgentStreamFrame[], call: string) {
+  return frames.flatMap((frame) =>
+    frame.kind === "tool-result" && frame.result.toolCallId === call
+      ? [
+          {
+            started: frame.result.view?.kind === "subagent" ? frame.result.view.started : undefined,
+            status: frame.result.status,
+          },
+        ]
+      : [],
+  )
+}
+
+/** What the last `subagents` frame of `frames` lists of each child that a call's row shows. */
+function pinnedRows(frames: readonly AgentStreamFrame[]) {
+  const listed = lastSubagents(frames)
+  return (listed?.kind === "subagents" ? listed.subagents : []).map(
+    ({ agent, id, state, title, transcript }) => ({
+      id,
+      title,
+      ...(agent !== undefined && { agent }),
+      state,
+      ...(transcript !== undefined && { transcript }),
+    }),
+  )
+}
+
+// The row of a call that started a subagent shows that subagent as its pinned entry does, and the
+// result goes out again at each change of it: the call reads in progress while its subagent waits
+// and while it runs, so the subagent's start moves no status of the call.
+test.each(startingCalls)(
+  "draws a %s call's result with its subagent as the subagents frame lists it, and again once it runs and once it ends",
+  async (_form, start) => {
+    const host = await watched(T)
+    const childReaders = new Map<string, RolloutReader>()
+    try {
+      const read = transcriptReader(NO_DELIVERIES)
+      const { call, lines } = start(0, threadOf(0), T)
+      for (const raw of lines) for (const event of read(raw)) host.stream.event(event)
+      const pending = pinnedRows(host.frames())
+      childTurn(host.stream, childReaders, threadOf(0), T + 1, "task_started")
+      const running = pinnedRows(host.frames())
+      childTurn(host.stream, childReaders, threadOf(0), T + 5_000, "task_complete")
+      const ended = pinnedRows(host.frames())
+      expect([pending, running, ended].map((rows) => rows.map(({ state }) => state))).toEqual([
+        ["pending"],
+        ["running"],
+        ["completed"],
+      ])
+      expect(startedDraws(host.frames(), call)).toEqual([
+        { started: pending, status: "in_progress" },
+        { started: running, status: "in_progress" },
+        { started: ended, status: "completed" },
+      ])
+    } finally {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  },
+)
+
+/** The task tools' `wait_threads` call `index`, which waited for the tasks `threads` and whose
+ *  answer reads each of them, as its record and its output: built on the recorded session's
+ *  `wait_threads` (`fixtures/codex/rollout-0.171.0-tasks.jsonl` 6-8). */
+function waitThreadsCall(index: number, threads: readonly string[], at: number): StartedCall {
+  const call = `call_wait_${index}`
+  const args = { targets: threads.map((threadId) => ({ threadId })), timeoutMs: 30_000 }
+  const answer = JSON.stringify({
+    polls: threads.map((id) => ({ schemaVersion: 1, thread: { id, status: { type: "active" } } })),
+    timedOut: true,
+  })
+  return {
+    call,
+    lines: [
+      line(at, "response_item", {
+        arguments: JSON.stringify(args),
+        call_id: call,
+        id: `fc_wait_${index}`,
+        name: "wait_threads",
+        namespace: "mcp__codex_tui",
+        type: "function_call",
+      }),
+      line(at, "event_msg", {
+        completed_at_ms: at,
+        item: {
+          arguments: args,
+          id: call,
+          result: { content: [{ text: answer, type: "text" }], isError: false },
+          server: "codex_tui",
+          status: "completed",
+          tool: "wait_threads",
+          type: "McpToolCall",
+        },
+        started_at_ms: at,
+        type: "item_completed",
+      }),
+      line(at, "response_item", {
+        call_id: call,
+        id: `fco_wait_${index}`,
+        output: [{ text: answer, type: "input_text" }],
+        type: "function_call_output",
+      }),
+    ],
+  }
+}
+
+// A result that lists several subagents goes out again as one of them ends, though its own status
+// does not move: a `wait_threads` that read two tasks reads as its own record says.
+test("draws a wait_threads result that lists two tasks again as each ends, its own status unmoved", async () => {
+  const host = await watched(T)
+  const childReaders = new Map<string, RolloutReader>()
+  try {
+    const read = transcriptReader(NO_DELIVERIES)
+    const feed = ({ lines }: StartedCall): void => {
+      for (const raw of lines) for (const event of read(raw)) host.stream.event(event)
+    }
+    const create = startingCalls.find(([form]) => form === "create_thread")?.[1]
+    if (create === undefined) throw new Error("no create_thread form")
+    for (const index of [0, 1]) {
+      feed(create(index, threadOf(index), T + index))
+      childTurn(host.stream, childReaders, threadOf(index), T + index + 1, "task_started")
+    }
+    const wait = waitThreadsCall(0, [threadOf(0), threadOf(1)], T + 10)
+    feed(wait)
+    const states = () =>
+      startedDraws(host.frames(), wait.call).map(({ started, status }) => ({
+        states: started?.map(({ id, state }) => [id, state]),
+        status,
+      }))
+    expect(states()).toEqual([
+      {
+        states: [
+          [threadOf(0), "running"],
+          [threadOf(1), "running"],
+        ],
+        status: "completed",
+      },
+    ])
+    childTurn(host.stream, childReaders, threadOf(0), T + 5_000, "task_complete")
+    childTurn(host.stream, childReaders, threadOf(1), T + 6_000, "task_complete")
+    expect(states().slice(1)).toEqual([
+      {
+        states: [
+          [threadOf(0), "completed"],
+          [threadOf(1), "running"],
+        ],
+        status: "completed",
+      },
+      {
+        states: [
+          [threadOf(0), "completed"],
+          [threadOf(1), "completed"],
+        ],
+        status: "completed",
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+/** Line 13 of a recorded Codex 0.171.0 session with multi-agent V2 on: the `SubAgentActivity`
+ *  `started` record of its spawn, which names the subagent's thread and its place in the tree of
+ *  agents (`fixtures/codex/rollout-0.171.0-v2.jsonl`). */
+const V2_STARTED =
+  readFileSync(join(import.meta.dir, "fixtures", "codex", "rollout-0.171.0-v2.jsonl"), "utf8")
+    .split("\n")
+    .at(12) ?? ""
+const V2_THREAD = "01a28bb0-c55a-7052-ba14-ee169ee51f1f"
+
+// Codex's notice of a subagent's end to its parent names the subagent by its place in the tree of
+// agents where it has one, else by its thread (core/src/agent/control/spawn.rs:1038-1048,
+// core/src/context/subagent_notification.rs:37-47 at rust-v0.171.0).
+test("names the subagent a notice names by its thread, or by the place in the tree of agents its V2 activity gave it, and none other", () => {
+  const subagents = new CodexSubagents(1_000)
+  for (const event of transcriptReader(NO_DELIVERIES)(V2_STARTED)) {
+    if (event.kind === "tool-item") subagents.item(event)
+  }
+  expect(subagents.threadOf("/root/line_counter")).toBe(V2_THREAD)
+  expect(subagents.threadOf(V2_THREAD)).toBe(V2_THREAD)
+  expect(subagents.threadOf("/root/other_task")).toBeUndefined()
+  expect(subagents.threadOf("01a28bb0-0000-7000-8000-000000000000")).toBeUndefined()
 })

@@ -285,7 +285,7 @@ test("the list folds creates and updates by their time, drops a deleted task, an
     },
     toolCallId: "update-1",
   })
-  expect(list.after("create-2")?.entries.map(({ id, status }) => [id, status])).toEqual([
+  expect(list.update("create-2")?.plan.entries.map(({ id, status }) => [id, status])).toEqual([
     ["1", "pending"],
     ["2", "pending"],
   ])

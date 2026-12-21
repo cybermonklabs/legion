@@ -194,6 +194,10 @@ test.each([
         endedAt: timeOfRow(notified),
         status: ended,
       })
+      // A background command is no child, so its notice names none.
+      expect(records.noticeChildren(String((notified["message"] as Row)["content"]))).toBe(
+        undefined,
+      )
     } finally {
       records.stop()
     }
@@ -288,15 +292,9 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
   const stopped = childRows.findIndex(resultRow(STOP_C))
   const { child, childFile, fed, launched, records, rows } = await caseC(childRows)
   try {
-    await waitFor(
-      async () => child()?.recentCalls?.some(({ toolName }) => toolName === "Bash") === true,
-      "the subagent's command",
-    )
+    await waitFor(async () => child()?.toolCount === 2, "the subagent's command")
     expect(records.result(COMMAND_C, OWN)).toEqual({ status: "in_progress" })
-    expect(child()).toMatchObject({
-      recentCalls: [{ toolName: "ToolSearch" }, { status: "in_progress", toolName: "Bash" }],
-      state: "running",
-    })
+    expect(child()).toMatchObject({ activity: "sleeper-c", state: "running", toolCount: 2 })
 
     await appendFile(
       childFile,
@@ -322,7 +320,8 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       async () => child()?.state === "completed",
       "the subagent Claude Code says finished",
     )
-    expect(child()).toMatchObject({ endedAt: timeOfRow(notified), outcome: "CHILD-DONE" })
+    expect(child()).toMatchObject({ endedAt: timeOfRow(notified) })
+    expect(child()).not.toHaveProperty("outcome")
     expect(records.result(LAUNCH_C, OWN)).toEqual({
       endedAt: timeOfRow(notified),
       status: "completed",
@@ -358,18 +357,13 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
   )
   const { child, childFile, fed, launched, records, rows } = await caseC(childRows)
   try {
-    await waitFor(
-      async () => child()?.recentCalls?.some(({ toolName }) => toolName === "Bash") === true,
-      "the subagent's command",
-    )
+    await waitFor(async () => child()?.toolCount === 2, "the subagent's command")
     await appendFile(
       childFile,
       jsonl(childRows.slice(childRows.findIndex(resultRow(COMMAND_C)) + 1)),
     )
     await waitFor(async () => child()?.activity === "CHILD-DONE", "the subagent's final response")
     expect(records.result(COMMAND_C, OWN)).toEqual({ status: "in_progress" })
-    const card = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
-    expect(card()).toBe("in_progress")
 
     fed(...rows.slice(launched + 1))
     const notified = rows.find(
@@ -383,7 +377,6 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
       endedAt: timeOfRow(notified),
       status: "completed",
     })
-    expect(card()).toBe("completed")
   } finally {
     records.stop()
   }
@@ -392,8 +385,7 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
 /**
  * Case f's records, its subagent running in this process: the session's rows of the call that
  * starts the subagent, the subagent's meta file and its rows `childRows` through the row at `last`
- * written to its file, the subagent's newest entry of each list the records hand on, and the status
- * its card gives its `Bash` call.
+ * written to its file, and the subagent's newest entry of each list the records hand on.
  */
 async function caseF(childRows: readonly Row[], last: number) {
   const rows = await recordedRows(caseFile("case-f", SESSION_F))
@@ -409,8 +401,7 @@ async function caseF(childRows: readonly Row[], last: number) {
   )
   watching.fed(...rows.slice(0, launched + 1))
   const child = () => watching.lists.at(-1)?.find(({ id }) => id === CHILD_F)
-  const command = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
-  return { ...watching, child, command, launched, rows, stopped: rows.findIndex(resultRow(STOP_F)) }
+  return { ...watching, child, launched, rows, stopped: rows.findIndex(resultRow(STOP_F)) }
 }
 
 /** Case f's subagent's rows, and where its own `Bash` call stands among them. */
@@ -426,15 +417,12 @@ async function caseFChild() {
 // record that says it stopped an agent (`task_type: local_agent`), and hands the session its notice
 // of the stop (`killed`) only after the session's next call returns. The result ends the
 // subagent, and the call that started it with it, at the result's time; the notice changes
-// nothing, and the subagent's call with no result reads incomplete on its card.
+// nothing.
 test("from a fixture of user, assistant, queue-operation and queued-notice rows, a background subagent the session's TaskStop stops reads incomplete from that call's result, and so does its call, which the later notice of the stop does not change", async () => {
   const { childRows, commanded } = await caseFChild()
-  const { child, command, fed, launched, records, rows, stopped } = await caseF(
-    childRows,
-    commanded,
-  )
+  const { child, fed, launched, records, rows, stopped } = await caseF(childRows, commanded)
   try {
-    await waitFor(async () => command() === "in_progress", "the subagent's command")
+    await waitFor(async () => child()?.activity === "wait-f", "the subagent's command")
     fed(...rows.slice(launched + 1, stopped))
     expect(records.result(LAUNCH_F, OWN)).toEqual({ status: "in_progress" })
 
@@ -443,7 +431,6 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows,
     expect(records.result(LAUNCH_F, OWN)).toEqual(stop)
     await waitFor(async () => child()?.state === "incomplete", "the stopped subagent")
     expect(child()?.endedAt).toBe(stop.endedAt)
-    expect(command()).toBe("incomplete")
 
     expect(rows.slice(stopped + 1).some((row) => row["type"] === "attachment")).toBe(true)
     fed(...rows.slice(stopped + 1))
@@ -458,13 +445,15 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows,
 // stopped, so neither runs the subagent again.
 test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a background subagent the session's TaskStop stops stays incomplete from that call's result through its own rows of the stop", async () => {
   const { childRows } = await caseFChild()
-  const { child, command, fed, launched, records, rows, stopped } = await caseF(
+  const { child, fed, launched, records, rows, stopped } = await caseF(
     childRows,
     childRows.length - 1,
   )
   try {
     fed(...rows.slice(launched + 1))
-    await waitFor(async () => command() === "failed", "the subagent's rejected command")
+    await waitFor(async () => child()?.activity === "wait-f", "the subagent's command")
+    // The records publish a change they schedule on the next microtask.
+    await Promise.resolve()
     const stop = { endedAt: timeOfRow(rows[stopped]), status: "incomplete" } as const
     expect(child()).toMatchObject({ endedAt: stop.endedAt, state: "incomplete" })
     expect(records.result(LAUNCH_F, OWN)).toEqual(stop)
@@ -473,10 +462,10 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   }
 })
 
-// A call a result answered keeps on the subagent's card the status its result or its work gives,
-// also once the subagent has ended: case f's command is changed into one Claude Code runs on in
-// the background, whose result came after the stop, so its work runs on until a record ends it.
-test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a stopped background subagent's command answered after the stop, which runs on in the background, reads in progress on its card", async () => {
+// A command a subagent ran keeps the status its work gives, also once the subagent has ended:
+// case f's command is changed into one Claude Code runs on in the background, whose result came
+// after the stop, so its work runs on until a record ends it.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a stopped background subagent's command answered after the stop, which runs on in the background, reads in progress", async () => {
   const { childRows: recorded } = await caseFChild()
   const childRows = recorded.map((row) =>
     resultRow(COMMAND_F)(row)
@@ -495,7 +484,7 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
         }
       : row,
   )
-  const { child, command, fed, launched, records, rows, stopped } = await caseF(
+  const { child, fed, launched, records, rows, stopped } = await caseF(
     childRows,
     childRows.length - 1,
   )
@@ -505,7 +494,7 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
     expect(child()).toMatchObject({ endedAt: timeOfRow(rows[stopped]), state: "incomplete" })
     // The records publish a change they schedule on the next microtask.
     await Promise.resolve()
-    expect(command()).toBe("in_progress")
+    expect(records.result(COMMAND_F, OWN)).toEqual({ status: "in_progress" })
   } finally {
     records.stop()
   }
@@ -514,10 +503,7 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
 // Claude Code answers a `TaskStop` it could not carry out with an error, and stops nothing.
 test("from a fixture of user, assistant and queue-operation rows, a TaskStop of a background subagent whose result is an error ends nothing", async () => {
   const { childRows, commanded } = await caseFChild()
-  const { child, command, fed, launched, records, rows, stopped } = await caseF(
-    childRows,
-    commanded,
-  )
+  const { child, fed, launched, records, rows, stopped } = await caseF(childRows, commanded)
   const refused: Row = {
     ...rows[stopped],
     message: {
@@ -534,7 +520,7 @@ test("from a fixture of user, assistant and queue-operation rows, a TaskStop of 
     toolUseResult: `Error: No task found with ID: ${CHILD_F}`,
   }
   try {
-    await waitFor(async () => command() === "in_progress", "the subagent's command")
+    await waitFor(async () => child()?.activity === "wait-f", "the subagent's command")
     fed(...rows.slice(launched + 1, stopped), refused)
     expect(records.result(LAUNCH_F, OWN)).toEqual({ status: "in_progress" })
     // The records publish a change they schedule on the next microtask.
@@ -550,7 +536,7 @@ test("from a fixture of user, assistant and queue-operation rows, a TaskStop of 
 // typed so, end nothing.
 test("from a fixture of user, assistant and queue-operation rows, a prompt typed while a turn runs whose words are shaped as a notice that a background subagent was killed leaves it running", async () => {
   const { childRows, commanded } = await caseFChild()
-  const { child, command, fed, records, rows, stopped } = await caseF(childRows, commanded)
+  const { child, fed, records, rows, stopped } = await caseF(childRows, commanded)
   const typed: Row = {
     content: [
       "<task-notification>",
@@ -567,7 +553,7 @@ test("from a fixture of user, assistant and queue-operation rows, a prompt typed
     type: "queue-operation",
   }
   try {
-    await waitFor(async () => command() === "in_progress", "the subagent's command")
+    await waitFor(async () => child()?.activity === "wait-f", "the subagent's command")
     fed(typed)
     expect(records.result(LAUNCH_F, OWN)).toEqual({ status: "in_progress" })
     await Promise.resolve()
@@ -670,7 +656,7 @@ test("a background subagent's own Agent call run in the background reads in prog
   const { child, childFile, records } = await caseC(childRows)
   try {
     await waitFor(
-      async () => child()?.recentCalls?.some(({ toolName }) => toolName === "Agent") === true,
+      async () => child()?.activity === "grandchild",
       "the subagent's own subagent call",
     )
     expect(records.result(COMMAND_C, OWN)).toEqual({ status: "in_progress" })
@@ -845,7 +831,6 @@ test("from a fixture of user, assistant and queue-operation rows, a subagent's f
     await waitFor(async () => child()?.activity === "ready", "the subagent's reply")
     expect(records.result(FOREGROUND_COMMAND, OWN)).toBe(OWN)
     expect(records.result(MOVED_COMMAND, OWN)).toEqual({ status: "in_progress" })
-    expect(child()?.recentCalls?.map(({ status }) => status)).toEqual(["in_progress", "completed"])
   } finally {
     records.stop()
   }

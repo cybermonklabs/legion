@@ -5,12 +5,14 @@ import {
   type AgentStreamDiffLine,
   type AgentStreamPlan,
   type AgentStreamPlanStatus,
+  type AgentStreamStartedChild,
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
   agentStreamChildrenView,
   agentStreamFirstLine,
+  agentStreamPlanUpdate,
   agentStreamQuestion,
   agentStreamQuestionView,
   capAgentStreamDiff,
@@ -161,13 +163,23 @@ export interface CodexCallFacts {
   readonly end?: CodexCallEnd
 }
 
+/** An `update_plan` call's list, and the session's list before it, from its last `update_plan`
+ *  call where it made one: the view of the call's result says what the update changed
+ *  (`agentStreamPlanUpdate`). */
+export interface CodexPlanUpdate {
+  readonly plan: AgentStreamPlan
+  readonly previous?: AgentStreamPlan
+}
+
 /** What a result row's message carries for the table of kinds: when its record was written, the
- *  record Codex completed for its call, the pictures it holds inline, and whether its output is
- *  the one Codex writes for a call a stop cut (`codexStoppedOutput`). Its status is not among
- *  them: the session's work gives it where the call started any (`CodexCallWork`). */
+ *  record Codex completed for its call, the to-do update of an `update_plan` call, the pictures it
+ *  holds inline, and whether its output is the one Codex writes for a call a stop cut
+ *  (`codexStoppedOutput`). Its status is not among them: the session's work gives it where the
+ *  call started any (`CodexCallWork`). */
 export interface CodexResultFacts {
   readonly at: number
   readonly item?: CodexToolItem
+  readonly plan?: CodexPlanUpdate
   readonly images?: readonly CodexImage[]
   readonly stopped?: true
 }
@@ -185,11 +197,13 @@ export function codexStoppedOutput(output: string): boolean {
 }
 
 /** What the session's work says of a call's result (`CodexSubagents`): the status and end the
- *  work the call started gives it, else its own (`AgentWork.result`); and the subagents the record
- *  `item` of a call ties the call to that the session's work holds. */
+ *  work the call started gives it, else its own (`AgentWork.result`); the subagents the record
+ *  `item` of a call ties the call to that the session's work holds; and each of them as the row of
+ *  that call's result shows it now. */
 export interface CodexCallWork {
   result(toolCallId: string, own: AgentWorkResult): AgentWorkResult
   children(item: CodexToolItem): readonly string[]
+  startedChild(id: string): AgentStreamStartedChild | undefined
 }
 
 /** The lines of an `exec_command` output's header, above its line `Output:`, that name the
@@ -502,6 +516,22 @@ export function codexPlan(args: unknown): AgentStreamPlan | undefined {
   )
 }
 
+/** The whole list the call `call` writes where it is a to-do update (`update_plan`), from its
+ *  arguments as Codex records them; undefined for any other call, and for one whose arguments
+ *  hold no list. */
+export function codexUpdatedPlan(call: {
+  readonly name: string
+  readonly namespace?: string
+  readonly arguments: string
+}): AgentStreamPlan | undefined {
+  if (codexToolKind(call.name, call.namespace) !== "plan") return undefined
+  try {
+    return codexPlan(JSON.parse(call.arguments))
+  } catch {
+    return undefined
+  }
+}
+
 /** A task tool's call from its arguments: only `create_thread` hands a task a prompt, titled by
  *  the task's own title (tui/src/dynamic_tools.rs:110-116 at rust-v0.171.0). A fork, a later prompt
  *  to a task and a wait start no task, so each is titled by its tool's name. */
@@ -767,10 +797,11 @@ export function codexLinkedTasks(item: CodexToolItem): string[] {
 }
 
 /** What only a call's result says, from the record Codex completed for the call, and the
- *  subagents `children` the session's work ties the call to (`CodexCallWork.children`). */
+ *  subagents the session's work ties the call to (`CodexCallWork.children`), each as its row
+ *  shows it now (`CodexCallWork.startedChild`). */
 function resultView(
   item: CodexToolItem,
-  children: readonly string[],
+  work: CodexCallWork,
 ): AgentStreamToolResultView | undefined {
   switch (item.type) {
     case "command":
@@ -779,8 +810,12 @@ function resultView(
       const diff = changeDiff(item.changes)
       return diff === undefined ? undefined : { diff, kind: "edit" }
     }
-    default:
-      return children.length === 0 ? undefined : agentStreamChildrenView(children)
+    default: {
+      const children = work.children(item)
+      return children.length === 0
+        ? undefined
+        : agentStreamChildrenView(children, (id) => work.startedChild(id))
+    }
   }
 }
 
@@ -831,8 +866,9 @@ export function codexCallFields(
 /** The fields of the result of the call `toolCallId`: its status and end, and its view. Its own
  *  status and end are what the record Codex completed for it says, and one with no record is
  *  final at its own time, `incomplete` where a stop cut the call (`stopped`); the work the call
- *  started gives both in their place (`work`). Its view is what only that record says, and the
- *  subagents it ties the call to that the session's work holds. */
+ *  started gives both in their place (`work`). Its view is a to-do update's change against the
+ *  list before it, else what only that record says, and the subagents it ties the call to that
+ *  the session's work holds. */
 export function codexResultFields(
   facts: CodexResultFacts | undefined,
   toolCallId: string | undefined,
@@ -849,7 +885,12 @@ export function codexResultFields(
   const own: AgentWorkResult =
     ownEnd === undefined ? { status: ownStatus } : { endedAt: ownEnd, status: ownStatus }
   const { endedAt, status } = toolCallId === undefined ? own : work.result(toolCallId, own)
-  const view = item === undefined ? undefined : resultView(item, work.children(item))
+  const view =
+    facts?.plan !== undefined
+      ? agentStreamPlanUpdate(facts.plan.previous, facts.plan.plan)
+      : item === undefined
+        ? undefined
+        : resultView(item, work)
   return {
     status,
     ...(endedAt !== undefined && { endedAt }),

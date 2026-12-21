@@ -253,6 +253,50 @@ describe("transcriptReader", () => {
     },
   )
 
+  // Codex writes a subagent's notice to its parent as JSON between its tags, naming the subagent
+  // by its place in the tree of agents where it has one, else by its thread
+  // (core/src/context/subagent_notification.rs:37-47, core/src/agent/control/spawn.rs:1038-1048
+  // at rust-v0.171.0). The notices of two recorded sessions, one of each: words alone name none.
+  test("a subagent's notice names the subagent its JSON body names, and words that only look like one name none", () => {
+    for (const [file, id, agentPath] of [
+      [
+        "rollout-0.171.0-interrupt.jsonl",
+        "msg_01a29085-c8d1-7840-9e12-b09eda012d3a",
+        "01a29061-1b0b-7261-9ec5-bbe9416a28b4",
+      ],
+      ["rollout-kinds.jsonl", '"id":"subagent"', "explorer"],
+    ] as const) {
+      const notice = readFileSync(join(import.meta.dir, "fixtures", "codex", file), "utf8")
+        .split("\n")
+        .filter((line) => line.includes(id))
+        .flatMap((line) => transcriptEvents(line))
+      expect(notice).toEqual([
+        expect.objectContaining({ agentPath, kind: "event", origin: "Codex agent message" }),
+      ])
+    }
+    for (const text of [
+      "<subagent_notification>\nthe agent explorer finished\n</subagent_notification>",
+      '<subagent_notification>\n{"status":"completed"}\n</subagent_notification>',
+    ]) {
+      const line = JSON.stringify({
+        payload: {
+          content: [{ text, type: "input_text" }],
+          id: "typed",
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["multi_agent.subagent_notification"],
+          },
+          role: "user",
+          type: "message",
+        },
+        timestamp: "2026-11-14T00:00:00.000Z",
+        type: "response_item",
+      })
+      expect(transcriptEvents(line)).toEqual([
+        expect.not.objectContaining({ agentPath: expect.anything() }),
+      ])
+    }
+  })
+
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {
     expect(transcriptEvents("{not json")).toEqual([])
     expect(transcriptEvents(JSON.stringify({ payload: {}, type: "world_state" }))).toEqual([])

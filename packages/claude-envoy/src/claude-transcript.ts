@@ -27,6 +27,7 @@ import {
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import type { ClaudeNoticeChildren } from "./claude-task-notifications"
 import { claudeResultView } from "./claude-tool-kinds"
 import {
   claudeResponseRow,
@@ -63,6 +64,9 @@ interface TranscriptOptions {
   readonly appendMessages: ClaudeAgentStream["appendMessages"]
   readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
   readonly tagFor?: (uuid: string) => string | undefined
+  /** The children a task notification names (`ClaudeSessionRecords.noticeChildren`), read as a
+   *  page draws the notice. */
+  readonly children?: ClaudeNoticeChildren
   readonly warn: (text: string) => void
   /** The clock each read's wait reads; `REAL_TIME` when absent. */
   readonly clock?: TranscriptClock
@@ -1056,7 +1060,12 @@ function indexedBodies(
           ...(content === undefined ? {} : { content }),
         }
       }
-      const event = readClaudeTranscriptEvent(await readRow(file, row), message.id, timestamp)
+      const event = readClaudeTranscriptEvent(
+        await readRow(file, row),
+        message.id,
+        timestamp,
+        options.children,
+      )
       if (event === undefined) throw new Error("an indexed event no longer produces a message")
       return event
     }

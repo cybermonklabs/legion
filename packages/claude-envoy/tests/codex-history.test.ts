@@ -949,8 +949,8 @@ function userLine(seconds: number, id: string, words: string, clientId: string):
   })
 }
 
-// Codex 0.172.0's recorder can reopen the rollout's path after a write fails, which makes a file of
-// new lines alone there, and the follower reads it from its first line (`followTranscript`). A
+// Codex's recorder reopens the rollout's path after a write fails (rollout/src/recorder.rs:
+// 1843-1904 at rust-v0.171.0), which makes a file of new lines alone there, and the follower reads it from its first line (`followTranscript`). A
 // row of that file is named as a process started on it would name it, and never by an answer
 // given for the same byte of the file read before.
 test("names a row of a new file that took the rollout's path as a restart names it, not by the answer given at its byte before", async () => {
@@ -996,5 +996,251 @@ test("names a row of a new file that took the rollout's path as a restart names 
     expect(events.slice(3)).toEqual(restart)
   } finally {
     follower.stop()
+  }
+})
+
+/** An `update_plan` call `id` whose list is `plan`, each `[step, status]`, `seconds` into the rows
+ *  before those after the committed rollout (`turnLine`), and its output a second later, the words
+ *  Codex 0.171.0 answers it with (core/src/tools/handlers/plan.rs:22). */
+function planUpdate(
+  seconds: number,
+  id: string,
+  plan: readonly (readonly [string, string])[],
+): string[] {
+  return [
+    turnLine(seconds, "response_item", {
+      arguments: JSON.stringify({ plan: plan.map(([step, status]) => ({ status, step })) }),
+      call_id: `call_${id}`,
+      id: `fc_${id}`,
+      name: "update_plan",
+      type: "function_call",
+    }),
+    turnLine(seconds + 1, "response_item", {
+      call_id: `call_${id}`,
+      output: "Plan updated",
+      type: "function_call_output",
+    }),
+  ]
+}
+
+/** The view of each `update_plan` result among `frames`, as its last frame shows it, by its call. */
+function planViews(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
+  return new Map(
+    rows(frames).flatMap((frame): [string, unknown][] =>
+      frame.kind === "tool-result" && frame.result.toolName === "update_plan"
+        ? [[frame.result.toolCallId, frame.result.view]]
+        : [],
+    ),
+  )
+}
+
+// A to-do update's result says what it changed in the session's list before it, so a page that
+// holds no earlier update says it too, and a list whose every entry is done leaves the `plan`
+// frame when the session's next turn starts, live and as a restart reads the rollout again.
+// `update_plan` as Codex 0.171.0 declares it (protocol/src/plan_tool.rs:6-29), built from its
+// source: no recorded session turned the tool on.
+test("draws each to-do update's result with what it changed in the list before it, live, on a page and after a restart, and lets a done list go when the next turn starts", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(
+    path,
+    rollout([
+      turnLine(0, "event_msg", { turn_id: "turn-plan", type: "task_started" }),
+      ...planUpdate(1, "plan_1", [
+        ["Read the notes", "in_progress"],
+        ["Count the files", "pending"],
+      ]),
+      ...planUpdate(3, "plan_2", [
+        ["Read the notes", "completed"],
+        ["Count the files", "completed"],
+      ]),
+      turnLine(5, "event_msg", { turn_id: "turn-plan", type: "task_complete" }),
+      turnLine(6, "event_msg", { turn_id: "turn-later", type: "task_started" }),
+      ...padding(AGENT_STREAM_LIMITS.historyMessages + 1),
+    ]),
+  )
+  const drawn = async (watchFirst: boolean) => {
+    const host = viewer()
+    try {
+      if (watchFirst) await host.watch()
+      await host.follow(path, directory)
+      if (!watchFirst) await host.watch()
+      const replay = await host.ask<AgentStreamReplay>({ ...replayRequest, frames: ["plan"] })
+      return {
+        live: host.frames(),
+        paged: older(await host.pages(replay.earlier)),
+        pinned: replay.frames.filter((frame) => frame.kind === "plan"),
+        warnings: [...host.warnings],
+      }
+    } finally {
+      await host.stop()
+    }
+  }
+  const first = await drawn(true)
+  const restarted = await drawn(false)
+  const entries = (statuses: readonly [string, string]) => ({
+    entries: [
+      { content: "Read the notes", status: statuses[0] },
+      { content: "Count the files", status: statuses[1] },
+    ],
+  })
+  const views = new Map([
+    [
+      "call_plan_1",
+      {
+        changes: [
+          { content: "Read the notes", to: "in_progress" },
+          { content: "Count the files", to: "pending" },
+        ],
+        kind: "plan",
+        plan: entries(["in_progress", "pending"]),
+      },
+    ],
+    [
+      "call_plan_2",
+      {
+        changes: [
+          { content: "Read the notes", from: "in_progress", to: "completed" },
+          { content: "Count the files", from: "pending", to: "completed" },
+        ],
+        kind: "plan",
+        plan: entries(["completed", "completed"]),
+      },
+    ],
+  ])
+  expect(planViews(first.live)).toEqual(views)
+  expect(planViews(first.paged)).toEqual(views)
+  expect(planViews(restarted.paged)).toEqual(views)
+  const plans = first.live.flatMap((frame): unknown[] =>
+    frame.kind === "plan" ? [[frame.toolCallId, frame.plan]] : [],
+  )
+  expect(plans).toEqual([
+    ["call_plan_1", entries(["in_progress", "pending"])],
+    ["call_plan_2", entries(["completed", "completed"])],
+    [undefined, { entries: [] }],
+  ])
+  for (const { pinned } of [first, restarted]) {
+    expect(pinned).toEqual([expect.objectContaining({ kind: "plan", plan: { entries: [] } })])
+    expect(pinned[0]).not.toHaveProperty("toolCallId")
+  }
+  expect([...first.warnings, ...restarted.warnings]).toEqual([])
+})
+
+/** The subagent the recorded notice of `INTERRUPT` names (line 39, `SUBAGENT_NOTICE`), which
+ *  Codex writes once the subagent ended, starting no turn of the session's
+ *  (core/src/agent/control.rs:583-585, core/src/codex_thread.rs:1097-1103 at rust-v0.171.0). */
+const NOTIFIED = "01a29061-1b0b-7261-9ec5-bbe9416a28b4"
+
+/** `INTERRUPT` with its first turn starting `NOTIFIED` with `spawn_agent` and its second turn's
+ *  `wait_agent` reading it completed, before the notice of its end: the spawn is the recorded one
+ *  of `rollout-0.171.0-nested-task.jsonl` (lines 8, 10, 11) for this thread, and the wait the
+ *  recorded one of `rollout-kinds.jsonl` (lines 133 and 135), each at a time of its turn. */
+async function notifiedSession(): Promise<string[]> {
+  const nested = (await readFile(join(FIXTURES, "rollout-0.171.0-nested-task.jsonl"), "utf8"))
+    .trimEnd()
+    .split("\n")
+  const spawned = [7, 9, 10].map((index, place) => {
+    const line = JSON.parse(
+      (nested[index] ?? "").replaceAll("01a29075-7916-7763-879b-f00609a35a79", NOTIFIED),
+    )
+    return JSON.stringify({ ...line, timestamp: `2026-12-19T22:45:45.0${place}0Z` })
+  })
+  const waited = [
+    {
+      timestamp: "2026-12-19T22:53:43.000Z",
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify({ targets: [NOTIFIED], timeout_ms: 120_000 }),
+        call_id: "call_wait_notified",
+        id: "fc_wait_notified",
+        name: "wait_agent",
+        namespace: "multi_agent_v1",
+        type: "function_call",
+      },
+    },
+    {
+      timestamp: "2026-12-19T22:53:43.500Z",
+      type: "response_item",
+      payload: {
+        call_id: "call_wait_notified",
+        id: "fco_wait_notified",
+        output: JSON.stringify({
+          status: { [NOTIFIED]: { completed: "slept" } },
+          timed_out: false,
+        }),
+        type: "function_call_output",
+      },
+    },
+  ].map((line) => JSON.stringify(line))
+  return [
+    ...INTERRUPT.slice(0, 5),
+    ...spawned,
+    ...INTERRUPT.slice(5, 25),
+    ...waited,
+    ...INTERRUPT.slice(25),
+  ]
+}
+
+/** The session's next turn, after the notice. */
+const AFTER_NOTICE = JSON.stringify({
+  timestamp: "2026-12-19T22:58:00.000Z",
+  type: "event_msg",
+  payload: { turn_id: "turn-after-notice", type: "task_started" },
+})
+
+/** What the last `subagents` frame among `frames` lists, each child's id and state. */
+function pinnedStates(frames: readonly AgentStreamFrame[]): unknown {
+  const listed = frames.findLast((frame) => frame.kind === "subagents")
+  return listed?.kind === "subagents" ? listed.subagents.map(({ id, state }) => [id, state]) : []
+}
+
+// A subagent's notice names the subagent it is about by the id the `subagents` frame names it by,
+// from the notice's JSON body, live, on a page and after a restart. Codex writes the notice with
+// no turn of the session's, so the ended subagent stays pinned until the session's next turn
+// starts, and then leaves; its spawn call's row keeps it.
+test("names the subagent a recorded notice is about, live, on a page and after a restart, and keeps it pinned until the next turn starts", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const session = await notifiedSession()
+  await writeFile(path, rollout(session))
+  const host = viewer()
+  let live: Map<string, unknown>
+  let paged: Map<string, unknown>
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(turnRows(host.frames()).get(SUBAGENT_NOTICE)).toMatchObject({
+      subagentIds: [NOTIFIED],
+    })
+    expect(pinnedStates(host.frames())).toEqual([[NOTIFIED, "completed"]])
+    await appendFile(
+      path,
+      rollout([AFTER_NOTICE, ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]),
+    )
+    await host.read()
+    expect(pinnedStates(host.frames())).toEqual([])
+    const spawn = turnRows(host.frames()).get("t:call_dCY7UvnzTWwDrNsUdofwXm2X")
+    expect(spawn).toMatchObject({ view: { started: [{ id: NOTIFIED, state: "completed" }] } })
+    live = turnRows(host.frames())
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    paged = turnRows(older(await host.pages(replay.earlier)))
+  } finally {
+    await host.stop()
+  }
+  expect(paged.get(SUBAGENT_NOTICE)).toEqual(live.get(SUBAGENT_NOTICE))
+  const restarted = viewer()
+  try {
+    await restarted.follow(path, directory)
+    await restarted.watch()
+    const replay = await restarted.ask<AgentStreamReplay>({
+      ...replayRequest,
+      frames: ["subagents"],
+    })
+    expect(pinnedStates(replay.frames)).toEqual([])
+    const again = turnRows(older(await restarted.pages(replay.earlier)))
+    expect(again.get(SUBAGENT_NOTICE)).toEqual(live.get(SUBAGENT_NOTICE))
+    expect(restarted.warnings).toEqual([])
+  } finally {
+    await restarted.stop()
   }
 })

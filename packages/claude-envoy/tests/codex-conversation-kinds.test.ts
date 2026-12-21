@@ -907,7 +907,20 @@ function minted<T>(frames: T): T {
   )
 }
 
+/** The `spawn_agent` call of the committed rollout's pinned-release turn. */
+const SPAWN_CALL = "call_Fsi0vkvz0zBfMdMpaR9MIKK0"
+
+/** The line of the session's first turn after the one whose subagent the rollout follows: its
+ *  start comes after that subagent's end. */
+const LATER_TURN = rollout.findIndex(
+  (line, index) =>
+    index > rollout.findIndex((entry) => entry.payload.call_id === SPAWN_CALL) &&
+    line.payload.type === "task_started",
+)
+
 let live: AgentStreamFrame[]
+/** What the live view published before the session's turn after the subagent's started. */
+let beforeLaterTurn: AgentStreamFrame[]
 let perLine: RowFrame[][]
 let restarted: AgentStreamReplay
 let restartedState: AgentStreamReplay
@@ -941,6 +954,7 @@ beforeAll(async () => {
     let start = 0
     for (const [index, raw] of lines.entries()) {
       feedChild(Date.parse(rollout[index].timestamp))
+      if (index === LATER_TURN) beforeLaterTurn = host.frames()
       const before = host.nats.published.length
       for (const event of read(raw, start)) host.stream.event(event)
       for (const event of reread(raw, start)) restart.stream.event(event)
@@ -964,8 +978,9 @@ beforeAll(async () => {
     const reply = restart.nats.published.find((entry) => entry.subject === "_INBOX.kinds")
     if (reply === undefined) throw new Error("the replay had no reply")
     restarted = JSON.parse(new TextDecoder().decode(reply.data))
-    // A viewer that reads the state frames names them, and opens the subagent's own rows
-    // through the cursor its entry carries.
+    // A viewer that reads the state frames names them, and opens the subagent's own rows through
+    // the cursor its spawn call's result carries: the session's next turn started after the
+    // subagent ended, so its `subagents` frame no longer holds it.
     const ask = async (body: object, inbox: string): Promise<string> => {
       restart.nats.emit(agentStreamControlSubject(SESSION), JSON.stringify(body), inbox)
       return await until(`the answer on ${inbox}`, () => restart.nats.repliesOn(inbox)[0])
@@ -973,8 +988,10 @@ beforeAll(async () => {
     restartedState = JSON.parse(
       await ask({ ...replayRequest, frames: ["subagents"] }, "_INBOX.kinds-state"),
     )
-    const transcript = restartedState.frames.flatMap((frame) =>
-      frame.kind === "subagents" ? frame.subagents : [],
+    const transcript = restarted.frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.view?.kind === "subagent"
+        ? (frame.result.view.started ?? [])
+        : [],
     )[0]?.transcript
     if (transcript !== undefined) {
       childPage = JSON.parse(await ask(historyRequest(transcript), "_INBOX.kinds-child"))
@@ -1112,13 +1129,14 @@ test("publishes the committed browser frames", () => {
 })
 
 type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>
-const SUBAGENT_OUTCOME = "`date` output:\n\n```text\nFri Dec 18 08:45:20 UTC 2026\n```"
 
 // The subagent the pinned-release turn starts: from its `spawn_agent` call's record, its own
 // rollout and the later multi-agent records, keyed by its thread and linked to the call that
-// started it, never from that call's status or output.
-test("lists the spawned subagent linked to its spawn call, pending, then running, then completed, with its own calls", () => {
-  const lists = live
+// started it, never from that call's status or output. It leaves the `subagents` frame when the
+// session's next turn starts, after its end, live and as a restart reads the rollout again
+// (`agentStreamSubagentPinned`); its spawn call's row keeps it.
+test("lists the spawned subagent linked to its spawn call, pending, then running, then completed, with its own calls, until the session's next turn starts", () => {
+  const lists = beforeLaterTurn
     .filter((frame): frame is SubagentsFrame => frame.kind === "subagents")
     .map((frame) => frame.subagents)
   const states = lists.map((list) => list.map((entry) => entry.state).join())
@@ -1127,20 +1145,34 @@ test("lists the spawned subagent linked to its spawn call, pending, then running
     "running",
     "completed",
   ])
+  expect(subagentLists(live).at(-1)).toEqual([])
+  expect(subagentLists(restartedState.frames)).toEqual([[]])
+  const spawned = rowFrames(live).findLast(
+    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === SPAWN_CALL,
+  )
+  expect(minted(spawned?.kind === "tool-result" ? spawned.result.view : undefined)).toEqual({
+    children: [CHILD_THREAD],
+    kind: "subagent",
+    started: [
+      {
+        agent: "Aquinas",
+        id: CHILD_THREAD,
+        state: "completed",
+        title: SUBAGENT_TASK,
+        transcript: "minted",
+      },
+    ],
+  })
   expect(minted(lists.at(-1))).toEqual([
     {
       activity: "`date` output:",
       agent: "Aquinas",
       endedAt: pinnedAt("24.893"),
       id: CHILD_THREAD,
-      outcome: SUBAGENT_OUTCOME,
-      recentCalls: [
-        { kind: "execute", status: "completed", title: "date", toolName: "exec_command" },
-      ],
       startedAt: pinnedAt("22.287"),
       state: "completed",
       title: SUBAGENT_TASK,
-      toolCallId: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      toolCallId: SPAWN_CALL,
       toolCount: 1,
       transcript: "minted",
     },
@@ -1156,7 +1188,7 @@ test("a replay after a restart carries the subagents only to a viewer that names
   expect(minted(state?.subagents)).toEqual(minted(last?.subagents))
 })
 
-test("pages the subagent's own rows, read from its rollout, through the cursor its entry carries", () => {
+test("pages the subagent's own rows, read from its rollout, through the cursor its spawn call's result carries", () => {
   const rows = rowFrames(childPage?.frames ?? [])
   expect(
     rows.map((frame) =>
@@ -3244,14 +3276,6 @@ test("follows a recorded multi-agent V2 subagent from its activity records: star
         agent: "Mill",
         endedAt: Date.parse("2026-12-19T00:25:56.624Z"),
         id: V2_THREAD,
-        recentCalls: [
-          {
-            kind: "execute",
-            status: "completed",
-            title: "wc -l < notes.txt",
-            toolName: "exec_command",
-          },
-        ],
         startedAt: Date.parse("2026-12-19T00:25:47.629Z"),
         state: "completed",
         title: "/root/line_counter",
@@ -3650,14 +3674,6 @@ test("draws a task a recorded session started with create_thread as a subagent, 
         activity: "2",
         endedAt: Date.parse(JSON.parse(TASK_ROLLOUT.at(-1) ?? "{}").timestamp),
         id: TASK_THREAD,
-        recentCalls: [
-          {
-            kind: "execute",
-            status: "completed",
-            title: "wc -l < notes.txt",
-            toolName: "exec_command",
-          },
-        ],
         startedAt: Date.parse(JSON.parse(TASK_ROLLOUT[1] ?? "{}").timestamp),
         state: "completed",
         title: "Count notes lines",
@@ -3706,25 +3722,22 @@ function taskCommandRecord(at: string): object {
 }
 
 /** The status the task's command reads in the task's own page, asked of the session on `nats` on
- *  `inbox` through the cursor of the task's card, and in that card, the last `frames` sent. */
-async function taskCommandStatuses(
+ *  `inbox` through the cursor of the task's entry in the last `frames` sent. */
+async function taskCommandStatus(
   nats: FakeNats,
   frames: readonly AgentStreamFrame[],
   inbox: string,
-): Promise<{ readonly page: string | undefined; readonly card: string | undefined }> {
-  const [card] = subagentLists(frames).at(-1) ?? []
-  const page = await childPageOf(nats, card?.transcript, inbox)
-  return {
-    card: card?.recentCalls?.find((call) => call.toolName === "exec_command")?.status,
-    page: resultsOf(rowFrames(page.frames)).find((result) => result.toolCallId === TASK_COMMAND)
-      ?.status,
-  }
+): Promise<string | undefined> {
+  const [entry] = subagentLists(frames).at(-1) ?? []
+  const page = await childPageOf(nats, entry?.transcript, inbox)
+  return resultsOf(rowFrames(page.frames)).find((result) => result.toolCallId === TASK_COMMAND)
+    ?.status
 }
 
 // Codex refuses a command it cannot parse or prepare before it starts it, here a `tty` its config
 // turns off, so it writes no record of it and its output holds no process header
 // (core/src/tools/handlers/unified_exec/exec_command.rs:160-172, :208-215 at rust-v0.171.0).
-test("reads a command Codex refused before it started as final in the session's rows, a subagent's rows and its card", async () => {
+test("reads a command Codex refused before it started as final in the session's rows and a subagent's rows", async () => {
   const parent = await rowsFor([
     paginatedRollout,
     functionCall("refused", "exec_command", { cmd: "wc -l < notes.txt", tty: true }),
@@ -3742,10 +3755,7 @@ test("reads a command Codex refused before it started as final in the session's 
   const child = writeChildRollout(taskCommandRollout(REFUSED_OUTPUT, true))
   const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
   try {
-    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.refused")).toEqual({
-      card: "completed",
-      page: "completed",
-    })
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.refused")).toBe("completed")
   } finally {
     host.stream.stop()
     await host.nats.close()
@@ -3755,29 +3765,20 @@ test("reads a command Codex refused before it started as final in the session's 
 // A command whose output says its process runs on gets its record once the process exits; the
 // process that ran it ends it, so one an earlier process ran, whose record never came, is
 // incomplete (the session's own rows: the tests of `runningCommand` above).
-test("reads a task's command whose output says its process runs on as running in the task's rows and card until its record, and as incomplete where an earlier process ran it", async () => {
+test("reads a task's command whose output says its process runs on as running in the task's rows until its record, and as incomplete where an earlier process ran it", async () => {
   const lines = taskCommandRollout(RUNNING_OUTPUT)
   const child = writeChildRollout(lines)
   const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
   const later = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD, 1_800_000_000_000)
   try {
-    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.running")).toEqual({
-      card: "in_progress",
-      page: "in_progress",
-    })
-    expect(await taskCommandStatuses(later.nats, later.frames(), "_INBOX.earlier")).toEqual({
-      card: "incomplete",
-      page: "incomplete",
-    })
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.running")).toBe("in_progress")
+    expect(await taskCommandStatus(later.nats, later.frames(), "_INBOX.earlier")).toBe("incomplete")
     const record = taskCommandRecord("2026-12-18T18:57:12.000Z")
     const recorded = writeChildRollout([...lines, record])
     for (const event of transcriptReader(NO_DELIVERIES)(JSON.stringify(record))) {
       host.stream.childEvent?.(TASK_THREAD, recorded, event)
     }
-    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.recorded")).toEqual({
-      card: "completed",
-      page: "completed",
-    })
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.recorded")).toBe("completed")
   } finally {
     for (const each of [host, later]) {
       each.stream.stop()
@@ -3788,7 +3789,7 @@ test("reads a task's command whose output says its process runs on as running in
 
 // Codex can write a command's record before its output (`TASK_ROLLOUT` lines 5 and 6), so an output
 // after that record which says the process runs on starts no work: the record has ended the call.
-test("reads a task's command whose record came before an output that says its process runs on as its record ended it, in the task's rows and card", async () => {
+test("reads a task's command whose record came before an output that says its process runs on as its record ended it, in the task's rows", async () => {
   const [call, record, output] = TASK_ROLLOUT.slice(3, 6).map((raw) => JSON.parse(raw))
   const child = writeChildRollout([
     ...TASK_ROLLOUT.slice(0, 3),
@@ -3798,10 +3799,9 @@ test("reads a task's command whose record came before an output that says its pr
   ])
   const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
   try {
-    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.recorded-first")).toEqual({
-      card: "completed",
-      page: "completed",
-    })
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.recorded-first")).toBe(
+      "completed",
+    )
   } finally {
     host.stream.stop()
     await host.nats.close()
@@ -3829,7 +3829,7 @@ function failedTurn(raw: string | undefined): object {
 // Codex reads a turn that completed with an error as its agent erring (core/src/agent/status.rs:9-12
 // at rust-v0.171.0), and a V2 child that did gets no `completed` activity in its parent
 // (core/src/agent/control/completion.rs:51-52), so the parent's records end it nowhere.
-test("reads a task a create_thread started, and a V2 subagent, whose turn failed on a model error as failed, with the error as its outcome", async () => {
+test("reads a task a create_thread started, and a V2 subagent, whose turn failed on a model error as failed, with no words of its end", async () => {
   const task = writeChildRollout([...TASK_ROLLOUT.slice(0, 6), failedTurn(TASK_ROLLOUT.at(-1))])
   const v2 = writeChildRollout([
     ...fixtureLines("rollout-0.171.0-v2-child.jsonl").slice(0, -1),
@@ -3842,7 +3842,10 @@ test("reads a task a create_thread started, and a V2 subagent, whose turn failed
   try {
     for (const host of hosts) {
       expect(subagentLists(host.frames()).at(-1)).toEqual([
-        expect.objectContaining({ outcome: MODEL_ERROR.message, state: "failed" }),
+        expect.not.objectContaining({ outcome: expect.anything() }),
+      ])
+      expect(subagentLists(host.frames()).at(-1)).toEqual([
+        expect.objectContaining({ state: "failed" }),
       ])
     }
   } finally {
