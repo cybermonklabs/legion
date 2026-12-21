@@ -3,49 +3,51 @@
 // own — a delivery, the transaction that answers it — and asks for it until it comes or the wait
 // ends, failing by name. Eventually is the wait a test usually wants, and Until is Eventually for
 // a condition that can say what it read; Context gives a call that takes a context the same
-// bound, Remaining gives it as a duration, and Receive waits for one receive from a channel.
+// bound, Remaining gives it as a duration, Receive waits for one receive from a channel, and
+// Returns waits for a call that takes no context, such as a Wait, to return.
 // WithinPolling takes a bound and a pace of its own; Holds answers rather than fails, for a caller
 // whose failure text is its own; Bounded is the clamp alone, for a wait that holds the rest
 // itself; and ReceiveWithin is a receive whose bound is the thing under test.
 //
-// Eventually, Until, Context, Remaining and Receive each end at the end of their span or at the
-// test binary's deadline less their margin, whichever comes first. The span runs from the moment
-// the wait begins and is DefaultSpan, 5 minutes: a step that a loaded machine makes slow still
-// passes, and a fact that never comes fails its test within the span rather than holding the run
-// until its deadline. A call whose fact takes longer gives its wait a longer span of its own as
+// Eventually, Until, Context, Remaining, Receive and Returns each end at the end of their span or
+// at the test binary's deadline less their margin, whichever comes first. The span runs from the
+// moment the wait begins and is DefaultSpan, 5 minutes: a step that a loaded machine makes slow
+// still passes, and a fact that never comes fails its test within the span rather than holding the
+// run until its deadline. A call whose fact takes longer gives its wait a longer span of its own as
 // its last argument, testwait.Span(d). A call gives at most one, and one not longer than
 // DefaultSpan fails the test at once: a shorter bound is Bounded's or WithinPolling's. The margin
-// is Margin, 30 s, for all but Receive, whose margin is the smaller of Margin and a quarter of the
-// -timeout (marginOf). Under -timeout 0 the binary has no deadline, and the span alone ends a
-// wait.
+// is Margin, 30 s, for all but Receive and Returns, whose margin is the smaller of Margin and a
+// quarter of the -timeout (marginOf). Under -timeout 0 the binary has no deadline, and the span
+// alone ends a wait.
 //
 // A wait of Eventually or Until that its span ended writes "testwait: <test>: gave up waiting for
 // <what> after its span of <span>; last read: <reading>" to stderr at once, then fails the test
 // with the same text; one that the deadline ended writes, and fails with, "testwait: <test>: gave
 // up waiting for <what> 30s before the test binary's deadline; last read: <reading>". "last read"
-// is there only for Until; Receive's texts are in its own comment. The direct write is there
-// because Go's alarm panics without printing a running test's log, so a cleanup that outlasted the
-// margin would otherwise take the message with it. The text is one line: a newline in what or in
-// the reading is written as \n. The reading prints as %+v prints it at its top level; below the
-// top it reads a basic value or calls a Format, Error or String method behind a pointer of an
-// exported field, which prints <nil> where it is nil and its address otherwise, and it reads
-// nothing behind an unexported field, an anonymous embedding of an unexported type among them, or
-// behind any value below one, that embedding's exported fields included (it calls no method of such
-// a value and follows no pointer it holds, which prints as its address), and no struct, slice or
-// map behind any pointer below the top (shared.Describe). A reading that holds such an exported
-// pointer to a value a goroutine still writes must be a snapshot its caller takes, copied under
-// that value's lock. After the failure of an Eventually, Until or Receive that gives up, the test's
-// output carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the
-// wait not given up before it: the waiting goroutine's, then those its test started, those whose
-// creator is no longer running and the test binary's own, up to a bound; the goroutines other
-// running tests started are counted, not printed (shared.Fail). WithinPolling and ReceiveWithin
-// fail with their own text and print none. A wait with a failure text of its own that takes its
-// bound from Remaining or Context gets the same stacks: the watch's cleanup reads and prints them
-// when the test has failed after that bound ended by the time that cleanup runs, however long after
-// the bound's end (shared.Watch). Cleanups run last in, first out, and Go's testing has no hook
-// that runs after every cleanup, so a failure that a cleanup makes after the watch's cleanup has run
-// gets no dump of the bounds taken before it. A watcher first made after its test's body ended keeps
-// no bound that Bounded hands back unclamped, but still watches every other.
+// is there only for Until; Receive's texts, which Returns shares, are in Receive's comment. The
+// direct write is there because Go's alarm panics without printing a running test's log, so a
+// cleanup that outlasted the margin would otherwise take the message with it. The text is one
+// line: a newline in what or in the reading is written as \n. The reading prints as %+v prints it
+// at its top level; below the top it reads a basic value or calls a Format, Error or String method
+// behind a pointer of an exported field, which prints <nil> where it is nil and its address
+// otherwise, and it reads nothing behind an unexported field, an anonymous embedding of an
+// unexported type among them, or behind any value below one, that embedding's exported fields
+// included (it calls no method of such a value and follows no pointer it holds, which prints as
+// its address), and no struct, slice or map behind any pointer below the top (shared.Describe). A
+// reading that holds such an exported pointer to a value a goroutine still writes must be a
+// snapshot its caller takes, copied under that value's lock. After the failure of an Eventually,
+// Until, Receive or Returns that gives up, the test's output carries the goroutine stacks as the
+// wait gave up, the dump Go's alarm would print had the wait not given up before it: the waiting
+// goroutine's, then those its test started, those whose creator is no longer running and the test
+// binary's own, up to a bound; the goroutines other running tests started are counted, not printed
+// (shared.Fail). WithinPolling and ReceiveWithin fail with their own text and print none. A wait
+// with a failure text of its own that takes its bound from Remaining or Context gets the same
+// stacks: the watch's cleanup reads and prints them when the test has failed after that bound ended
+// by the time that cleanup runs, however long after the bound's end (shared.Watch). Cleanups run
+// last in, first out, and Go's testing has no hook that runs after every cleanup, so a failure that
+// a cleanup makes after the watch's cleanup has run gets no dump of the bounds taken before it. A
+// watcher first made after its test's body ended keeps no bound that Bounded hands back unclamped,
+// but still watches every other.
 //
 // Waits that hold their spans one after another, or the run itself, can bring the test binary to
 // its deadline less the margin. A wait that begins after that moment, its own end, asks once and
@@ -77,14 +79,14 @@ const Poll = pace
 // before Go's alarm panics the binary.
 const Margin = 30 * time.Second
 
-// DefaultSpan is how long Eventually, Until, Context, Remaining and Receive wait from the moment
-// they begin, where the call gives no Span and the test binary's deadline less the wait's margin
-// does not come first.
+// DefaultSpan is how long Eventually, Until, Context, Remaining, Receive and Returns wait from the
+// moment they begin, where the call gives no Span and the test binary's deadline less the wait's
+// margin does not come first.
 const DefaultSpan = 5 * time.Minute
 
-// Span is the span one call of Eventually, Until, Context, Remaining or Receive gives its wait in
-// place of DefaultSpan, for a fact that takes longer. It must be longer than DefaultSpan, and the
-// wait still ends at the test binary's deadline less its margin where that comes first.
+// Span is the span one call of Eventually, Until, Context, Remaining, Receive or Returns gives its
+// wait in place of DefaultSpan, for a fact that takes longer. It must be longer than DefaultSpan,
+// and the wait still ends at the test binary's deadline less its margin where that comes first.
 type Span time.Duration
 
 // defaultSpan is the span of a wait whose call gives none. It is DefaultSpan, except in a child
@@ -140,8 +142,8 @@ func Context(t testing.TB, spans ...Span) context.Context {
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
 // It is for a wait whose bound or spare is its own: a bound shorter than DefaultSpan, or a spare
-// other than the package's margin, which Eventually, Until, Context, Remaining and Receive always
-// leave. The bound it gives is watched (shared.Watch).
+// other than the package's margin, which Eventually, Until, Context, Remaining, Receive and Returns
+// always leave. The bound it gives is watched (shared.Watch).
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
@@ -226,6 +228,30 @@ func marginOf(timeout time.Duration) time.Duration {
 // what is written as \n.
 func Receive[T any](t *testing.T, what string, ch <-chan T, spans ...Span) T {
 	t.Helper()
+	return receiveOrGiveUp(t, "Receive", what, ch, spans)
+}
+
+// Returns runs call on a goroutine of its own and waits for it to return as Receive waits for a
+// receive: for a call that takes no context and gives no channel to wait on, such as a
+// supervise.Machine's Wait or a sync.WaitGroup's Wait. It ends at the end of its span
+// (DefaultSpan, or the call's Span) or at the test binary's deadline less Receive's margin,
+// whichever comes first, and a call that has not returned by then fails t with Receive's text, the
+// goroutine stacks after it; that call still runs on its own goroutine after the failure. It calls
+// t.FailNow, so it must be called from the goroutine running the test.
+func Returns(t *testing.T, what string, call func(), spans ...Span) {
+	t.Helper()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		call()
+	}()
+	receiveOrGiveUp(t, "Returns", what, returned, spans)
+}
+
+// receiveOrGiveUp is Receive's wait and give-up, for function, the member of the package t's test
+// called, which a refused Span names.
+func receiveOrGiveUp[T any](t *testing.T, function, what string, ch <-chan T, spans []Span) T {
+	t.Helper()
 	began := time.Now()
 	deadline, limited := t.Deadline()
 	var timeout, receiveMargin time.Duration
@@ -233,7 +259,7 @@ func Receive[T any](t *testing.T, what string, ch <-chan T, spans ...Span) T {
 		timeout = timeoutFlag()
 		receiveMargin = marginOf(timeout)
 	}
-	end := endOf(t, "Receive", spans, began, deadline.Add(-receiveMargin), limited)
+	end := endOf(t, function, spans, began, deadline.Add(-receiveMargin), limited)
 	value, ended, ok := receive(end.at, ch)
 	if ok {
 		return value
