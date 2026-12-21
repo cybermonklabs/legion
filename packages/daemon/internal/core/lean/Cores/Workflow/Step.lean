@@ -667,23 +667,35 @@ def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
   (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
     (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
 
-/-- Go's `runsStep`: the task `t`, running at `step` at its place, runs that step: it does not wait for its agent (a
-held start, which raises no run while the agent is busy), and no start of it there is owed above the run the record
-holds there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of
-2026-12-19 (#10082 design row 3, option (iii)): a task whose owed start has no run makes no role current, as main,
-which stops such a task, never counts it. A task that runs no run and is owed nothing (a carried task) still runs its
-step. -/
-def runsStep (s : State) (t : Task) (step : LineStep) : Bool :=
-  let entry := (entryRun s.runs t.id t.«at» step.role).1.entry
-  t.wait != WaitAgent && supersedingEntry s.owed t.id t.«at» step.role entry == entry
+/-- Go's `runsStep`: the task `t`, running at `step` at `place`, runs that step: it does not wait for its agent (a held
+start, which raises no run while the agent is busy), and no start of it there is owed above the run the record holds
+there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of 2026-12-19
+(#10082 design row 3, option (iii)): a task whose owed start has no run makes no role run its phase (`runsAt`, which
+passes the task's own place), as main, which stops such a task, never counts it; nor does it have a current run there
+(rule 9a, which passes the place `activePlace` admitted). A task that runs no run and is owed nothing (a carried task)
+still runs its step. -/
+def runsStep (s : State) (t : Task) (place : Int64) (step : LineStep) : Bool :=
+  let entry := (entryRun s.runs t.id place step.role).1.entry
+  t.wait != WaitAgent && supersedingEntry s.owed t.id place step.role entry == entry
 
 /-- Go's `runsAt` (doc.go): some running task stands at `p` with `role` on its place and runs that step (`runsStep`). -/
 def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t step then
+    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t t.«at» step then
       return true
   return false
+
+/-- Go's `ReportPlaced` (rule 9a): `r` is of an active place of `t` and of `t`'s own current run there: `rolePlace` gives
+`r.role` such a place, `t` runs its step there (`runsStep`: a task that waits for its agent has no current run, whatever
+another task runs), and `r`'s own run of `r.role`, where one is found, ran at an active place of `t`. A task whose own
+place is no active place (it stands at no place of its line) is outside rule 9a, and the rules after it answer its
+report as before. -/
+def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
+  !activePlace t t.id t.«at» ||
+    (activePlace t t.id place && (!(stepAt t place).2 || runsStep s t place (stepAt t place).1) &&
+      (!(reportedRun s r).2 || (reportedRun s r).1.role != r.role ||
+        activePlace t (reportedRun s r).1.task (reportedRun s r).1.place))
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -755,7 +767,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
+  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
+  -- of `t`'s own current run there.
+  if reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
