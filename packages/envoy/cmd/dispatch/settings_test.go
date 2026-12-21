@@ -773,9 +773,10 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build
-// creates the five elements the raise to 19 writes, with DISPATCH_TEST_CREATE_STAGED=1 or without
-// it: plan_role, check's ci_repo and branches, and plan_task's size and issue, each in a document of
-// its own that holds none before. The setting's reader is shown on a store that stages an element
+// creates four of the five elements the raise to 19 writes, check's ci_repo and branches and
+// plan_task's size and issue, with DISPATCH_TEST_CREATE_STAGED=1 or without it, each in a document
+// of its own that holds none before, and the fifth, plan_role, which the test holds back in the
+// store, only with it. The setting's reader is shown on a store that stages an element
 // whatever the shipped manifest stages: the test moves plan_role's creatable_since in the store to
 // the version after this build's, as an unrelated later raise would leave it, and the process,
 // which installs its schema from the store's nodes, refuses a plan that puts plan_role into a
