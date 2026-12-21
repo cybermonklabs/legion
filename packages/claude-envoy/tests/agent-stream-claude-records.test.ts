@@ -8,7 +8,7 @@
  * session's chain and the subagent's, each attachment row cut to its type, which is all it needs
  * there, Claude Code's task store and the subagent's meta file.
  */
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
@@ -20,7 +20,10 @@ import {
   type AgentStreamReplay,
   type AgentStreamSubagent,
 } from "@legion/contracts"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { ModEvent } from "../hooks/mod-protocol"
+import { AGENT_STREAM_HELD_ROW_MS } from "../src/claude-placement"
 import { ClaudeSessionRecords } from "../src/claude-session-records"
 import { claudeToolDescriber, firstLine } from "../src/claude-tool-kinds"
 import {
@@ -651,10 +654,10 @@ function taskRows(id: string, name: string, input: Row, record: Row, offset: num
   ]
 }
 
-// The mod reports a result as Claude Code handles it, and the follower can read its row only
-// later: a to-do update's result drawn in between already says what the update changed, from the
-// call the table drew, as its row says once it is read.
-test("a to-do update's result drawn before the records read its row says what it changed in its first frame, from its call", () => {
+/** The session's records with no publisher behind them, caught up, and the table of kinds over
+ *  them: `fed` hands them a row, and `drawn` draws the call `id` of the task tool `name` with
+ *  `input` as the step's snapshot does, then gives the view of its result each time it is drawn. */
+function drawnTaskCalls() {
   const records = new ClaudeSessionRecords({
     configDir: temp(),
     framesSubject: () => "frames",
@@ -681,33 +684,200 @@ test("a to-do update's result drawn before the records read its row says what it
     resultView: () => undefined,
     startedChild: () => undefined,
   })
-  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
   records.caughtUp()
+  return {
+    drawn: (id: string, name: string, input: Row) => {
+      describer.call({ arguments: input, id, name, part: undefined }, undefined, false, false)
+      return () =>
+        describer.result(
+          { isError: false, timestamp: 1_000, toolCallId: id, toolName: name },
+          undefined,
+        )?.view
+    },
+    fed: (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 }),
+    records,
+  }
+}
+
+// The mod reports a result as Claude Code handles it, and the follower can read its row only
+// later: a to-do update's result drawn in between already says what the update changed, from the
+// call the table drew, as its row says once it is read.
+test("a to-do update's result drawn before the records read its row says what it changed in its first frame, from its call", () => {
+  const { drawn, fed, records } = drawnTaskCalls()
   try {
     const create = { activeForm: "Reading the notes", subject: "Read the notes" }
     for (const row of taskRows("toolu_create", "TaskCreate", create, { task: { id: "1" } }, 0)) {
       fed(row)
     }
     const update = { status: "in_progress", taskId: "1" }
-    describer.call(
-      { arguments: update, id: "toolu_update", name: "TaskUpdate", part: undefined },
-      undefined,
-      false,
-      false,
-    )
-    const drawn = () =>
-      describer.result(
-        { isError: false, timestamp: 1_000, toolCallId: "toolu_update", toolName: "TaskUpdate" },
-        undefined,
-      )?.view
+    const updated = drawn("toolu_update", "TaskUpdate", update)
     const changes = [{ content: "Read the notes", from: "pending", to: "in_progress" }]
-    expect(drawn()).toMatchObject({ changes, kind: "plan" })
+    expect(updated()).toMatchObject({ changes, kind: "plan" })
     for (const row of taskRows("toolu_update", "TaskUpdate", update, { success: true }, 500)) {
       fed(row)
     }
-    expect(drawn()).toMatchObject({ changes, kind: "plan" })
+    expect(updated()).toMatchObject({ changes, kind: "plan" })
   } finally {
     records.stop()
+  }
+})
+
+// Claude Code records an update it refused as `success: false`, with no `is_error`, and the list
+// stays as it was: once that row is read, the update's result draws no list, and an update drawn
+// after it is read on the list without the refused change.
+test("a refused to-do update's result drawn before its row draws no list once its row is read, and a later update's first frame leaves the refused change out", () => {
+  const { drawn, fed, records } = drawnTaskCalls()
+  try {
+    const create = { activeForm: "Reading the notes", subject: "Read the notes" }
+    for (const row of taskRows("toolu_create", "TaskCreate", create, { task: { id: "1" } }, 0)) {
+      fed(row)
+    }
+    const refusal = { status: "completed", taskId: "1" }
+    const refused = drawn("toolu_refused", "TaskUpdate", refusal)
+    expect(refused()).toMatchObject({ kind: "plan" })
+    const record = { success: false, taskId: "1", updatedFields: [] }
+    for (const row of taskRows("toolu_refused", "TaskUpdate", refusal, record, 500)) fed(row)
+    expect(refused()).toBeUndefined()
+    const later = drawn("toolu_later", "TaskUpdate", { status: "in_progress", taskId: "1" })
+    expect(later()).toMatchObject({
+      changes: [{ content: "Read the notes", from: "pending", to: "in_progress" }],
+      kind: "plan",
+    })
+  } finally {
+    records.stop()
+  }
+})
+
+/** A step of the turn `turn` whose one part is the call `id` of the tool `name` with `args`, as the
+ *  mod reports it once the step is done. */
+function callStep(
+  index: number,
+  id: string,
+  name: string,
+  args: Row,
+  at: number,
+): Extract<ModEvent, { kind: "step" }> {
+  return {
+    at,
+    done: true,
+    index,
+    kind: "step",
+    model: "claude-sonnet-5",
+    parts: [{ args: JSON.stringify(args), id, name, type: "tool-call" }],
+    turnId: "turn",
+  }
+}
+
+/** The row of the result `words` of the call `id` of the tool `tool`, as the mod reports it. */
+function resultReport(
+  id: string,
+  tool: string,
+  words: string,
+  at: number,
+): Extract<ModEvent, { kind: "append" }> {
+  return {
+    at,
+    door: "tool-result",
+    kind: "append",
+    message: {
+      content: [{ content: words, tool_use_id: id, type: "tool_result" }],
+      role: "user",
+      type: "user",
+    },
+    origin: { kind: "tool", tool },
+    uuid: `result-${id}`,
+  }
+}
+
+/** The view of each frame of `frames` that drew the result of the call `id`, in the order they
+ *  went out. */
+function resultViews(frames: readonly AgentStreamFrame[], id: string): unknown[] {
+  return frames.flatMap((frame) =>
+    frame.kind === "tool-result" && frame.result.toolCallId === id ? [frame.result.view] : [],
+  )
+}
+
+// Live, the follower can read a row later than a reported row waits for its place
+// (`AGENT_STREAM_HELD_ROW_MS`), and the result then goes out first. A create's own row is the only
+// one that records its task's id, and the model names the task by that id in the update. Claude
+// Code writes the task to its store before it returns the create's result, so the update's first
+// frame says what it changed, though the follower has read neither row.
+test("live, an update of a task whose create's row the follower has not read yet says what it changed in its first frame", async () => {
+  const configDir = temp()
+  const transcript = join(configDir, "projects", PROJECT, `${SESSION}.jsonl`)
+  await mkdir(dirname(transcript), { recursive: true })
+  const prompt = chainRow("prompt", null, 0, {
+    message: { content: "Keep a list.", role: "user" },
+    promptSource: "sdk",
+    type: "user",
+  })
+  await writeFile(transcript, jsonl([prompt]))
+  const live = running(undefined, SESSION, {
+    heldRowMs: AGENT_STREAM_HELD_ROW_MS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const at = Date.parse(String(prompt["timestamp"]))
+  const create = { activeForm: "Reading the notes", subject: "Read the notes" }
+  const update = { status: "in_progress", taskId: "1" }
+  const created = { activeForm: "Reading the notes", content: "Read the notes", id: "1" }
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => live.frames(SESSION).some((frame) => frame.kind === "subagents"),
+      "the transcript read through",
+    )
+    await mkdir(join(configDir, "tasks", SESSION), { recursive: true })
+    await writeFile(
+      join(configDir, "tasks", SESSION, "1.json"),
+      JSON.stringify({ ...create, blockedBy: [], blocks: [], id: "1", status: "pending" }),
+    )
+    jest.useFakeTimers()
+    try {
+      live.mod.push(
+        callStep(0, "toolu_create", "TaskCreate", create, at + 1_000),
+        resultReport(
+          "toolu_create",
+          "TaskCreate",
+          "Task #1 created successfully: Read the notes",
+          at + 1_100,
+        ),
+      )
+      await turnsUntil("the create's call", () =>
+        toolCalls(live.frames(SESSION)).has("toolu_create"),
+      )
+      jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+      await turnsUntil(
+        "the create's result",
+        () => resultViews(live.frames(SESSION), "toolu_create").length > 0,
+      )
+      live.mod.push(
+        callStep(1, "toolu_update", "TaskUpdate", update, at + 2_000),
+        resultReport("toolu_update", "TaskUpdate", "Updated task #1 status", at + 2_100),
+      )
+      await turnsUntil("the update's call", () =>
+        toolCalls(live.frames(SESSION)).has("toolu_update"),
+      )
+      jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+      await turnsUntil(
+        "the update's result",
+        () => resultViews(live.frames(SESSION), "toolu_update").length > 0,
+      )
+    } finally {
+      jest.useRealTimers()
+    }
+    expect(resultViews(live.frames(SESSION), "toolu_update")[0]).toEqual({
+      changes: [{ content: "Read the notes", from: "pending", to: "in_progress" }],
+      kind: "plan",
+      plan: { entries: [{ ...created, status: "in_progress" }] },
+    })
+    expect(resultViews(live.frames(SESSION), "toolu_create")[0]).toEqual({
+      changes: [{ content: "Read the notes", to: "pending" }],
+      kind: "plan",
+      plan: { entries: [{ ...created, status: "pending" }] },
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
   }
 })
 

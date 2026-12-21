@@ -918,30 +918,61 @@ const LATER_TURN = rollout.findIndex(
     line.payload.type === "task_started",
 )
 
-// The committed frames' `started` entries are held here to the rollout itself, not to what a host
-// published: the child the spawn record names, its prompt and the nickname Codex gave it, running
-// when the call's output came, as the child's own rollout (`CHILD`) had started its turn at the
-// spawn record's time, and completed once that turn ended.
-test("the committed frames name the spawn_agent call's child as the rollout records it", () => {
-  const spawn = rollout.find(
-    (line) => line.payload.type === "item_completed" && line.payload.item?.id === SPAWN_CALL,
-  )?.payload.item
-  const entry = (state: "running" | "completed") => ({
-    agent: spawn?.receiver_agents?.[0]?.agent_nickname,
-    id: spawn?.receiver_thread_ids?.[0],
+/** A `spawn_agent` call's record, as Codex completes it in the rollout: the threads of the
+ *  children it started, the nickname Codex gave each and the prompt it handed them. */
+interface SpawnRecord {
+  readonly receiver_thread_ids: readonly string[]
+  readonly receiver_agents?: readonly {
+    readonly thread_id: string
+    readonly agent_nickname?: string
+  }[]
+  readonly prompt: string
+}
+
+/** The children `spawn` started, at `state`, as a result that lists them shows them. */
+function spawnedEntries(spawn: SpawnRecord, state: "running" | "completed"): object[] {
+  return spawn.receiver_thread_ids.map((id) => ({
+    agent: spawn.receiver_agents?.find((agent) => agent.thread_id === id)?.agent_nickname,
+    id,
     state,
-    title: spawn?.prompt,
+    title: spawn.prompt,
     transcript: "minted",
+  }))
+}
+
+// Each result's `started` entries are held to the rollout itself, not to frames a host wrote: a
+// call whose record is a `spawn_agent` lists the children the record names, running when the
+// call's output came, as the child's own rollout (`CHILD`) had started its turn at the spawn
+// record's time, and completed once that turn ended; every other call, a `wait` or `close_agent`
+// that names the same child among them, lists none. The committed frames, which the browser case
+// draws, are what the host publishes ("publishes the committed browser frames"), so they hold the
+// same entries.
+test("each result lists as started only the children its call's spawn record names, running when its output came, then completed", () => {
+  const spawns = new Map<string, SpawnRecord>()
+  for (const line of rollout) {
+    const item = line.payload.type === "item_completed" ? line.payload.item : undefined
+    if (item?.type === "CollabAgentToolCall" && item.tool === "spawn_agent")
+      spawns.set(item.id, item)
+  }
+  expect([...spawns.keys()]).toEqual([SPAWN_CALL])
+  const drawn = new Map<string, unknown[]>()
+  for (const frame of minted(live)) {
+    if (frame.kind !== "tool-result") continue
+    const view = frame.result.view
+    const lists = drawn.get(frame.result.toolCallId) ?? []
+    lists.push(view?.kind === "subagent" ? view.started : undefined)
+    drawn.set(frame.result.toolCallId, lists)
+  }
+  const expected = [...drawn].map(([call, lists]) => {
+    const spawn = spawns.get(call)
+    return [
+      call,
+      spawn === undefined
+        ? lists.map(() => undefined)
+        : [spawnedEntries(spawn, "running"), spawnedEntries(spawn, "completed")],
+    ]
   })
-  const committed = (JSON.parse(readFileSync(FRAMES, "utf8")) as AgentStreamFrame[]).flatMap(
-    (frame) =>
-      frame.kind === "tool-result" &&
-      frame.result.toolCallId === SPAWN_CALL &&
-      frame.result.view?.kind === "subagent"
-        ? [frame.result.view.started]
-        : [],
-  )
-  expect(committed).toEqual([[entry("running")], [entry("completed")]])
+  expect(Object.fromEntries(drawn)).toEqual(Object.fromEntries(expected))
 })
 
 let live: AgentStreamFrame[]

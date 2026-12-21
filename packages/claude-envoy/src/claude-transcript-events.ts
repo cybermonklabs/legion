@@ -776,12 +776,15 @@ export function claudeTurnEnds(row: Record<string, unknown>): boolean {
  * turn's input, a person's, a program's or its own task notification's, each of which it writes
  * with the source it took it from (`promptSource`, written by 2.1.310's user-row builder at binary
  * byte 251725032). A prompt that comes while a turn runs is a `queued_command` attachment of that
- * turn, and a call's result, a meta row or a command's output carries no source.
+ * turn, and a call's result, a meta row or a command's output carries no source. A row Claude Code
+ * writes to the transcript alone (`queueTranscriptOnly`), as 2.1.311 writes its notice at a resume
+ * that a background agent didn't finish, has no turn of its own: the next prompt's turn takes it.
  */
 export function claudeTurnStarts(row: Record<string, unknown>): boolean {
   return (
     row["type"] === "user" &&
     row["isMeta"] !== true &&
+    row["queueTranscriptOnly"] !== true &&
     typeof row["promptSource"] === "string" &&
     fields(row["message"])?.["role"] === "user"
   )

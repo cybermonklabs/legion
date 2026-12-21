@@ -34,8 +34,10 @@ body: |-
   is drawn. A background subagent a `SendMessage` call resumes after it finished now runs again as
   that call's work, from the resume, and its later rows are drawn; the call that started it keeps
   its first end and still lists the child, as it is now, and the `SendMessage` call lists none,
-  where the starting call read the later run's time as its own. A call now starts at the time of
-  the row that holds its own call, live,
+  where the starting call read the later run's time as its own; a subagent whose only end is a
+  restart's, with no start and no file of its own read, is not taken over by such a call, so a
+  later record of its run still reaches the call that started it. A call now starts at the time
+  of the row that holds its own call, live,
   after a reload, on a page, in a session taken up later and on a subagent's page, where it read
   the time its response began, seconds early after a long thought or the calls written before it
   in one response; a subagent's pinned row starts with its call. A result now ends at the time of
@@ -51,8 +53,9 @@ body: |-
   the list leaves out while it runs is now counted as running beside the ones it lists, until a
   record of its end or the end of the session's process, where it was counted as ended; an ended
   one left out leaves the count at the session's next turn, a child Claude Code's restart cut
-  ends at the earlier process's end, and the row of its call keeps a child left out as it showed
-  it then. A call
+  ends at the earlier process's end, or at the notice Claude Code writes at the resume that it
+  didn't finish, and stays pinned until the person's next prompt, and the row of its call keeps a
+  child left out as it showed it then. A call
   with no result reads incomplete once Claude Code's own records show its turn ended - a response
   that ends the turn, the row a stop that interrupts the turn writes, or the end of the Claude Code
   process that ran it - in the live view, in a session taken up later and on a page of earlier

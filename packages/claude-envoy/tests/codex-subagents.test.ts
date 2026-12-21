@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
+  type AgentStreamHistoryPage,
   type AgentStreamToolStatus,
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { NO_DELIVERIES } from "../src/codex/codex-inbox"
@@ -18,6 +20,8 @@ import { FakeNats } from "./channel-session-harness"
 
 /** A reader of one rollout's lines, as `transcriptReader` makes one. */
 type RolloutReader = (raw: string) => CodexTranscriptEvent[]
+
+const temp = temporaryDirectories("codex-subagents-")
 
 /** A session none of whose turns has started: every child the list leaves out stays counted. */
 const NO_TURN = { turnStartedAt: () => undefined }
@@ -389,6 +393,40 @@ test("runs a subagent's own task that had ended again as the work of the subagen
   expect(workStatus(subagents, "call_own_send")).toBe("in_progress")
 })
 
+/** A V1 multi-agent record of the call `id` of `tool` that names the subagent `thread` in the
+ *  state `status`, written at `at` (`CollabAgentToolCall`'s `agents_states`). */
+function collabRecord(id: string, tool: string, thread: string, status: string, at: number) {
+  return {
+    at,
+    id,
+    item: { agents: [{ status, thread }], tool, type: "collab" },
+    kind: "tool-item",
+  } as const
+}
+
+// Codex writes a V1 `send_input`'s record before it answers the model, also where the send failed,
+// with the receiver's state after it: `not_found` for a thread it no longer holds
+// (core/src/tools/handlers/multi_agents/send_input.rs:102-139 at rust-v0.171.0). Only a send that
+// reached the subagent runs it again as that call's work.
+test("runs a subagent that had ended again as a V1 send_input's work where the send reached it, and not where Codex held no such thread", () => {
+  const subagents = new CodexSubagents(1_000, NO_TURN)
+  subagents.item(collabRecord("call_spawn", "spawn_agent", "thread-0", "pending_init", 1_000))
+  childLines(subagents, "thread-0", [
+    [1_100, { turn_id: "turn-0", type: "task_started" }],
+    [1_200, { turn_id: "turn-0", type: "task_complete" }],
+  ])
+  expect(workStatus(subagents, "call_spawn")).toBe("completed")
+
+  subagents.item(collabRecord("call_refused", "send_input", "thread-0", "not_found", 2_000))
+  expect(workStatus(subagents, "call_refused")).toBeUndefined()
+  expect(subagents.list().list.map(({ state }) => state)).toEqual(["completed"])
+
+  subagents.item(collabRecord("call_sent", "send_input", "thread-0", "running", 3_000))
+  expect(workStatus(subagents, "call_sent")).toBe("in_progress")
+  expect(workStatus(subagents, "call_spawn")).toBe("completed")
+  expect(subagents.list().list.map(({ state }) => state)).toEqual(["running"])
+})
+
 const SESSION = "codex-subagents"
 const T = Date.parse("2026-12-19T01:00:00.000Z")
 
@@ -735,6 +773,66 @@ test("dates each subagent an earlier process ran with no record of its end at th
   }
 })
 
+// A subagent the list forgot past its cap keeps its page: the cursor its spawn call's result gives
+// it still reads its own rollout, which the session kept as the list forgot it.
+test("pages a subagent's own rows through the cursor its call's result gives it, once the list forgot it past the cap", async () => {
+  const host = await watched(T)
+  const childReaders = new Map<string, RolloutReader>()
+  const rollout = join(temp(), `${threadOf(0)}.jsonl`)
+  writeFileSync(
+    rollout,
+    [
+      line(T + 1, "event_msg", { turn_id: "turn-0", type: "task_started" }),
+      line(T + 2, "response_item", {
+        content: [{ text: "Counting to 0.", type: "output_text" }],
+        id: "msg_child_0",
+        role: "assistant",
+        type: "message",
+      }),
+    ]
+      .map((raw) => `${raw}\n`)
+      .join(""),
+  )
+  try {
+    const read = transcriptReader(NO_DELIVERIES)
+    for (let index = 0; index <= SUBAGENTS; index += 1) {
+      const at = T + index * 10
+      for (const raw of spawnAgentCall(index, threadOf(index), at).lines) {
+        for (const event of read(raw)) host.stream.event(event)
+      }
+      if (index > 0) childTurn(host.stream, childReaders, threadOf(index), at + 1, "task_started")
+      else {
+        const readChild = transcriptReader()
+        for (const raw of readFileSync(rollout, "utf8").trimEnd().split("\n")) {
+          for (const event of readChild(raw)) host.stream.childEvent(threadOf(0), rollout, event)
+        }
+      }
+    }
+    expect(pinnedCounts(host.frames())).toMatchObject({ omitted: 1 })
+    expect(pinnedCounts(host.frames())?.ids).not.toContain(threadOf(0))
+    const transcript = startedDraws(host.frames(), "call_spawn_0").at(-1)?.started?.[0]?.transcript
+    if (transcript === undefined) throw new Error("Expected the forgotten subagent's cursor")
+    host.nats.emit(
+      agentStreamControlSubject(SESSION),
+      JSON.stringify({ before: transcript, type: "history", v: 1 }),
+      "_INBOX.forgotten-page",
+    )
+    const reply = await until("the forgotten subagent's page", () =>
+      host.nats.repliesOn("_INBOX.forgotten-page").at(0),
+    )
+    const page = JSON.parse(reply) as AgentStreamHistoryPage
+    const words = page.frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+        : [],
+    )
+    expect(words).toContain("Counting to 0.")
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
 /** A V2 `followup_task` call that hands the subagent at `/root/counter_<index>`, its thread
  *  `thread`, a later task at `at`, with its `SubAgentActivity` `interacted` record and its
  *  output (core/src/tools/handlers/multi_agents_v2/message_tool.rs:86-98 at rust-v0.171.0). */
@@ -809,6 +907,138 @@ test("runs a subagent a followup_task hands a later task after it ended as that 
     await host.nats.close()
   }
 })
+
+/** The V2 `SubAgentActivity` `completed` record of the subagent at `/root/counter_<index>`, its
+ *  thread `thread`, that Codex writes in the parent's rollout as the subagent's turn completes, at
+ *  `at` (`fixtures/codex/rollout-0.171.0-v2.jsonl` line 20). */
+function completedActivity(index: number, thread: string, at: number): string {
+  return line(at, "event_msg", {
+    completed_at_ms: at,
+    item: {
+      agent_path: `/root/counter_${index}`,
+      agent_thread_id: thread,
+      id: `subagent-completed-${index}-${at}`,
+      kind: "completed",
+      type: "SubAgentActivity",
+    },
+    started_at_ms: at,
+    type: "item_completed",
+  })
+}
+
+/** A V1 multi-agent call `id` of `tool` that names the subagent `thread` in the state `state` at
+ *  `at`: its call, its `CollabAgentToolCall` record and its output. */
+function collabCall(id: string, tool: string, thread: string, state: unknown, at: number) {
+  return [
+    line(at, "response_item", {
+      arguments: JSON.stringify({ target: thread }),
+      call_id: id,
+      id: `fc_${id}`,
+      name: tool,
+      type: "function_call",
+    }),
+    line(at, "event_msg", {
+      completed_at_ms: at,
+      item: {
+        agents_states: { [thread]: state },
+        id,
+        receiver_thread_ids: [thread],
+        status: "completed",
+        tool,
+        type: "CollabAgentToolCall",
+      },
+      type: "item_completed",
+    }),
+    line(at, "response_item", {
+      call_id: id,
+      id: `fco_${id}`,
+      output: "{}",
+      type: "function_call_output",
+    }),
+  ]
+}
+
+/** A subagent's start, a later task to it, and the parent's records of each of its two turns'
+ *  ends, at `T` + 1 000 and + 3 000, as each form writes them in the parent's rollout: the spawn
+ *  call and the call that hands the later task, with their lines in the parent's order. */
+const laterTasks = [
+  [
+    "a V2 followup_task",
+    () => {
+      const spawn = startingCalls[1]?.[1](0, threadOf(0), T)
+      if (spawn === undefined) throw new Error("no V2 spawn form")
+      const later = followupCall(0, threadOf(0), T + 2_000)
+      return {
+        later: later.call,
+        lines: [
+          ...spawn.lines,
+          completedActivity(0, threadOf(0), T + 1_000),
+          ...later.lines,
+          completedActivity(0, threadOf(0), T + 3_000),
+        ],
+        spawn: spawn.call,
+      }
+    },
+  ],
+  [
+    "a V1 send_input",
+    () => {
+      const spawn = spawnAgentCall(0, threadOf(0), T)
+      const done = { completed: "Done." }
+      return {
+        later: "call_send_0",
+        lines: [
+          ...spawn.lines,
+          ...collabCall("call_wait_0", "wait", threadOf(0), done, T + 1_000),
+          ...collabCall("call_send_0", "send_input", threadOf(0), "running", T + 2_000),
+          ...collabCall("call_wait_1", "wait", threadOf(0), done, T + 3_000),
+        ],
+        spawn: spawn.call,
+      }
+    },
+  ],
+] as const
+
+// A process that reads the rollout again, `codex resume` (records all written before it began)
+// or the same Codex process after a plugin restart (records written since), reads the parent's
+// rollout whole before a subagent's own: the parent's record that the subagent's turn completed
+// says it ran, so the spawn keeps the end of its run and the later task's run is the run of the
+// call that handed it, as live.
+const rereads = laterTasks.flatMap(([form, written]) => [
+  [form, "after a codex resume", T + 60_000, written] as const,
+  [form, "after a re-read in the same Codex process", T, written] as const,
+])
+test.each(rereads)(
+  "reads %s's later task as that call's run and the spawn as it ended, %s",
+  async (_form, _label, since, written) => {
+    const host = await watched(since)
+    try {
+      const { later, lines, spawn } = written()
+      const read = transcriptReader(NO_DELIVERIES)
+      for (const raw of lines) for (const event of read(raw)) host.stream.event(event)
+      const childReaders = new Map<string, RolloutReader>()
+      childTurn(host.stream, childReaders, threadOf(0), T + 1, "task_started")
+      childTurn(host.stream, childReaders, threadOf(0), T + 1_000, "task_complete")
+      childTurn(host.stream, childReaders, threadOf(0), T + 2_001, "task_started")
+      childTurn(host.stream, childReaders, threadOf(0), T + 3_000, "task_complete")
+      const ended = (call: string) => {
+        const frame = host
+          .frames()
+          .findLast((each) => each.kind === "tool-result" && each.result.toolCallId === call)
+        return frame?.kind === "tool-result"
+          ? { endedAt: frame.result.endedAt, status: frame.result.status }
+          : undefined
+      }
+      expect({ later: ended(later), spawn: ended(spawn) }).toEqual({
+        later: { endedAt: T + 3_000, status: "completed" },
+        spawn: { endedAt: T + 1_000, status: "completed" },
+      })
+    } finally {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  },
+)
 
 // A subagent's process is the session's: one whose records were all written before this process
 // began to follow the session, with no end of it, ended with that earlier process.

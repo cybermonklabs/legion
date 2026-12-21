@@ -166,12 +166,14 @@ function promptText(value: unknown): string | undefined {
 
 /**
  * The words of the task notification the transcript row `row` holds, in each shape Claude Code
- * writes one: the row of a turn's input it hands the model under the task-notification origin;
- * that row with no origin, or the engine's or an unclassified one, where a notice was consumed
- * between turns and stored without the task fields; and a `queued_command` attachment of the
- * task-notification mode, as a notification delivered mid-turn is. A row's content is its text or
- * its text blocks. Undefined for any other row: a person can type the same words, but not under
- * the system's prompt source.
+ * writes one: the row of a turn's input it hands the model under the task-notification origin,
+ * which is its own record that it wrote the row, whatever its `turnOrigin` (2.1.311 writes none on
+ * its notice at a resume that a background agent didn't finish); that row with no origin, or the
+ * engine's or an unclassified one, where a notice was consumed between turns and stored without
+ * the task fields; and a `queued_command` attachment of the task-notification mode, as a
+ * notification delivered mid-turn is. A row's content is its text or its text blocks. Undefined
+ * for any other row: a person can type the same words, but not under the system's prompt source,
+ * and a person's prompt carries no origin of its own.
  */
 export function transcriptTaskNotification(row: Record<string, unknown>): string | undefined {
   if (row["type"] === "user") {
@@ -179,10 +181,11 @@ export function transcriptTaskNotification(row: Record<string, unknown>): string
     const text = message?.["role"] === "user" ? promptText(message["content"]) : undefined
     if (row["promptSource"] !== "system" || text === undefined) return undefined
     const origin = fieldsOf(row["origin"])?.["kind"]
-    const recorded =
-      row["turnOrigin"] === "task_notification" && origin === TASK_NOTIFICATION_ORIGIN
     const unnamed = origin === undefined || origin === "engine" || origin === "unclassified"
-    return recorded || (unnamed && taskNotificationIn(text) !== undefined) ? text : undefined
+    return origin === TASK_NOTIFICATION_ORIGIN ||
+      (unnamed && taskNotificationIn(text) !== undefined)
+      ? text
+      : undefined
   }
   return queuedTaskNotification(row)
 }

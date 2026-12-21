@@ -8,9 +8,10 @@
 // ./dist/envoy-channel.js --host codex` in the version's directory, with no PLUGIN_DATA. Then it
 // deletes the directory as Codex does, and asks the server for what it starts after its own start:
 // the `dispatch` tool's command from `dist/dispatch.js`, a child that inherits its working
-// directory (Codex 0.179.0's `codex queue` exits "failed to resolve config cwd" in a deleted one),
-// and the standby a shared app server's owner starts. The control row takes away the copy the
-// server runs from (`../src/codex/codex-runtime`), and sees the failure a server without it has.
+// directory, such as the `codex app-server` the plugin puts a line in with where no app-server
+// daemon runs, and the standby a shared app server's owner starts. The control row takes away the
+// copy the server runs from (`../src/codex/codex-runtime`), and sees the failure a server without
+// it has.
 
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
@@ -144,7 +145,7 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
       answer: HELP,
       stderr: "",
     })
-    // The directory the server's other children start in, `codex queue` among them.
+    // The directory the server's other children start in, its own `codex app-server` among them.
     const cwd = workingDirectory(server.pid)
     expect(cwd).toStartWith(join(codexRuntimesDirectory(state), "10.4.0-"))
     expect(existsSync(join(cwd, "dist", "dispatch.js"))).toBe(true)

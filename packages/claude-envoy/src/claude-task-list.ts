@@ -1,5 +1,6 @@
 // The one to-do list of a Claude Code session: its task tools' updates, the session's and each
 // subagent's, folded in the order Claude Code applied them, and the list Claude Code keeps itself.
+import { readdirSync, readFileSync } from "node:fs"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
@@ -7,6 +8,7 @@ import {
   type AgentStreamPlanEntry,
   capAgentStreamPlan,
 } from "@legion/contracts"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import { isNativeClaudeSessionId } from "./claude-session"
 import { claudePlanStatus, fieldsOf, planEntry, stringOf } from "./claude-tool-kinds"
 
@@ -56,6 +58,37 @@ export function taskId(value: unknown): string | undefined {
   return stringOf(value)
 }
 
+/** The names Claude Code gives the task files of its store. */
+const TASK_FILE = /^[\w-]+\.json$/
+
+/** The task a file of Claude Code's store holds, from its `body`, or undefined for none. */
+function storedTask(body: string | undefined): ClaudeStoredTask | undefined {
+  let parsed: unknown
+  try {
+    parsed = body === undefined ? undefined : JSON.parse(body)
+  } catch {
+    return undefined
+  }
+  const task = fieldsOf(parsed)
+  const id = taskId(task?.["id"])
+  const { activeForm, description, status, subject } = task ?? {}
+  if (id === undefined || typeof subject !== "string" || typeof status !== "string")
+    return undefined
+  return {
+    activeForm: stringOf(activeForm),
+    description: typeof description === "string" ? description : undefined,
+    id,
+    status,
+    subject,
+  }
+}
+
+/** Claude Code numbers its tasks in the order it creates them. */
+function byCreation(left: ClaudeStoredTask, right: ClaudeStoredTask): number {
+  const byNumber = Number(left.id) - Number(right.id)
+  return Number.isNaN(byNumber) || byNumber === 0 ? left.id.localeCompare(right.id) : byNumber
+}
+
 /** Claude Code's store of the session's list, oldest task first, or undefined where it keeps no
  *  store for the session. */
 export async function readClaudeTaskStore(
@@ -68,31 +101,39 @@ export async function readClaudeTaskStore(
   if (names === undefined) return undefined
   const tasks: ClaudeStoredTask[] = []
   for (const name of names) {
-    if (!/^[\w-]+\.json$/.test(name)) continue
-    const body = await readFile(join(directory, name), "utf8").catch(() => undefined)
-    let parsed: unknown
-    try {
-      parsed = body === undefined ? undefined : JSON.parse(body)
-    } catch {
-      continue
-    }
-    const task = fieldsOf(parsed)
-    const id = taskId(task?.["id"])
-    const { activeForm, description, status, subject } = task ?? {}
-    if (id === undefined || typeof subject !== "string" || typeof status !== "string") continue
-    tasks.push({
-      activeForm: stringOf(activeForm),
-      description: typeof description === "string" ? description : undefined,
-      id,
-      status,
-      subject,
-    })
+    if (!TASK_FILE.test(name)) continue
+    const task = storedTask(await readFile(join(directory, name), "utf8").catch(() => undefined))
+    if (task !== undefined) tasks.push(task)
   }
-  // Claude Code numbers its tasks in the order it creates them.
-  return tasks.sort((left, right) => {
-    const byNumber = Number(left.id) - Number(right.id)
-    return Number.isNaN(byNumber) || byNumber === 0 ? left.id.localeCompare(right.id) : byNumber
-  })
+  return tasks.sort(byCreation)
+}
+
+/** `readClaudeTaskStore` read before it returns, for a frame the publisher builds in one pass. */
+export function readClaudeTaskStoreNow(
+  configDir: string,
+  sessionId: string,
+): ClaudeStoredTask[] | undefined {
+  if (!isNativeClaudeSessionId(sessionId)) return undefined
+  const directory = join(configDir, "tasks", sessionId)
+  let names: string[]
+  try {
+    names = readdirSync(directory)
+  } catch {
+    return undefined
+  }
+  const tasks: ClaudeStoredTask[] = []
+  for (const name of names) {
+    if (!TASK_FILE.test(name)) continue
+    let body: string | undefined
+    try {
+      body = readFileSync(join(directory, name), "utf8")
+    } catch {
+      body = undefined
+    }
+    const task = storedTask(body)
+    if (task !== undefined) tasks.push(task)
+  }
+  return tasks.sort(byCreation)
 }
 
 /** The store's tasks as the list a viewer pins. */
@@ -155,8 +196,12 @@ export class ClaudeTaskList {
   #events: TaskEvent[] = []
   #added = 0
   /** The updates whose results were drawn from their calls' arguments before their rows were read
-   *  (`preview`), in the order they were drawn, each until its row's own update is added. */
+   *  (`preview`), in the order they were drawn, each until its row's own update is added or its
+   *  row says Claude Code refused it (`refuse`). */
   #previewed: { readonly toolCallId: string; readonly change: ClaudeTaskChange }[] = []
+  /** The calls whose updates Claude Code refused, which no preview draws, their newest
+   *  `TASK_EVENTS_MAX`. */
+  readonly #refused = new Set<string>()
 
   /** Takes one update, at `at` (undefined: after every update so far). */
   add(at: number | undefined, toolCallId: string, change: ClaudeTaskChange): void {
@@ -174,26 +219,41 @@ export class ClaudeTaskList {
     if (this.#events.length > TASK_EVENTS_MAX) this.#compact()
   }
 
+  /** Claude Code refused the update of the call `toolCallId`, so it changed nothing: its preview
+   *  goes, and the call draws none again. */
+  refuse(toolCallId: string): void {
+    this.#previewed = this.#previewed.filter((drawn) => drawn.toolCallId !== toolCallId)
+    rememberBounded(this.#refused, toolCallId, TASK_EVENTS_MAX)
+  }
+
   /**
-   * The list right before and right after the update `change` the call `toolCallId` makes, where
-   * its result is drawn before its row is read, as a result the mod reports can be: on the list
-   * every update read so far makes, and each update drawn so before it, in the order they were
-   * drawn. Kept until the row's own update is added, which then says it.
+   * The list right before and right after the update the call `toolCallId` makes, where its result
+   * is drawn before its row is read, as a result the mod reports can be: on the list every update
+   * read so far makes, and each update drawn so before it, in the order they were drawn. `draw`
+   * gives the update at the call's first preview, which each later one keeps; undefined where it
+   * gives none, or for a call whose update Claude Code refused. Kept until the row's own update is
+   * added, which then says it.
    */
   preview(
     toolCallId: string,
-    change: ClaudeTaskChange,
-  ): { readonly previous: AgentStreamPlan; readonly plan: AgentStreamPlan } {
-    let index = this.#previewed.findIndex((drawn) => drawn.toolCallId === toolCallId)
-    if (index === -1) {
-      this.#previewed.push({ change, toolCallId })
+    draw: () => ClaudeTaskChange | undefined,
+  ): { readonly previous: AgentStreamPlan; readonly plan: AgentStreamPlan } | undefined {
+    if (this.#refused.has(toolCallId)) return undefined
+    let own = this.#previewed.find((drawn) => drawn.toolCallId === toolCallId)
+    if (own === undefined) {
+      const change = draw()
+      if (change === undefined) return undefined
+      own = { change, toolCallId }
+      this.#previewed.push(own)
       if (this.#previewed.length > PREVIEWS_MAX) this.#previewed.shift()
-      index = this.#previewed.length - 1
     }
     const entries = this.#entries(this.#events.length)
-    for (const drawn of this.#previewed.slice(0, index)) applyChange(entries, drawn.change)
+    for (const drawn of this.#previewed) {
+      if (drawn === own) break
+      applyChange(entries, drawn.change)
+    }
     const previous = capAgentStreamPlan([...entries.values()])
-    applyChange(entries, change)
+    applyChange(entries, own.change)
     return { plan: capAgentStreamPlan([...entries.values()]), previous }
   }
 
@@ -211,10 +271,14 @@ export class ClaudeTaskList {
     return this.#events.at(-1)?.at
   }
 
-  /** The ids of the tasks the updates created. */
-  createdIds(): Set<string> {
+  /** The ids of the tasks the updates created, and with `previewed` also those of the creates
+   *  drawn before their rows were read (`preview`). */
+  createdIds(previewed = false): Set<string> {
     const ids = new Set<string>()
-    for (const { change } of this.#events) if (change.kind === "create") ids.add(change.id)
+    const drawn = previewed ? this.#previewed : []
+    for (const { change } of [...this.#events, ...drawn]) {
+      if (change.kind === "create") ids.add(change.id)
+    }
     return ids
   }
 

@@ -4,8 +4,8 @@
 // When Codex installs a plugin version, it deletes every other version's directory in its plugin
 // cache, also while servers it started from one still run (README.md, "Codex CLI"). After its
 // start a server runs `dist/dispatch.js` for each `dispatch` tool call and its own bundle again
-// for each standby, and starts `codex queue`, `codex app-server` and `tmux` in its working
-// directory, so each of those needs the build on disk for as long as the server runs.
+// for each standby, and starts `codex app-server` and `tmux` in its working directory, so each of
+// those needs the build on disk for as long as the server runs.
 import { createHash, randomUUID } from "node:crypto"
 import {
   cp,

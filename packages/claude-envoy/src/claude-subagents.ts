@@ -371,9 +371,9 @@ export interface ClaudeSubagentsOptions {
  */
 export class ClaudeSubagents {
   readonly #options: ClaudeSubagentsOptions
-  /** Each child the work forgot past its limit, as the row of its call showed it then, and its
-   *  file. */
-  readonly #forgotten = new ForgottenChildren()
+  /** The row of each child's call, from the work's facts, or as it showed the child once the work
+   *  forgot it past its limit, and that child's file. */
+  readonly #forgotten: ForgottenChildren<ClaudeChild>
   readonly #starts = new Map<string, StartRecord>()
   /** The child each subagent call of the session's, or of a child's own, started, by the call. */
   readonly #callChildren = new Map<string, string>()
@@ -400,6 +400,9 @@ export class ClaudeSubagents {
 
   constructor(options: ClaudeSubagentsOptions) {
     this.#options = options
+    this.#forgotten = new ForgottenChildren(options.work, (id, child, state) =>
+      this.#entry(id, child, state),
+    )
   }
 
   /** The follower found the session's transcript at `path`: its subagents' files are beside it. */
@@ -427,12 +430,8 @@ export class ClaudeSubagents {
   forget(id: string, child: ClaudeChild, pastLimit: boolean): void {
     child.follower?.stop()
     child.follower = undefined
-    const state = this.#options.work.state(id)?.state
-    if (!pastLimit || state === undefined || this.#directory === undefined) return
-    this.#forgotten.keep(id, {
-      path: join(this.#directory, `agent-${id}.jsonl`),
-      started: this.#entry(id, child, state),
-    })
+    if (this.#directory === undefined) return
+    this.#forgotten.forgot(id, child, pastLimit, join(this.#directory, `agent-${id}.jsonl`))
   }
 
   /** A subagent call the session made at `at`, as the call `toolCallId` with `input`. */
@@ -588,11 +587,7 @@ export class ClaudeSubagents {
    *  transcript cursor, for a child the work forgot past its limit as that row showed it then, in
    *  the state the work still gives it; undefined for a child the session's work never held. */
   startedChild(id: string): AgentStreamStartedChild | undefined {
-    const { work } = this.#options
-    const child = work.facts(id)
-    const state = work.state(id)?.state
-    if (child === undefined) return this.#forgotten.started(id, state)
-    return state === undefined ? undefined : this.#entry(id, child, state)
+    return this.#forgotten.started(id)
   }
 
   /** The child `id` of `child` in `state`, as the row of a result that lists it shows it. */

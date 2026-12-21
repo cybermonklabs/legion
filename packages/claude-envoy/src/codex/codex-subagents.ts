@@ -142,9 +142,9 @@ export class CodexSubagents implements CodexCallWork {
   readonly #since: number
   readonly #work: AgentWork<Child>
   readonly #mint: (body: string) => string | undefined
-  /** Each child the work forgot past its limit, as the row of its call showed it then, and its
-   *  rollout, so that row and its page outlive the work's facts of it. */
-  readonly #forgotten = new ForgottenChildren()
+  /** The row of each child's call, from the work's facts, or as it showed the child once the work
+   *  forgot it past its limit, and that child's rollout. */
+  readonly #forgotten: ForgottenChildren<Child>
 
   /** `callsMoved` names the calls whose `callStatus` a lifecycle event moved, as it moves, `mint`
    *  is the publisher's `mintCursor`, which signs the cursor of each child's own rows, and
@@ -162,16 +162,12 @@ export class CodexSubagents implements CodexCallWork {
     this.#mint = options.mint ?? (() => undefined)
     this.#work = new AgentWork<Child>({
       ...(options.callsMoved !== undefined && { callsMoved: options.callsMoved }),
-      forget: (id, facts, pastLimit) => {
-        const state = this.#work.state(id)?.state
-        if (!pastLimit || state === undefined) return
-        this.#forgotten.keep(id, {
-          started: this.#entry(id, facts, state),
-          ...(facts.path !== undefined && { path: facts.path }),
-        })
-      },
+      forget: (id, facts, pastLimit) => this.#forgotten.forgot(id, facts, pastLimit, facts.path),
       turnStartedAt: options.turnStartedAt,
     })
+    this.#forgotten = new ForgottenChildren(this.#work, (id, facts, state) =>
+      this.#entry(id, facts, state),
+    )
     this.#work.processGone(since - 1)
   }
 
@@ -240,10 +236,7 @@ export class CodexSubagents implements CodexCallWork {
    *  limit as that row showed it then, in the state the work still gives it; undefined for a child
    *  the session's work never held. */
   startedChild(id: string): AgentStreamStartedChild | undefined {
-    const facts = this.#work.facts(id)
-    const state = this.#work.state(id)?.state
-    if (facts === undefined) return this.#forgotten.started(id, state)
-    return state === undefined ? undefined : this.#entry(id, facts, state)
+    return this.#forgotten.started(id)
   }
 
   /** The child `id` of `facts` in `state`, as the row of a result that lists it shows it. */
@@ -298,7 +291,10 @@ export class CodexSubagents implements CodexCallWork {
    *  child's turn where V2's `send_message` only queues its message
    *  (core/src/tools/handlers/multi_agents_v2/followup_task.rs:43, send_message.rs:43 at
    *  rust-v0.171.0), a V1 `send_input`, which starts or steers its turn
-   *  (core/src/agent/control.rs:138-168), and a task tool's `send_message_to_thread`. */
+   *  (core/src/agent/control.rs:138-168), and a task tool's `send_message_to_thread`. Codex writes
+   *  a V1 `send_input`'s record also where the send failed, naming the receiver `not_found` where
+   *  it held no such thread (core/src/tools/handlers/multi_agents/send_input.rs:102-139), and such
+   *  a send runs nothing. */
   #linked(event: ToolItemEvent, call?: ToolCallEvent, name = call?.name): boolean {
     const { item } = event
     const at = dated(item.endedAt ?? event.at)
@@ -315,7 +311,7 @@ export class CodexSubagents implements CodexCallWork {
         changed = this.#work.resumed(item.thread, event.id, began) || changed
       }
       if (item.activity === "completed") {
-        changed = this.#ended(item.thread, "completed", at) || changed
+        changed = this.#ended(item.thread, "completed", at, true) || changed
       }
       if (item.activity === "interrupted") {
         changed = this.#ended(item.thread, "incomplete", at) || changed
@@ -352,7 +348,7 @@ export class CodexSubagents implements CodexCallWork {
             () => codexCallFields(codexItemTool(item), undefined, { at: event.at, item }).title,
           ) || changed
       }
-      if (item.tool === "send_input") {
+      if (item.tool === "send_input" && agent.status !== "not_found") {
         changed = this.#work.resumed(agent.thread, event.id, began) || changed
       }
       const child = this.#work.facts(agent.thread)
@@ -544,18 +540,21 @@ export class CodexSubagents implements CodexCallWork {
     return at !== undefined && at >= this.#since && this.#work.running(thread, at)
   }
 
-  /** A record written at `at` says the child `thread` ended as `end`; whether its state changed. */
-  #ended(thread: string, end: AgentWorkEnd, at: number | undefined): boolean {
-    return this.#work.ended(thread, { state: end, ...when(at) })
+  /** A record written at `at` says the child `thread` ended as `end`, and with `ran` that a run of
+   *  it started, so the end holds also for a child an earlier process's end ended before any of
+   *  its own records was read (`AgentWork`'s `ended`); whether its state changed. */
+  #ended(thread: string, end: AgentWorkEnd, at: number | undefined, ran = false): boolean {
+    return this.#work.ended(thread, { state: end, ...when(at), ...(ran && { ran }) })
   }
 
   /** A state a multi-agent record written at `at` reports for the child `thread`; whether the
-   *  child changed. */
+   *  child changed. A report that the child completed or errored is of the end of a turn it took,
+   *  so it says a run of it started. */
   #report(thread: string, status: string | undefined, at: number | undefined): boolean {
     const state = reported(status)
     if (state === undefined) return false
     if (state === "running") return this.#runs(thread, at)
-    return this.#ended(thread, state, at)
+    return this.#ended(thread, state, at, state !== "incomplete")
   }
 
   /** The child's call of the tool `name`, titled `title` where its fields name one: it counts,

@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { AGENT_STREAM_PROTOCOL, AGENT_STREAM_TOOL_LIMITS } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { ClaudeSessionRecords } from "../src/claude-session-records"
-import { chainRow, type Row } from "./agent-stream-claude-records-harness"
+import { chainRow, jsonl, type Row } from "./agent-stream-claude-records-harness"
 import { SESSION } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
 
@@ -156,7 +156,8 @@ const OWN = { status: "completed" } as const
  * while it runs. Each runs in the background where `background`, and the result of its call
  * launches it; else Claude Code runs each in the foreground, where its call's result is its end,
  * so none has a result yet and each is found by its meta file. Each list the publisher is handed,
- * with its counts, and each result it is asked to draw again after the records let go of child 0.
+ * with its counts, each result it is asked to draw again after the records let go of child 0, and
+ * the messages of each page it is asked to draw.
  */
 async function pastTheCap(background: boolean) {
   const configDir = temp()
@@ -169,15 +170,19 @@ async function pastTheCap(background: boolean) {
     readonly runningOmitted: number | undefined
   }[] = []
   const redrawn: string[] = []
+  const paged: unknown[][] = []
   const records = new ClaudeSessionRecords({
     configDir,
     framesSubject: () => "frames",
     pollMs: 20,
     publisher: {
-      adapterPage: (sessionID, messages) => ({
-        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
-        start: messages.length,
-      }),
+      adapterPage: (sessionID, messages) => {
+        paged.push([...messages])
+        return {
+          page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+          start: messages.length,
+        }
+      },
       mintCursor: () => undefined,
       redrawCall: () => {},
       redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
@@ -245,7 +250,7 @@ async function pastTheCap(background: boolean) {
   await waitFor(async () => lists.at(-1)?.omitted === 1, "the oldest child left out")
   const redrawnAtCap = redrawn.slice(atCap)
   redrawn.length = 0
-  return { fed, lists, records, redrawn, redrawnAtCap, subagents }
+  return { fed, lists, paged, records, redrawn, redrawnAtCap, subagents }
 }
 
 /** The task notification Claude Code hands the session as the background child `index` stops,
@@ -333,6 +338,44 @@ test("a background subagent left out past the cap keeps its row on the call that
       title: "Task 0",
     })
     expect(redrawnAtCap).not.toContain(launchOf(0))
+  } finally {
+    records.stop()
+  }
+})
+
+// A child the records let go of past the cap keeps its page: a cursor of its own rows still reads
+// its file, which the records kept as they let go of it, and no other child's.
+test("a background subagent left out past the cap keeps the page of its own rows", async () => {
+  const { paged, records, subagents } = await pastTheCap(true)
+  const childRow = (uuid: string, offset: number, fields: Row): Row => ({
+    agentId: childOf(0),
+    isSidechain: true,
+    sessionId: SESSION,
+    timestamp: new Date(Date.parse("2026-12-18T09:00:00.000Z") + offset).toISOString(),
+    uuid,
+    ...fields,
+  })
+  try {
+    await writeFile(
+      join(subagents, `agent-${childOf(0)}.jsonl`),
+      jsonl([
+        childRow("child-prompt", 100, { message: { content: "go", role: "user" }, type: "user" }),
+        childRow("child-answer", 200, {
+          message: {
+            content: [{ text: "Working on Task 0.", type: "text" }],
+            id: "msg_child_0",
+            role: "assistant",
+          },
+          type: "assistant",
+        }),
+      ]),
+    )
+    expect(await records.answerCursor(SESSION, `s:${childOf(0)}`)).toBeDefined()
+    expect(paged.at(-1)).toMatchObject([
+      { content: [{ text: "go", type: "text" }], role: "user" },
+      { content: [{ text: "Working on Task 0.", type: "text" }], role: "assistant" },
+    ])
+    expect(await records.answerCursor(SESSION, "s:a0000000000000fff")).toBeUndefined()
   } finally {
     records.stop()
   }

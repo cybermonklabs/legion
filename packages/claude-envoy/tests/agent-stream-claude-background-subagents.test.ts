@@ -41,6 +41,7 @@ import {
   type Running,
   running,
   SESSION,
+  settle,
   watchRequest,
 } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
@@ -1788,88 +1789,273 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   }
 })
 
-/** A call of the session's that starts the background child `agent`, and the row of its launch,
- *  at `offset` and `offset + 10`, after the row `parent`. */
-function launchedRows(index: number, agent: string, parent: string, offset: number): Row[] {
-  const call = `toolu_restart_${index}`
-  return [
-    chainRow(`call-${index}`, parent, offset, {
-      message: {
-        content: [
-          {
-            id: call,
-            input: { description: `Wait ${index}`, prompt: "wait", run_in_background: true },
-            name: "Agent",
-            type: "tool_use",
-          },
-        ],
-        id: `msg_restart_${index}`,
-        model: "claude-haiku-4-5",
-        role: "assistant",
-      },
-      type: "assistant",
-    }),
-    chainRow(`launched-${index}`, `call-${index}`, offset + 10, {
-      message: {
-        content: [{ content: "launched", tool_use_id: call, type: "tool_result" }],
-        role: "user",
-      },
-      toolUseResult: { agentId: agent, isAsync: true, status: "async_launched" },
-      type: "user",
-    }),
-  ]
+/**
+ * A real Claude Code 2.1.311 session killed (`kill -USR1`) and resumed while two background
+ * subagents ran (`./fixtures/claude-2.1.311-restart`, the API request records dropped, each
+ * attachment row cut to its type and the run's paths replaced): `RESTART_WAITING`, which Claude
+ * Code had reported completed while it waits on work of its own, and `RESTART_STOPPED`, started
+ * in the last turn before the kill. At the resume Claude Code writes its notice that
+ * `RESTART_STOPPED` didn't finish, to the transcript alone (`queueTranscriptOnly`), and the
+ * person's next prompt starts the next turn.
+ */
+const RESTART = join(import.meta.dir, "fixtures", "claude-2.1.311-restart")
+const RESTART_SESSION = "028c9d51-8fa6-4d2c-8e53-56648db03710"
+const RESTART_STOPPED = "a4b33346f64a50752"
+const RESTART_WAITING = "ada15a073aaf7f505"
+/** A start of the resumed process: between the last row the killed process wrote (14:41:03.763)
+ *  and the first the new one wrote (14:41:52.542), at or before its first MCP log (14:41:50.381). */
+const RESTARTED_AT = Date.parse("2026-12-21T14:41:50.000Z")
+
+/** The recorded session's rows, its transcript written through the row before the resume's
+ *  queue records of the notice, and the options of a view that takes it up as the resumed
+ *  process does. */
+async function resumedSession() {
+  const configDir = temp()
+  await cp(RESTART, configDir, { recursive: true })
+  const transcript = join(configDir, "projects", PROJECT, `${RESTART_SESSION}.jsonl`)
+  const rows = await recordedRows(transcript)
+  const notice = rows.findIndex((row) => row["queueTranscriptOnly"] === true)
+  const prompt = rows.findIndex((row, index) => index > notice && row["promptSource"] === "sdk")
+  const beforeNotice = rows.findLastIndex(
+    (row, index) => index < notice && row["type"] !== "queue-operation",
+  )
+  if (notice === -1 || prompt === -1) throw new Error("Expected the notice and the next prompt")
+  await writeFile(transcript, jsonl(rows.slice(0, beforeNotice + 1)))
+  return {
+    afterNotice: rows.slice(beforeNotice + 1, notice + 1),
+    fromPrompt: rows.slice(prompt),
+    noticeRow: rows[notice] ?? {},
+    options: {
+      transcript: { configDir, processStarted: RESTARTED_AT, sessionId: RESTART_SESSION },
+    },
+    transcript,
+  }
 }
 
-// Claude Code restarted while two background children ran: no record ended them, so each ended
-// with the earlier process, at its end, and leaves the pins at the session's next turn, live and
-// in a replay.
-test("two background subagents a restart of Claude Code cut end where the earlier process ended, and leave the frame at the next turn, live and in a replay", async () => {
-  const configDir = temp()
-  const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
-  await mkdir(dirname(transcript), { recursive: true })
-  const children = ["a1111111111111111", "a2222222222222222"]
-  await writeFile(
-    transcript,
-    jsonl([
-      chainRow("prompt", null, 0, {
-        message: { content: "start two", role: "user" },
-        promptSource: "sdk",
-        type: "user",
-      }),
-      ...launchedRows(1, children[0] ?? "", "prompt", 100),
-      ...launchedRows(2, children[1] ?? "", "launched-1", 200),
-    ]),
+/** Each subagent the newest `subagents` frame of `frames` pins, as its id, state and end. */
+function pinnedEnds(frames: readonly AgentStreamFrame[]): unknown[] {
+  return subagentsOf(frames)
+    .map(({ endedAt, id, state }) => [id, state, endedAt])
+    .sort()
+}
+
+/** The frame of `frames` that draws the row `uuid` as an event, where one does. */
+function eventFrame(frames: readonly AgentStreamFrame[], uuid: unknown) {
+  const frame = frames.find(
+    (each) => each.kind === "message" && each.message.id === `e:${String(uuid)}`,
   )
-  const processStarted = Date.parse("2026-12-18T09:00:10.000Z")
-  const live = running(undefined, SESSION, {
-    transcript: { configDir, processStarted, sessionId: SESSION },
-  })
+  return frame?.kind === "message" ? frame.message : undefined
+}
+
+// Claude Code's notice at the resume is its own row under the task-notification origin, with no
+// `turnOrigin`: the view draws it as Claude Code's notice naming the subagent it is about, with
+// its summary alone, live and in a later process's replay, never as a prompt.
+test("Claude Code 2.1.311's notice at a resume that a background subagent didn't finish is drawn as its notice naming that subagent, with its summary alone, live and after a reload", async () => {
+  const { afterNotice, noticeRow, options, transcript } = await resumedSession()
+  const id = noticeRow["uuid"]
+  const words = String((noticeRow["message"] as Row | undefined)?.["content"])
+  const summary = /<summary>(.*)<\/summary>/.exec(words)?.[1]
+  const output = /<output-file>(.*)<\/output-file>/.exec(words)?.[1] ?? ""
+  const note = /<note>([^<]*)/.exec(words)?.[1]?.slice(0, 40) ?? ""
+  expect([summary ?? "", output, note].map((part) => part.length > 0)).toEqual([true, true, true])
+  const shown = {
+    parts: [
+      { text: "Claude Code task notification:", type: "text" },
+      { text: summary, type: "text" },
+    ],
+    subagentIds: [RESTART_STOPPED],
+  }
+  const live = running(undefined, RESTART_SESSION, options)
   try {
-    await live.control(SESSION, watchRequest)
+    await live.control(RESTART_SESSION, watchRequest)
     await waitFor(
-      async () => subagentsOf(live.frames(SESSION)).length === 2,
-      "the two subagents taken up",
+      async () => subagentsOf(live.frames(RESTART_SESSION)).length > 0,
+      "the session taken up",
     )
-    expect(
-      subagentsOf(live.frames(SESSION)).map(({ endedAt, id, state }) => [id, state, endedAt]),
-    ).toEqual(children.map((id) => [id, "incomplete", processStarted - 1]))
-    await appendFile(
-      transcript,
-      jsonl([
-        chainRow("next", "launched-2", 20_000, {
-          message: { content: "Reply only 'ok'.", role: "user" },
-          promptSource: "sdk",
-          type: "user",
-        }),
-      ]),
-    )
+    await appendFile(transcript, jsonl(afterNotice))
     await waitFor(
-      async () => subagentsOf(live.frames(SESSION)).length === 0,
-      "the next turn's pins",
+      async () => eventFrame(live.frames(RESTART_SESSION), id) !== undefined,
+      "the notice's event",
     )
-    expect(subagentsOf((await replayNaming(live, "_INBOX.restarted", SESSION)).frames)).toEqual([])
+    expect(eventFrame(live.frames(RESTART_SESSION), id)).toMatchObject(shown)
+    for (const hidden of [output, note]) {
+      expect(JSON.stringify(eventFrame(live.frames(RESTART_SESSION), id))).not.toContain(hidden)
+    }
   } finally {
     live.runner.stop()
     live.mod.close()
+  }
+  const reloaded = running(undefined, RESTART_SESSION, options)
+  try {
+    await reloaded.control(RESTART_SESSION, watchRequest)
+    const replay = await replayNaming(reloaded, "_INBOX.reloaded-notice", RESTART_SESSION)
+    expect(eventFrame(replay.frames, id)).toMatchObject(shown)
+    const asPrompt = replay.frames.some(
+      (frame) => frame.kind === "message" && frame.message.id === `u:${String(id)}`,
+    )
+    expect(asPrompt).toBe(false)
+    for (const hidden of [output, note]) {
+      expect(JSON.stringify(eventFrame(replay.frames, id))).not.toContain(hidden)
+    }
+  } finally {
+    reloaded.runner.stop()
+    reloaded.mod.close()
+  }
+})
+
+// A finished subagent leaves the pins at the turn after the one that took its end. The restart
+// ended both subagents with the killed process, at its end, in its last turn; the notice, which
+// Claude Code writes to the transcript alone and answers in no turn of its own, ends the one it
+// names at its own time and starts no turn. So both stay pinned, incomplete, until the person's
+// next prompt starts a turn, live and after a reload.
+test("two background subagents a restart of Claude Code 2.1.311 cut stay pinned as incomplete through its notice at the resume, the noticed one ended at the notice, until the person's next prompt, live and after a reload", async () => {
+  const { afterNotice, fromPrompt, noticeRow, options, transcript } = await resumedSession()
+  const cut = [
+    [RESTART_STOPPED, "incomplete", Date.parse(String(noticeRow["timestamp"]))],
+    [RESTART_WAITING, "incomplete", RESTARTED_AT - 1],
+  ]
+  const live = running(undefined, RESTART_SESSION, options)
+  try {
+    await live.control(RESTART_SESSION, watchRequest)
+    await waitFor(
+      async () => subagentsOf(live.frames(RESTART_SESSION)).length > 0,
+      "the session taken up",
+    )
+    expect(pinnedEnds(live.frames(RESTART_SESSION))).toEqual([
+      [RESTART_STOPPED, "incomplete", RESTARTED_AT - 1],
+      [RESTART_WAITING, "incomplete", RESTARTED_AT - 1],
+    ])
+    await appendFile(transcript, jsonl(afterNotice))
+    await waitFor(
+      async () => eventFrame(live.frames(RESTART_SESSION), noticeRow["uuid"]) !== undefined,
+      "the notice's event",
+    )
+    await settle()
+    expect(pinnedEnds(live.frames(RESTART_SESSION))).toEqual(cut)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  const reloaded = running(undefined, RESTART_SESSION, options)
+  try {
+    await reloaded.control(RESTART_SESSION, watchRequest)
+    const replay = await replayNaming(reloaded, "_INBOX.reloaded-pins", RESTART_SESSION)
+    expect(pinnedEnds(replay.frames)).toEqual(cut)
+    await appendFile(transcript, jsonl(fromPrompt))
+    await waitFor(
+      async () => subagentsOf(reloaded.frames(RESTART_SESSION)).length === 0,
+      "the person's next prompt",
+      () => JSON.stringify(pinnedEnds(reloaded.frames(RESTART_SESSION))),
+    )
+  } finally {
+    reloaded.runner.stop()
+    reloaded.mod.close()
+  }
+
+  const afterPrompt = running(undefined, RESTART_SESSION, options)
+  try {
+    await afterPrompt.control(RESTART_SESSION, watchRequest)
+    const replay = await replayNaming(afterPrompt, "_INBOX.after-prompt", RESTART_SESSION)
+    expect(subagentsOf(replay.frames)).toEqual([])
+  } finally {
+    afterPrompt.runner.stop()
+    afterPrompt.mod.close()
+  }
+})
+
+// A prompt joins the turn that is open, as each notice of a batch does, and a turn closes at a
+// response or at the row Claude Code writes where a person interrupts it: a turn a person
+// interrupted before any answer is over, so the person's next prompt starts a turn of its own, and
+// a subagent that ended in the interrupted turn leaves the pins there.
+test("a prompt after a turn a person interrupted before any answer starts a turn of its own, and a subagent that ended in the interrupted turn leaves the pins", async () => {
+  const lists: string[][] = []
+  const records = new ClaudeSessionRecords({
+    configDir: temp(),
+    framesSubject: () => "frames",
+    publisher: {
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
+      }),
+      mintCursor: () => undefined,
+      redrawCall: () => {},
+      redrawResult: () => {},
+      reviseEvent: () => {},
+      setPlan: () => {},
+      setSubagents: (_subject, list) => {
+        lists.push(list.map(({ id }) => id))
+        return []
+      },
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
+  const prompt = (uuid: string, parent: string | null, offset: number) =>
+    chainRow(uuid, parent, offset, {
+      message: { content: "Go on.", role: "user" },
+      promptSource: "sdk",
+      type: "user",
+    })
+  records.caughtUp()
+  try {
+    for (const row of [
+      prompt("first", null, 0),
+      chainRow("launch", "first", 100, {
+        message: {
+          content: [
+            {
+              id: BACKGROUND_CALL,
+              input: { description: "Watch the build", prompt: "watch", run_in_background: true },
+              name: "Agent",
+              type: "tool_use",
+            },
+          ],
+          id: "msg_launch",
+          role: "assistant",
+        },
+        type: "assistant",
+      }),
+      chainRow("launched", "launch", 110, {
+        message: {
+          content: [{ content: "Launched.", tool_use_id: BACKGROUND_CALL, type: "tool_result" }],
+          role: "user",
+        },
+        toolUseResult: { agentId: BACKGROUND_AGENT, isAsync: true, status: "async_launched" },
+        type: "user",
+      }),
+      prompt("second", "launched", 1_000),
+      // Claude Code hands a notice that comes while a turn runs to that turn, as a queued command.
+      chainRow("notified", "second", 1_500, {
+        attachment: {
+          commandMode: "task-notification",
+          prompt: [
+            "<task-notification>",
+            `<task-id>${BACKGROUND_AGENT}</task-id>`,
+            "<status>completed</status>",
+            '<summary>Agent "Watch the build" finished</summary>',
+            "</task-notification>",
+          ].join("\n"),
+          type: "queued_command",
+        },
+        type: "attachment",
+      }),
+      chainRow("interrupted", "notified", 1_600, {
+        message: {
+          content: [{ text: "[Request interrupted by user]", type: "text" }],
+          role: "user",
+        },
+        type: "user",
+      }),
+    ]) {
+      fed(row)
+    }
+    await waitFor(async () => lists.at(-1)?.length === 1, "the subagent that ended in the turn")
+    fed(prompt("third", "interrupted", 2_000))
+    await settle()
+    expect(lists.at(-1)).toEqual([])
+  } finally {
+    records.stop()
   }
 })
