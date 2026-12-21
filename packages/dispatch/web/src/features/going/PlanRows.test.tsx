@@ -1,0 +1,245 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { paths } from "@legion/contracts/dispatch-api-v2";
+import { cleanup, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { api } from "../../api/client";
+import { pillShapeClassName } from "../../components/Pill";
+import { badgeSelectBadge } from "../issue/badge-select";
+import type { Plan, PlanDraft, PlanRow, RowEdits } from "./plan-rows";
+
+type EditArtifact =
+  paths["/api/v2/artifacts/{id}/edits"]["post"]["requestBody"]["content"]["application/json"];
+
+// E6 red control: replace this binding with the real unmounted PlanCard import.
+// Do not render stand-in markup or apply edits here; the view must do both.
+function PlanCard(_props: {
+  readonly plan: Plan;
+  readonly draft: PlanDraft;
+  readonly onDraftChange: (draft: PlanDraft) => void;
+}): never {
+  throw new Error("E6_PLAN_CARD_VIEW_MISSING: bind the unmounted PlanCard");
+}
+
+function waitingPlan(rows: PlanRow[]): Plan {
+  return {
+    mode: "ask",
+    plan: 1,
+    rows,
+    run: "run-1",
+    state: "waiting",
+    summary: "Review the proposed changes.",
+    version: "reviewed-version",
+  };
+}
+
+function update(row: number, issue: string, before: RowEdits, after: RowEdits): PlanRow {
+  return {
+    after,
+    arguments: { issue, ...after },
+    before,
+    class: "field",
+    fields: Object.keys(after),
+    issue,
+    item: issue,
+    needs: [],
+    row,
+    state: "waiting",
+    tool: "dispatch_issue_update",
+  };
+}
+
+const plan = waitingPlan([
+  update(
+    0,
+    "DEMO-10",
+    { labels: ["board", "legacy"], priority: null },
+    { labels: ["board", "accessibility"], priority: 2 }
+  ),
+  update(1, "DEMO-11", { title: "Original title" }, { title: "Proposed title" }),
+  update(2, "DEMO-12", { priority: 3 }, { priority: 0 }),
+]);
+
+function renderCard(plan: Plan, unticked: number[] = [], edits: [number, RowEdits][] = []) {
+  const changes: PlanDraft[] = [];
+  function Card() {
+    const [draft, setDraft] = useState<PlanDraft>({
+      edits: new Map(edits),
+      plan: plan.plan,
+      run: plan.run,
+      unticked: new Set(unticked),
+    });
+    return (
+      <PlanCard
+        draft={draft}
+        onDraftChange={(next) => {
+          changes.push(next);
+          setDraft(next);
+        }}
+        plan={plan}
+      />
+    );
+  }
+  renderWithQueries(<Card />);
+  return changes;
+}
+
+function card() {
+  return within(screen.getByRole("region", { name: "Plan" }));
+}
+
+function drawnRow(wireRow: number) {
+  const row = card()
+    .getAllByTestId("going-plan-row")
+    .find((element) => element.dataset.row === String(wireRow));
+  if (row === undefined) throw new Error(`The card did not draw wire row ${wireRow}.`);
+  return within(row);
+}
+
+function fieldOf(wireRow: number, field: string) {
+  const line = drawnRow(wireRow)
+    .getAllByTestId("going-plan-field")
+    .find((element) => element.dataset.field === field);
+  if (line === undefined) throw new Error(`Wire row ${wireRow} did not draw ${field}.`);
+  return within(line);
+}
+
+let issueSummary: { mockRestore(): void } | undefined;
+beforeEach(() => {
+  issueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "DEMO",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  }));
+});
+afterEach(() => {
+  cleanup();
+  issueSummary?.mockRestore();
+});
+
+test("the standalone waiting card numbers the changes from one and shows the current selection", () => {
+  renderCard(plan, [2]);
+
+  expect(card().getByText("Review the proposed changes.")).toBeVisible();
+  expect(card().getByTestId("going-plan-mode")).toHaveTextContent("Approval: Ask");
+  expect(card().getAllByTestId("going-plan-row").map((row) => row.dataset.row)).toEqual([
+    "0",
+    "1",
+    "2",
+  ]);
+  expect(drawnRow(0).getByText(/^(?:Change )?1\.?$/u)).toBeVisible();
+  expect(drawnRow(1).getByText(/^(?:Change )?2\.?$/u)).toBeVisible();
+  expect(drawnRow(2).getByText(/^(?:Change )?3\.?$/u)).toBeVisible();
+  expect(drawnRow(0).getByRole("checkbox")).toBeChecked();
+  expect(drawnRow(1).getByRole("checkbox")).toBeChecked();
+  expect(drawnRow(2).getByRole("checkbox")).not.toBeChecked();
+});
+
+test("editing the first row updates only that draft value and preserves the other rows", async () => {
+  const user = userEvent.setup();
+  const changes = renderCard(plan, [2], [[1, { title: "Previously edited title" }]]);
+  expect(fieldOf(0, "priority").getByTestId("going-plan-next")).toHaveTextContent("P2");
+
+  await user.click(fieldOf(0, "priority").getByRole("button", { name: "Edit priority" }));
+  const options = await screen.findByRole("listbox", { name: "Priority of DEMO-10 options" });
+  await user.click(within(options).getByRole("option", { name: "P1" }));
+
+  const priority = fieldOf(0, "priority");
+  expect(priority.getByTestId("going-plan-now")).toHaveTextContent("No priority");
+  expect(priority.getByTestId("going-plan-next")).toHaveTextContent("P1");
+  expect(priority.getByTestId("going-plan-edited")).toHaveTextContent("Edited");
+  expect(fieldOf(0, "labels").getByTestId("going-plan-next")).toHaveTextContent("accessibility");
+  expect(fieldOf(1, "title").getByTestId("going-plan-next")).toHaveTextContent(
+    "Previously edited title"
+  );
+  expect(fieldOf(2, "priority").getByTestId("going-plan-next")).toHaveTextContent("P0");
+  expect(drawnRow(2).getByRole("checkbox")).not.toBeChecked();
+  expect(changes).toEqual([
+    {
+      edits: new Map<number, RowEdits>([
+        [1, { title: "Previously edited title" }],
+        [0, { priority: 1 }],
+      ]),
+      plan: 1,
+      run: "run-1",
+      unticked: new Set([2]),
+    },
+  ]);
+});
+
+test("labels use the issue's chip shape and mark additions and removals", () => {
+  renderCard(plan);
+
+  const labels = within(fieldOf(0, "labels").getByTestId("going-plan-next"));
+  const kept = labels.getByText("board");
+  const added = labels.getByText("accessibility", { selector: "ins" });
+  const removed = labels.getByText("legacy", { selector: "del" });
+  for (const chip of [kept, added, removed]) {
+    expect(chip).toHaveClass(...pillShapeClassName.split(" "));
+  }
+});
+
+test("the proposed priority appears as the P2 badge rather than a raw number", () => {
+  renderCard(plan);
+
+  const next = fieldOf(0, "priority").getByTestId("going-plan-next");
+  expect(next).toHaveTextContent(/^P2$/u);
+  expect(within(next).getByText("P2")).toHaveClass(...badgeSelectBadge.split(" "));
+});
+
+test("a document row shows its sentences before opening the ordered two-block diff", async () => {
+  const user = userEvent.setup();
+  const edit = {
+    ops: [
+      { op: "replace", find: "The window is three days.", with: "The window is seven days." },
+      { op: "replace", find: "Ask the lead.", with: "Ask the reviewer." },
+    ],
+    summary: "Extend the review window. Change who reviews.",
+  } satisfies EditArtifact;
+  // E4 does not store text rows. This fixture exercises E5's document projection, not storage.
+  renderCard(
+    waitingPlan([
+      {
+        after: null,
+        arguments: { artifact: "0190c7d2-1111-7222-8333-444444444444", ...edit },
+        before: null,
+        class: "field",
+        issue: "DEMO-10",
+        item: "0190c7d2-1111-7222-8333-444444444444",
+        needs: [],
+        row: 0,
+        state: "waiting",
+        tool: "dispatch_doc_edit",
+      },
+    ])
+  );
+
+  const row = drawnRow(0);
+  const sentences = row.getByTestId("going-plan-sentences");
+  const summary = row.getByText("The diff", { selector: "summary" });
+  const details = summary.closest("details");
+  if (!(details instanceof HTMLDetailsElement)) throw new Error("The diff has no disclosure.");
+  expect(details.open).toBe(false);
+  expect(details).not.toContainElement(sentences);
+  expect(sentences).toBeVisible();
+  expect(sentences).toHaveTextContent("Extend the review window. Change who reviews.");
+
+  await user.click(summary);
+
+  expect(details.open).toBe(true);
+  const pieces = within(details).getAllByTestId("going-plan-diff-piece");
+  expect(
+    pieces.map((piece) => ({
+      removed: piece.querySelector("del")?.textContent,
+      added: piece.querySelector("ins")?.textContent,
+    }))
+  ).toEqual([
+    { removed: "three", added: "seven" },
+    { removed: "lead", added: "reviewer" },
+  ]);
+  for (const piece of pieces) expect(piece).toBeVisible();
+});
