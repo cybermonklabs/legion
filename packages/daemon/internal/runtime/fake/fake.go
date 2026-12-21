@@ -300,9 +300,6 @@ func (r *Runtime) FailRelease(err error) { r.fail("Release", err) }
 // failure; a FailRelease still applies to it.
 func (r *Runtime) FailReleaseOf(token claim.Token, err error) { r.fail("Release:"+string(token), err) }
 
-// FailObserve makes every later Observe return err instead of a sweep.
-func (r *Runtime) FailObserve(err error) { r.fail("Observe", err) }
-
 // FailReconcileOrphans makes every later ReconcileOrphans return err.
 func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", err) }
 
@@ -894,11 +891,7 @@ func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observa
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	r.mu.Lock()
 	r.calls = append(r.calls, Call{Method: "Observe"})
-	failure := r.failures["Observe"]
 	r.mu.Unlock()
-	if failure != nil {
-		return nil, failure
-	}
 
 	sweep := make(chan runtime.Observation)
 	// The pump waits on the condition; the context ending has to wake it, or a sweep with

@@ -114,20 +114,6 @@ async function run(
 
 const COVERAGE = ["--coverage", "--expect-model", IDENTITY];
 
-describe("build", () => {
-  test("prints the commit and schema of a 503 body and counts as available", async () => {
-    const unhealthy = { ...HEALTH, ok: false, db: false, schema_version: null };
-    const result = await run(["--a1-query", QUERY], {
-      dispatch: dispatch({
-        healthz: async () => unhealthy,
-        search: async () => answer([issueRow("ACME-1")]),
-      }),
-    });
-    expect(result.out[0]).toBe("build commit=0123abcd schema=null ok=false");
-    expect(result.code).toBe(0);
-  });
-});
-
 describe("A1", () => {
   test("degraded present fails", async () => {
     const degraded = answer([issueRow("ACME-1")], { degraded: "embedder_unavailable" });

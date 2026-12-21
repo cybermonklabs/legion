@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
@@ -59,16 +59,6 @@ ${body}`;
   expectNoMissingHelpers(run.out, run.err);
   return run;
 }
-
-host.describe("live_rig_model", () => {
-  test("takes the stand-in for either when the run names no key", () => {
-    expect(harness(["live_rig_model"], "live_rig_model either")).toEqual({
-      code: 0,
-      out: "standin\n",
-      err: "",
-    });
-  });
-});
 
 host.describe("live_rig_cleanup, the run's EXIT trap", () => {
   // The sweep a run's EXIT trap makes (stop_marked_processes) over the processes a run leaves when

@@ -218,9 +218,14 @@ GRAPH = {
                                          "data": [E2E_DATA]},
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
-    # The two-build tests: the release route runs the two tagged release-comparison.
+    # The two-build tests: the release route runs the two tagged release-comparison. The cacheable
+    # previous scenario holds its pinned release; the newest-release scenario, which builds the
+    # release a release dispatch names, is the release comparison and leaves merge groups.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
-        "kind": "sh_test", "tags": ["x86_64", "release-comparison"]},
+        "kind": "sh_test", "tags": ["x86_64"]},
+    "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test": {
+        "kind": "sh_test",
+        "tags": ["x86_64", "merge-group-excluded", "release-comparison"]},
     "//packages/dispatch:e2e_cross_build_previous": {
         "kind": "sh_test",
         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "release-comparison"],
@@ -246,8 +251,11 @@ GRAPH = {
 # The arm64 tests but //a:external_test, which a pull request leaves out and every other route adds.
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
+       "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
+# The x86_64 tests tagged merge-group-excluded, which a merge group and a manual full dispatch leave out.
+EXCLUDED = {"//packages/dispatch:e2e_ask_card", "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"}
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
@@ -362,7 +370,7 @@ class Graph:
                 "CI_LEG_FRESH": fresh}
 
     def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair="",
-               fresh=""):
+               fresh="", times=None):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
@@ -370,6 +378,10 @@ class Graph:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
             args += ["--impacted", str(path), "--base", self.base]
+        if times is not None:
+            path = self.tmp / "live-times.json"
+            path.write_text(times if isinstance(times, str) else json.dumps(times))
+            args += ["--times", str(path)]
         return self.run(args, event=event, ref=ref, daily_pair=daily_pair, fresh=fresh)
 
     def run(self, args, **env):
@@ -542,7 +554,7 @@ class Routes(unittest.TestCase):
                            ("workflow_dispatch", "refs/heads/force-march/train")):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
-            self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if not l.endswith("e2e_ask_card")],
+            self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if l not in EXCLUDED],
                                 BROWSER, IMAGE)
             self.assertEqual(graph.selection()["route"], "group")
 
@@ -566,7 +578,7 @@ class Routes(unittest.TestCase):
         graph = Graph()
         self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
                          graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if not l.endswith("e2e_ask_card")],
+        self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if l not in EXCLUDED],
                             BROWSER, IMAGE)
         self.assertEqual(graph.selection()["route"], "full")
 
@@ -646,7 +658,7 @@ class Routes(unittest.TestCase):
                 self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
                 self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
                 self.assertSelected(graph, ARM + ["//a:external_test"],
-                                    [l for l in X86 if not l.endswith("e2e_ask_card")], BROWSER, IMAGE)
+                                    [l for l in X86 if l not in EXCLUDED], BROWSER, IMAGE)
 
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can
@@ -731,7 +743,7 @@ class Routes(unittest.TestCase):
         graph = Graph()
         self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0, graph.stderr)
         self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous",
-                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"], [])
+                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"], [])
         wrong = dict(GRAPH)
         wrong["//a:arm_test"] = {"kind": "go_test", "tags": ["release-comparison"]}
         refused = Graph(wrong)
@@ -1183,6 +1195,234 @@ class WorkThatRuns(unittest.TestCase):
                          [["//e:first_test"], ["//e:second_test"]])
         self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], exclusive + short)
 
+    def fresh_legs(self, fixture, rows, rc="build:ci --local_resources=memory=9600\n"):
+        """test-arm64's legs where a fresh full run, which runs every test, selects fixture under a
+        .bazelrc whose lines are rc (the leg's memory budget)."""
+        graph = Graph(graph=fixture, table={"targets": rows})
+        graph.change(".bazelrc", rc)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true").returncode, 0,
+                         graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], fixture)
+        return legs
+
+    def test_a_run_costs_the_share_of_the_machine_its_test_reserves(self):
+        # A leg's runner has four CPUs and, here, a 9,600 MB budget. A run costs its estimate times
+        # the share of that machine the test reserves: the larger of its CPUs (one unless a cpu: or
+        # resources:cpu: tag says) out of four and its memory (its size's unless a
+        # resources:memory: tag says) out of the budget, at most the whole machine, which an
+        # exclusive test holds. An external test counts whole. One 400 s test fills one leg, whose
+        # expected work is that cost.
+        budget = "build:ci --local_resources=memory=9600\n"
+        for rule, rc, cost in (
+                ({"tags": ["cpu:4"]}, budget, 400),
+                ({"tags": ["resources:cpu:4"]}, budget, 400),
+                ({"tags": ["cpu:1"]}, budget, 100),
+                ({}, budget, 100),
+                ({"tags": ["resources:cpu:2"]}, budget, 200),
+                ({"tags": ["cpu:3"]}, budget, 300),
+                ({"tags": ["cpu:8"]}, budget, 400),
+                ({"tags": ["resources:memory:4800"]}, budget, 200),
+                ({"tags": ["cpu:2", "resources:memory:7200"]}, budget, 300),
+                ({"tags": ["cpu:4", "resources:memory:2400"]}, budget, 400),
+                ({"tags": ["resources:memory:9600"]}, budget, 400),
+                ({"tags": ["resources:memory:12000"]}, budget, 400),
+                ({"tags": ["exclusive"]}, budget, 400),
+                ({"tags": ["external"]}, budget, 400),
+                ({"tags": ["resources:gpu:1"]}, budget, 100),
+                # A test whose tags reserve no memory holds its size's: Bazel's 800 MB for enormous.
+                ({"size": "enormous"}, "build:ci --local_resources=memory=1600\n", 200),
+                ({"size": "small"}, "build:ci --local_resources=memory=1600\n", 100),
+                # With no budget in .bazelrc, Bazel's own depends on the machine: memory counts nothing.
+                ({"tags": ["resources:memory:4800"]}, "build:ci --jobs=4\n", 100)):
+            with self.subTest(rule=rule, rc=rc):
+                legs = self.fresh_legs({"//p:one_test": {"kind": "sh_test", **rule}},
+                                       {"//p:one_test": {"uncached_seconds": 400}}, rc)
+                self.assertEqual(list(legs), ["1"])
+                self.assertAlmostEqual(legs["1"]["expected_test_seconds"], cost, places=6)
+        for tag, unit in (("cpu:two", "CPUs"), ("resources:memory:lots", "MB")):
+            with self.subTest(tag=tag):
+                graph = Graph(graph={"//p:one_test": {"kind": "sh_test", "tags": [tag]}},
+                              table={"targets": {"//p:one_test": {"uncached_seconds": 400}}})
+                graph.change(".bazelrc", budget)
+                self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 1)
+                self.assertIn(f"//p:one_test carries {tag}, whose value is no number of {unit}", graph.stderr)
+
+    def test_a_legs_packed_work_never_exceeds_its_machine(self):
+        # Each leg's expected work, in seconds of the whole machine, is at least the CPU-seconds
+        # its tests reserve over four CPUs, the MB-seconds over the 9,600 MB budget, and its
+        # exclusive tests one after another; over all legs it is the sum of the tests' costs. A
+        # mix of cpu:4, cpu:2, cpu:1, untagged, memory-reserving and exclusive tests.
+        mix = {**{f"//x:whole_{n}_test": (["cpu:4"], 300, 300) for n in range(3)},
+               **{f"//x:half_{n}_test": (["cpu:2"], 240, 120) for n in range(4)},
+               **{f"//x:one_{n}_test": (["cpu:1"], 120, 30) for n in range(8)},
+               **{f"//x:plain_{n}_test": ([], 90, 22.5) for n in range(8)},
+               **{f"//x:memory_{n}_test": (["resources:memory:4800"], 200, 100) for n in range(3)},
+               "//x:heavy_test": (["cpu:2", "resources:memory:7200"], 260, 195),
+               "//x:alone_test": (["exclusive"], 150, 150)}
+        legs = self.fresh_legs({label: {"kind": "sh_test", "tags": tags} for label, (tags, _, _) in mix.items()},
+                               {label: {"uncached_seconds": seconds} for label, (_, seconds, _) in mix.items()})
+        self.assertGreater(len(legs), 1)
+
+        def amount(tags, prefixes, default):
+            values = [float(tag.rsplit(":", 1)[1]) for tag in tags if tag.startswith(prefixes)]
+            return values[0] if values else default
+
+        for number, leg in legs.items():
+            held = [mix[label] for label in leg["labels"]]
+            cpu_seconds = sum(seconds * amount(tags, ("cpu:", "resources:cpu:"), 1) for tags, seconds, _ in held)
+            memory_seconds = sum(seconds * amount(tags, ("resources:memory:",), 100) for tags, seconds, _ in held)
+            alone = sum(seconds for tags, seconds, _ in held if "exclusive" in tags)
+            with self.subTest(leg=number):
+                self.assertGreaterEqual(leg["expected_test_seconds"] + 1e-6, cpu_seconds / 4)
+                self.assertGreaterEqual(leg["expected_test_seconds"] + 1e-6, memory_seconds / 9600)
+                self.assertGreaterEqual(leg["expected_test_seconds"] + 1e-6, alone)
+                self.assertAlmostEqual(leg["expected_test_seconds"], sum(cost for _, _, cost in held), places=6)
+
+    def test_reached_tests_that_hold_the_whole_machine_spread(self):
+        # A test that holds the whole machine (cpu:4, or all of the memory budget) runs with nothing
+        # beside it, as an exclusive test does, so two 250 s ones go to legs of their own and the
+        # five 10 s tests beside them. A test that reserves part of the machine costs that part: two
+        # cpu:2 tests run at once in four CPUs, 125 s each, and share one leg with the short tests,
+        # as two untagged ones (62.5 s each) do; a resources:gpu tag reserves no CPU or memory. Two
+        # resources:memory:5500 tests (143.2 s each) cannot run at once in 9,600 MB, so the memory
+        # rule gives them a leg each.
+        heavy = ["//h:first_test", "//h:second_test"]
+        short = [f"//h:short_{n}_test" for n in range(5)]
+        rows = {label: {"uncached_seconds": 250} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        for tags, count, heavy_cost in (([], 1, 62.5), (["cpu:2"], 1, 125), (["resources:cpu:2"], 1, 125),
+                                        (["resources:gpu:1"], 1, 62.5), (["cpu:4"], 2, 250),
+                                        (["resources:cpu:4"], 2, 250), (["resources:memory:9600"], 2, 250),
+                                        (["resources:memory:5500"], 2, 250 * 5500 / 9600)):
+            with self.subTest(tags=tags):
+                fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                legs = self.fresh_legs(fixture, rows)
+                self.assertEqual(len(legs), count)
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()),
+                                       2 * heavy_cost + 5 * 10 / 4, places=6)
+                if count == 2:
+                    self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
+                                     [["//h:first_test"], ["//h:second_test"]])
+
+    def test_a_merge_group_prices_a_run_at_its_machine_share(self):
+        # A merge group cannot see what its change reaches, so each test costs its measured chance
+        # of running times its run cost plus a cache check otherwise. A run costs its estimate times
+        # the share of the machine the test holds. Two 1,100 s cpu:4 tests then cost about
+        # 0.19 x 1,100 s each, more than a third of a leg's share, so each takes a leg of its own;
+        # cpu:2 ones cost half that and share one leg with five 10 s tests, as untagged ones do.
+        heavy = ["//h:first_test", "//h:second_test"]
+        short = [f"//h:short_{n}_test" for n in range(5)]
+        rows = {label: {"uncached_seconds": 1100} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        chance, cache = 0.19, 0.7
+        short_cost = 5 * (chance * 10 / 4 + (1 - chance) * cache)
+        for tags, legs_wanted, heavy_run in (([], [1], 1100 / 4), (["cpu:2"], [1], 1100 / 2),
+                                             (["cpu:4"], [1, 2], 1100)):
+            with self.subTest(tags=tags):
+                fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()),
+                                       2 * (chance * heavy_run + (1 - chance) * cache) + short_cost, places=5)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
+                                     [["//h:first_test"], ["//h:second_test"]])
+
+    def test_tests_whose_memory_clashes_go_to_different_legs(self):
+        # Bazel admits a test while the memory reserved beside it fits the leg's budget, .bazelrc's
+        # build:ci --local_resources=memory, so two tests whose resources:memory tags exceed it
+        # together run one after the other on one leg. Two such 500 s tests in a merge group cost
+        # one leg by work, so the packing takes a second leg for them; a pair that fits, or a tree
+        # whose .bazelrc names no budget, keeps one leg. A budget that is no number is refused.
+        heavy = ["//m:first_test", "//m:second_test"]
+        short = [f"//m:short_{n}_test" for n in range(3)]
+        rows = {label: {"uncached_seconds": 500} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        for memory, rc, legs_wanted in (((7100, 5800), "build:ci --local_resources=memory=9600\n", [1, 2]),
+                                        ((4000, 5000), "build:ci --local_resources=memory=9600\n", [1]),
+                                        ((7100, 5800), "build:ci --jobs=4\n", [1])):
+            with self.subTest(memory=memory, rc=rc):
+                fixture = {label: {"kind": "sh_test", "tags": [f"resources:memory:{mb}"]}
+                           for label, mb in zip(heavy, memory)}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                graph.change(".bazelrc", rc)
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual(sorted(sorted(label for label in legs[n]["labels"] if label in heavy)
+                                            for n in ("1", "2")), [["//m:first_test"], ["//m:second_test"]])
+        graph = Graph(graph={heavy[0]: {"kind": "sh_test", "tags": ["resources:memory:7100"]}},
+                      table={"targets": rows})
+        graph.change(".bazelrc", "build:ci --local_resources=memory=HOST_RAM*.5\n")
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 1)
+        self.assertIn("no whole number of MB", graph.stderr)
+
+    def test_the_leg_memory_budget_is_read_as_bazel_reads_it(self):
+        # The repository's .bazelrc gives a number, so the clash rule is on in CI.
+        targets = QueryFailures().module()
+        root = HERE.parents[2]
+        budget = targets.leg_memory_budget(root / ".bazelrc", root)
+        self.assertIsInstance(budget, int)
+        self.assertGreater(budget, 0)
+        # Each form Bazel accepts, its precedence for `bazel test --config=ci`, and imports.
+        cases = (
+            ("build:ci --local_resources memory=9600\n", {}, 9600),
+            ("build:ci --jobs=4 --local_resources=memory=9600 --keep_going\n", {}, 9600),
+            ("build:ci --local_resources=cpu=4 --local_resources memory=9600\n", {}, 9600),
+            ("common:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_resources=memory=8000\ntest:ci --local_resources=memory=9600\n", {}, 9600),
+            ("test:ci --local_resources=memory=9600\nbuild:ci --local_resources=memory=8000\n", {}, 9600),
+            ("build:ci --local_resources=memory=9600\nbuild --local_resources=memory=4000\n", {}, 9600),
+            ("build:ci --local_resources=memory=8000\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_ram_resources=9600\n", {}, 9600),
+            ("build:other --local_resources=memory=4000\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("import %workspace%/ci.bazelrc\n", {"ci.bazelrc": "build:ci --local_resources=memory=9600\n"}, 9600),
+            ("try-import %workspace%/missing.bazelrc\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_resources=memory=9600\nimport %workspace%/ci.bazelrc\n",
+             {"ci.bazelrc": "build:ci --local_resources=memory=8000\n"}, 8000),
+            ("build:ci --local_resources=cpu=4  # the memory is Bazel's default\n", {}, None),
+            ("build:ci --keep_going\n", {}, None),
+        )
+        for rc, imported, wanted in cases:
+            with self.subTest(rc=rc, imported=imported), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                for name, text in imported.items():
+                    (workspace / name).write_text(text)
+                (workspace / ".bazelrc").write_text(rc)
+                self.assertEqual(targets.leg_memory_budget(workspace / ".bazelrc", workspace), wanted)
+        # A line Bazel may read a budget from that this cannot read is refused, naming the line.
+        for rc, imported, said in (
+                ("build:ci --local_resources=memory=HOST_RAM*.5\n", {}, "HOST_RAM*.5"),
+                ("build:ci --local_resources memory:9600\n", {}, "memory:9600"),
+                ("test:ci --local_ram_resources HOST_RAM\n", {}, "HOST_RAM"),
+                ("import %workspace%/missing.bazelrc\n", {}, "missing.bazelrc")):
+            with self.subTest(refused=rc), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                (workspace / ".bazelrc").write_text(rc)
+                with self.assertRaises(targets.Refusal) as refusal:
+                    targets.leg_memory_budget(workspace / ".bazelrc", workspace)
+                self.assertIn(said, str(refusal.exception))
+
+    def test_a_memory_clash_moves_a_test_to_a_leg_without_one(self):
+        # Longest first onto the least-loaded leg puts the 450 s test beside the 500 s one, whose
+        # reservation it cannot share 9,600 MB with: it goes to the other leg instead.
+        targets = QueryFailures().module()
+        costs = {"//p:long": 1000, "//p:first": 500, "//p:second": 450}
+        memory = {"//p:first": 7100, "//p:second": 5800}
+        parts, _ = targets.pack(costs, 2, costs, set(), None, None, memory, 9600)
+        self.assertCountEqual(parts, [["//p:long", "//p:second"], ["//p:first"]])
+        parts, _ = targets.pack(costs, 2, costs, set(), None, None, memory, 13000)
+        self.assertCountEqual(parts, [["//p:long"], ["//p:first", "//p:second"]])
+
     def test_an_unreached_test_adds_only_its_cache_check(self):
         # A change to a file ci.yaml executes selects every test, but bazel-diff still names what
         # the change reaches: the unreached 900 s test is a remote-cache hit, so both tests share
@@ -1217,6 +1457,56 @@ class WorkThatRuns(unittest.TestCase):
         self.assertEqual([legs[n]["labels"] for n in ("1", "2")], [["//c:e1_test", "//c:u1_test"], ["//c:e2_test", "//c:u2_test"]])
         for n in ("1", "2"):
             self.assertAlmostEqual(legs[n].get("expected_test_seconds", -1), 400 + untagged_seconds)
+
+    def test_the_live_test_times_replace_rows_a_later_run_measured(self):
+        # --times is the live table (live-times.sh fetch). Its row replaces the checked-in one where
+        # a later run measured it, or where the checked-in table has none; an older row does not.
+        # On a fresh run each 400 s, 100 s or 200 s run costs a quarter of it.
+        labels = ["//l:newer_test", "//l:older_test", "//l:live_only_test"]
+        rows = {labels[0]: {"uncached_seconds": 100, "uncached_runs": ["10"]},
+                labels[1]: {"uncached_seconds": 100, "uncached_runs": ["30"]}}
+        live = {"targets": {labels[0]: {"uncached_seconds": 400, "uncached_runs": ["20"]},
+                            labels[1]: {"uncached_seconds": 400, "uncached_runs": ["20"]},
+                            labels[2]: {"uncached_seconds": 200, "uncached_runs": ["20"]}}}
+        for times, expected, said in ((live, 100 + 25 + 50, "with 2 later row(s) of the live test times"),
+                                      (None, 25 + 25 + 25, None)):
+            with self.subTest(live=times is not None):
+                graph = Graph(graph={label: {"kind": "sh_test"} for label in labels}, table={"targets": rows})
+                self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true",
+                                              times=times).returncode, 0, graph.stderr)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()), expected)
+                self.assertEqual(said is not None and said in graph.stderr, said is not None, graph.stderr)
+
+    def test_a_live_table_that_cannot_be_read_leaves_the_checked_in_one(self):
+        # The times only place tests, so a live table that is no JSON, or has no `targets` object,
+        # is named in a warning and the legs are packed by the checked-in table alone.
+        labels = ["//l:one_test", "//l:two_test"]
+        rows = {label: {"uncached_seconds": 100, "uncached_runs": ["10"]} for label in labels}
+        for times in ("{not json", json.dumps({"rows": {}}), json.dumps({"targets": []})):
+            with self.subTest(times=times):
+                graph = Graph(graph={label: {"kind": "sh_test"} for label in labels}, table={"targets": rows})
+                self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true",
+                                              times=times).returncode, 0, graph.stderr)
+                self.assertIn("::warning::the live test times at", graph.stderr)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()), 50)
+
+    def test_a_live_row_with_no_finite_time_or_no_list_of_runs_is_left_out(self):
+        # A row of a readable live table is taken only with a finite time of 0 or more and a list of
+        # runs: NaN, a negative time or runs given as one number keep the checked-in row (a number,
+        # where a reader that iterates the runs fails, rather than a string it reads as run digits).
+        labels = ["//l:one_test", "//l:two_test", "//l:three_test"]
+        rows = {label: {"uncached_seconds": 100, "uncached_runs": ["10"]} for label in labels}
+        times = ('{"targets": {"//l:one_test": {"uncached_seconds": NaN, "uncached_runs": ["20"]}, '
+                 '"//l:two_test": {"uncached_seconds": 400, "uncached_runs": 20}, '
+                 '"//l:three_test": {"uncached_seconds": -4, "uncached_runs": ["20"]}}}')
+        graph = Graph(graph={label: {"kind": "sh_test"} for label in labels}, table={"targets": rows})
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true",
+                                      times=times).returncode, 0, graph.stderr)
+        self.assertNotIn("later row(s) of the live test times", graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()), 75)
 
     def test_a_run_from_nothing_counts_each_uncached_test(self):
         # On a run that owes the daily pair, each leg runs its whole part again from nothing, and a
@@ -1392,10 +1682,9 @@ class Legs(unittest.TestCase):
         cache = "DISPATCH_BUILD_CACHE"
         consumers = ["//packages/dispatch:e2e_multiprocess",
                      "//packages/dispatch:e2e_cross_build_previous",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
+                     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"]
         nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
-                        "//packages/dispatch:e2e_ask_card"]
+                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}
                    for label in consumers}
         fixture.update({label: {"kind": "sh_test", "tags": ["x86_64"],
@@ -1431,9 +1720,8 @@ class Legs(unittest.TestCase):
     def test_env_inherit_holds_every_variable_the_parts_tests_and_their_data_rules_declare(self):
         # ci-leg.sh restores installs a tool a test reads from a variable only where this list holds
         # the variable. A wrapper takes its inner's environment: a timed_service_test declares no
-        # env_inherit and passes on its service's (bazel/sh/defs.bzl), as
-        # //packages/daemon/internal/daemon:daemon_step_models_chain_test does with Oh My Pi's
-        # variable, so the list holds what the rules a test's data reaches declare too.
+        # env_inherit and passes on its service's (bazel/sh/defs.bzl), so the list holds what the
+        # rules a test's data reaches declare too.
         fixture = {
             "//x:claude_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_CLAUDE", "HOME"]},
             "//x:uv_test": {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["LEGION_TEST_UV", "HOME"],
