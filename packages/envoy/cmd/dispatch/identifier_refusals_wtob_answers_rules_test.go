@@ -2340,6 +2340,70 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			{"only-form", wtobTestCase(only, wNoRoute, actorKind(vary), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
 			{"keyed-only-form", wtobTestCase(only.with(func(r *wtobTestRequest) { r.key, r.replay = "k-o", wtobReplayFresh }), wNoRoute, actorKind(merged), identifierWToBFixture{}), wtobShapeGap, wtobWB14aAnswer, wtobTestNoRule},
 		})
+		t.Run("refused-restore", func(t *testing.T) {
+			// B's restore since a1356b078d (#9655), as the pairing census's r01-post-3 shard recorded
+			// refusal-build's r01-post-api-v2-artifacts-id-restores-actor-id: 409 RESTORE_NOT_AVAILABLE
+			// naming the document's slug and name, with no row, event or call of its own.
+			refusalBody := func(code, slug, name string) string {
+				return `{"code":"` + code + `","error":"artifact ` + slug + ` (` + name + `) is not restored: this Dispatch does not restore documents yet"}` + "\n"
+			}
+			refused := func(r wtobTestRequest, status int, body string, lines []string, tables map[string][]r4TableRow, calls map[string][]map[string]any) identifierWToBCase {
+				b := wtobTestAnswer(1, status, body, wtobTestHeaders("Vary", lines, "Link", link))
+				b.RequestEffects = wtobTestDelta(1, tables, calls)
+				return wtobTestAfter(t, wtobTestCase(r, wNoRoute, b, identifierWToBFixture{}), documentTables(documentRow("Doc")))
+			}
+			recorded := refused(restore, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), vary, nil, nil)
+			event := map[string][]r4TableRow{"events": {wtobTestEvent(7, "artifact.restored", nil, wtobTestSubjectKey)}}
+			wtobTestRunAnswers(t, []wtobTestAnswerCase{
+				{"the-recorded-refusal", recorded, wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
+				{"another-code", refused(restore, http.StatusConflict, refusalBody("RESTORE_FAILED", "doc", "Doc"), vary, nil, nil), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
+				{"another-document's-slug-and-name", refused(restore, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "other", "Other"), vary, nil, nil), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
+				{"another-status", refused(restore, http.StatusGone, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), vary, nil, nil), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestNoRule},
+				{"an-event", refused(restore, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), vary, event, nil), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestRefused},
+				{"a-call", refused(restore, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), vary, nil,
+					map[string][]map[string]any{"listener": {wtobTestRead(wtobTestSubjectKey)}}), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestRefused},
+			})
+			keyRow := map[string][]r4TableRow{"request_keys": {wtobTestKeyRow("k-r", map[string]any{"status": json.Number("409")})}}
+			keyedCase := refused(keyed, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), merged, keyRow, nil)
+			wtobTestClassify(t, &keyedCase, wtobShapeRefusedWrite)
+			var rules identifierWToBRules
+			if err := wtobWB14aAnswer(&keyedCase, &rules); err != nil || len(rules.Answer) != 1 {
+				t.Errorf("a keyed refusal whose only row is the keyed layer's copy under its own key must get WB-14a's rule: err=%v rules=%d", err, len(rules.Answer))
+			}
+			otherKey := refused(keyed, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), merged,
+				map[string][]r4TableRow{"request_keys": {wtobTestKeyRow("k-other", map[string]any{"status": json.Number("409")})}}, nil)
+			wtobTestClassify(t, &otherKey, wtobShapeRefusedWrite)
+			if err := wtobWB14aAnswer(&otherKey, &identifierWToBRules{}); err == nil || !strings.Contains(err.Error(), "changed request_keys row") {
+				t.Errorf("a key row under another key must fail naming it, got %v", err)
+			}
+			// WB-11b's own rule judges the keyed layer's row: it must hold the 409 B sent and be the
+			// only row under the request's key (wtobFxRefusedWrite.requestKey).
+			storedRow := func(login, body string) r4TableRow {
+				row := wtobTestKeyRow("k-r", map[string]any{"status": json.Number("409"), "response": map[string]any{"raw": []byte(body)}})
+				row.Key = "login=" + login + ",idempotency_key=k-r"
+				return row
+			}
+			requestKey := func(rows ...r4TableRow) error {
+				c := refused(keyed, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), merged, map[string][]r4TableRow{"request_keys": rows}, nil)
+				c.W.RequestEffects = wtobTestDelta(0, nil, nil)
+				wtobTestClassify(t, &c, wtobShapeRefusedWrite)
+				walk, err := wtobFxRefusedWriteOf(&c)
+				if err != nil || walk == nil {
+					return fmt.Errorf("WB-11b holds no walk of the keyed refusal: %v", err)
+				}
+				walk.out = &identifierWToBRules{}
+				return walk.requestKey()
+			}
+			if err := requestKey(storedRow("alice", refusalBody("RESTORE_NOT_AVAILABLE", "other", "Other"))); err == nil || !strings.Contains(err.Error(), "B's stored response is not its answer's body") {
+				t.Errorf("a stored answer that differs from the 409 B sent must fail naming it, got %v", err)
+			}
+			sent := refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc")
+			if err := requestKey(storedRow("alice", sent), storedRow("bob", sent)); err == nil || !strings.Contains(err.Error(), "B stored 2 request_keys rows") {
+				t.Errorf("a second row under the request's key must fail naming it, got %v", err)
+			}
+			wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB14aAnswer))
+			wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+		})
 		t.Run("caller-states", func(t *testing.T) {
 			for _, tc := range []struct {
 				name   string
