@@ -74,8 +74,8 @@ import {
   sendKind,
   sendMethod,
 } from "../conversation/send-request";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
@@ -397,7 +397,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
   const writes = useWrites();
   const heldSends = useHeldSends();
-  const { agents, current, refilling } = useAgents(true, true);
+  const { agents, current, refilling } = useAgentRows();
   // Every registry row a recipient was last listed with: a picked session the newest answer no
   // longer lists keeps its title and what it advertised.
   const seen = useRef(new Map<string, Agent>());
@@ -466,8 +466,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     setConfirmingDiscard(true);
   };
   // The dialog's multi-recipient write as the store holds it, for its state past the deadline.
-  const outWrite = useWriteSelection(`inbox-compose:${out ?? ""}`, (rows) =>
-    out === null ? undefined : rows.find((row) => row.key === out)
+  const outWrite = useWriteSelection(
+    `inbox-compose:${out ?? ""}`,
+    out === null ? [] : [{ key: out }],
+    (rows) => (out === null ? undefined : rows.find((row) => row.key === out))
   );
   // The press's hold on what answers it (`useHeldThroughAnswer`) ends at the write deadline from
   // the press at the latest, as a held Send's does (`MentionComposer`'s `heldSend`): a send still
@@ -680,6 +682,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           agents={agents}
           body={body}
           delivery={delivery}
+          fieldRef={composition.field}
           held={out !== null}
           issuePicker={
             <AgentIssuePicker

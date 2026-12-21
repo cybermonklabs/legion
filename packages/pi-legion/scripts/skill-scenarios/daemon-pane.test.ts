@@ -6,9 +6,14 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   composeRolePrompt,
+  composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
+  KEY_TABLE,
+  keyTableWithout,
+  PROGRAM_TEST,
   RIG_GH_TOKEN,
+  runDaemonPane,
   workerPane,
 } from "./daemon-pane";
 import { RIG_OWNER, RIG_WORLD, worldIssueKey } from "./rig-world";
@@ -28,25 +33,37 @@ const home = path.join(rig, "caller-home");
 
 // A pane's jj and its git are the launcher directory's jj and git wrappers where the daemon's boot
 // writes each, and the first jj and the first git on its PATH otherwise. Its gh is the launcher
-// directory's wrapper over the real gh the daemon resolves on its PATH at boot: the inherited PATH
-// holds a stand-in gh, the one tool the daemon needs on it for the pane to be built. It reads as a
-// compiled program (no `#!` line), since the daemon refuses a script as the first gh on PATH.
-// Both bins are staged in a hook, below the one the reservation above registered: a run that
-// selects no row of this file makes neither, and the run directory itself is never made.
+// directory's wrapper over the real gh the daemon resolves at boot: the first gh on its own PATH
+// past that directory, which the inherited PATH holds as a stand-in — the one tool the daemon
+// needs on it for the pane to be built. It reads as a compiled program (no `#!` line), since the
+// daemon refuses a script there. The launcher directory itself holds a gh too, the `legion gh`
+// wrapper a daemon's boot writes, which is a script: a resolution that did not pass over that
+// directory would refuse every boot.
+// The three bins are staged in a hook, below the one the reservation above registered: a run that
+// selects no row of this file makes none of them, and the run directory itself is never made.
+const launcherBin = path.join(rig, "state", "bin");
 const outerBin = path.join(rig, "outer-bin");
 const scriptBin = path.join(rig, "script-bin");
 beforeAll(() => {
+  mkdirSync(launcherBin, { recursive: true });
+  writeFileSync(path.join(launcherBin, "gh"), '#!/bin/sh\nexec legion gh "$@"\n', { mode: 0o700 });
   mkdirSync(outerBin);
   writeFileSync(path.join(outerBin, "gh"), "\x7fELF\x02\x01\x01\x00", { mode: 0o700 });
   mkdirSync(scriptBin);
   writeFileSync(path.join(scriptBin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 });
-/** The caller's model keys: random, as real ones are. Two reach the worker, one must not. */
+/** The caller's model keys: random, as real ones are. None reaches the pane: each is
+ * credential-shaped, and a key reaches a pane as a file (`provider_keys`), never by inheritance. */
 const ANTHROPIC_KEY = fixtureSecret("anthro");
 const GEMINI_KEY = fixtureSecret("gemini");
 const OPENAI_KEY = fixtureSecret("openai");
+// The environment the daemon itself was started under, which is the operator's own. Its PATH leads
+// with the daemon's launcher directory, as a tmux daemon's PATH must: boot refuses one that does
+// not (`tmux.CheckLauncherFirst`).
 const inherited = {
   HOME: home,
+  LANG: "C.UTF-8",
+  XDG_CONFIG_HOME: path.join(home, ".config"),
   ANTHROPIC_API_KEY: ANTHROPIC_KEY,
   GEMINI_API_KEY: GEMINI_KEY,
   OPENAI_API_KEY: OPENAI_KEY,
@@ -55,7 +72,7 @@ const inherited = {
   GH_TOKEN: fixtureSecret("gh"),
   GH_CONFIG_DIR: "/outer/gh",
   LEGION_GH_PATH: "/outer/gh-binary",
-  PATH: `${outerBin}:/usr/bin`,
+  PATH: `${launcherBin}:${outerBin}:/usr/bin`,
   OMP_SESSION_EXCLUSIVE: "1",
 };
 
@@ -64,12 +81,29 @@ const inherited = {
 // a builds Job does. Under 8 busy loops on 2 CPUs the first row took 381,115.42 ms on a cold cache
 // (builds Job d2-c9-pl, run 1, 2026-11-19; 5,313.71 ms warm in its run 2) and 592,009.53 ms with an
 // empty GOCACHE (builds Job d4-final2, 2026-11-20), the slowest, so the guard is twice that plus
-// 30 s. CI's pi-legion job restores the go-daemon cache before it, so CI runs it warm. No row waits
-// through the shared wait, so none sets a row guard for it.
+// 30 s. Under //packages/pi-legion:bun_test every row runs Bazel's builds of the program
+// (daemon_pane_programs, daemon-pane.ts prebuiltFor) and compiles nothing. No row waits through the
+// shared wait, so none sets a row guard for it.
 const DAEMON_PANE_GUARD_MS = 1_215_000;
 
 test.skipIf(skip)(
-  "strips an inherited Anthropic key and GitHub token, and gives the pane the claim's gh files and no grant file",
+  "the phase command gives a merger merging with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "merger"])).toBe("merging\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "the phase command gives an architect admitted with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "architect"])).toBe("admitted\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file",
   async () => {
     const workerEnv = (
       await workerPane(
@@ -80,7 +114,11 @@ test.skipIf(skip)(
       )
     ).env;
 
+    // Every model key of the caller's is credential-shaped, so none is inherited: a pane is given
+    // a key as a file it reads (`provider_keys`), never as a value.
     expect(workerEnv).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(workerEnv).not.toHaveProperty("GEMINI_API_KEY");
+    expect(workerEnv).not.toHaveProperty("OPENAI_API_KEY");
     expect(workerEnv).not.toHaveProperty("LEGION_GRANT");
     expect(workerEnv).not.toHaveProperty("DISPATCH_TOKEN");
     // The daemon names no grant file on a pane: the `legion` tool mints its grants in-process, and
@@ -92,13 +130,17 @@ test.skipIf(skip)(
     const ghRoot = `${rig}/state/secrets/legion-skillsrig-${worldIssueKey(1).toLowerCase()}-tester-gh`;
     const ghConfigDir = `${ghRoot}/${RIG_OWNER}`;
     expect(workerEnv).toMatchObject({
-      GEMINI_API_KEY: GEMINI_KEY,
-      OPENAI_API_KEY: OPENAI_KEY,
-      PATH: `${rig}/state/bin:${outerBin}:/usr/bin`,
+      // What the caller's own environment holds and Legion does not own reaches the pane
+      // unchanged, its locale and its XDG base directories among it: the runtime moves none of
+      // them and puts nothing in front of PATH, whose launcher directory is the caller's own.
+      LANG: "C.UTF-8",
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      HOME: home,
+      PATH: `${launcherBin}:${outerBin}:/usr/bin`,
       // The caller's own token and directory never reach the pane: the daemon's pane sets the
       // three token variables empty beside the claim's gh bundle, so gh reads the files and
-      // nothing else, and its wrapper runs the real gh the daemon found on its PATH, not the
-      // caller's.
+      // nothing else, and its wrapper runs the real gh the daemon found on its PATH past the
+      // launcher directory, not the caller's and not that directory's own `legion gh` wrapper.
       GH_CONFIG_DIR: ghConfigDir,
       LEGION_GH_OWNERS_DIR: ghRoot,
       LEGION_GH_PATH: path.join(outerBin, "gh"),
@@ -107,7 +149,6 @@ test.skipIf(skip)(
       GH_HOST: "",
       LEGION_ISSUE: worldIssueKey(1),
       LEGION_ROLE: "tester",
-      XDG_CONFIG_HOME: `${rig}/state/home/.config`,
     });
     // The claim's gh bundle holds the rig's token in gh's own migrated shape, readable by the pane
     // alone, as the daemon's tmux runtime writes it.
@@ -216,20 +257,20 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// The daemon refuses a script as the first gh on its PATH (a gh wrapper would answer in place of
-// the claim's App token), and so does the rig's reading of it; a gh the rig names, as an operator
-// names one with LEGION_GH_PATH, is the pane's real gh whatever it is, which is how the rig hands
-// panes its recording stand-in.
+// The daemon refuses a script as the first gh on its PATH past its launcher directory (a gh
+// wrapper would answer in place of the claim's App token), and so does the rig's reading of it; a
+// gh the rig names, as an operator names one with LEGION_GH_PATH, is the pane's real gh whatever
+// it is, which is how the rig hands panes its recording stand-in.
 test.skipIf(skip)(
-  "refuses a script as the first gh on PATH and takes the gh the rig names",
+  "refuses a script as the first gh on PATH past the launcher directory and takes the gh the rig names",
   async () => {
     const claim = { project: "skillsrig", issue: worldIssueKey(1), role: "tester" } as const;
     const launch = { rig, port: 13399, profile: "rig-profile" };
-    const shimmed = { ...inherited, PATH: `${scriptBin}:${outerBin}:/usr/bin` };
+    const shimmed = { ...inherited, PATH: `${launcherBin}:${scriptBin}:${outerBin}:/usr/bin` };
     await expect(
       workerPane(launch, shimmed, claim, { daemonModule: DAEMON_MODULE })
     ).rejects.toThrow(
-      `the first gh on the daemon's PATH, ${path.join(scriptBin, "gh")}, is a script`
+      `the first gh on the daemon's PATH past its launcher directory, ${path.join(scriptBin, "gh")}, is a script`
     );
     const named = (
       await workerPane(launch, shimmed, claim, {
@@ -266,6 +307,120 @@ test.skipIf(skip)(
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
   },
   DAEMON_PANE_GUARD_MS
+);
+
+// The marker that ends a line of a part written for one review alone, the review a project's
+// `review_on_github` names (prompts.forReview).
+const REVIEW_MARKER = / <!-- review_on_github: (approve|comment) -->$/;
+
+// A part of the daemon module's own role prompts, as the composition holds it: each part's text in
+// order, so every part but the last ends with its own newline, which this drops. daemon-pane.go
+// composes with prompts.New, the texts of a reviewer that approves on GitHub, so a line marked for
+// approve is kept without its marker and a line marked for comment is left out.
+const promptPart = (name: string) =>
+  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      const marked = REVIEW_MARKER.exec(line);
+      if (!marked) return [line];
+      return marked[1] === "approve" ? [line.slice(0, marked.index)] : [];
+    })
+    .join("\n")
+    .trimEnd();
+
+// The sentence an owner of a deployment that lists no model is told after the roles of its
+// deployment (daemon.ModelsFragment), as a pattern.
+const NO_MODELS = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
+
+// A step of a role the deployment defines is told the pod part every role in an issue is told,
+// then the role's own prompt file, then the common part every role ends with, and its addressing
+// after a blank line, as the daemon composes such a launch.
+test.skipIf(skip)(
+  "composes the prompt of a step of a role of the deployment: the pod part, the role's own prompt and the common part, then its addressing",
+  () => {
+    const promptFile = path.join(rig, "checker.md");
+    writeFileSync(promptFile, "You check doc comments.\n");
+    const parts = `${promptPart("roles/pod.md")}\nYou check doc comments.\n${promptPart("roles/core/common.md")}`;
+
+    const checker = composeStepPrompt(DAEMON_MODULE, promptFile);
+    expect(checker.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(checker).toMatch(/^Legion addressing: your role topic is `[^`]*-checker`;[^\n]*\.$/m);
+
+    const critic = composeStepPrompt(DAEMON_MODULE, promptFile, "critic");
+    expect(critic.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(critic).toMatch(/^Legion addressing: your role topic is `[^`]*-critic`;[^\n]*\.$/m);
+  },
+  600_000
+);
+
+// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
+// goes on with them: Legion's five, then the rig's checker and critic, each with its type, then
+// with the models a role of its plan can name, of which the rig's deployment lists none. Its
+// production check line comes after them (the row below).
+test.skipIf(skip)(
+  "tells an architect the roles of the rig's deployment after its addressing",
+  () => {
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} Production check: [^\n]+\.$`
+      )
+    );
+  },
+  600_000
+);
+
+// Every architect's addressing ends with the project's production check line, after the roles of
+// the deployment and its models and, for a root's architect, after the design gate steps, as a
+// launch's does (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the
+// line names the tester.
+test.skipIf(skip)(
+  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
+  () => {
+    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
+    expect(root).toMatch(
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
+      )
+    );
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Production check: tester\.$`
+      )
+    );
+  },
+  600_000
+);
+
+// daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
+// of the deployment, the sentence of the deployment's roles, the sentence of its models and the
+// sentence of its production check, its rule of an owner's launch, its read and its copy of the
+// plan guidance file, and its join of a prompt. daemon-pane_test.go holds each to the daemon's own
+// in this checkout's module, and holds the models sentence to architects' addressing alone, after
+// the roles of the deployment, compiled once with the program inside it. A test binary exits 0 on
+// a -test.run that selects no test, so the row reads each test's own PASS line.
+test.skipIf(skip)(
+  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
+  () => {
+    const names = [
+      "TestTheRigsRestatementsAreTheDaemons",
+      "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolGivesModelsToArchitectsAlone",
+      "TestTheToolJoinsAPromptAsTheDaemonDoes",
+    ];
+    const out = goInDaemonModule(
+      DAEMON_MODULE,
+      {
+        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
+        "cmd/daemon-pane/main_test.go": PROGRAM_TEST,
+      },
+      "test",
+      ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
+    );
+    for (const name of names) expect(out).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+  },
+  600_000
 );
 
 // A deployment's plan guidance reaches an owner's prompt alone: the architect's, at a tree's root
@@ -313,59 +468,25 @@ test.skipIf(skip)(
   600_000
 );
 
-// daemon-pane.go's own copies of the daemon's plan guidance — its rule of an owner's launch, its
-// read and its copy of the guidance file, and its join of a prompt — are held to the daemon's at
-// this checkout by daemon-pane_test.go, compiled with the program inside this daemon module. A test
-// binary exits 0 on a -test.run that selects no test, so the row reads each test's own PASS line.
-test.skipIf(skip)(
-  "holds the tool's restatement of the plan guidance to the daemon's at this checkout",
-  () => {
-    const out = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
-      },
-      "test",
-      [
-        "-test.run",
-        "^(TestTheToolRestatesTheDaemonsPlanGuidance|TestTheToolJoinsAPromptAsTheDaemonDoes)$",
-        "-test.v",
-      ]
-    );
-    for (const name of [
-      "TestTheToolRestatesTheDaemonsPlanGuidance",
-      "TestTheToolJoinsAPromptAsTheDaemonDoes",
-    ]) {
-      expect(out).toContain(`\n--- PASS: ${name} `);
-    }
-  },
-  600_000
-);
-
 // A checkout whose daemon has no key `plan_guidance` gives no launch a plan guidance, so the tool
 // refuses the flag by name rather than printing a prompt that daemon would not give. The daemon it
-// runs against is this checkout's with the key's row taken out of its table, which the overlay
-// stands in place of internal/config/keytable.go: a checkout before the key, read where a reader
-// of its prompts would be, without a clone of one.
+// runs against is this checkout's with the key's row taken out of its table (keyTableWithout),
+// which the overlay stands in place of internal/config/keytable.go: a checkout before the key, read
+// where a reader of its prompts would be, without a clone of one. Where the run names Bazel's
+// daemon_pane_programs, that build holds the program against this very table
+// (daemon-pane-build.sh), so the row runs it rather than compiling the whole daemon from the
+// test's empty Go cache.
 test.skipIf(skip)(
   "refuses a plan guidance file in a checkout whose daemon has no plan_guidance key",
   () => {
     const guidance = path.join(rig, "plan-guidance-unkeyed.md");
     writeFileSync(guidance, "Plant 7f3a.\n");
-    const keyTable = "internal/config/keytable.go";
     const without = path.join(rig, "keytable-without-plan-guidance.go");
-    writeFileSync(
-      without,
-      keyTableWithout(readFileSync(path.join(DAEMON_MODULE, keyTable), "utf8"), "plan_guidance")
-    );
+    writeFileSync(without, keyTableWithout(DAEMON_MODULE, "plan_guidance"));
+    expect(readFileSync(without, "utf8")).not.toContain('Name: "plan_guidance"');
     const unkeyed = {
       "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-      [keyTable]: without,
+      [KEY_TABLE]: without,
     };
 
     // The same prompt as this checkout's: the row above holds the key's own effect, and this
@@ -382,30 +503,6 @@ test.skipIf(skip)(
   },
   600_000
 );
-
-/** `table`, the daemon's table of its top-level keys, without the row of `key`: the lines of that
- * row's own brace block, which the row's `Name:` line stands in. A table whose row is not one such
- * block throws, so a reshaped table fails the row that reads this rather than passing with a
- * fixture that still holds the key. */
-function keyTableWithout(table: string, key: string): string {
-  const lines = table.split("\n");
-  const named = lines.findIndex((line) => line.includes(`Name: "${key}"`));
-  if (named < 0) {
-    throw new Error(`the daemon's key table names no row \`Name: "${key}"\``);
-  }
-  let open = named;
-  while (open >= 0 && lines[open].trim() !== "{") {
-    open--;
-  }
-  let close = named;
-  while (close < lines.length && lines[close].trim() !== "},") {
-    close++;
-  }
-  if (open < 0 || close >= lines.length) {
-    throw new Error(`the row of ${key} in the daemon's key table is no brace block of its own`);
-  }
-  return [...lines.slice(0, open), ...lines.slice(close + 1)].join("\n");
-}
 
 // Catches: a world whose default branch is `main`, the name a worker may assume. The skills tell a
 // worker never to assume one, so on `main` a worker that guessed and a worker that read its

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Room queries (room_query.go) are how one process asks every other one about a document room: a
@@ -173,6 +174,13 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
+	// The test inspects the active flush waiter, not the answer's latency budget.
+	pair.taskB.roomQueries.waitEach = func() time.Duration {
+		if end, bounded := testwait.GiveUpAt(t); bounded {
+			return time.Until(end)
+		}
+		return 1<<63 - 1
+	}
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	defer pair.gateB.release()
 	state := pair.taskB.lockExistingState(pair.artifactID)
@@ -187,11 +195,7 @@ func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 
 	deliverRoomQuery(t, pair.taskB, pair.taskA.ProcessID(), pair.artifactID, roomQueryFlush)
 
-	select {
-	case <-lingering:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the query woke none of task B's lingering appends: a batch of its keystrokes holds the answer up for a linger")
-	}
+	testwait.Receive(t, "the query to wake one of task B's lingering appends, which otherwise hold the answer up for a linger", lingering)
 	state = pair.taskB.lockExistingState(pair.artifactID)
 	flushed, waiters := state.appendsFlushed, state.appendWaiters
 	pair.taskB.unlockState(pair.artifactID, state)
@@ -321,17 +325,17 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, locked, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || locked {
-		t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", locked, err)
+	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || read.locked {
+		t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", read.locked, err)
 	}
 	if err := lockDocumentRoom(ctx, tx, pair.artifactID); err != nil {
 		t.Fatalf("take the document's advisory lock: %v", err)
 	}
-	if _, locked, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !locked {
-		t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", locked, err)
+	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !read.locked {
+		t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", read.locked, err)
 	}
-	if _, locked, err := readRoomQueryMembers(ctx, tx, uuid.NewString(), true); err != nil || locked {
-		t.Fatalf("another document's lock read says locked %t, %v; want unlocked", locked, err)
+	if read, err := readRoomQueryMembers(ctx, tx, uuid.NewString(), true); err != nil || read.locked {
+		t.Fatalf("another document's lock read says locked %t, %v; want unlocked", read.locked, err)
 	}
 
 	started := time.Now()

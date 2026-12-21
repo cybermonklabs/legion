@@ -75,14 +75,22 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
-	// ScopeIssueCreate is read before the sign-in and exchange flows can grant it. Keeping its
-	// word separate from ConsentableScopes lets resource servers deploy before those writers.
+	// ScopeIssueCreate lets a credential create issues within its existing project access, without
+	// granting person or bypassing the P0 rules. Where DISPATCH_ISSUE_CREATE_SCOPE is on, Dispatch
+	// lets a credential that holds it or ScopePerson create an issue, and holds one that holds it
+	// without ScopePerson and names one project to creating in that project; its grant does not
+	// depend on that setting. A ProjectScopeConsented token holds it when its person approved it
+	// for that Dispatch sign-in (ConsentableScopes). The exchange grants it to one other token, a
+	// project controller's own: the token of an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS
+	// marks, which names one project and a person and fixes no session, for a trade that does not
+	// ask for ScopeRead. That entry decides it, never the request: the exchange client is not
+	// registered for it, so the library refuses a request that names it invalid_scope.
 	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
-	// project>, for a trade that does not ask for ScopeRead. Dispatch lets a credential that holds
-	// it write a Legion issue's status where DISPATCH_LEGION_STATUS_SCOPE refuses that write to
-	// others but the architect of an issue above. The entry decides it, never the request: the
+	// project>, for a trade that does not ask for ScopeRead. Dispatch reads it as the proof of the
+	// daemon's own token for its step records, its plans and its role-holder publications. The
+	// entry decides it, never the request: the
 	// exchange client is not registered for it, so the library refuses a request that names it
 	// invalid_scope. A resource server that does not read the word accepts the token and ignores it.
 	ScopeLegionStatus = "legion-status"
@@ -97,6 +105,11 @@ const (
 	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
 	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
+	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
+	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:
+	// no request, registration or enrolment may state a name that opens it
+	// (exchange.PersonPodNamed), or a caller who learned a pod's UID could bind its name first.
+	PersonPodSessionPrefix = "pod/"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
 	ExtraCredentialID = "credential_id"
@@ -359,16 +372,17 @@ const (
 // order a page lists them. ScopePerson lets the token act as its person on the routes a
 // person's own credential reaches, and ScopeP0 lets it make work P0: set P0, or move, clear or
 // file work under a P0 issue. Dispatch's page starts ScopeP0 unticked, so a sign-in holds it only
-// where its person ticks it. Every other word is outside the set, Dispatch's approve first: it
-// settles what only the person settles, so no token traded from a Dispatch sign-in holds it. The
-// one broker token that holds approve is the approve capability's, which the broker mints and
-// holds itself for a person's own sign-in (oauth.Provider.grantApprove), and which no Dispatch
-// sign-in is traded for.
+// where its person ticks it. ScopeIssueCreate lets it create issues within its existing project
+// access, without granting ScopePerson or bypassing P0 rules, regardless of Dispatch's
+// issue-creation enforcement setting. Every other word is outside the set, Dispatch's approve
+// first: it settles what only the person settles, so no token traded from a Dispatch sign-in
+// holds it. The one broker token that holds approve is the approve capability's, which the
+// broker mints and holds itself for a person's own sign-in (oauth.Provider.grantApprove), and
+// which no Dispatch sign-in is traded for.
 //
 // It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
 // packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that
-// ask for them hold one writer list. Resource-server readers can accept a scope before this list
-// lets a sign-in grant it (ciphertoken's consentedReadScopes).
+// ask for them hold one list.
 var ConsentableScopes = contracts.DispatchSignInScopes
 
 // Consentable reports whether word is one of ConsentableScopes.
@@ -403,17 +417,12 @@ func DeviceScope(raw string) (string, bool) {
 	return words[0], true
 }
 
-// BaseProjectScope is the word whose rules a project-scope word's projects are read under:
-// ProjectScopeNamed for ProjectScopeReadNamed, ProjectScopePerson for ProjectScopeReadPerson and
-// for ProjectScopeConsented, ProjectScopeNone for ProjectScopeReadNone, and any other word as it
-// is. A narrowed token's projects mean what its base word's do, so every reader that checks a
-// token's projects reads this word, and a narrowed trade is checked and answered as the same
-// trade without ScopeRead. A word is narrowed exactly when this answers another word: to
-// reading for the three read words, and to the scopes its person approved for
-// ProjectScopeConsented, which still writes.
+// BaseProjectScope keeps project visibility independent of a token's operation limits:
+// delegated and read-named use named visibility, consented and read-person use person visibility,
+// and read-none uses none. Callers must retain the original token shape to restrict its writes.
 func BaseProjectScope(word string) string {
 	switch word {
-	case ProjectScopeReadNamed:
+	case ProjectScopeReadNamed, ProjectScopeDelegated:
 		return ProjectScopeNamed
 	case ProjectScopeReadPerson, ProjectScopeConsented:
 		return ProjectScopePerson
@@ -736,10 +745,18 @@ type Introspection struct {
 	// Active is whether the token is live: one of the broker's access tokens, not revoked, not
 	// expired. Everything else is set only when it is.
 	Active bool `json:"active"`
+	// Subject is RFC 7662's sub, set only for a delegated token: the registered session the token
+	// writes as. An older broker's answer omits it, and a verifier then refuses the delegation.
+	Subject string `json:"sub,omitempty"`
+	// Act is RFC 8693's actor of a delegated token: the Legion daemon session acting for Subject.
+	// It is absent from every other answer, an older broker's included.
+	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
+	// PersonPod marks a token exchanged from a person's pod.
+	PersonPod bool `json:"person_pod,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no
@@ -803,13 +820,9 @@ type Introspection struct {
 	// 0, and absent, for a token naming no person and for one minted before the broker recorded
 	// it.
 	CredentialCreatedAt int64 `json:"credential_created_at,omitempty"`
-	// ProjectScope is what Projects means: ProjectScopeNamed, ProjectScopePerson,
-	// ProjectScopeNone, ProjectScopeResults or ProjectScopePublic, or one of named, person or
-	// none narrowed to reading (ProjectScopeReadNamed, ProjectScopeReadPerson,
-	// ProjectScopeReadNone), whose Projects mean what its base word's do. A job's token carries
-	// ProjectScopeNamed or ProjectScopePublic beside its Service and no Person; a results token
-	// carries ProjectScopeResults. A machine login's own token, which no exchange decided for,
-	// carries neither this nor Projects.
+	// ProjectScope is what Projects means: a ProjectScope word, read under BaseProjectScope for
+	// visibility while its original word retains the token's operation limits. A machine login's
+	// own token, which no exchange decided for, carries neither this nor Projects.
 	ProjectScope string `json:"project_scope,omitempty"`
 	// Projects is the token's list of projects: for a ProjectScopeNamed token, the entry's one
 	// project, or none for an account entry that names a person and no project or for one that
@@ -819,14 +832,16 @@ type Introspection struct {
 	// projects its trade asked for, each one its person could see then, and none for a token that
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
-	// the one project whose results it may write; for a ProjectScopeNone token, none. Sorted,
-	// each once; absent for none.
+	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
+	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
 	Projects []string `json:"projects,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
 	// its person; ScopeResults when a result entry minted it; ScopeLegionStatus when a Legion
-	// daemon's own entry minted it and its trade did not ask for ScopeRead. A
+	// daemon's own entry minted it and its trade did not ask for ScopeRead; ScopeIssueCreate when
+	// an account entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks minted it, a project
+	// controller's own, and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
 	// A confirmed box sign-in's ordinary exchange holds "person approve".

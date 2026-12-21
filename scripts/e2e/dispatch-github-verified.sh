@@ -49,11 +49,19 @@
 #                          .bun-version pins), node, PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
 #   dashboard              packages/contracts and build:web in packages/dispatch, as CI's jobs
-#   verified-binaries      dispatch, listener, dev-oidc-issuer, natsd and dispatch-iap-e2e, by
-#                          .github/scripts/dispatch-browser-verified-github-binaries.sh where the
-#                          commit holds it, and by that script's lines where it does not
-#   listener               the listener commit's envoy listener, which the cache profile runs
-#   static-binaries        the binaries job's CGO_ENABLED=0 builds, which the ordinary profile runs
+#   verified-binaries      dispatch, dev-oidc-issuer and natsd, cmd/dispatch's test binary as
+#                          dispatch-iap-e2e, and fixturebuckets where the commit holds its
+#                          command, each built with CGO_ENABLED=0 as
+#                          //packages/envoy:dispatch_e2e_binaries and
+#                          :dispatch_e2e_verified_github_binaries build them
+#   listener               the listener commit's envoy listener, which the cache profile runs,
+#                          built with CGO_ENABLED=0 as :dispatch_e2e_verified_github_binaries
+#                          builds it, and, where the Dispatch commit's e2e/run-github-listener.sh
+#                          provisions the stack's bus, the fixturebuckets beside it: the listener
+#                          commit's own, else the Dispatch commit's
+#   static-binaries        the ordinary profile's dispatch, dev-oidc-issuer, requestseed, natsd and
+#                          broker, each built with CGO_ENABLED=0 as
+#                          //packages/envoy:dispatch_e2e_binaries builds them
 #   connections            the connection limit each browser stack's PostgreSQL allows
 #   postgres               the Go tests' PostgreSQL 18, on a directory and a port of the run's own
 #   file-store,            the S3 file store the ordinary profile uploads to, started and waited
@@ -606,52 +614,85 @@ toolchain() {
   return "$status"
 }
 
-# dashboard is the dashboard job's step of .github/workflows/dispatch-browser.yaml.
+# dashboard builds the commit's web app, `bun run build:web`, the build CI makes as
+# //packages/dispatch:web_dist.
 dashboard() {
   set -euo pipefail
   bun run build:web
   ls -l web/dist/THIRD_PARTY_NOTICES.txt
 }
 
-# verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows: by the
-# script CI builds them with, where this commit holds it, and by that script's lines where it does
-# not.
+# static_build OUT PACKAGE... builds each package with CGO_ENABLED=0 and without the symbol table
+# and the DWARF information, as //packages/envoy:dispatch_e2e_binaries builds them, to OUT: a
+# directory, with its trailing slash, where each binary takes its package's name, or one file.
+static_build() {
+  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$1" "${@:2}"
+}
+
+# verified_binaries builds, from packages/envoy, the binaries of the verified GitHub rows with
+# CGO_ENABLED=0, as //packages/envoy:dispatch_e2e_binaries and
+# :dispatch_e2e_verified_github_binaries build them: dispatch, dev-oidc-issuer and natsd,
+# cmd/dispatch's test binary as dispatch-iap-e2e (its test-only entry is the signed-IAP server),
+# and fixturebuckets. A commit without ./internal/testnats/cmd/fixturebuckets predates
+# e2e/run-github-listener.sh's provisioning of the stack's bus, so none is built there.
 verified_binaries() {
   set -euo pipefail
-  local script=../../.github/scripts/dispatch-browser-verified-github-binaries.sh
   mkdir -p "$dgv_verified_dir"
-  if [ -f "$script" ]; then
-    echo "built by ${script#../../}"
-    DISPATCH_E2E_BROKER_BIN_DIR=$dgv_verified_dir DISPATCH_E2E_IAP_SERVER_BIN=$dgv_verified_dir/dispatch-iap-e2e bash "$script"
+  static_build "$dgv_verified_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
+  CGO_ENABLED=0 go test -c -ldflags='-s -w' -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+  if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
+    static_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else
-    echo "this commit holds no ${script#../../}: built by its lines"
-    go build -o "$dgv_verified_dir/" ./cmd/dispatch ./cmd/listener ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
-    go test -c -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+    echo "this commit holds no ./internal/testnats/cmd/fixturebuckets: none is built"
   fi
   (cd "$dgv_verified_dir" && sha256sum ./*)
 }
 
-# listener_build builds, from the listener commit's packages/envoy, the listener the cache profile
-# runs (DISPATCH_E2E_LISTENER_BIN), with the plain go build the verified binaries' script uses.
+# listener_build DISPATCH_TREE DISPATCH_COMMIT builds, from the listener commit's packages/envoy, the
+# listener the cache profile runs (DISPATCH_E2E_LISTENER_BIN), with CGO_ENABLED=0 as
+# :dispatch_e2e_verified_github_binaries builds it. Where the Dispatch commit's
+# e2e/run-github-listener.sh provisions the stack's bus, it puts the fixturebuckets that script runs
+# beside the listener: built from the listener commit where that commit holds the command, else
+# copied from the Dispatch commit's verified binaries (a listener of such a commit creates the
+# buckets it copies itself), and refused by name where neither holds one. Where that script
+# provisions nothing, no fixturebuckets is placed.
 listener_build() {
   set -euo pipefail
-  mkdir -p "${dgv_listener_bin%/*}"
-  go build -o "$dgv_listener_bin" ./cmd/listener
+  local dispatch_tree=$1 dispatch_commit=$2 dir=${dgv_listener_bin%/*}
+  mkdir -p "$dir"
+  static_build "$dgv_listener_bin" ./cmd/listener
   sha256sum "$dgv_listener_bin"
+  if ! grep -qs fixturebuckets "$dispatch_tree/packages/dispatch/e2e/run-github-listener.sh"; then
+    echo "the Dispatch commit's e2e/run-github-listener.sh provisions no bus: no fixturebuckets is placed"
+    return 0
+  fi
+  if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
+    static_build "$dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    echo "fixturebuckets: built from the listener commit"
+  elif [ -x "$dgv_verified_dir/fixturebuckets" ]; then
+    cp "$dgv_verified_dir/fixturebuckets" "$dir/fixturebuckets"
+    echo "fixturebuckets: copied from the verified binaries of the Dispatch commit $dispatch_commit, since the listener commit holds no ./internal/testnats/cmd/fixturebuckets"
+  else
+    judge "the Dispatch commit's e2e/run-github-listener.sh provisions the bus with fixturebuckets, but neither the listener commit holds ./internal/testnats/cmd/fixturebuckets nor the verified-binaries step built one"
+    return 1
+  fi
+  sha256sum "$dir/fixturebuckets"
 }
 
-# static_binaries makes the binaries job's two builds into packages/envoy/out/dispatch-e2e-broker,
-# where the shard job places them: e2e/run-broker.sh serves its broker from that one directory.
+# static_binaries builds the programs the ordinary profile runs with CGO_ENABLED=0, as
+# //packages/envoy:dispatch_e2e_binaries builds them, into packages/envoy/out/dispatch-e2e-broker:
+# a commit's e2e/run-broker.sh may serve its broker from that directory alone.
 static_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_static_dir"
-  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/broker" ./cmd/cipherd
+  static_build "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  static_build "$dgv_static_dir/broker" ./cmd/cipherd
   (cd "$dgv_static_dir" && sha256sum ./*)
 }
 
-# read_connections is the binaries job's step that reads the connections each stack's PostgreSQL
-# must allow, which the browser steps pass the harness as DISPATCH_E2E_PG_CONNECTIONS.
+# read_connections reads the connections each stack's PostgreSQL must allow, as
+# .github/scripts/dispatch-browser-built-inputs.sh reads them from the `connections` program, and
+# hands them to the harness as DISPATCH_E2E_PG_CONNECTIONS.
 read_connections() {
   set -euo pipefail
   local connections
@@ -709,9 +750,24 @@ file_store_start() {
   mkdir -p "$dgv_work/weed" "$dgv_store_dir"
   nohup weed server -s3 -dir="$dgv_work/weed" -ip=127.0.0.1 -s3.port=18333 \
     -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-    -master.raftHashicorp -master.raftBootstrap >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
+    -master.raftHashicorp -master.raftBootstrap -filer.collection="$dgv_filer_collection" \
+    >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
   echo "$!" >"$dgv_work/weed.pid"
   echo "weed server pid $!, its log $dgv_store_dir/weed.log"
+}
+
+# file_store_ready runs the Dispatch tree's .github/scripts/dispatch-browser-wait-for-store.sh over
+# the store file_store_start started, with the ordinary profile's endpoint and bucket (profile_env).
+# The store's collections are the filer's own and that bucket, which the profile's one worker's one
+# stack writes into (packages/dispatch/e2e/harness-pool.ts's stackBucket).
+file_store_ready() {
+  set -euo pipefail
+  local -a assignments
+  mapfile -t assignments < <(profile_env ordinary)
+  export "${assignments[@]}"
+  RUNNER_TEMP=$dgv_store_dir GITHUB_WORKSPACE=$PWD \
+    bash .github/scripts/dispatch-browser-wait-for-store.sh \
+    "$(cat "$dgv_work/weed.pid")" "$dgv_filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET"
 }
 
 chromium_launch() {
@@ -848,16 +904,20 @@ pw_run() {
   return "$status"
 }
 
+# The collection the file store's filer writes its own files into, which is no bucket's.
+dgv_filer_collection=dispatch-e2e-objects
+
 # A step's function reads these from the environment of its own shell (step's `bash -c`), so they
 # are exported, and only they: each is named dgv_ (dispatch-github-verified), a prefix no script
 # under packages/dispatch/e2e or packages/envoy uses, and unexported keeps all of them, and these
 # functions, from every process a step starts. The worktrees' paths reach a step as its directory
 # or its arguments.
 export dgv_root dgv_caller_home dgv_evidence dgv_work dgv_pg_bin dgv_pg_port dgv_verified_dir
-export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log
-export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard verified_binaries
-export -f listener_build static_binaries read_connections postgres_start file_store_start
-export -f chromium_launch go_tests profile_env playwright_test pw_list pw_run
+export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_filer_collection dgv_step_log
+export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build
+export -f verified_binaries listener_build static_binaries read_connections postgres_start
+export -f file_store_start file_store_ready chromium_launch go_tests profile_env playwright_test
+export -f pw_list pw_run
 
 echo "== driver"
 read_provenance >"$dgv_evidence/provenance.txt"
@@ -896,13 +956,12 @@ step install "$every" "$dispatch_tree" bun install --frozen-lockfile --ignore-sc
 step contracts "$every" "$dispatch_tree/packages/contracts" bun run build:dispatch
 step dashboard "$every" "$web" dashboard
 step verified-binaries "$verified" "$envoy" verified_binaries
-step listener "$cache" "$listener_tree/packages/envoy" listener_build
+step listener "$cache" "$listener_tree/packages/envoy" listener_build "$dispatch_tree" "$dispatch_commit"
 step static-binaries "$ordinary" "$envoy" static_binaries
 step connections "$every" "$envoy" read_connections
 step postgres 'c-snippet, c-github-account, c-snippet-lifetimes' "$dispatch_tree" postgres_start
 step file-store "$ordinary" "$dgv_work" file_store_start
-step file-store-ready "$ordinary" "$dispatch_tree" \
-  env RUNNER_TEMP="$dgv_store_dir" sh .github/scripts/dispatch-browser-wait-for-store.sh
+step file-store-ready "$ordinary" "$dispatch_tree" file_store_ready
 step chromium "$every" "$web" chromium_launch
 
 # The checks' words name their specs and the profiles they run under, and no Go test: these

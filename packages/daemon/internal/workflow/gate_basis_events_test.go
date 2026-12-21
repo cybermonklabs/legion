@@ -151,6 +151,18 @@ func registeredPending(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intak
 	return pool, engine, apply
 }
 
+// ancestorStandsIn moves basisAncestor, as the store holds it, to at with the Dispatch status
+// needs_review, as the work of its tree leaves it there (seedAt).
+func ancestorStandsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
+	t.Helper()
+	ancestor := issueRecord(t, pool, basisAncestor)
+	if ancestor == nil {
+		t.Fatalf("%s is not recorded", basisAncestor)
+	}
+	ancestor.Status, ancestor.DispatchStatus = "needs_review", "needs_review"
+	seedAt(t, pool, *ancestor, at)
+}
+
 // The person's approval of the ancestor's version a step waits on opens the step, as a
 // registration on that approval would, once the pending-basis seed the approval's event queues
 // reads that approval as the latest review of the latest version: the step stands open at the
@@ -303,13 +315,13 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 				pool, _, apply = registeredPending(t)
 			}
 			if tc.member {
-				seedIssue(t, pool, record.Issue{Key: "LEGION-090", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				seedAt(t, pool, record.Issue{Key: "LEGION-090", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-090", Project: "LEGION", Title: "tree", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "S",
-					HandedOver: true, LastDispatchSeq: 1})
+					HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
 				seedTreeLifecycle(t, pool, "LEGION-090")
-				seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-090", Parent: new("LEGION-090"), Project: "LEGION", Title: "ancestor", Phase: phase.Planning, Generation: 1,
-					Status: "in_progress", Rank: "T", HandedOver: true, LastDispatchSeq: 1})
+					Status: "in_progress", Rank: "T", HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
 			}
 
 			if tc.read != nil {
@@ -396,18 +408,18 @@ func TestTheAncestorsMoveIntoMergingEndsAPendingBasis(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "T",
-		HandedOver: true, LastDispatchSeq: 1})
+		HandedOver: true, LastDispatchSeq: 1}, phase.Retro)
 	seedTreeLifecycle(t, pool, basisAncestor)
-	seedPhase(t, pool, record.PhaseRow{Issue: basisAncestor, Role: claim.RoleImplementer, Claim: "claim"})
+	implementer := wakeTokenOf(t, basisAncestor, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: basisAncestor, Role: claim.RoleImplementer, Claim: implementer})
 	waiting := pendingBasis()
 	waiting.RegisteredAt = basisEngineNow
 	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))
 
-	apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: basisAncestor, Role: claim.RoleImplementer, Claim: "claim", Commit: "retro"})
+	complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: basisAncestor, Role: claim.RoleImplementer, Claim: implementer, Commit: "retro"})
 
 	if got := phaseOf(t, pool, basisAncestor); got != phase.Merging {
 		t.Fatalf("the ancestor = %s, want merging", got)
@@ -434,10 +446,7 @@ func TestTheAncestorsMoveIntoMergingEndsAPendingBasis(t *testing.T) {
 func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := registeredPending(t)
-	if _, err := pool.Exec(t.Context(), "update issues set phase = $2, status = 'needs_review', dispatch_status = 'needs_review' where key = $1",
-		basisAncestor, string(phase.Accepting)); err != nil {
-		t.Fatalf("put %s in accepting: %v", basisAncestor, err)
-	}
+	ancestorStandsIn(t, pool, phase.Accepting)
 	seeds := pendingSeeds(t, pool, gatedRoot)
 
 	apply("own-retro", intake.DispatchIssue{Key: basisAncestor, Seq: 5, Type: "issue.updated", Status: "retro", Title: "ancestor", Rank: "T",
@@ -452,7 +461,7 @@ func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *tes
 		t.Fatalf("basis-ended notices = %#v, want none before the daemon records the acceptance", got)
 	}
 
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" {
 		t.Fatalf("the sign-off of %s = %+v, %v; want SIGNOFF_RESTING_ROOT_IN_WORKFLOW for %s", basisAncestor, result.Refusal, err, gatedRoot)
 	}
@@ -509,10 +518,7 @@ func TestARootWhoseWaitARefusedAcceptanceEndedRegistersAgainOnceTheAncestorIsOpe
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, _, apply := registeredPending(t)
-			if _, err := pool.Exec(t.Context(), "update issues set phase = $2, status = 'needs_review', dispatch_status = 'needs_review' where key = $1",
-				basisAncestor, string(tc.stands)); err != nil {
-				t.Fatalf("put %s in %s: %v", basisAncestor, tc.stands, err)
-			}
+			ancestorStandsIn(t, pool, tc.stands)
 
 			apply("ended", tc.ended)
 			if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) {
@@ -600,9 +606,9 @@ func TestAPendingBasisAnswersARootAwaitingAPersonWithNoNotice(t *testing.T) {
 				engine := testEngine(config.DesignGateRootIssues, nil)
 				apply := applyFacts(t, pool, engine)
 				waiting := wait.waiting
-				seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U",
-					HandedOver: true, LastDispatchSeq: 1, Awaiting: &waiting})
+					HandedOver: true, LastDispatchSeq: 1, Awaiting: &waiting}, phase.AwaitingPerson)
 				seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: basisEngineNow})
 				seedArchitectClaim(t, pool, gatedRoot)
 				seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4})
@@ -911,9 +917,9 @@ func TestThePendingBasisReadOpensNoStepOnAnAcceptedAncestor(t *testing.T) {
 		act    string
 	}{
 		{"the daemon records it in retro", func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "T",
-				HandedOver: true, LastDispatchSeq: 1})
+				HandedOver: true, LastDispatchSeq: 1}, phase.Retro)
 		}, "The daemon records LEGION-100 in retro, so LEGION-100 is accepted."},
 		{"the mirror of Dispatch shows it done", func(t *testing.T, pool *pgxpool.Pool) { seedMirror(t, pool, basisAncestor, "done") },
 			"Dispatch shows LEGION-100 done, so LEGION-100 is accepted."},
@@ -952,9 +958,9 @@ func TestAnApprovalEventOpensNoPendingStepOnAnAncestorThatLeftR1(t *testing.T) {
 		act      string
 	}{
 		{"the daemon records it in retro", func(t *testing.T, pool *pgxpool.Pool) {
-			seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "T",
-				HandedOver: true, LastDispatchSeq: 1})
+				HandedOver: true, LastDispatchSeq: 1}, phase.Retro)
 		}, ancestorAtWork, "The daemon records LEGION-100 in retro, so LEGION-100 is accepted."},
 		{"the mirror of Dispatch shows it done", func(t *testing.T, pool *pgxpool.Pool) { seedMirror(t, pool, basisAncestor, "done") },
 			ancestorAtWork, "Dispatch shows LEGION-100 done, so LEGION-100 is accepted."},

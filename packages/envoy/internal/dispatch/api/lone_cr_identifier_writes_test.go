@@ -250,8 +250,9 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
-// Uploads and session groups keep their trims; deploys, markers and broadcast recovery points
-// keep their stored bytes. Delivery settings retain each field's existing trim or lack of one.
+// Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
+// session id outside a session route's grammar; deploys and markers keep their stored bytes.
+// Delivery settings retain each field's existing trim or lack of one.
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
@@ -460,9 +461,17 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			t.Run("broadcast session_ids", func(t *testing.T) {
 				for index, sent := range identifierForms("gone-session") {
 					key := uuid.NewString()
+					before := countRows(t, database, `select count(*) from broadcasts`)
 					response := identifierWrite(t, logs, "POST "+prefix+"/broadcasts", "session_ids", sent, func() *httptest.ResponseRecorder {
 						return keyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
 					})
+					if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
+						expectRefusal(t, "the session route grammar", response, http.StatusBadRequest, "BROADCAST_INPUT")
+						if countRows(t, database, `select count(*) from broadcasts`) != before {
+							t.Fatal("a refused broadcast was stored")
+						}
+						continue
+					}
 					id := idOf(t, wantStatus(t, "broadcast", response, http.StatusCreated))
 					awaitBroadcastDeliveries(t, handler, id)
 					if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
@@ -549,7 +558,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			project := map[string]string{"/api/v1": brokerTestProject, "/api/v2": otherControllerProject}[prefix]
 			for index, sent := range identifierForms("controller-plain") {
 				before := storedText(t, database, "the controller", `select coalesce((select coalesce(session, '') || '|' || coalesce(published_session, '') from project_controllers where project_key = $1), '')`, project)
-				events := countRows(t, database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
+				events := rig.controllerChanges(t, project)
 				response := identifierWrite(t, logs, "PUT "+prefix+"/projects/{key}/controller", "session", sent, func() *httptest.ResponseRecorder {
 					return rig.send(t, "daemon-"+project, http.MethodPut, prefix+"/projects/"+project+"/controller", map[string]any{"session": sent, "revision": index + 1})
 				})
@@ -557,7 +566,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				if strings.TrimSpace(sent) != sent {
 					expectRefusal(t, "the existing controller trim check", response, http.StatusBadRequest, "INVALID_PROJECT")
 					want = before
-					if countRows(t, database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project) != events {
+					if rig.controllerChanges(t, project) != events {
 						t.Fatal("an invalid controller appended an event")
 					}
 				} else {

@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The issues of every basis case (dispatch://INFRA-3320, k2): R is the tree root that registers,
@@ -202,21 +204,25 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at, and takes the record
-// away when the test ends.
+// putBasisRecord records P as the daemon would record a tree root in phase at, at treeGeneration
+// (recordtest.SeedAt), and deletes, when the test ends, its issue row, its plan versions with their
+// tasks and steps (on delete cascade) and its runs (step_starts). A branch name its seed assigned
+// (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
-	if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
-			Title: basisP, Phase: at, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("record %s in %s: %v", basisP, at, err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
+		Title: basisP, Generation: treeGeneration, Status: "in_progress",
+	}, at)
 	t.Cleanup(func() {
-		if _, err := h.store.Pool().Exec(context.Background(), "delete from issues where key = $1", basisP); err != nil {
-			t.Errorf("take the record of %s away: %v", basisP, err)
+		for _, statement := range []string{
+			"delete from issues where key = $1",
+			"delete from issue_plans where issue = $1",
+			"delete from step_starts where issue = $1",
+		} {
+			if _, err := h.store.Pool().Exec(context.Background(), statement, basisP); err != nil {
+				t.Errorf("take the record of %s away: %v", basisP, err)
+			}
 		}
 	})
 }
@@ -604,20 +610,20 @@ func TestBasisGateOpenings(t *testing.T) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
 			if tc.id != "" {
-				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d%s", basisR, rSpec, seq, tc.id))
+				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d%s", basisR, treeGeneration, rSpec, seq, tc.id))
 			}
 		})
 	}
 }
 
 // basisFact is the registration the world every basis case starts from records, read at R's event
-// sequence seq by `by`, the architect's live claim: R's document at version 4 on P's approved
-// version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by alice; R's one
-// check serves P2; the view fact names P; and the fact carries the claim that made the call
-// (api's gateRegister).
+// sequence seq by `by`, the architect's live claim, of R at treeGeneration: R's document at version
+// 4 on P's approved version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by
+// alice; R's one check serves P2; the view fact names P; and the fact carries the claim that made
+// the call (api's gateRegister).
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-		Since: record.EventMark{Seq: seq}, By: by.token,
+		Since: record.EventMark{Seq: seq}, By: by.token, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pSpec, Version: 3, Approval: record.EventMark{Seq: 21, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: by.session},
 		ViewOf: basisP}
@@ -636,7 +642,7 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 		t.Fatalf("register the criteria step on P's Verification document = %d: %s", recorder.Code, recorder.Body)
 	}
 	want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepCriteria, ArtifactID: rVerification, Version: 2, DispatchVersion: 2,
-		Since: record.EventMark{Seq: 300}, By: architect.token,
+		Since: record.EventMark{Seq: 300}, By: architect.token, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pVerification, Version: 2, Approval: record.EventMark{Seq: 22, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: architect.session}}
 	if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
@@ -701,11 +707,11 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			}
 			got := facts.recorded()[before:]
 			want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token}
+				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token, Generation: treeGeneration}
 			if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
-			id := fmt.Sprintf("gate:%s:0:spec:%s:4:%d", basisR, rSpec, seq)
+			id := fmt.Sprintf("gate:%s:%d:spec:%s:4:%d", basisR, treeGeneration, rSpec, seq)
 			if tc.viewOf != "" {
 				id += ":view-of:" + tc.viewOf
 			}
@@ -776,14 +782,15 @@ func pendingP(world *statusRecorder) {
 
 // basisEngineHarness serves the routes over world with the daemon's workflow deciding each fact
 // they apply, beside the recorder of every fact, and holds R as a recorded tree root of generation
-// 1, the run a pending basis's seed names, with its live architect. seam, nil for none, is the
-// route's GateRegistrationRead. The server logs to the harness's serverLog, which a test reads.
+// 1 (seedTree, at treeGeneration), the run a pending basis's seed names, with its live architect.
+// seam, nil for none, is the route's GateRegistrationRead. The server logs to the harness's
+// serverLog, which a test reads.
 func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.Context, string)) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
 	steps := config.DesignGateRootIssues.Steps()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: steps, Repositories: testRepositories},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	facts := &factRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
@@ -791,9 +798,6 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, basisR)
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set generation = 1 where key = $1", basisR); err != nil {
-		t.Fatalf("record %s at generation 1: %v", basisR, err)
-	}
 	return h, facts, newLiveClaim(t, h, basisR, claim.RoleArchitect)
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The daemon applies one Dispatch event through both handlers, the engine first and admission
@@ -48,7 +49,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	newEngine := func() *workflow.Engine {
 		return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet)
+			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
 	}
 	todo := func(key, parent, rank string, seq int64, handedOver bool) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
@@ -91,6 +92,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 			Project: testProject, Title: root, Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A",
 			HandedOver: true, LingerUntil: &until, LastDispatchSeq: 4})
+		// The root closed with no merge in its record: a person confirmed that its work never
+		// merged (D17), so its todo re-admits it as today.
+		confirmNeverMerged(t, pool, root)
 
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(root, "", "A", 5, handed), newEngine())
 
@@ -124,15 +128,17 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	// carries.
 	handOverHeldChild := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) record.Hold {
 		t.Helper()
-		until := fixedNow.Add(time.Hour)
+		// The hand-over row stands only once the root's linger has ended: the linger's expiry
+		// writes it (workflow's lingerExpired).
+		until := fixedNow.Add(-time.Minute)
 		parent := root
 		hold := record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			for _, put := range []error{
-				records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.Held, Hold: &hold, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
 				records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 			} {

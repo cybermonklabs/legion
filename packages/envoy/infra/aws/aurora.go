@@ -1,7 +1,6 @@
 package aws
 
 import (
-	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/kms"
@@ -40,18 +39,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		return databaseServer{}, err
 	}
 	mode := b.args.DatabaseMasterSecretProtection
-	var ids pulumi.AnyOutput
-	if mode != "none" {
-		caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
-		ids = pulumi.All(caller.AccountId(), caller.Arn(), b.region).ApplyT(func(v []any) brokerIDs {
-			account, arn, region := v[0].(string), v[1].(string), v[2].(string)
-			admins := b.secretAdministrators()
-			if len(admins) == 0 {
-				admins = callerAdministrators(account, arn)
-			}
-			return brokerIDs{account: account, region: region, admins: admins}
-		}).(pulumi.AnyOutput)
-	}
+	ids := b.ids
 	readers := func(id brokerIDs) []string {
 		return id.rolePatterns(s.iamPath, s.physical(dispatchBootstrapExecutionRole))
 	}
@@ -70,10 +58,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 			}}, managedSecretGrants(id)...)
 			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rotation...), nil, "")
 		}).(pulumi.StringOutput)
-		window := 30
-		if s.disposable {
-			window = 7
-		}
+		window := keyDeletionWindow(s.disposable)
 		masterKey, err = kms.NewKey(b.ctx, s.logical("database-master-key"), &kms.KeyArgs{
 			Description: pulumi.String("Dispatch database master secret"), EnableKeyRotation: pulumi.Bool(true), Policy: policy, Tags: tags,
 			DeletionWindowInDays: pulumi.Int(window),

@@ -2,6 +2,7 @@ import { jest, spyOn } from "bun:test";
 
 import type { ElementPaint } from "../lib/browser-timing-draws";
 import * as rum from "../lib/rum";
+import { TIMING_MARK } from "../lib/timing-contract";
 import { realClock } from "./fake-clock";
 
 /** What the code under test reads of an Element Timing entry. */
@@ -19,12 +20,25 @@ export function elementPaint(element: Element, renderTime: number): Paint {
   };
 }
 
+/** `rumMark` caught rather than sent, as each mark other than a first load's record
+ *  (`dispatch.first-load`), which `lib/first-load.test.ts` holds: a visit of an issue starts one,
+ *  and it ends at 15 s, inside the bounds these cases wait out. Its `mockRestore` puts the real
+ *  `rumMark` back. */
+export function spyOnTimingMarks() {
+  const mark = jest.fn<typeof rum.rumMark>();
+  const sent = spyOn(rum, "rumMark").mockImplementation((name, context) => {
+    if (name !== TIMING_MARK.firstLoad) mark(name, context);
+  });
+  // A mock's own `mockRestore` is read-only to assignment, not to a definition.
+  return Object.defineProperty(mark, "mockRestore", { value: () => sent.mockRestore() });
+}
+
 /** RUM tracking on, with its marks and view starts caught rather than sent. `setRumUser` answers
  *  `user`, as `lib/rum.ts` answers the page load's first identity ("navigation") and a later one
  *  ("changed"). */
 export function spyOnRum(user: "changed" | "navigation") {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const setUser = spyOn(rum, "setRumUser").mockReturnValue(user);
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   return {
@@ -39,6 +53,32 @@ export function spyOnRum(user: "changed" | "navigation") {
   };
 }
 
+/** Runs `observeBrowserTimings` as `main.tsx` does before the first render, leaving live the
+ *  window listeners it adds for the page's life, the press's among them, and answers what removes
+ *  them. */
+export function observeWithListeners(observeBrowserTimings: () => void): () => void {
+  const listeners: Parameters<typeof window.addEventListener>[] = [];
+  const addListener = window.addEventListener.bind(window);
+  const listen = spyOn(window, "addEventListener").mockImplementation(
+    (...args: Parameters<typeof window.addEventListener>) => {
+      listeners.push(args);
+      addListener(...args);
+    }
+  );
+  const remove = () => {
+    for (const args of listeners) window.removeEventListener(...args);
+  };
+  try {
+    observeBrowserTimings();
+  } catch (error) {
+    remove();
+    throw error;
+  } finally {
+    listen.mockRestore();
+  }
+  return remove;
+}
+
 /** A stand-in for Chromium's Element Timing observer on a shown page. It keeps the page's own
  *  `document.hidden` and `PerformanceObserver` when it is made; `install` shows the page and puts
  *  the stand-in in place, `observe` installs it and runs the code under test's observer at a
@@ -49,13 +89,21 @@ export function elementTimingObserver() {
   const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
 
   type Notify = (list: { getEntries: () => readonly Partial<Paint>[] }) => void;
-  let notify: Notify | undefined;
+  // Each observer the page makes gets every entry, as Chromium delivers them: the first-screen
+  // watcher and a first load's record (`lib/first-load.ts`) each observe Element Timing.
+  const observers = new Set<Notify>();
   class ElementObserver {
     static readonly supportedEntryTypes = ["element"];
+    readonly #notify: Notify;
     constructor(callback: Notify) {
-      notify = callback;
+      this.#notify = callback;
     }
-    observe() {}
+    observe() {
+      observers.add(this.#notify);
+    }
+    disconnect() {
+      observers.delete(this.#notify);
+    }
     takeRecords() {
       return [];
     }
@@ -85,7 +133,7 @@ export function elementTimingObserver() {
       }
     },
     emit(entries: readonly Partial<Paint>[]) {
-      notify?.({ getEntries: () => entries });
+      for (const notify of [...observers]) notify({ getEntries: () => entries });
     },
     restore() {
       if (hidden === undefined) Reflect.deleteProperty(document, "hidden");

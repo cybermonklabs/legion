@@ -1,3 +1,4 @@
+-- replaces: 20261208152428_definition_question_owed.up.sql sha256:a394408923ef482de34851ae4c3cbf193f7de40581718107da69ea9d25801449
 -- 20261208152428_definition_question_owed.up.sql — the recovery point of a Define's side question.
 --
 -- A Define whose selections the ask's own text holds sends the asking session one side question
@@ -15,11 +16,11 @@
 -- The default is false. A constant default is a catalog change that rewrites no row, `not null`
 -- included, so the ACCESS EXCLUSIVE the ALTER takes on definitions, held through commit, covers
 -- the catalog write and the index build, which reads each row once and finds none to hold; the
--- runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for that lock. Every
+-- runner's lock_timeout (pgmigrate.LockTimeout) bounds the wait for that lock. Every
 -- definition stored before it reads false: its side question was its own process's to send. The
 -- release before this one inserts without naming the column, so its rows read false too and are
 -- never owed: such a release sends its side questions as it always has, and this rolls beside it
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`internal/dispatch/store/README.md`, rolling releases).
 --
 -- definitions_question_owed serves the sweep's reads of the owed side questions on each pass of
 -- the maintenance loop, once a minute: the ones still in their wait, to send, and the ones whose

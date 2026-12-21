@@ -72,15 +72,17 @@ func (c catalogTrigger) writes() string {
 	return fmt.Sprintf("%s tgtype=%d columns=[%s] when=%s", c.table, c.timing, c.columns, c.when)
 }
 
-// TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin reads the functions and
-// triggers of a database with every migration applied. A deferred trigger whose function takes
+// TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin reads the functions, by
+// their text bodies (prosrc) and their stored ones (pg_get_function_sqlbody), and the triggers of a
+// database with every migration applied. A deferred trigger whose function takes
 // priority_members_lock exclusive (exclusiveLockFunctions) must have an immediate twin, a trigger
 // that runs priority_members_mark_exclusive, on the same table, with the same timing and events, the
 // same columns and the same WHEN condition: the twin marks the transaction on the very writes that
 // queue the deferred trigger, so the transaction's first trigger at its commit takes the lock
-// exclusive and no later one asks to raise a shared hold (cmd/dispatch/README.md, "Database
-// migrations", the paragraphs of the lock of priority_members). Each twin must twin such a
-// trigger, so no write marks a transaction that queues no exclusive trigger. A trigger added later
+// exclusive and no later one asks to raise a shared hold
+// (migrations/20261206010101_priority_members_fields_trigger.up.sql, the lock comment).
+// Each twin must twin such a trigger, so no write marks a transaction that queues no exclusive trigger.
+// A trigger added later
 // whose function reaches the lock exclusive, through priority_members_recompute or another
 // function, fails here until its twin is created. It holds the analysis to what it must find: the
 // three deferred triggers of 20261203101732 and 20261203101733 and the four of issue_resolved
@@ -95,7 +97,7 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 	db := openMigratedTestStore(t, latestVersion)
 
 	rows, err := db.Pool.Query(ctx, `
-		select p.proname, p.prosrc
+		select p.proname, p.prosrc || coalesce(pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_language l on l.oid = p.prolang
 		where p.pronamespace = current_schema()::regnamespace and l.lanname in ('plpgsql', 'sql')`)

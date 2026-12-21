@@ -835,22 +835,25 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 // observer of every claim the replacement accepts.
 // Each listener's interest and role claim caches are waited for (waitForRegistry) before the
 // observer stops following the session bucket, so a route either of them serves reports the
-// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Each
-// listener's interest registry opens with stores beside its replica count, for a test that puts
-// the registries on a clock of its own (store.WithClock). Both session registries run on one fake
-// clock, as two listeners of one machine do, which stands at the moment they opened
-// (trailingListenersOn names it for a row that stamps or ages a registration). Both delivery
-// configurations (listenerDeps.delivery, withRoleClaimDrain's) run on a second fake that stands
-// still too (trailingListenersOn says how a row moves it).
+// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Both
+// session registries run on one fake clock, as two listeners of one machine do, which stands at
+// the moment they opened (trailingListenersOn names it for a row that stamps or ages a
+// registration), and each listener's interest registry runs on that clock too, so a claim the
+// routes stamp with a registration time is judged on the clock that stamped it. stores go on each
+// interest registry's open after the rig's own, so a test that puts the registries on a clock of
+// its own (store.WithClock) still can. Both delivery configurations (listenerDeps.delivery,
+// withRoleClaimDrain's) run on a second fake that stands still too (trailingListenersOn says how a
+// row moves it).
 func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	return trailingListenersOn(t, clocktest.New(time.Now()), nil, stores...)
 }
 
-// trailingListenersOn is trailingListeners with both session registries on sessionClock
-// (session.WithSessionClock): each stamps a registration with it and judges a session's state by
-// it, so a row that writes a registration into the session bucket itself stamps it from
-// sessionClock, and a row that ages a session moves it. clientOptions go on the one bus client
+// trailingListenersOn is trailingListeners with both session registries, and by default both
+// interest registries, on sessionClock (session.WithSessionClock, store.WithClock): each session
+// registry stamps a registration with it and judges a session's state by it, so a row that writes
+// a registration into the session bucket itself stamps it from sessionClock, and a row that ages a
+// session moves it. clientOptions go on the one bus client
 // both listeners open their stores over and publish on (setupPublishTestClient), for a rig that
 // opens that client its own way: stillRouteListeners puts its acknowledgement wait on a fake
 // nothing moves.
@@ -871,7 +874,10 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
+		// The interest registry runs on the session registry's clock, as a listener runs both on
+		// the wall clock, so a claim the routes stamp with a registration time is judged on the
+		// clock that stamped it; stores may still give it a clock of its own.
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithClock(sessionClock.Now)}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
@@ -923,7 +929,13 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 // ageRoleClaim moves role's stored claim back by age, both the moment it was claimed and the
 // renewal that follows it (store.RoleClaim), as a holder that has stopped answering for its claim
 // leaves it. Nothing frees a claim renewed inside the live window, so a test about a holder that
-// is gone has to age the claim the holder left behind.
+// is gone has to age the claim the holder left behind. The age is counted back from the earlier of
+// the wall clock and the claim's own last answer, so the claim reads at least age old wherever that
+// last answer is no later than the clock its registry judges by, as for a claim the claim route
+// stamps with a registration time. A claim a row stamps from the wall clock itself can be ahead of
+// a registry on a still clock, and so can its aged copy. The helper checks the result on the
+// registry's own clock (store.Registry.ClaimRenewedWithin) and fails the test where the claim still
+// reads renewed.
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -938,8 +950,11 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	if err != nil {
 		t.Fatalf("decode %s's claim: %v", role, err)
 	}
-	aged := time.Now().Add(-age).UnixMilli()
+	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - age.Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
+	if d.registry.ClaimRenewedWithin(claim, age) {
+		t.Fatalf("%s's claim, aged to %d, still reads renewed within %s on its registry's clock: it was stamped ahead of that clock", role, aged, age)
+	}
 	record, err := json.Marshal(claim)
 	if err != nil {
 		t.Fatalf("encode %s's aged claim: %v", role, err)
@@ -1133,7 +1148,7 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 		t.Fatal("the observer's session cache already holds ses_fresh, so the reaper's bucket read is not under test")
 	}
 
-	sweep, err := observer.registry.Reap(func(sessionID string) (bool, error) {
+	sweep, err := observer.registry.Reap(t.Context(), func(sessionID string) (bool, error) {
 		return sessionMayBeLive(clock.Real(), observer.sessions, sessionID)
 	}, interestLastWrite(observer.registry), 10*time.Minute)
 	if err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
@@ -2326,7 +2341,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -2349,6 +2364,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 
 	var first store.Interest
 	var interestRevision, sessionRevision uint64
+	seenAdmissions := make(map[string]bool)
 	for call := range calls {
 		recorder := httptest.NewRecorder()
 		subscribeHandler(state, "test-machine", logging.NewWithWriter("test", io.Discard)).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{
@@ -2365,6 +2381,23 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
 			t.Fatalf("decode subscribe %d: %v", call, err)
 		}
+		stored, err := sessionRows.Get("ses_steady")
+		if err != nil {
+			t.Fatalf("read the admitted registration: %v", err)
+		}
+		var admitted struct {
+			Token string `json:"admission_token"`
+		}
+		if err := json.Unmarshal(stored.Value(), &admitted); err != nil {
+			t.Fatalf("decode the admitted registration: %v", err)
+		}
+		if len(admitted.Token) != 32 || strings.Trim(admitted.Token, "0123456789abcdef") != "" {
+			t.Fatal("an admitted registration must store a random 128-bit lower-hex activity token")
+		}
+		if seenAdmissions[admitted.Token] {
+			t.Fatal("a heartbeat reused an earlier admission's activity token")
+		}
+		seenAdmissions[admitted.Token] = true
 		if call == 0 {
 			first, interestRevision, sessionRevision = got, revision(interests), revision(sessionRows)
 			continue
@@ -2633,7 +2666,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 		t.Fatalf("open session registry connection: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, routeClient) })
-	sessions, err := session.OpenSessionRegistry(t.Context(), routeClient.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(routeClient.Conn), session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -2671,7 +2704,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 // not a 500: nothing was written, and the row holds the status and the header the listener
 // answers, not a client's reading of them. envoy-client's listener client
 // (packages/envoy-client/src/transport.ts) reads no Retry-After and sends a 500 again as it sends
-// a 503, after the same fixed delay. The interest writer gives up with
+// a 503, after the same uniform random wait of 125–250 ms. The interest writer gives up with
 // store.ErrInterestTopicsNotMerged, and the 503's error opens with busUnansweredPrefix
 // (writeNATSError): TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage checks that
 // opening, so this row names the status and the header rather than the error's spelling. Its
@@ -3100,7 +3133,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 			// The writing listener and this one judge the senders on one fake clock, as two
 			// listeners of one machine do.
 			sessionClock := clocktest.New(time.Now())
-			registry, sessions := setupSessionsTest(t, nil, []string{target}, session.WithSessionClock(sessionClock.Now))
+			registry, sessions := setupSessionsTestAt(t, testnats.URL(t), sessionClock, nil, []string{target})
 			sessions.EndWatch(testwait.Context(t))
 			writer, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClient(t).Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
 			if err != nil {
@@ -3485,6 +3518,7 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(func() { bustest.Close(t, client) })
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -3906,11 +3940,13 @@ func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 // cannot tell whether the message landed. Its retry under the same idempotency key is a
 // JetStream duplicate, which the stream stores no second time; the answer has to say so, or
 // Dispatch records the retry as an ordinary send and the attempt history claims a delivery that
-// never happened. A send under a key its caller chose carries no MsgId, so it can never be one;
-// a key minted once for its message can. Each send names the key-taken answer as one it reads,
-// as Dispatch's client does: a Dispatch copy names no session, so its repeat is answered with the
-// copy's ids alone (requestSender.answer), whose event_id is the first send's. Dispatch's sends
-// are made from its own verified principal, the one caller whose send may carry source dispatch.
+// never happened. A send that names its idempotency_key is stored under the message id of its
+// dedupe key whatever the key's form (bus.PublishAckByKeyWithinKeptFor), so its repeat is a
+// duplicate: a key its caller chose, and a key minted once for its message alike.
+// Each send names the key-taken answer as one it reads, as Dispatch's client does: a Dispatch copy
+// names no session, so its repeat is answered with the copy's ids alone (requestSender.answer),
+// whose event_id is the first send's. Dispatch's sends are made from its own verified principal,
+// the one caller whose send may carry source dispatch.
 func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -3966,12 +4002,15 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
 
-	// An agent-sourced send under a key its caller chose carries no MsgId, so the stream cannot
-	// recognise a repeat.
+	// An agent-sourced send under a key its caller chose is stored under the message id of its
+	// dedupe key, so the stream recognises a repeat as it does a minted key's.
 	const agentSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"agent-dup:steer"}`
-	send(t, agentSend)
-	if repeated := send(t, agentSend); repeated.Duplicate {
-		t.Fatalf("an agent-sourced send under its caller's own key cannot be a duplicate: %+v", repeated)
+	agentFirst := send(t, agentSend)
+	if agentFirst.Duplicate {
+		t.Fatalf("the first agent-sourced send under its caller's own key reported a duplicate; the stream held nothing")
+	}
+	if repeated := send(t, agentSend); !repeated.Duplicate || repeated.EventID != agentFirst.EventID {
+		t.Fatalf("a repeat of an agent-sourced send under its caller's own key must answer duplicate with the first send's event %s: %+v", agentFirst.EventID, repeated)
 	}
 
 	// The shared transport mints a UUID idempotency key once per message and re-sends under it only
@@ -4127,6 +4166,65 @@ func TestSubscribeHandlerStoresAndListsThePluginAndItsVersion(t *testing.T) {
 	}
 	if got := decodeSessionInfo(t, answer); got.Plugin != "@sjawhar/pi-envoy" || got.PluginVersion != "11.0.0" {
 		t.Fatalf("the route answered %#v, want plugin @sjawhar/pi-envoy at 11.0.0", got)
+	}
+}
+
+// The "listener subscribe" line is written for a registration the listener answers 200 and for
+// no other, and names, beside the session, the host the registration says the session runs on and
+// the client instance that sent it, so a reader of the log can place a session on its host and
+// tell one client instance from another after the session has left the registry. The session's
+// first registration names serving port 1, which the route refuses before it touches any store,
+// and writes no line; its second names none and is answered 200, and the log then holds exactly
+// one line, the second's.
+func TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
+	logs := &logtest.Buffer{}
+	handler := subscribeHandler(state, "test-machine", logging.NewWithWriter("test", logs))
+	register := func(port string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(
+			`{"session_id":"ses_placed",`+port+`"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"},"host":"box-a.example","client_instance_id":"0123456789abcdef0123456789abcdef"}`)))
+		return recorder
+	}
+	placed := func(record map[string]any) bool { return record["session_id"] == "ses_placed" }
+	if refused := register(`"port":1,`); refused.Code != http.StatusBadRequest {
+		t.Fatalf("a registration naming port 1 answered %d %s, want its 400", refused.Code, refused.Body.String())
+	}
+	if lines := logRecords(logs.String(), "listener subscribe", placed); lines != 0 {
+		t.Errorf("the registration refused for its serving port logged %d \"listener subscribe\" lines, want none:\n%s", lines, logs.String())
+	}
+	if accepted := register(""); accepted.Code != http.StatusOK {
+		t.Fatalf("a registration naming no port answered %d %s, want 200", accepted.Code, accepted.Body.String())
+	}
+	wantRecord(t, logs.String(), "listener subscribe", map[string]any{
+		"session_id":         "ses_placed",
+		"port":               float64(0),
+		"host":               "box-a.example",
+		"client_instance_id": "0123456789abcdef0123456789abcdef",
+	})
+}
+
+// A registration the edge refuses for a topic of none of its token's projects writes no
+// "listener subscribe" line: the route refuses it 403 topic_not_in_project after its session check
+// and before anything is stored, and logs the refusal alone. The refusal's own WARN line is the
+// control that the log read is the route's.
+func TestSubscribeHandlerLogsNoLineForARegistrationTheEdgeRefuses(t *testing.T) {
+	t.Parallel()
+	// The rig serves PRIV whatever ENVOY_EDGE_PROJECTS says (edgeTestProjects reads it), since a
+	// listener in no edge mode takes the topic and answers 200.
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	const sessionID = "ses_edge_refused_line"
+	token := rig.personToken(sessionID, "PRIV")
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>"), "topic_not_in_project", "notifications.slack.>")
+	logs := rig.harness.logs.String()
+	refused := func(record map[string]any) bool { return record["session_id"] == sessionID }
+	if warnings := logRecords(logs, "edge listener refused a registration", refused); warnings != 1 {
+		t.Fatalf("the edge logged %d \"edge listener refused a registration\" lines for %s, want one:\n%s", warnings, sessionID, logs)
+	}
+	if lines := logRecords(logs, "listener subscribe", refused); lines != 0 {
+		t.Errorf("the registration the edge refused logged %d \"listener subscribe\" lines, want none:\n%s", lines, logs)
 	}
 }
 

@@ -188,6 +188,7 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	}
 	node := batchNode(pull.Number, pull.Head.SHA, mergeable, strings.ToUpper(pull.MergeableState))
 	node["state"], node["headRefName"], node["baseRefName"], node["baseRefOid"] = state, pull.Head.Ref, pull.Base.Ref, pull.Base.SHA
+	node["closedAt"] = pull.ClosedAt
 	node["updatedAt"], node["body"] = pull.UpdatedAt, pull.Body
 	node["baseRepository"] = map[string]any{"nameWithOwner": pull.baseRepository()}
 	node["mergeCommit"], node["mergedAt"] = map[string]any{"oid": pull.MergeCommitSHA}, pull.MergedAt
@@ -261,8 +262,8 @@ func seedOnBase(t *testing.T, pool *store.Pool, key string, number int, base str
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: key, Project: "CAPTURE", Title: "root", Phase: at, Generation: 1, Status: status, Rank: rank}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: key, Project: "CAPTURE", Title: "root", Phase: at, Generation: 1, Status: status, Rank: rank}, at); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",

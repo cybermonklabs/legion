@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,10 +26,11 @@ import (
 )
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made a CI bucket.
+// testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
+// (bustest.Connect), so Open creates the bucket it finds missing.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 
@@ -42,8 +44,14 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
-	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
+	return openStoreLogging(t, conn, logging.New("test"), append([]Option{WithTTL(ttl)}, options...)...)
+}
+
+// openStoreLogging is openStore whose store logs through logger.
+func openStoreLogging(t testing.TB, conn *natsgo.Conn, logger *logging.Logger, options ...Option) *Store {
+	t.Helper()
+	defaults := []Option{WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
+	st, err := Open(t.Context(), conn, logger, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
@@ -246,7 +254,7 @@ func TestStateUnmarshalJSONKeepsChecksWithoutRunIDs(t *testing.T) {
 	if state.Generation != 3 || state.EmittedCount != 1 || !state.SettledEmitted || state.SHA == "" {
 		t.Fatalf("other fields lost on decode: %+v", state)
 	}
-	if settlementReady(state) {
+	if SettlementReady(state) {
 		t.Fatalf("all-legacy terminal state is ready: %+v", state)
 	}
 	encoded, err := json.Marshal(state)
@@ -274,7 +282,7 @@ func TestStateUnmarshalJSONMapsLegacyCheckUpdatedAtToObservedAt(t *testing.T) {
 		state.Checks["lint"].ObservedAt != "2026-09-07T03:01:00Z" {
 		t.Fatalf("legacy timestamps were not mapped to observed_at: %+v", state.Checks)
 	}
-	if !settlementReady(state) {
+	if !SettlementReady(state) {
 		t.Fatalf("legacy terminal state is not ready: %+v", state)
 	}
 }
@@ -464,7 +472,7 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	if !claimed {
 		t.Fatal("claim settlement did not claim completed state")
 	}
-	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
@@ -757,7 +765,7 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 	initial := getState(t, s, owner, repo, pr, sha)
 	// Claimable on its own merits, so the refusal below can only come from the
 	// hash having moved.
-	if !settlementReady(initial) {
+	if !SettlementReady(initial) {
 		t.Fatalf("fixture is not settlement-ready: %+v", initial)
 	}
 	if err := recordCheck(s, owner, repo, pr, sha, "build", "802", "https://example.test/802", "completed", "failure", "2026-09-07T03:01:00Z"); err != nil {
@@ -913,7 +921,7 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 	if err != nil || !ok {
 		t.Fatalf("claim initial settlement = (%+v, %t, %v), want claimed state", claimed, ok, err)
 	}
-	released, err := s.ReleaseClaim(key, claimed.Generation)
+	released, err := s.ReleaseClaim(key, claimed.Generation, claimed.Claim.ID, claimed.Claim.ClaimedAt)
 	if err != nil || !released {
 		t.Fatalf("release settlement claim = (%t, %v), want released", released, err)
 	}
@@ -995,7 +1003,7 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 		},
 	})
 
-	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState.Generation)
+	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}

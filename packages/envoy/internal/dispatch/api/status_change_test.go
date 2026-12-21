@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,10 +41,6 @@ import (
 // statusChangeRule is the rule as each comment of an option states it.
 const statusChangeRule = "Dispatch keeps a parent's status in line with its children's: a parent is done only when each " +
 	"child is done, and while a child is in work its parent is in work too."
-
-// browserSignInRefusal is the message of the 403 BROWSER_SIGN_IN_REQUIRED.
-const browserSignInRefusal = "Only a person who is signed in at a browser can close the open issues under an issue together " +
-	"with it (include_children with done). This request presents a token."
 
 // statusChangeRig is ruleRig with the server Register mounted, whose step hook a test sets
 // (statusChangeAfterStep), and the fake clock its document service runs on (documentClock), which
@@ -750,7 +747,7 @@ func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 func cookieServer(t *testing.T, on bool) statusChangeServer {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: database, parentStatusRule: on, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})
@@ -806,14 +803,14 @@ func iapServer(t *testing.T, on bool) statusChangeServer {
 	return server
 }
 
-// TestOnlyABrowserSignInClosesChildrenWithTheirParent: include_children with done is taken only
-// from a request that presents no token and that the browser identity names: a sign-in cookie, a
-// trusted identity header, or an identity-aware proxy's signed assertion with no Dispatch cookie.
-// Every bearer branch of optionalActor is refused 403 BROWSER_SIGN_IN_REQUIRED before anything is
-// written: the shared token, a personal token, one holding the person scope, a service-account
-// token, a broker token acting as its session, and one scoped to its person. Both hold with the
-// setting off too.
-func TestOnlyABrowserSignInClosesChildrenWithTheirParent(t *testing.T) {
+// TestATokenClosesChildrenWithTheirParent: include_children with done closes the open issues
+// under the issue with it from every caller that may write the issue: a sign-in cookie, a trusted
+// identity header, an identity-aware proxy's signed assertion with no Dispatch cookie, and every
+// bearer branch of optionalActor, the shared token, a personal token, one holding the person
+// scope, a service-account token, a broker token acting as its session, and one scoped to its
+// person. Each close records its caller: the person for a caller that the browser identity names,
+// and a session for a token. Both hold with the setting off too.
+func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{true, false} {
 		t.Run(fmt.Sprintf("with the rule on %t", on), func(t *testing.T) {
@@ -824,20 +821,21 @@ func TestOnlyABrowserSignInClosesChildrenWithTheirParent(t *testing.T) {
 						child := server.seed(t, fmt.Sprintf("Child %d of %s", c+1, server.name), "todo", parent)
 						path := "/api/v1/issues/" + parent + "/status-change"
 						response := caller.send(t, http.MethodPost, path, map[string]any{"status": "done", "include_children": true})
-						rig := ruleRig{database: server.database}
-						if caller.person {
-							if response.Code != http.StatusOK {
-								t.Fatalf("POST %s from %s: status=%d body=%s, want 200", path, caller.name, response.Code, response.Body.String())
-							}
-							rig.requireIssue(t, parent, "done", "")
-							rig.requireIssue(t, child, "done", parent)
-							return
+						if response.Code != http.StatusOK {
+							t.Fatalf("POST %s from %s: status=%d body=%s, want 200", path, caller.name, response.Code, response.Body.String())
 						}
-						requireStatusChange(t, "POST "+path+" from "+caller.name, response, http.StatusForbidden,
-							wantRefusal("BROWSER_SIGN_IN_REQUIRED", browserSignInRefusal))
-						rig.requireIssue(t, parent, "in_progress", "")
-						rig.requireIssue(t, child, "todo", parent)
-						requireComments(t, server.database, []string{parent, child})
+						rig := ruleRig{database: server.database}
+						rig.requireIssue(t, parent, "done", "")
+						rig.requireIssue(t, child, "done", parent)
+						want := "session"
+						if caller.person {
+							want = "user"
+						}
+						for _, key := range []string{parent, child} {
+							if actor := latestEventActor(t, server.database, key, "issue.closed"); actor.Kind != want {
+								t.Errorf("the close of %s from %s records %s %s, want a %s", key, caller.name, actor.Kind, actor.ID, want)
+							}
+						}
 					})
 				}
 			}
@@ -847,8 +845,8 @@ func TestOnlyABrowserSignInClosesChildrenWithTheirParent(t *testing.T) {
 
 // TestATokenBesideABrowserIdentityIsTheTokens: a request that presents a token beside a browser
 // identity, a personal token beside the trusted identity header or the shared token beside a
-// sign-in cookie, is the token's. Its include_children with done is refused as a token's, and the
-// write of a call it is allowed records the session the token acts as, not the person.
+// sign-in cookie, is the token's. Its close with include_children records the session the token
+// acts as, not the person, on the issue and on the child the call closes.
 func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 	t.Parallel()
 	tokens := tokenCallersServer(t, true)
@@ -866,23 +864,15 @@ func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 			parent := server.seed(t, "Parent changed from beside a person", "in_progress", "")
 			child := server.seed(t, "Child of that parent", "todo", parent)
 			path := "/api/v1/issues/" + parent + "/status-change"
-			send := func(body map[string]any) *httptest.ResponseRecorder {
-				body["actor"] = statusChangeSession
-				return server.beside(t, http.MethodPost, path, body, beside.authorization)
+			body := map[string]any{"status": "done", "include_children": true, "actor": statusChangeSession}
+			if response := server.beside(t, http.MethodPost, path, body, beside.authorization); response.Code != http.StatusOK {
+				t.Fatalf("POST %s to done with %s: status=%d body=%s, want 200", path, beside.name, response.Code, response.Body.String())
 			}
-			requireStatusChange(t, "POST "+path+" with "+beside.name, send(map[string]any{"status": "done", "include_children": true}),
-				http.StatusForbidden, wantRefusal("BROWSER_SIGN_IN_REQUIRED", browserSignInRefusal))
 			rig := ruleRig{database: server.database}
-			rig.requireIssue(t, parent, "in_progress", "")
-			rig.requireIssue(t, child, "todo", parent)
-
-			if response := send(map[string]any{"status": "backlog", "include_children": true}); response.Code != http.StatusOK {
-				t.Fatalf("POST %s to backlog with %s: status=%d body=%s, want 200", path, beside.name, response.Code, response.Body.String())
-			}
 			for _, key := range []string{parent, child} {
-				rig.requireIssue(t, key, "backlog", map[string]string{parent: "", child: parent}[key])
-				if actor := latestEventActor(t, server.database, key, "issue.updated"); actor.Kind != "session" || actor.ID != statusChangeSession["id"] {
-					t.Errorf("the issue.updated of %s is %s %s, want the token's session %s", key, actor.Kind, actor.ID, statusChangeSession["id"])
+				rig.requireIssue(t, key, "done", map[string]string{parent: "", child: parent}[key])
+				if actor := latestEventActor(t, server.database, key, "issue.closed"); actor.Kind != "session" || actor.ID != statusChangeSession["id"] {
+					t.Errorf("the issue.closed of %s is %s %s, want the token's session %s", key, actor.Kind, actor.ID, statusChangeSession["id"])
 				}
 			}
 		})
@@ -2019,30 +2009,13 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 	write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true, "dry_run": true})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-	testwait.Eventually(t, write.String()+" to wait on the writer's lock", func() bool {
-		select {
-		case response := <-answered:
-			t.Fatalf("%s answered %d before it waited on the writer: %s", write, response.Code, response.Body.String())
-		default:
-		}
-		queued, err := storetest.QueuedBehind(ctx, hold, pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return queued
-	})
+	if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+		t.Fatalf("%s answered %d before it waited on the writer: %s", write, response.Code, response.Body.String())
+	}
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	var response *httptest.ResponseRecorder
-	testwait.Eventually(t, write.String()+" to answer", func() bool {
-		select {
-		case response = <-answered:
-			return true
-		default:
-			return false
-		}
-	})
+	response := testwait.Receive(t, write.String()+" to answer", answered)
 	seq := map[string]int{
 		named: issueLastSeq(t, rig.database, named), child: issueLastSeq(t, rig.database, child), late: issueLastSeq(t, rig.database, late),
 	}
@@ -3047,9 +3020,8 @@ var statusChangeFixtures = filepath.Join("testdata", "status-change")
 // /api/v1/issues/{key}/status-change that the CLI's and the web app's tests answer their stubs
 // with, to what the real server answers: a call that moves a parent and unlinks a child
 // (changed.json), a dry run (dry-run.json), a refusal by the rule before any step (conflict.json)
-// and after one (conflict-midway.json), the refusal of a token's close of the issues under an
-// issue (browser-only.json), and a stale expected_sequence (stale.json). Each file is the answer's
-// status and body, every value that differs between runs written as a placeholder
+// and after one (conflict-midway.json), and a stale expected_sequence (stale.json). Each file is
+// the answer's status and body, every value that differs between runs written as a placeholder
 // (normalizeAskReplyFixture).
 // `go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update`
 // rewrites them.
@@ -3078,9 +3050,6 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 		"status": "done", "include_children": true, "dry_run": true,
 	})), http.StatusOK})
 	answers = append(answers, answer{"conflict.json", rig.send(t, statusChangeOf(closing, map[string]any{"status": "done"})), http.StatusConflict})
-	answers = append(answers, answer{"browser-only.json", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+closing+"/status-change", map[string]any{
-		"status": "done", "include_children": true, "actor": sessionActor(),
-	}), http.StatusForbidden})
 
 	refused := rig.file(t, "Parent refused midway", "in_progress", "")
 	rig.file(t, "First child closed", "todo", refused)

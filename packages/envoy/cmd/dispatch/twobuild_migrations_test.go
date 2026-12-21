@@ -3,7 +3,7 @@
 // The migration half of the two-build suite: a release boots over a database the next release's
 // runner has booted, as a rolling update and the auto-deployer's version-only rollback need, and as
 // this lane needs once a release that judges the applied text is the previous build
-// (cmd/dispatch/README.md, "A recorded version under another file").
+// (the package documentation of internal/pgmigrate).
 
 package main
 
@@ -17,7 +17,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -31,6 +34,15 @@ const (
 	attributionRule = "20261105070440_pull_request_heads_attribution_rule.up.sql"
 )
 
+// laterTextMigrations are the three shipped migrations whose statements an edit before the
+// statement rule changed, and whose runner therefore records a later text of their chain than their
+// first, the one legion-envoy-v40.30.0 holds (store's earlierTexts).
+var laterTextMigrations = []string{
+	"20261202072449_search_text_versions_spec.up.sql",
+	"20261203165018_question_map_revisions.up.sql",
+	"20261205112557_reference_excerpt_owed.up.sql",
+}
+
 // editedFile is one migration nextRelease edits: N's file as N's runner loads it (pgmigrate.Load),
 // and N+1's text of it.
 type editedFile struct {
@@ -43,7 +55,7 @@ type editedFile struct {
 // check requires (pgmigrate.CheckEdits). It is built with go build -overlay, so the tree is not
 // changed. It answers the binary and, in the order of names, each file as N loads it with N+1's
 // text of it.
-func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
+func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
 	dir := t.TempDir()
 	replace := map[string]string{}
@@ -77,7 +89,12 @@ func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-next", Flags: []string{"-overlay", overlayFile}}), files
+	current := currentTwoBuildExecutable(t)
+	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
+	command.Flags = append(command.Flags, "-overlay", overlayFile)
+	current.path = cmdtest.BuildCommand(t, command)
+	current.input.Control = "migration-overlay"
+	return current, files
 }
 
 // accepts says whether m accepts the applied text whose sha256 is checksum: its own text, or one a
@@ -126,6 +143,7 @@ func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
 // written had it moved the row to the file's own identity, the earlier design: N then refuses the
 // row and exits 1, naming it, which is the boot this row exists to keep.
 func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	ctx := context.Background()
 	next, files := nextRelease(t, editedMigration)
@@ -144,12 +162,10 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 		}
 		return name, checksum, applied
 	}
-	boot := func(binary, which string) {
+	boot := func(binary twoBuildExecutable, which string) {
 		t.Helper()
-		options := b.options(nil)
-		options.Binary = binary
-		p := startDispatchProcessWith(t, b.databaseURL(t), options)
-		p.waitHealthy(t)
+		p := binary.start(t, b.databaseURL(t), b.options(nil))
+		waitTwoBuildHealthy(t, p)
 		stop(t, p)
 		t.Logf("%s booted and stopped", which)
 	}
@@ -162,11 +178,11 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	if n, c, a := recorded(); n != name || c != checksum || a != applied {
 		t.Errorf("after N+1 booted, version 1 records %s sha256:%s, applied %q; want the row left as it was", n, c, a)
 	}
-	boot(b.binary, "release N, this tree,")
+	boot(b.executable, "release N, this tree,")
 	options := b.options(nil)
-	options.Binary, options.WebDist = b.build.path("envoy-dispatch"), b.build.path("web")
-	previous := startDispatchProcessWith(t, b.databaseURL(t), options)
-	previous.waitHealthy(t)
+	options.WebDist = b.build.path("web")
+	previous := b.build.executable().start(t, b.databaseURL(t), options)
+	waitTwoBuildHealthy(t, previous)
 	stop(t, previous)
 	t.Logf("the %s booted and stopped", b.previousName())
 
@@ -174,7 +190,7 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	if _, err := b.database.Pool.Exec(ctx, "update schema_migrations set checksum = $1 where version = 1", pgmigrate.Checksum(edited)); err != nil {
 		t.Fatalf("control: move the row to N+1's identity: %v", err)
 	}
-	refusedBoot(t, b, b.databaseURL(t), b.binary, "control: release N over the moved row",
+	refusedBoot(t, b, b.databaseURL(t), b.executable.path, "control: release N over the moved row",
 		"migrations refused, none applied: version 1 is recorded as "+first.Name+" sha256:"+pgmigrate.Checksum(edited))
 }
 
@@ -182,34 +198,71 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // migrated. A pull request that edits a shipped migration in place, with the replaces line the
 // pre-merge check requires, must keep the lane green. Here this tree, N, stands for that previous
 // build, since its runner judges the applied text, and N+1 (nextRelease) for the pull request's
-// tree, which edits 0001_init and #4466's migration. The row's database comes from laneDatabase,
-// where every row's database comes from, given N as the earlier build and N+1 as the later: N
-// migrates it from empty and N+1 migrates it forward, so it records N's text of each edited
-// version as applied, and N boots over it. Were laneDatabase to put the later build first, N would
-// refuse that database as the template is made, and this row would fail. The control is the lane's
-// old setup, a database N+1 migrated from empty, which records N+1's texts as applied: N refuses it
-// and exits 1, naming each, which is the red lane production's order keeps away.
+// tree, which edits 0001_init, #4466's migration and the three migrations whose statements an edit
+// before the statement rule changed, each of which records a later text of its chain than its first
+// (store's earlierTexts). The row's database comes from laneDatabase, where every row's database
+// comes from, given N as the earlier build and N+1 as the later: N migrates it from empty and N+1
+// migrates it forward, so it records N's text of each edited version as applied, and N boots over
+// it. A database N+1 migrated from empty records, of each edited version, the earlier text N
+// records (pgmigrate.Migration.AppliedChecksum), since N+1's edit changed comments alone, and N
+// boots over it too, as a rolling update and a rollback of a database the later release created
+// need. The control writes, in each edited version's row, the edit's own text, as a runner before
+// pgmigrate.EarlierTexts recorded it: N refuses that database and exits 1, naming each.
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
-	next, files := nextRelease(t, editedMigration, attributionRule)
+	ctx := context.Background()
+	next, files := nextRelease(t, append([]string{editedMigration, attributionRule}, laterTextMigrations...)...)
 
-	lane := laneDatabase(t, "release N, then N+1 editing "+editedMigration+" and "+attributionRule, b.binary, next)
+	lane := laneDatabase(t, "release N, then N+1 editing "+strings.Join(append([]string{editedMigration, attributionRule}, laterTextMigrations...), ", "), b.executable, next)
 	options := b.options(nil)
-	options.Binary = b.binary
-	release := startDispatchProcessWith(t, databaseURLOf(t, lane), options)
-	release.waitHealthy(t)
+	release := b.executable.start(t, databaseURLOf(t, lane), options)
+	waitTwoBuildHealthy(t, release)
 	stop(t, release)
-	t.Logf("release N booted over the lane's database (laneDatabase), which N migrated from empty and N+1, editing %s and %s, migrated forward", editedMigration, attributionRule)
+	t.Logf("release N booted over the lane's database (laneDatabase), which N migrated from empty and N+1 migrated forward")
 
-	old := storetest.Empty(t)
-	migrateInOrder(t, old, next)
+	embedded, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatalf("this tree's embedded set: %v", err)
+	}
+	recordsOf := map[string]string{}
+	for _, m := range embedded {
+		recordsOf[m.Name] = m.AppliedChecksum()
+	}
+	fresh := storetest.Empty(t)
+	migrateInOrder(t, fresh, next)
+	conn, err := pgx.Connect(ctx, fresh)
+	if err != nil {
+		t.Fatalf("connect to the database N+1 migrated from empty: %v", err)
+	}
+	defer conn.Close(ctx)
+	for _, file := range files {
+		var applied string
+		if err := conn.QueryRow(ctx, "select applied_checksum from schema_migrations where version = $1", file.release.Version).Scan(&applied); err != nil {
+			t.Fatalf("read the row of %s: %v", file.release.Name, err)
+		}
+		if want := recordsOf[file.release.Name]; applied != want || want == pgmigrate.Checksum(file.edited) {
+			t.Errorf("N+1 recorded %s as applied for %s; want %s, the text N records, not the edit's own %s", applied, file.release.Name, want, pgmigrate.Checksum(file.edited))
+		}
+	}
+	release = b.executable.start(t, fresh, b.options(nil))
+	waitTwoBuildHealthy(t, release)
+	stop(t, release)
+	t.Log("release N booted over a database N+1 migrated from empty")
+
+	// Control: each edited version's row records the edit's own text, as runners recorded it before.
+	for _, file := range files {
+		if _, err := conn.Exec(ctx, "update schema_migrations set applied_checksum = $1 where version = $2", pgmigrate.Checksum(file.edited), file.release.Version); err != nil {
+			t.Fatalf("control: record the edit's own text of %s: %v", file.release.Name, err)
+		}
+	}
 	// One boot: its refusal names every refused version, so each file's line is read from it.
 	options = b.options(nil)
-	options.Binary = b.binary
-	refused := startDispatchProcessWith(t, old, options)
-	refused.WaitExit(t, "control: release N over a database N+1 migrated from empty")
+	options.Binary = b.executable.path
+	refused := startDispatchProcessWith(t, fresh, options)
+	refused.WaitExit(t, "control: release N over rows that record N+1's own texts")
 	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Errorf("control: release N exited %d over a database N+1 migrated from empty; want 1, a refusal", code)
+		t.Errorf("control: release N exited %d over rows that record N+1's own texts; want 1, a refusal", code)
 	}
 	output := refused.Output.String()
 	for _, file := range files {

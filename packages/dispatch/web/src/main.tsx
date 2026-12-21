@@ -2,11 +2,12 @@
 // when their modules evaluate, so Zod must be jitless before any of them runs (zod-jitless.ts).
 import "./zod-jitless";
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
+import { oneTaskNotifications } from "./api/notify-scheduler";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
@@ -16,8 +17,15 @@ import {
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
+import { observeFirstLoadPresses } from "./lib/first-load";
+import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
+import { preloadRouteAt } from "./route-table";
 import "./styles.css";
+
+// TanStack Query tells each query's observers in a timer of its own, so each can force a React
+// commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
+notifyManager.setScheduler(oneTaskNotifications());
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,
@@ -31,6 +39,17 @@ if (root === null) {
 
 installChunkFailureRecovery();
 
+// The page at this address loads beside the sign-in read, after the chunk failure handler is in
+// place, rather than once the shell first draws it: a page whose code the browser holds then draws
+// in the shell's first render, with no loading view and no wait for React's retry throttle after
+// one (`preloadRouteAt`, `route-table.tsx`).
+void preloadRouteAt(window.location.pathname);
+
+// A first load's record is written whether or not RUM tracks, and starts at the press that
+// opened its tab, so the page keeps its presses, and counts the answers its elements fetch,
+// before it reads RUM's config.
+observeFirstLoadPresses();
+observeResourceReads();
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {
   observeBrowserTimings();

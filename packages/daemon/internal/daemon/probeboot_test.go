@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,11 +34,9 @@ func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(dispatch.Close)
-	cfg.DispatchURL = dispatch.URL
-	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
-	if err := os.WriteFile(cfg.DispatchTokenFile, []byte("dispatch-test-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// On dispatch_token_broker, as every daemon that configures dispatch_url is (readBoot): a
+	// probe-boot trades nothing and reads no Dispatch credential, so the broker is never asked.
+	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatch.URL, true
 	cfg.NatsURLs = []string{"nats://127.0.0.1:1"}
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	return cfg, &dispatched
@@ -93,7 +90,7 @@ func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.Runtime = config.Runtime{Name: "tmux"}
-	_, err := ProbeBoot(context.Background(), cfg, lookup(nil), quietLogger())
+	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), `runtime "tmux"`) {
 		t.Fatalf("ProbeBoot = %v, want a refusal naming runtime \"tmux\"", err)
 	}
@@ -104,7 +101,7 @@ func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (probeBootConfig).
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
 	cfg.OperatorTokenFile = filepath.Join(t.TempDir(), "absent")
-	_, err := ProbeBoot(context.Background(), cfg, lookup(nil), quietLogger())
+	_, err := ProbeBoot(context.Background(), cfg, nil, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), "operator_token_file") {
 		t.Fatalf("ProbeBoot = %v, want boot's refusal of operator_token_file", err)
 	}
@@ -127,7 +124,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	defer apiServer.Close()
 	cfg, dispatched := probeBootConfig(t, apiServer.URL)
 
-	_, err := probeBoot(context.Background(), cfg, lookup(nil), quietLogger(),
+	_, err := probeBoot(context.Background(), cfg, nil, quietLogger(),
 		func(context.Context, *rest.Config, sandbox.Options) (imageProber, error) {
 			t.Error("the probe ran on a cluster without Agent Sandbox")
 			return &recordedProber{}, nil
@@ -168,7 +165,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	report, err := probeBoot(ctx, cfg, lookup(nil), quietLogger(),
+	report, err := probeBoot(ctx, cfg, nil, quietLogger(),
 		func(_ context.Context, _ *rest.Config, opts sandbox.Options) (imageProber, error) {
 			mu.Lock()
 			checkedFirst = slices.Contains(requested, census)
@@ -195,7 +192,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	}
 	opts := built[0]
 	k := cfg.Runtime.Kubernetes
-	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Bearer: "dispatch-test-token"}) {
+	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Broker: true}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
 	}
 	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {

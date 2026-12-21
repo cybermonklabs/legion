@@ -5,6 +5,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // QuestionBlock is one question block a document's text declares: its id and, for a copy, the
@@ -15,10 +17,11 @@ type QuestionBlock struct {
 }
 
 // QuestionBlocks is every question block markdown declares, in document order, the first of each
-// id: each typed block named ask that holds an id, where this package's parser opens one. A fenced
-// example of a directive is code to the parser, and a line of front matter is no markdown to it,
-// so a `copied_from` either carries names no question of this document. refs' question map reads
-// a document's question blocks with it (refs.QuestionMap).
+// id: each typed block of a type that waits on a person (TypeWaitsOnPerson) that holds an id,
+// where this package's parser opens one. A fenced example of a directive is code to the parser,
+// and a line of front matter is no markdown to it, so a `copied_from` either carries names no
+// question of this document. refs' question map reads a document's question blocks with it
+// (refs.QuestionMap).
 //
 // It reads the document's blocks line by line as goldmark (github.com/yuin/goldmark v1.8.6) and
 // this package's own block parsers read them, and builds no tree: ParseRendering of an 848 kB
@@ -51,10 +54,15 @@ type QuestionBlock struct {
 //   - No line of the front matter the document opens with opens a block (frontMatterEnd). After a
 //     front-matter opener that no later line closes, no quote, list, footnote definition or typed
 //     block opens at the document's level (frontmatterAttempt).
+//   - A byte order mark the document starts with is dropped before its first line is read
+//     (text.WithoutLeadingMark), as the parser drops it, so front matter behind it is front matter
+//     and an `ask` opened behind it opens; a second mark after it is the first line's first
+//     character.
 //
 // HTML blocks, which the server refuses in a write, are not read.
 func QuestionBlocks(markdown string) []QuestionBlock {
-	lines := strings.Split(markdown, "\n")
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	lines := strings.Split(unmarked, "\n")
 	for index, line := range lines {
 		lines[index] = strings.TrimSuffix(line, "\r")
 	}
@@ -67,9 +75,9 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 	}
 	document := &scanBlock{kind: scanDocument}
 	var line scanLine
-	for index, text := range scan.lines {
+	for index, written := range scan.lines {
 		scan.index = index
-		line = scanLine{text: text}
+		line = scanLine{text: written}
 		scan.readLine(document, &line)
 	}
 	return scan.blocks

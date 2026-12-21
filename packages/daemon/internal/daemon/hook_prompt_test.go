@@ -178,7 +178,7 @@ func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
 	row.ID, row.CreatedAt = 61, time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
+	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string
@@ -358,7 +358,7 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 		parkedOverItsProcess(t, sup, "LEGION-1", claim.RoleArchitect)
 		publisher := &holderPublisher{}
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing}, time.Now()))
-		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("the notice's first attempt = %v, want it published: the relaunch waits over a live session", err)
@@ -418,7 +418,15 @@ func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *s
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
+	runner, sup := runnerOn(t, pool, record.NewStore(), at, status, publisher, log)
+	return runner, sup, pool
+}
+
+// runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
+// generation 1 first: an issue at a step of a role the deployment defines stands there only on a
+// plan that names that step (seedCheckerStep), which the seed of the issue then places.
+func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
+	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
@@ -427,8 +435,9 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree),
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	return runner, sup, pool
+	return runner, sup
 }
 
 // releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the
@@ -512,7 +521,7 @@ const (
 	parkedTurn = 2 * time.Hour
 	// parkFound is how far ahead of the wall clock the runner's clock reads at the row's attempt
 	// that finds the park: past the backoff the first attempt set, which is never above 64 s
-	// (record.RetryBackoff).
+	// (fault.Backoff).
 	parkFound = 2 * time.Minute
 )
 

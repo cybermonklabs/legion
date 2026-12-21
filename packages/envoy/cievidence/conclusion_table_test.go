@@ -23,7 +23,8 @@ const moduleRoot = ".."
 
 // passedOver is each site outside cievidence that names conclusion words or constants and classes
 // no conclusion, keyed by its file, its function (or declaration), its kind and what it tests,
-// with why it is no second table. A new site is read by a person before it joins this list.
+// with why it is no second table. A new entry is read by the reviewer of the pull request that adds
+// it, before that pull request merges.
 var passedOver = map[string]string{
 	"cmd/cipher/main.go cmdExec switch state": "the state of an agent-secrets request (granted, pending, denied, cancelled, expired), no conclusion",
 	"cmd/spec-check/citations.go readNeeds expression result": "the result a workflow's needs context gives an awaited job (success, failure, cancelled or skipped), " +
@@ -40,9 +41,15 @@ var passedOver = map[string]string{
 		"workflow it skipped under the caller's name alone, where a neutral job, of the same class, ran under its own",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go seeding.checkRun if chain *jobs[i].Conclusion": "the seed generator leaves a job it made skipped as it is when it cancels a run",
 	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion":                 "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list if chain status":                     "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list switch status":                       "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string":                          "the statuses of a workflow run that has not completed, no conclusion",
+	"internal/githubtest/webhook.go Webhook.list if chain status":                                           "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/githubtest/webhook.go Webhook.list switch status":                                             "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/dispatch/mergebot/mergebotgithub/reads.go failedExactly expression cievidence.Conclusion(*conclusion)": "the exact word failure, not its class: " +
+		"the merge bot takes a failed-target file as the explanation of a job only where GitHub concluded the job and its groups step failure; " +
+		"another conclusion of the fail class, a word GitHub does not document or a groups step that timed out, is ambiguous evidence, " +
+		"which keeps the cause unknown",
+	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string": "the statuses of a workflow run that has not completed, no conclusion",
+	"internal/dispatch/mergewindow/evaluator.go Evaluator.post expression c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
+		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success, which orders its posts; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
@@ -68,6 +75,7 @@ var classUsers = []string{
 	"internal/dispatch/mergewindow/ready.go checkApproval",
 	"internal/dispatch/delivery/model.go passed",
 	"internal/dispatch/delivery/window_checks.go windowCheckResults",
+	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
 }
 
 // conclusionConstant names a constant of a conclusion: cievidence's, or one a package converts
@@ -80,10 +88,10 @@ var conclusionConstant = regexp.MustCompile(`Conclusion(Success|Failure|TimedOut
 // table. It parses every non-test Go file of the module outside cievidence and fails for each
 // switch, map or slice literal, if chain, and || or && expression outside those, that tests a
 // conclusion against conclusion words or constants, or that names two or more of them, unless it
-// is a stored set whose elements are cievidence's constants (namedSites) or a site a person passed
-// over (passedOver): a test of a commit status's state or of a check run's status names some of
-// the same words and classes no conclusion. Each reader that classes a conclusion (classUsers)
-// calls Conclusion.Class.
+// is a stored set whose elements are cievidence's constants (namedSites) or a site whose entry the
+// reviewer of the pull request that added it read (passedOver): a test of a commit status's state or
+// of a check run's status names some of the same words and classes no conclusion. Each reader that
+// classes a conclusion (classUsers) calls Conclusion.Class.
 func TestTheConclusionTableIsOneTable(t *testing.T) {
 	aliases := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/githubapp/conclusion.go"))
 	for _, name := range []string{"Conclusion", "ConclusionClass"} {
@@ -108,7 +116,8 @@ func TestTheConclusionTableIsOneTable(t *testing.T) {
 				t.Errorf("%s: %s", site.at, problem)
 			}
 		default:
-			t.Errorf("%s: the %s %q classes a conclusion by its own list of %s: class it by cievidence.Conclusion.Class, or have a person add it to passedOver with why it classes none",
+			t.Errorf("%s: the %s %q classes a conclusion by its own list of %s: class it by cievidence.Conclusion.Class, "+
+				"or add it to passedOver with why it classes none, for the reviewer of the pull request that adds the entry to read before it merges",
 				site.at, site.kind, site.key, strings.Join(site.values, ", "))
 		}
 	}

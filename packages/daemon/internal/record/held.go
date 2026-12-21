@@ -79,11 +79,12 @@ const (
 	// HeldCloseWaits is an issue whose pull request merged and whose close waits
 	// (record.Issue.CloseWait): for a check of its goal, its production check, a reported defect, an
 	// open next change, or an issue beneath it, which is why it stands in phase.Verifying. No role
-	// works that phase (phase.RoleFor) and it keeps no slot (PhaseKeepsSlot), and the record holds
-	// it in the workflow, so a parent's close and a root's close wait for it. No issue holds it, so
-	// heldBy is empty. The close itself ends the hold (workflow's judgeClose). It stands below every
-	// word that speaks of the issue's tree, a Dispatch link or an ancestor, each of which holds the
-	// issue whatever its own phase, and above at_work and unclassified, which it read before it had
+	// works that phase (no place of a task's line runs as it) and it keeps no slot
+	// (PhaseKeepsSlot), and the record holds it in the workflow, so a parent's close and a root's
+	// close wait for it. No issue holds it, so heldBy is empty. The close itself ends the hold
+	// (workflow's judgeClose). It stands below every word that speaks of the issue's tree, a
+	// Dispatch link or an ancestor, each of which holds the issue whatever its own phase, and above
+	// at_work and unclassified, which it read before it had
 	// a word of its own: at_work's sentence, that the issue's workers run, is false of a merged
 	// issue no role works. `why` serves its close's sentence (projection's closeWaitReason), which
 	// names the first thing the close waits for.
@@ -148,9 +149,9 @@ func HeldBefore(word, other HeldReason) bool {
 
 // HeldIssue is one issue the daemon's record holds in the workflow that stands in neither the
 // active set nor the waiting line: its key, the one word for why (HeldReason) and the issues that
-// hold it. It is declared here, below every reader, as BlockedIssue is declared in outbox.go, so
-// the state's admission.held and the controller's tick notice carry one shape rather than two
-// that could drift.
+// hold it. It is declared here, below every reader, as BlockedIssue is declared in
+// outbox_notices.go, so the state's admission.held and the controller's tick notice carry one shape
+// rather than two that could drift.
 //
 // heldBy is absent where no issue holds the one that waits — a root whose label is off, an issue
 // whose task was stopped, or an issue none of the other words is true of — so the field carries
@@ -337,8 +338,9 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // word that says a tree is closed and a release that acts on it agree. The linger the first word
 // reads is the one still running at the moment the pass read the record (Lingering,
 // LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
-// park arms one (workflow's beginLinger) and nothing but a re-admission clears it, so the broader
-// reading would give every parked tree's member tree_closed and leave tree_parked unreachable.
+// park arms one (workflow's beginLinger) and nothing but a re-admission or a request on the root
+// clears it (admit's readmit and continueChange), so the broader reading would give every parked
+// tree's member tree_closed and leave tree_parked unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan, the
@@ -348,7 +350,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
+	case recorded && ParkedPastLinger(root, facts.Facts.Now):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

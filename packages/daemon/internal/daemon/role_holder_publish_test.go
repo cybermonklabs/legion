@@ -78,7 +78,7 @@ func newRoleHoldersRig(t *testing.T) *roleHoldersRig {
 	pool := isolatedOutboxPool(t)
 	rig := &roleHoldersRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), client: &roleHoldersDispatch{}}
 	rig.runner = &outbox{pool: pool, records: rig.records, dispatch: rig.client, dispatchProject: gatePublishProject,
-		now: rig.clock, log: quietLogger()}
+		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock}
 	return rig
 }
 
@@ -173,8 +173,8 @@ func queuedRoleHolders(t *testing.T, pool *store.Pool) ([]string, int) {
 }
 
 // heldClaim is the Legion claim token of issue's role, the Claim a publication names for the holder
-// of that role. These tests seed no phase row that names another claim on the role's step, so
-// WorkerClaim yields the role's own token (record.WorkerClaim) and the holder's WorksStep is true.
+// of that role. These tests use the role's own token, not a different claim on its open run, so
+// the holder's WorksStep is true (record.Run.Claim).
 func heldClaim(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
 	return string(mustClaimToken(t, issue, role))
@@ -205,6 +205,29 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the tester failed, published %+v, want %+v", got, want)
+	}
+}
+
+// A live claim of a role the deployment defines is published beside Legion's six: the checker's
+// session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
+// The control is a retired claim of another role of the deployment, the linter's, which leaves the
+// set as a retired claim of one of Legion's roles does: the set is the live claims, whatever their
+// role.
+func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	r := newRoleHoldersRig(t)
+	r.seedClaim(issue, claim.RoleTester, "ses-t", supervise.StateWorking, time.Minute)
+	r.seedClaim(issue, "checker", "ses-c", supervise.StateReady, time.Minute)
+	r.seedClaim(issue, "linter", "ses-l", supervise.StateRetired, time.Minute)
+
+	r.enqueue(issue)
+	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{
+		{Role: "checker", Session: "ses-c", Claim: heldClaim(t, issue, "checker"), WorksStep: true},
+		{Role: "tester", Session: "ses-t", Claim: heldClaim(t, issue, claim.RoleTester), WorksStep: true},
+	}}}
+	if got := r.published(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("published %+v, want %+v", got, want)
 	}
 }
 
@@ -394,23 +417,24 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	}
 }
 
-// Each boot queues the publication of every issue of the project that has a claim that holds its
-// role, or a claim that changed in the last seven days: a daemon that upgrades from a release that
-// published nothing starts over sessions Dispatch has never been told of, one that upgrades from a
-// release that left a claim the idle release suspended out of the set finds that claim's role
-// unnamed, and a roll forward finds the claims that release ended. A claim that changed longer ago
-// and holds no role, and a claim of another project, are left out: of the suspensions changed
-// longer ago, only those whose source keeps the role (suspensionsKeepTheirRole) are read, one issue
-// for each source.
+// The boot publishes role-holding live claims and recent retired claims whose trees remain shown.
+// A recent retired claim without an issue record is excluded; a lingering tree remains included.
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
 	r.seedClaim("LEGION-1", claim.RoleTester, "ses-1", supervise.StateIdle, 30*24*time.Hour)
 	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateRetired, 24*time.Hour)
+	r.seedClaim("LEGION-6", claim.RoleTester, "ses-6", supervise.StateRetired, 24*time.Hour)
+	if _, err := r.pool.Exec(r.ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
+		values ('LEGION-6', 'LEGION-6', $1, 'lingering', 'done', 0, 'done', '6', 0, $2)`,
+		gatePublishProject, r.clock().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateRetired, 10*24*time.Hour)
 	r.seedClaim("OTHER-1", claim.RoleTester, "ses-4", supervise.StateReady, time.Minute)
 	r.seedClaim("LEGIONX-1", claim.RoleTester, "ses-5", supervise.StateReady, time.Minute)
-	want := []string{"LEGION-1", "LEGION-2"}
+	want := []string{"LEGION-1", "LEGION-6"}
 	for i, tc := range suspensionsKeepTheirRole {
 		issue := fmt.Sprintf("LEGION-%d", 40+i)
 		r.suspendedBy(r.seedClaim(issue, claim.RoleArchitect, "ses-"+string(tc.by), supervise.StateSuspended, 30*24*time.Hour), tc.by)
@@ -693,7 +717,7 @@ func TestTheWorkflowsBootQueuesTheRolePublicationOfALiveClaim(t *testing.T) {
 }
 
 // An end whose claim write failed with an error the daemon owes (here a broken connection,
-// supervise.SortClaimWriteFailure) is not lost: the claim's next decision makes the write, and that
+// fault.ClaimWrite) is not lost: the claim's next decision makes the write, and that
 // write queues the issue's publication in its own transaction (store's putClaim), so the ended
 // session leaves Dispatch's set at the repair, with no restart and no other claim's change. Until
 // then the store holds the claim live, so nothing is queued, and nothing should be: a publication
@@ -718,7 +742,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 			rig.st.PublishRoleHolders(nil)
 			client := &roleHoldersDispatch{}
 			lane := &outbox{pool: rig.pool, records: record.NewStore(), dispatch: client, dispatchProject: gatePublishProject,
-				now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
+				now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 			published := func() []roleHoldersPublished {
 				t.Helper()
 				if drained, _ := lane.drain(rig.ctx, "", []record.OutboxKind{record.OutboxKindRoleHoldersPublish}); !drained {

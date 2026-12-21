@@ -9,7 +9,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -402,49 +401,12 @@ func TestAMarkedStatusWriteAtAStaleSequenceAnswersAsPatchAndWritesNoEvent(t *tes
 // A marked status write is refused to whom PATCH refuses its status write, with PATCH's answer,
 // and writes nothing:
 //
-//   - with DISPATCH_LEGION_STATUS_SCOPE on, the shared token, which holds neither person nor
-//     legion-status, on a Legion issue: 403 LEGION_STATUS_SCOPE_REQUIRED, where the daemon's broker
-//     token, which holds legion-status, writes;
 //   - a broker token that names one project, on an issue of a private project it does not name:
 //     403 PROJECT_SCOPE, where a token that names that project writes. Such a token covers every
 //     public project (access.CredentialCovers), so the route's own project check (its row's
 //     Scope and ProjectOf) is the only thing that refuses it here.
 func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	t.Parallel()
-
-	t.Run("a credential without the Legion status scope", func(t *testing.T) {
-		t.Parallel()
-		rig := newLegionStatusRig(t, true)
-		shared := rig.credential(t, legionSharedToken)
-		// The body names the daemon's session, which the daemon's broker token proves and the
-		// shared token, a bearer, only names.
-		daemon := daemonSessionOf(brokerTestProject)
-		bodyOf := func(sequence int) map[string]any {
-			body := markedStatusWriteBody("todo", sequence, uuid.NewString())
-			body["actor"] = daemon
-			return body
-		}
-		for _, version := range []string{"v1", "v2"} {
-			key := rig.issue(t, []string{"legion"}, "", "")
-			before := readLegionIssue(t, rig.database, key)
-			marked := shared.send(t, http.MethodPost, markedStatusWritePath(version, key), bodyOf(before.lastSeq))
-			requireLegionStatusRefusal(t, marked)
-			requireLegionIssueUnchanged(t, rig.database, key, before)
-			patch := shared.send(t, http.MethodPatch, "/api/"+version+"/issues/"+key,
-				map[string]any{"status": "todo", "expected_sequence": before.lastSeq, "actor": daemon})
-			markedCode, _ := refusalOf(t, marked)
-			patchCode, _ := refusalOf(t, patch)
-			if marked.Code != patch.Code || markedCode != patchCode {
-				t.Errorf("at /api/%s the shared token's marked write answered %d %s and its PATCH %d %s, want one answer",
-					version, marked.Code, marked.Body.String(), patch.Code, patch.Body.String())
-			}
-			requireLegionIssueUnchanged(t, rig.database, key, before)
-			taken := rig.credential(t, legionDaemonToken).send(t, http.MethodPost, markedStatusWritePath(version, key), bodyOf(before.lastSeq))
-			if taken.Code != http.StatusOK || decodeBody[model.Issue](t, taken).Status != "todo" {
-				t.Fatalf("at /api/%s the daemon's marked write answered %d %s, want 200 at todo", version, taken.Code, taken.Body.String())
-			}
-		}
-	})
 
 	t.Run("a credential scoped to another project, on an issue of a private project", func(t *testing.T) {
 		t.Parallel()
@@ -666,10 +628,10 @@ func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRe
 		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
 	}
 	_, err = database.Pool.Exec(ctx, string(down))
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != "55000" ||
-		!strings.Contains(refusal.Message, "the events that carry them stay") || !strings.Contains(refusal.Message, "a second event") {
-		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE 55000 saying the events that carry the UUIDs stay and a copy would land on a second event", err)
+	refusal := store.ReadSQLState(err)
+	if !refusal.Is(pgerrcode.ObjectNotInPrerequisiteState) ||
+		!strings.Contains(refusal.PgError().Message, "the events that carry them stay") || !strings.Contains(refusal.PgError().Message, "a second event") {
+		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE "+pgerrcode.ObjectNotInPrerequisiteState+" saying the events that carry the UUIDs stay and a copy would land on a second event", err)
 	}
 	r.requireOneRow(t)
 	var recorded bool

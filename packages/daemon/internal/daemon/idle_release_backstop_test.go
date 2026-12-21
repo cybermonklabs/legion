@@ -161,9 +161,7 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(c.at)); err != nil {
-				t.Fatalf("move %s into %s: %v", pauseIssue, c.at, err)
-			}
+			r.standAt(c.at)
 			worker := r.claim(c.role, supervise.StateSuspended)
 			worker.ServedEntry, worker.GivenEntry = c.served, c.served
 			switch {
@@ -182,7 +180,7 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 			}
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-				now: time.Now, log: quietLogger()}
+				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			// The issue as the release's teardown reads it, in c.at at run 1 with its running step.
 			issue, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {

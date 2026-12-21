@@ -244,6 +244,11 @@ type intakeProcess struct {
 	stop   func()
 	// release lets every fetch its GitHub holds answer.
 	release func()
+	// fetching, when a row stores one, runs as its GitHub counts each fetch, with the pull
+	// request's number, on the fetch's own goroutine and under mu, so the fetches it is run for
+	// come in the order they were counted: for a row that reads a clock at the fetch. It must not
+	// block, nor call fetches.
+	fetching atomic.Pointer[func(number int)]
 
 	mu      sync.Mutex
 	fetched map[int]int
@@ -365,6 +370,9 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 		}
 		process.mu.Lock()
 		process.fetched[number]++
+		if fetching := process.fetching.Load(); fetching != nil {
+			(*fetching)(number)
+		}
 		process.mu.Unlock()
 		if block != nil && block(number) {
 			select {
@@ -380,7 +388,7 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 	process.release = sync.OnceFunc(func() { close(held) })
 	t.Cleanup(process.release)
 
-	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), loadedSettingsCache(t, t.Context(), second.Pool), unrenamed())
+	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
 	process.intake = intake
 	if before != nil {
 		before(intake)

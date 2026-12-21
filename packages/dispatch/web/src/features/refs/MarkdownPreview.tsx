@@ -2,11 +2,13 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
+import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
@@ -57,6 +59,7 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`), as in a full body.
+ * A caller whose text is a whole stored text says so (`wholeText`), as it does to `MarkdownBody`.
  *
  * A copy of a selection that holds a reference the preview drew writes the reference's address,
  * as a copy of a full body does (`copy-references.ts`): the Conversation's collapsed card, which
@@ -71,7 +74,9 @@ export function MarkdownPreview({
   markdown,
   source,
   surface,
+  taskComments,
   tree,
+  wholeText = false,
 }: {
   /** Styles the element: its place in a layout, a margin, a colour. Not its size: a `text-*` or
    *  `leading-*` utility here is overridden by `.dispatch-markdown`'s `font-size: inherit;
@@ -98,9 +103,19 @@ export function MarkdownPreview({
    *  unit test ties each mount to its row (`surface-lists.test.ts`), and the plain-text title
    *  is drawn on the same surface. */
   surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the preview and its
+   *  title draw as nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the
+   *  producer's cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the preview draws; absent only for a text
    *  Dispatch does not store (`MarkdownBody`). */
   tree?: DisplayTree;
+  /** Whether `markdown` is a whole stored text read from its start (`TextExtent.wholeText`):
+   *  a record's own body or field, a search snippet as the server spells it, or a write the
+   *  server has not stored yet, whose one leading U+FEFF is a byte order mark. Left out for a
+   *  piece of a text - a quoted excerpt, a block of a document - in which a leading U+FEFF is its
+   *  first character (`MarkdownBody`'s `wholeText`). */
+  wholeText?: boolean;
 }): ReactNode {
   const root = useRef<HTMLSpanElement>(null);
   const decorate = useCallback<DecorateMarkdown>(
@@ -118,7 +133,7 @@ export function MarkdownPreview({
     },
     [highlightClassName, lead]
   );
-  const references = useTextReferences(markdown, source);
+  const references = useTextReferences(markdown, source, { wholeText });
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     root,
     markdown,
@@ -131,6 +146,8 @@ export function MarkdownPreview({
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
       rawHtml: "text",
       references,
+      taskComments,
+      wholeText,
     }
   );
   // The whole text for a pointer reader is the one plain-text projection, where a reference
@@ -141,8 +158,11 @@ export function MarkdownPreview({
   const { reads, text: title } = usePlainHeadline(
     fullTitle ? tree : undefined,
     fullTitle ? markdown : undefined,
-    { source, surface }
+    { source, surface, taskComments }
   );
+  // A collapsed comment card draws no byline: in the Conversation tab's first card, its preview
+  // is the box that holds the card's first text (`components/turn-first-screen.ts`).
+  const firstScreen = useTurnFirstScreen();
 
   return (
     <span
@@ -152,6 +172,7 @@ export function MarkdownPreview({
       data-markdown-preview=""
       ref={root}
       title={title?.text}
+      {...firstScreen}
     >
       {reads}
       {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}
