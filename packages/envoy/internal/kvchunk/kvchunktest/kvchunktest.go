@@ -224,7 +224,9 @@ func (j headFailingJetStream) Update(ctx context.Context, key string, value []by
 // each chunk write it runs Before, when set, which a case uses to move the store's clock. A store
 // sends each chunk's create under its caller's context (bus.KeyValue.CreateWithin), through the
 // bucket's jetstream handle, so a test installs the handle's jetstream twin too (Watching), and
-// the chunks count as one through either.
+// the chunks count as one through either. It intercepts Create alone, which a handle that counts
+// nothing sends: a counting handle's create sends Update in its place (bus.KeyValue.CountingSends),
+// which this handle neither counts nor fails, so a write it is to fail passes no counting series.
 type ChunkFailing struct {
 	natsgo.KeyValue
 	Before  func()
