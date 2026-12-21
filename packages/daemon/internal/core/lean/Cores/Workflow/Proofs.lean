@@ -395,7 +395,8 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   · have fc : Case.current s r = true := hC
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 rh
+    simp only [Case.attestingRow, Case.reviewBasis, Case.decidesReview, Case.late, fc,
+      Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rh
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.attestingRow,
       Case.decidesReview, Case.late, phaseOf, endTask]
@@ -418,7 +419,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
-      hlf, rg, reviewRow]
+      hlf, rg, reviewRow, reviewBasisRefusal]
     done
 
 /-- info: 'Workflow.report_afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/

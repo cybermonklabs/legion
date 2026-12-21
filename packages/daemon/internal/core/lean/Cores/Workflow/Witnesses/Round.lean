@@ -324,5 +324,12 @@ theorem stored_vote_binding_plant_refuted : ¬ FromCurrentCompletion bareApprova
 #print axioms changes_from_completion
 #print axioms refusing_incomplete_decisions
 #print axioms conflict_waits_for_merge_state
+#print axioms forward_restores_completed_approval
+#print axioms recovery_requires_completion
+#print axioms recovery_without_completion_refuted
+#print axioms forward_skips_final_reviewer
+#print axioms final_recovery_plant_refuted
+#print axioms settled_binding_requires_completion
+#print axioms stored_vote_binding_plant_refuted
 
 end Workflow.Witnesses.Round
