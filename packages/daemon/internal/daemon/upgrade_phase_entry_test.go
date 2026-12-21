@@ -560,7 +560,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the entry sweep's fact applied", func() bool { return swept() >= 1 })
 	stop()
-	<-done
+	testwait.Receive(t, "the entry sweep's loop to end", done)
 	sweeps := swept()
 	for i := range 3 {
 		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))

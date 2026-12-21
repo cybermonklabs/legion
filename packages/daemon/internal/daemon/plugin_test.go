@@ -628,7 +628,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	}
 	t.Cleanup(func() {
 		stop()
-		s.wg.Wait()
+		testwait.Returns(t, "the supervision's lanes to return after the stop", s.wg.Wait)
 		sup.stop()
 	})
 
