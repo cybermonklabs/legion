@@ -1367,9 +1367,8 @@ MODULES = {
         "Cores.Workflow.ProgressCloseAvail",
     ],
     "Cores.Workflow.ProgressHeldBridge": [
-        "Cores.Workflow.HeldRelease",
-        "Cores.Workflow.ProgressCloseWhole",
-        "Cores.Workflow.ProgressHeldChain",
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.ProgressHeldChain": [
         "Cores.Workflow.ProgressClose",
