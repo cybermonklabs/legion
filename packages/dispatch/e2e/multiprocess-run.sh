@@ -51,7 +51,6 @@ if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
   mkdir -p "$stall_root/1" "$stall_root/2"
 fi
 pids=()
-# shellcheck disable=SC2329 # Called by the signal traps.
 stop_runs() {
   for pid in "${pids[@]}"; do
     kill -TERM "$pid" 2>/dev/null || true
@@ -61,8 +60,11 @@ stop_runs() {
   done
 }
 trap 'if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi' EXIT
-trap 'stop_runs; exit 130' INT
-trap 'stop_runs; exit 143' TERM
+# Bash can run a trap after launch but before the next command records $!.
+# Remember the signal until all runners can be signalled and reaped.
+interrupted=0
+trap 'interrupted=130' INT
+trap 'interrupted=143' TERM
 
 # A single Playwright worker would otherwise accept a caller's database in place of its own.
 unset DATABASE_URL DISPATCH_E2E_REUSE_SERVERS DISPATCH_E2E_PG_STALL_DIR \
@@ -93,6 +95,13 @@ done
 # Keep the sign-in JSON at Bazel's canonical report path for existing readers.
 DISPATCH_E2E_SIGNIN=oidc run_phase sign-in "" e2e/signin.multiprocess.e2e.ts &
 pids+=("$!")
+
+trap 'stop_runs; exit 130' INT
+trap 'stop_runs; exit 143' TERM
+if ((interrupted != 0)); then
+  stop_runs
+  exit "$interrupted"
+fi
 
 status=0
 for index in "${!pids[@]}"; do
