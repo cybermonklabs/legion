@@ -1833,6 +1833,22 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 	}
 }
 
+// planAnswered sets s's plans, predictions and nested answers to the answered-settlement case's:
+// the create of message msgID to the session sid the case registered, in mode delivery, whose send
+// the case holds until the session replies, so its attempt records sent (r4NativeAnsweredAttempt);
+// the session's reply, which appends message.answered and reaches the message's author, the
+// person, in the Inbox; and the reply as nested in the create's window, where B reads the
+// interests of the reply's message.answered (identifierWToBFixture.Nested).
+func (s *r4NativeAttemptSet) planAnswered(msgID, sid, delivery string) {
+	plan := r4NativeAnsweredAttempt(1, delivery)
+	s.plans = map[string][]identifierWToBPlannedAttempt{"create": {plan}}
+	s.predicted = map[string]identifierWToBPrediction{
+		"create": r4NativeMessageWritePrediction(msgID, true, "session:"+sid, sid, plan),
+		"reply":  wtobPredictEvents(wtobPredictedEventOf("message.answered")).Person(idRefPersonEmail),
+	}
+	s.nested = map[string][]string{"create": {"reply"}}
+}
+
 // r4NativeListenerReasonRoleAttempt is attempt 1 of a listener-reason message to a role whose
 // claim the case seeded, whose send the stub refuses: role_not_kept leaves it waiting for a
 // holder, pending and owing no receipt yet, and maybe_stored settles it failed.
@@ -3116,14 +3132,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		side.logs["reply"] = repLog
 		attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", msgID, start, sendsBefore)
 		attempts.obs.Answers = map[string]identifierObservedAnswer{"create": msg.observed, "reply": repObs}
-		answeredPlan := r4NativeAnsweredAttempt(1, delivery)
-		attempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {answeredPlan}}
-		// The create resolves the session the case registered. The session's reply to the person's
-		// message appends message.answered and reaches the message's author, the person, in the Inbox.
-		attempts.predicted = map[string]identifierWToBPrediction{
-			"create": r4NativeMessageWritePrediction(msgID, true, "session:"+sid, sid, answeredPlan),
-			"reply":  wtobPredictEvents(wtobPredictedEventOf("message.answered")).Person(idRefPersonEmail),
-		}
+		attempts.planAnswered(msgID, sid, delivery)
 		r4ObserveWindow(&attempts.obs, "create", msgEffects)
 		payload, _ := readAttemptReceipt(t, eph.Stack, msgID, 1, 0)
 		return answeredObs{

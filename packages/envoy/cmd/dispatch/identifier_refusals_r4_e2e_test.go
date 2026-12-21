@@ -1262,13 +1262,20 @@ func r4WB1RuleSide(side int, answers map[string]identifierObservedAnswer) r4Obse
 
 // r4WB1RuleJudge is WB-1's judgment of answer name of w and b under cfg, the W-to-B configuration a
 // case builds: the answer as the list reads it from the case (identifierWToBObservationAnswer), then
-// WB-1's rules on the two answers. W's window appended the rows B's did, so only write_recipients,
-// which W does not answer, sets the two answers apart.
+// WB-1's rules on the two answers. W's window appended the rows B's did and keeps the calls and
+// counters W's own answer records, so only write_recipients, which W does not answer, and what B's
+// window called beyond W's set the two answers apart.
 func r4WB1RuleJudge(t *testing.T, cfg r4ComparisonConfig, name string, w, b r4Observation) identifierComparisonResult {
 	t.Helper()
 	cfg.Mode = compareWToB
 	wAnswer := w.Answers[name]
-	wAnswer.RequestEffects = wtobTestDelta(0, b.Answers[name].RequestEffects.Tables, nil)
+	var calls map[string][]map[string]any
+	var probes map[string]int64
+	if own := wAnswer.RequestEffects; own != nil {
+		calls, probes = own.Calls, own.Probes
+	}
+	wAnswer.RequestEffects = wtobTestDelta(0, b.Answers[name].RequestEffects.Tables, calls)
+	maps.Copy(wAnswer.RequestEffects.Probes, probes)
 	w.Answers = maps.Clone(w.Answers)
 	w.Answers[name] = wAnswer
 	answer, ok := identifierWToBObservationAnswer(identifierWToBObservationCaseOf(cfg, w, b), name)
@@ -1292,16 +1299,16 @@ func r4WB1RuleExpect(t *testing.T, what string, pass bool, res identifierCompari
 // TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs holds WB-1's judgment of B's write answers to
 // the write_recipients each R4 path predicts from its case's inputs, each through the path's own
 // configuration: the shared setup helpers' issue creation (r4NativeHelperWToB), an attempt set's
-// comment and message (r4NativeAttemptWToB, r4NativeMentionAndMessagePredictions), the role
-// targets' unresolved role (r4NativeBucketOpenWToB), unrecorded holder
-// (r4NativeUnrecordedHolderRoutes) and planned role attempts (r4NativeAttemptSet.planMessage,
-// r4NativeListenerReasonWindowsWToB), the outputs setup sends' asks, followers, documents and role
-// routes, a broadcast's copy
+// comment and message (r4NativeAttemptWToB, r4NativeMentionAndMessagePredictions), the answered
+// create with its nested reply (r4NativeAttemptSet.planAnswered), the role targets' unresolved
+// role (r4NativeBucketOpenWToB), unrecorded holder (r4NativeUnrecordedHolderRoutes) and planned
+// role attempts (r4NativeAttemptSet.planMessage, r4NativeListenerReasonWindowsWToB), the outputs
+// setup sends' asks, followers, documents and role routes, a broadcast's copy
 // (r4PreparedBroadcastPredictions), the architecture syncs' failures (r4PreparedArchFailListCase)
 // and imports (r4PreparedArchTitleWToB), a listener reason's message and Retry
 // (r4NativeListenerReasonWToB) and an outage's Retry (r4NativeOutageWToB). B's value as predicted
-// passes; a wrong state, a missing item or event, and an extra event of a kind the prediction does
-// not name each fail naming WB-1.
+// passes; a wrong state, a missing item or event, an extra event of a kind the prediction does not
+// name, and a read beyond the nested reply's predicted ones each fail by name.
 func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 	t.Parallel()
 	recipients := func(body, value string) string { return body + `,"write_recipients":` + value + "}\n" }
@@ -1371,6 +1378,57 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
 			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "pending", false)+`],"event_ids":[7,8]}`,
 				commentCreated, wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "c-1", "target": target, "attempt": json.Number("1")})))
+	})
+
+	t.Run("nested-reply", func(t *testing.T) {
+		const sid = "r4-rule-sess"
+		sent := identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/messages", Path: "/api/v1/issues/IDRF-1/messages",
+			ContentType: "application/json", Body: []byte(`{"body":"rule","target":"session:` + sid + `"}`), Credential: credPersonCookie}
+		subjects := func(kind string) []string {
+			return []string{"notifications.dispatch.issue.IDRF-1." + kind, "notifications.dispatch.issue.IDRF.IDRF-1." + kind}
+		}
+		events := []r4TableRow{
+			wtobTestEvent(8, "message.created", map[string]any{"id": "m-1"}, subjects("message.created")...),
+			wtobTestEvent(9, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("1")}, subjects("message.delivery")...),
+			wtobTestEvent(10, "message.answered", map[string]any{"id": "m-2"}, subjects("message.answered")...),
+		}
+		const value = `{"known":true,"items":[{"kind":"session","id":"` + sid + `","state":"attempted","attempts":[{"item_id":"m-1","target":"session:` + sid +
+			`","session_id":"` + sid + `","state":"sent","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[8,9]}`
+		// side is side n's create answer, its window reading the interests of each of reads.
+		side := func(n int, reads ...string) r4NativeAttemptSet {
+			body := `{"id":"m-1"}` + "\n"
+			if n == 1 {
+				body = recipients(`{"id":"m-1"`, value)
+			}
+			answer := r4WB1RuleAnswer(n, sent, http.StatusCreated, body, events...)
+			calls := make([]map[string]any, len(reads))
+			for i, subject := range reads {
+				calls[i] = wtobTestRead(subject)
+			}
+			answer.RequestEffects.Calls["listener"] = calls
+			answer.RequestEffects.Probes["listener_requests"] = int64(len(calls))
+			return r4NativeAttemptSet{obs: r4WB1RuleSide(n, map[string]identifierObservedAnswer{"create": answer})}
+		}
+		judge := func(nested bool, reads ...string) identifierComparisonResult {
+			w, b := side(0), side(1, reads...)
+			b.planAnswered("m-1", sid, "aside")
+			if !nested {
+				b.nested = nil
+			}
+			return r4WB1RuleJudge(t, r4WToBForCase("r4/delivery-title/receipt/ordinary/answered", r4NativeAttemptWToB(t, w, b)), "create", w.obs, b.obs)
+		}
+		reads := append(subjects("message.answered"), append(subjects("message.created"), subjects("message.delivery")...)...)
+		r4WB1RuleExpect(t, "the create's own reads and the nested reply's two", true, judge(true, reads...))
+		unpaired := func(what string, res identifierComparisonResult) {
+			t.Helper()
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
+				return strings.Contains(d, "listener-calls-right") && strings.Contains(d, "pairs with no call of the left side")
+			}) {
+				t.Errorf("%s must fail naming the unpaired read: %v", what, res.Differences)
+			}
+		}
+		unpaired("a third read of a nested subject", judge(true, append(slices.Clone(reads), subjects("message.answered")[0])...))
+		unpaired("the reply's reads where the case names no nested answer", judge(false, reads...))
 	})
 
 	t.Run("role-targets", func(t *testing.T) {
