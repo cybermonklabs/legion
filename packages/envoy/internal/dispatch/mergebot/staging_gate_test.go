@@ -8,10 +8,14 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -193,6 +197,84 @@ func TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun(t *tes
 		return l.Number == 2 && l.Reason == mergebot.LeftOutDesignGateNotOpen
 	}) {
 		t.Fatalf("group = %+v; want #2 left out for its closed design gate before any daemon run", group)
+	}
+}
+
+func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		open, pass bool
+		reason     mergebot.LeftOutReason
+	}{
+		{name: "neither", reason: mergebot.LeftOutDesignGateNotOpen},
+		{name: "open gate only", open: true, reason: mergebot.LeftOutIssueAcceptanceNotPassed},
+		{name: "acceptance only", pass: true, reason: mergebot.LeftOutDesignGateNotOpen},
+		{name: "both", open: true, pass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
+			const issue, branch = "GATE-1", "legion/GATE-1"
+			const number = 2
+			linkGateToPullRequest(t, r, gateCase{tc.name, true, true, new(tc.open)}, number, 0)
+			pulls := r.readiness.Snapshot.PullRequests
+			index := slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == number })
+			pr := &pulls[index]
+			head := strings.Repeat("a", 40)
+			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
+			pr.HeadRef, pr.StoredHeadRef = branch, branch
+			for i := range pr.Approvals {
+				pr.Approvals[i].Commit = head
+			}
+			for i := range r.readiness.Evaluation.Admissions {
+				if r.readiness.Evaluation.Admissions[i].Number == number {
+					r.readiness.Evaluation.Admissions[i].Head = head
+				}
+			}
+			ctx := t.Context()
+			if err := delivery.UpsertPullRequestHead(ctx, r.p, nil, delivery.PullRequestHead{
+				Repo: stagingRepo, Number: number, HeadRef: branch, HeadSHA: head, BaseRef: pr.BaseRef, State: "open",
+				IssueKey: new(issue), AttributionSource: "title", AttributionComplete: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.b.Results = api.NewGateReader(api.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+			if tc.pass {
+				actor := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
+				if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
+					if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+						ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+						Tasks: []workflowstore.PlanTask{{ID: "build", Steps: []string{"acceptance:owner"}}},
+					}, actor, botPassAt); err != nil {
+						return err
+					}
+					_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+						ID: uuid.NewString(), Issue: issue, Task: new("build"), Place: new(1),
+						Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+						StartedAt: new(botPassAt), EndedAt: new(botPassAt), Result: new(workflowstore.ResultPassed), EndCommit: new(head),
+						PullRequest: &workflowstore.StepPullRequest{Repo: stagingRepo, Number: number},
+					}, actor, botPassAt)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			recheckGroup(t, r)
+			group, found, err := r.s.LastGroup(ctx, stagingRepo)
+			if err != nil || !found {
+				t.Fatalf("last group = %v %v", found, err)
+			}
+			member := slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == number })
+			left := slices.IndexFunc(group.LeftOut, func(l mergebot.LeftOut) bool { return l.Number == number })
+			if tc.reason == "" {
+				if !member || left != -1 {
+					t.Fatalf("group = %+v; want #2 admitted with both its acceptance and its gate", group)
+				}
+			} else if member || left < 0 || group.LeftOut[left].Reason != tc.reason {
+				t.Fatalf("group = %+v; want #2 left out for %s", group, tc.reason)
+			}
+		})
 	}
 }
 
