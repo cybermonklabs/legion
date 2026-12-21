@@ -320,21 +320,29 @@ type r4PreparedRosterRun struct {
 
 // r4PreparedRosterAdmission adds ans, the native listener's answer to a registration or role claim
 // sent by method inside an R4 window, which ended at end, to obs whole as name
-// (r4PreparedObserveListenerAnswer), an admission and a refusal alike, with the rows that window
-// changed beside it (r4ObserveWindow). An admitted registration's delivery stream_id binds to
-// stream, the identity of the notification stream the listener delivers from; its machine_id binds
-// through the roster's own binding of both listeners' ids (r4PreparedRosterBindGenerated), so the
-// answer keeps no machine of its own.
-func r4PreparedRosterAdmission(t *testing.T, obs *r4Observation, name, method, stream string, ans httpAnswer, end time.Time, delta *identifierRequestEffectDelta) {
-	r4PreparedObserveListenerAnswer(t, obs, name, method, r4PreparedListenerOwn{stream: stream}, ans, end)
+// (r4PreparedObserveListenerAnswer), an admission and a refusal alike, with own, the stream values
+// it binds to (r4PreparedRosterOwn), and the rows that window changed beside it
+// (r4ObserveWindow). Its machine_id binds through the roster's own binding of both listeners' ids
+// (r4PreparedRosterBindGenerated), so own names no machine.
+func r4PreparedRosterAdmission(t *testing.T, obs *r4Observation, name, method string, own r4PreparedListenerOwn, ans httpAnswer, end time.Time, delta *identifierRequestEffectDelta) {
+	r4PreparedObserveListenerAnswer(t, obs, name, method, own, ans, end)
 	r4ObserveWindow(obs, name, delta)
+}
+
+// r4PreparedRosterOwn is what a listener's answer on s's notification stream binds to: the
+// stream's identity, and the consumer starts it allowed from before (the stream's last sequence
+// read before the request was sent) to now.
+func r4PreparedRosterOwn(t *testing.T, s *r4PreparedStack, before uint64) r4PreparedListenerOwn {
+	t.Helper()
+	return r4PreparedListenerOwn{stream: r4PreparedStreamIdentity(t, s), starts: [2]int64{int64(before) + 1, int64(r4PreparedStreamHead(t, s)) + 1}}
 }
 
 func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fields map[string]any) {
 	window := beginR4Window(r.t, s.Pool, r.obs.Role+" native registration")
+	before := r4PreparedStreamHead(r.t, s)
 	ans := r4PreparedTryRegister(r.t, s, id, fields)
 	end := time.Now()
-	r4PreparedRosterAdmission(r.t, r.obs, "register:"+label, http.MethodPost, r4PreparedStreamIdentity(r.t, s), ans, end, window.end(r.t))
+	r4PreparedRosterAdmission(r.t, r.obs, "register:"+label, http.MethodPost, r4PreparedRosterOwn(r.t, s, before), ans, end, window.end(r.t))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native registration %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
 	if ans.status == http.StatusOK {
 		r.admitted = append(r.admitted, id)
@@ -343,11 +351,12 @@ func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fie
 
 func (r *r4PreparedRosterRun) claim(s *r4PreparedStack, label, sessionID, role string) {
 	window := beginR4Window(r.t, s.Pool, r.obs.Role+" native role claim")
+	before := r4PreparedStreamHead(r.t, s)
 	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/roles/set"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}, "Content-Type": {"application/json"}},
 		r4PreparedJSON(r.t, map[string]any{"session_id": sessionID, "role": role}))
 	end := time.Now()
-	r4PreparedRosterAdmission(r.t, r.obs, "role:"+label, http.MethodPost, r4PreparedStreamIdentity(r.t, s), ans, end, window.end(r.t))
+	r4PreparedRosterAdmission(r.t, r.obs, "role:"+label, http.MethodPost, r4PreparedRosterOwn(r.t, s, before), ans, end, window.end(r.t))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native role claim %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
 }
 
@@ -362,7 +371,7 @@ func TestPreparedRosterComparesEachMemberOfAListenerAnswer(t *testing.T) {
 		win := identifierTimeWindow{Start: start.Add(offset + time.Second), End: start.Add(offset + 2*time.Second)}
 		delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Window: win}
 		ans := httpAnswer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
-		r4PreparedRosterAdmission(t, obs, "register:lone", http.MethodPost, "", ans, win.End, delta)
+		r4PreparedRosterAdmission(t, obs, "register:lone", http.MethodPost, r4PreparedListenerOwn{}, ans, win.End, delta)
 		return obs
 	}
 	const refusal = `{"error":"session_id is invalid","code":"SESSION_ID_INPUT","field":"session_id"}`
@@ -507,10 +516,11 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 		"delivery": map[string]bool{"consumer": true},
 	}
 	window := beginR4Window(r.t, s.Pool, r.obs.Role+" machine-id registration")
+	before := r4PreparedStreamHead(r.t, s)
 	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, proc.url("/v1/interests/subscribe"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, r4PreparedJSON(r.t, body))
 	end := time.Now()
-	r4PreparedRosterAdmission(r.t, r.obs, "register:"+sessionID, http.MethodPost, r4PreparedStreamIdentity(r.t, s), ans, end, window.end(r.t))
+	r4PreparedRosterAdmission(r.t, r.obs, "register:"+sessionID, http.MethodPost, r4PreparedRosterOwn(r.t, s, before), ans, end, window.end(r.t))
 	if ans.status == http.StatusOK {
 		r.admitted = append(r.admitted, sessionID)
 	}
