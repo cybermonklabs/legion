@@ -102,7 +102,9 @@ make_versions() {
 for version in 1 2 3; do touch "$work/migrations/$version.up.sql"; done
 whole="$work/nights/2026-01-01"
 partial="$work/nights/2026-01-02"
-cp -R -- "$fixture/pgdump" "$whole"
+# A remote executor hands the fixture in read-only (#11353), and every night below is a copy of
+# this one whose files the test then writes, so the copy is made writable first.
+cp -R -- "$fixture/pgdump" "$whole" && chmod -R u+w -- "$whole" || exit 1
 make_versions "$whole" 1 3
 cp -R -- "$whole" "$partial"
 rm -- "$partial/comments.sql.gz"
