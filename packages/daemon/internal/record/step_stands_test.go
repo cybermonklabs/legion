@@ -3,6 +3,7 @@ package record_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -78,6 +79,60 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 		if stands(t, tx, tester, issue.Generation, phase.Testing) {
 			t.Errorf("the tester's start of testing stands while its task is stopped; want it standing no longer")
 		}
+	})
+}
+
+// A start names the entry its role stands on at its run's place (workflow's entryRunOn,
+// record.EntryRunAt): the latest entry a run of the role raised there. The run open there need not
+// have raised it: admission's start of a member's step whose worker it does not launch (workflow's
+// startNamedStep), and the boot's run of a step no start of this release counted (workflow's
+// OpenUncountedRuns), open the place's run with no entry, and that run carries on the entry raised
+// before it. So a start of that entry stands on it, as a start that names no entry does, and a start
+// of an older or a later entry does not. The control is the run that raised the entry itself, on
+// which a start of that entry alone stands.
+//
+// The fault it catches is the fence holding a start to the entry the open run's own start raised
+// (its control: matchingRunsSQL comparing `r.entry` with the start's entry): the boot's resume of a
+// queued tester whose stop was cleared then stands no longer, and admission finishes its row
+// (internal/daemon's TestABootResumesNoStoppedStepAndNoHeldParent, its control arm).
+func TestAStartStandsOnARunThatRaisedNoEntryAtTheEntryItsPlaceRaisedLast(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	const tester claim.Token = "legion-legion-legion-211-tester"
+	issue := issueFixture("LEGION-211")
+	standsAt := func(t *testing.T, tx pgx.Tx, entry int64) bool {
+		t.Helper()
+		_, got, err := records.StandingRun(ctx, tx, RunScope{Issue: issue.Key, Generation: issue.Generation, Claim: tester,
+			Phase: phase.Testing, Role: claim.RoleTester, Entry: entry})
+		must(t, err)
+		return got
+	}
+	want := func(t *testing.T, tx pgx.Tx, on string, cases map[int64]bool) {
+		t.Helper()
+		for entry, stands := range cases {
+			if got := standsAt(t, tx, entry); got != stands {
+				t.Errorf("on %s, a start of entry %d stands %t, want %t", on, entry, got, stands)
+			}
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, phase.Testing)
+		raised := seedEntry(t, tx, issue.Key, claim.RoleTester, RunEntry{Entry: 3}, time.Time{})
+		want(t, tx, "the run that raised entry 3", map[int64]bool{0: true, 2: false, 3: true, 4: false})
+
+		// The run ends, and the place's next run opens with no entry, as admission's start of a
+		// step whose worker it does not launch opens it.
+		if _, ended, err := records.EndRun(ctx, tx, raised.Ref, ""); err != nil || !ended {
+			t.Fatalf("end the run that raised entry 3: ended %t, %v", ended, err)
+		}
+		reopened, err := startTestRun(ctx, tx, raised.Ref.Task(), raised.Ref.Place().TaskPlace(), tester, string(claim.RoleTester),
+			RunEntry{}, time.Now().UTC().Truncate(time.Microsecond))
+		must(t, err)
+		if reopened.Entry.Entry != 0 || reopened.Claim != tester {
+			t.Fatalf("setup: the reopened run is %s's and raised entry %d, want %s's raising none", reopened.Claim, reopened.Entry.Entry, tester)
+		}
+		want(t, tx, "the run that raised no entry after it", map[int64]bool{0: true, 2: false, 3: true, 4: false})
 	})
 }
 

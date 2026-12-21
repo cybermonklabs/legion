@@ -9,7 +9,8 @@ import (
 
 // SQLScope contains SQL expressions, not values. The caller binds parameters and checks the
 // issue's generation. An omitted task, role or entry expression adds no restriction. An expression
-// evaluating to an empty task or role or to entry zero also adds none.
+// evaluating to an empty task or role or to entry zero also adds none. A nonzero entry is held to
+// the entry the run serves (runEntrySQL).
 type SQLScope struct {
 	Issue        string
 	Generation   string
@@ -89,6 +90,17 @@ func entrySelectorSQL(expr string) string {
 
 const eligibilityColumns = `r.issue, r.generation, r.task, r.place, r.role`
 
+// runEntrySQL is the entry the open run r serves: the entry its own start raised, and for a run
+// whose start raised none — admission's start of a member's step whose worker it does not launch
+// (workflow's startNamedStep), and the boot's run of a step no start of this release counted
+// (workflow's OpenUncountedRuns) — the latest entry a run of the same role raised at the same place
+// of the same task in the same generation, which that run carries on: the entry the role stands on
+// at that place (record.EntryRunAt), which every start of the role there names (workflow's
+// entryRunOn), the boot's resume of a queued owner among them. 0 where no run there raised one.
+const runEntrySQL = `case when r.entry > 0 then r.entry else coalesce((select max(raised.entry) from step_starts raised
+		where raised.issue = r.issue and raised.generation = r.generation and raised.task = r.task
+			and raised.kind = r.kind and raised.place = r.place and raised.role = r.role), 0) end`
+
 func matchingRunsSQL(s SQLScope, columns string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case r.role` + stepRoleCasesSQL + ` else null end`
@@ -104,7 +116,7 @@ func matchingRunsSQL(s SQLScope, columns string) string {
 	}
 	if s.Entry != "" {
 		entry := entrySelectorSQL(s.Entry)
-		selectors += ` and (` + entry + ` = 0 or r.entry = ` + entry + `)`
+		selectors += ` and (` + entry + ` = 0 or ` + runEntrySQL + ` = ` + entry + `)`
 	}
 	return `select ` + columns + `, joined.lead_role, joined.join_reported, joined.state as join_state from step_starts r
 		left join lateral (select coalesce(nullif((select lr.role from step_starts lr
