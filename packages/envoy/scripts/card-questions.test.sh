@@ -31,10 +31,11 @@
 #      byte range under production's id after a non-ASCII heading, and a body holding a quote as it
 #      was, and gives the document's version to load-card-corpus as a version, at production's
 #      number and read time, with no statement of its own that writes artifact_versions; load gives
-#      that plan to the binary's load-card-corpus where the database has the version accessor, and
-#      to psql as SQL with each version a whole row where it has none; a binary with no
-#      load-card-corpus beside the accessor, or a read of the accessor that answers neither true
-#      nor false, prints UNKNOWN and exits 2;
+#      that plan to the binary's load-card-corpus, with DATABASE_URL and PATH and none of the
+#      caller's other variables, where the database has the version accessor, and to psql as SQL
+#      with each version a whole row where it has none; a binary with no load-card-corpus beside the
+#      accessor, a load that fails, even with that refusal's words inside a line of its log, or a
+#      read of the accessor that answers neither true nor false, prints UNKNOWN and exits 2;
 #   9. score passes with every control graded as it must be, and prints UNKNOWN with exit 2 when a
 #      control that must grade `nothing` is graded `answers`.
 #
@@ -512,9 +513,11 @@ for case in blocks blocks-wrong; do
 done
 
 # 8c. load over a stand-in for envoy-dispatch (--binary) and one for psql. The binary serves the
-# corpus's reads on the socket the harness holds for it, as a loaded server answers them, and
-# keeps the plan its load-card-corpus is given; psql answers whether the database has the version
-# accessor as FAKE_ACCESSOR says, keeps the SQL file it is given and answers the stored blocks.
+# corpus's reads on the socket the harness holds for it, as a loaded server answers them; its
+# load-card-corpus is given DATABASE_URL and PATH alone, so it takes its case from the URL's
+# database name, keeps the plan and its environment, and answers as that case's binary does. psql
+# answers whether the database has the version accessor as FAKE_ACCESSOR says, keeps the SQL file
+# it is given and answers the stored blocks.
 cat >"$WORK/serving.py" <<'PY'
 """The stand-in binary's server: /healthz and each read of the corpus at sys.argv[1] as a loaded
 server answers it, on the socket held-port.py holds for it (DISPATCH_LISTEN_FD)."""
@@ -551,11 +554,19 @@ PY
 cat >"$WORK/fake-envoy-dispatch" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = load-card-corpus ]; then
-  if [ -n "${FAKE_NO_SUBCOMMAND:-}" ]; then
-    echo 'envoy-dispatch: unknown subcommand "load-card-corpus"; the subcommands are census, and envoy-dispatch with no argument serves' >&2
-    exit 2
-  fi
-  cp "$2" "$FAKE_OUT/loaded-plan.jsonl"
+  case="${DATABASE_URL##*/}"
+  env >"@WORK@/load-$case/out/load-env"
+  case "$case" in
+    nocommand)
+      echo 'envoy-dispatch: unknown subcommand "load-card-corpus"; the subcommands are census, and envoy-dispatch with no argument serves' >&2
+      exit 2
+      ;;
+    quoted)
+      echo 'load-card-corpus: step 1, a statement: ERROR: syntax error at or near "envoy-dispatch: unknown subcommand "load-card-corpus"; the subcommands are"; nothing of the plan is written' >&2
+      exit 1
+      ;;
+  esac
+  cp "$2" "@WORK@/load-$case/out/loaded-plan.jsonl"
   exit 0
 fi
 exec python3 @WORK@/serving.py @WORK@/read
@@ -583,25 +594,29 @@ case "$sql" in
 esac
 SH
 chmod +x "$WORK/fake-envoy-dispatch" "$WORK/fakebin/psql"
-# load_case <name> <accessor answer> [setting...]: loads a copy of the corpus read above; prints the
-# exit status.
+# load_case <name> <accessor answer> [setting...]: loads a copy of the corpus read above, on a
+# database named for the case; prints the exit status.
 load_case() {
   local name="$1" accessor="$2" status=0
   shift 2
   mkdir -p "$WORK/load-$name/out"
   cp -r "$WORK/read" "$WORK/load-$name/corpus"
-  env PATH="$WORK/fakebin:$PATH" DATABASE_URL=postgres://card-questions.invalid/none FAKE_ACCESSOR="$accessor" \
+  env PATH="$WORK/fakebin:$PATH" DATABASE_URL="postgres://card-questions.invalid/$name" FAKE_ACCESSOR="$accessor" \
     FAKE_OUT="$WORK/load-$name/out" FAKE_BLOCKS="$WORK/blocks.json" "$@" \
     bash "$HARNESS" load --corpus "$WORK/load-$name/corpus" --binary "$WORK/fake-envoy-dispatch" \
     >"$WORK/load-$name/stdout" 2>&1 || status=$?
   echo "$status"
 }
 python3 "$SCRIPT_DIR/card_questions.py" load-plan --corpus "$WORK/read" >"$WORK/plan-expected.jsonl"
-status="$(load_case accessor true)"
+status="$(load_case accessor true CARD_PROBE=1)"
 judge "$([ "$status" = 0 ] && cmp -s "$WORK/load-accessor/out/loaded-plan.jsonl" "$WORK/plan-expected.jsonl" &&
   [ ! -e "$WORK/load-accessor/out/psql-file.sql" ] && echo 0 || echo 1)" \
   "load on a database with the version accessor gives the plan to load-card-corpus, and no SQL to psql" \
   "exit $status: $(tail -n 3 "$WORK/load-accessor/stdout")"
+judge "$(grep -qx 'DATABASE_URL=postgres://card-questions.invalid/accessor' "$WORK/load-accessor/out/load-env" &&
+  ! grep -q '^CARD_PROBE=' "$WORK/load-accessor/out/load-env" && echo 0 || echo 1)" \
+  "load-card-corpus is given DATABASE_URL and none of the caller's own variables" \
+  "env: $(tr '\n' ' ' <"$WORK/load-accessor/out/load-env" 2>/dev/null | cut -c1-300)"
 status="$(load_case none false)"
 sql="$WORK/load-none/out/psql-file.sql"
 judge "$([ "$status" = 0 ] && [ ! -e "$WORK/load-none/out/loaded-plan.jsonl" ] && [ -s "$sql" ] &&
@@ -609,10 +624,14 @@ judge "$([ "$status" = 0 ] && [ ! -e "$WORK/load-none/out/loaded-plan.jsonl" ] &
   [ "$(head -n 1 "$sql")" = "begin;" ] && [ "$(tail -n 1 "$sql")" = "commit;" ] && echo 0 || echo 1)" \
   "load on a database with no version accessor gives psql the plan as one transaction, each version a whole row, and runs no load-card-corpus" \
   "exit $status: $(tail -n 3 "$WORK/load-none/stdout")"
-status="$(load_case nocommand true FAKE_NO_SUBCOMMAND=1)"
+status="$(load_case nocommand true)"
 judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN: .*no load-card-corpus' "$WORK/load-nocommand/stdout" && echo 0 || echo 1)" \
   "load on a database with the version accessor and a binary with no load-card-corpus prints UNKNOWN and exits 2" \
   "exit $status: $(tail -n 3 "$WORK/load-nocommand/stdout")"
+status="$(load_case quoted true)"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN: the corpus could not be loaded' "$WORK/load-quoted/stdout" && echo 0 || echo 1)" \
+  "a load that fails with the unknown-subcommand words inside a line of its log prints UNKNOWN for a failed load, not for a missing load-card-corpus" \
+  "exit $status: $(tail -n 3 "$WORK/load-quoted/stdout")"
 status="$(load_case odd maybe)"
 judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN: .*neither true nor false' "$WORK/load-odd/stdout" && echo 0 || echo 1)" \
   "load whose read of the version accessor answers neither true nor false prints UNKNOWN and exits 2" \

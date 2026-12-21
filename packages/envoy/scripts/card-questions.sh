@@ -198,10 +198,14 @@ case "$command" in
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
     case "$accessor" in
       true)
-        # The binary reads DATABASE_URL from the environment this script was given, never an argument.
-        if ! "$binary" load-card-corpus "${workdir}/load-plan.jsonl" >"${corpus}/load.log" 2>&1; then
+        # The load gets DATABASE_URL and PATH alone, as the server gets only its settings and
+        # PATH, so no variable of the caller's, such as a PG* one, changes what it opens. python3
+        # sets that environment: env -i would put the URL, which can hold a password, on a command
+        # line that any local user can read.
+        if ! python3 -c 'import os, sys; os.execvpe(sys.argv[1], sys.argv[1:], {name: os.environ[name] for name in ("PATH", "DATABASE_URL")})' \
+          "$binary" load-card-corpus "${workdir}/load-plan.jsonl" >"${corpus}/load.log" 2>&1; then
           tail -n 20 "${corpus}/load.log" >&2
-          grep -qF 'unknown subcommand "load-card-corpus"' "${corpus}/load.log" &&
+          grep -q '^envoy-dispatch: unknown subcommand "load-card-corpus"; ' "${corpus}/load.log" &&
             unknown "the database has the version accessor, and the binary has no load-card-corpus to write through it"
           unknown "the corpus could not be loaded; the end of its log is above"
         fi
