@@ -1,0 +1,17 @@
+[
+  {
+    "Start": 28944,
+    "End": 28976,
+    "Text": ""
+  },
+  {
+    "Start": 29034,
+    "End": 29080,
+    "Text": ""
+  },
+  {
+    "Start": 29237,
+    "End": 29237,
+    "Text": "\tsizeErr := w.checkPayload(msg)\n\tif sizeErr != nil {\n\t\t_ = inboxSub.Unsubscribe()\n\t\treturn nil, sizeErr\n\t}\n"
+  }
+]
