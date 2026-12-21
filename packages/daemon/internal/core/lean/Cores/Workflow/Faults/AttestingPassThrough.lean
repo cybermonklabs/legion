@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # An attesting plan's pass the merge's gate lets through, dropped
@@ -33,7 +34,8 @@ theorem drops_a_pass_let_through :
 /-- Clause 16 fails at the case: whatever stepping the move is stated from, it emits, and the settle keeps it. -/
 theorem refutes : ¬ ValidReportAdvances dropsThrough := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -, -, -, -, -⟩ := h.at attestingPlan 200 planner
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -, -, -, -, -⟩ :=
+    h.at attestingPlan 200 planner (by decide +kernel)
   obtain ⟨hv, hnl, hp, hg, he, -⟩ := drops_a_pass_let_through
   obtain ⟨B, pre, -, hA, hS⟩ := h16 hv rfl hnl hp hg
   obtain ⟨m, hm⟩ := settle_grows pre

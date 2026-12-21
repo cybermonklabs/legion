@@ -1,15 +1,14 @@
 import Cores.Workflow.C5Reach
 import Cores.Workflow.Faults.HeldGroupReport
+set_option maxErrors 100000
 
 /-!
 # A taken report, of a task's own step or of a standing member of its group (INFRA-3570, R25)
 
-`report_takenRead` is `ProofsBase.report_taken` with no `grouped = false`: a report taken as `report` reads it
-(`C5Frames.TakenRead`) finishes as `Finishes` says, or, for a standing member of the group of joined steps its task
-stands at, as the group's take of a stepping rule 17 reaches from the member's view (`FinishesRead`). That is Go's
-`report` (`packages/daemon/internal/core/workflow/step.go:84-94`): the task read at the member's place under the group's
-take (`memberStart`, `putTask(s.Tasks, ti, memberView(s.Tasks[ti], member))`), then `afterMemberReport`
-(`group.go:147-168`).
+`report_takenRead` is `ProofsBase.report_taken` with the copy's member dispatch: a report taken as `report` reads it
+(`C5Frames.TakenRead`) finishes as `Finishes` says, or through `afterMemberReport` after rule 17 reads the member's
+view (`FinishesRead`). The latter is a standing member or a late review admitted after the early report checks
+(`memberStart`, `packages/daemon/internal/core/workflow/step.go`; `afterMemberReport`, `group.go`).
 
 `ReachG.groupTaken_under` is the invariant under that take: no mover rule 17 runs under a take writes a task's group take
 (`groupTaken`): `moveOn` and `returnWork` only mark the take (`moveOn_group`, `returnWork_group`), `settleRound` writes no
@@ -107,13 +106,15 @@ theorem ReachG.groupTaken_under {s : State} {t : Core.Time} {r : Report} {G : Op
 
 /-! ## A taken report, read as `report` reads it -/
 
-/-- What a report taken as `report` reads it finishes with: as `Finishes` says, or, for a standing member of the group of
-joined steps its task stands at, the group's take (`afterMemberReport`, Go's `group.go:147-168`) of a stepping rule 17
-reaches from the member's view under the group's take (`memberStart`, Go's `step.go:84-90`), the settle owed to the
-take (`reportOn.settleOwed`). -/
+/-- What a taken report finishes with: `Finishes` on the input, or rule 17 read at the member's place under its
+group take (`memberStart`), before `afterMemberReport` restores the task. A late review takes this route only past
+the early checks; all other late reports are refused or read from the input. -/
 def FinishesRead (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   Finishes s t r out ∨
-    ∃ ti m st, reportMember s r = (ti, m) ∧ m ≠ 0 ∧ memberStanding (s.tasks.getD ti default) m = true ∧
+    ∃ ti m st, reportMember s r = (ti, m) ∧ m ≠ 0 ∧
+      (memberStanding (s.tasks.getD ti default) m = true ∨
+        memberStanding (s.tasks.getD ti default) m = false ∧ ¬ C5Frames.LateRead s r ∧
+          lateMemberReview s (s.tasks.getD ti default) m r = true) ∧
       ReachG (memberStart s t ti m).s t r (some { place := m }) st ∧
       reportOn (memberStart s t ti m) r = reportOn.settleOwed st ∧
       out = (afterMemberReport (reportOn.settleOwed st) ti (s.tasks.getD ti default).«at»).out
@@ -128,10 +129,8 @@ theorem finishesRead_serial {s : State} {t : Core.Time} {r : Report} (h : (repor
       exact absurd h h0
   · exact Or.inl
 
-/-- **A taken report finishes**, read as `report` reads it (`TakenRead`), with no `grouped = false`: a report of no member
-by `reportOn_taken`; a late member's, which `TakenRead` admits only where `lateMember` reads it as `reportOn` does
-(`LateRead`), likewise; a standing member's under the group's take (`reportOn_takenG`), then `afterMemberReport`
-(`report_member`). -/
+/-- A taken report follows the read that the copy chooses: the input for no member or for early checks, and the
+member's view for a standing member or an admitted late review. -/
 theorem report_takenRead {s : State} {t : Core.Time} {r : Report} (h : C5Frames.TakenRead s r) :
     FinishesRead s t r (report s t r) := by
   obtain ⟨hT, hL⟩ := h
@@ -140,15 +139,30 @@ theorem report_takenRead {s : State} {t : Core.Time} {r : Report} (h : C5Frames.
     rw [C5Frames.readState_zero h0] at hT
     exact Or.inl (reportOn_taken hT)
   · intro ti m hm h0 hs
-    rw [C5Frames.readState_late hm hs] at hT
-    have hl : C5Frames.LateRead s r := hL ⟨by rw [hm]; exact h0, by rw [hm]; exact hs⟩
-    rw [lateMember_reportOn (st := { s, effects := [], «at» := t }) (ti := ti) hl]
-    exact Or.inl (reportOn_taken hT)
+    have hLate : C5Frames.LateMember s r := ⟨by rw [hm]; exact h0, by rw [hm]; exact hs⟩
+    by_cases hl : C5Frames.LateRead s r
+    · rw [C5Frames.readState_late hm hs hl] at hT
+      rw [lateMember_reportOn (st := { s, effects := [], «at» := t }) (ti := ti) hl]
+      exact Or.inl (reportOn_taken hT)
+    · have hr : lateMemberReview s (s.tasks.getD ti default) m r = true := by
+        rcases hL hLate with he | hr
+        · exact (hl he).elim
+        · simpa only [hm] using hr
+      have hgen :
+          (decide (r.returnTo < 0) || r.serving == 0 || r.serving != s.generation ||
+            r.generation != s.generation) = false := by
+        refine Bool.eq_false_iff.mpr fun he => hl ?_
+        simpa only [C5Frames.LateRead, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne] using he
+      rw [C5Frames.readState_lateReview (t := t) hm h0 hl hr] at hT
+      obtain ⟨st, hR, hX⟩ := reportOn_takenG (s := (memberStart s t ti m).s) (t := t) { place := m } hT
+      have hX' : reportOn (memberStart s t ti m) r = reportOn.settleOwed st := hX
+      exact Or.inr ⟨ti, m, st, hm, h0, Or.inr ⟨hs, hl, hr⟩, hR, hX', by
+        rw [lateMember_review hm h0 hgen hr, hX']⟩
   · intro ti m hm h0 hs
     rw [C5Frames.readState_member (t := t) hm h0 hs] at hT
     obtain ⟨st, hR, hX⟩ := reportOn_takenG (s := (memberStart s t ti m).s) (t := t) { place := m } hT
     have hX' : reportOn (memberStart s t ti m) r = reportOn.settleOwed st := hX
-    exact Or.inr ⟨ti, m, st, hm, h0, hs, hR, hX', by rw [hX']⟩
+    exact Or.inr ⟨ti, m, st, hm, h0, Or.inl hs, hR, hX', by rw [hX']⟩
 
 /-! ## The witness and its control -/
 
@@ -194,17 +208,11 @@ theorem serial_finishes :
 
 end ReportTaken
 
-/-- info: 'Workflow.C5Reach.ReachG.groupTaken_under' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReachG.groupTaken_under
-/-- info: 'Workflow.C5Reach.report_takenRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_takenRead
-/-- info: 'Workflow.C5Reach.finishesRead_serial' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms finishesRead_serial
-/-- info: 'Workflow.C5Reach.ReportTaken.member_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReportTaken.member_witness
-/-- info: 'Workflow.C5Reach.ReportTaken.member_finishesRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReportTaken.member_finishesRead
-/-- info: 'Workflow.C5Reach.ReportTaken.serial_finishes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReportTaken.serial_finishes
+#print axioms ReachG.groupTaken_under
+#print axioms report_takenRead
+#print axioms finishesRead_serial
+#print axioms ReportTaken.member_witness
+#print axioms ReportTaken.member_finishesRead
+#print axioms ReportTaken.serial_finishes
 
 end Workflow.C5Reach

@@ -3762,6 +3762,21 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			name:   "late_joined_review_tells_the_returned_input",
+			start:  joinedLateReview(),
+			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				got := effects[0]
+				if len(got) != 2 || got[0].Kind != workflow.EffectLateReview || got[0].Late.Task != "a" ||
+					got[1].Kind != workflow.EffectReportStep || got[1].Step.Place != 2 {
+					t.Fatalf("late joined review effects = %+v, want the handoff sent to a and recorded at place 2", got)
+				}
+				if c := states[0].Tasks[1]; c.At != 1 || c.Wait != workflow.WaitAttestation {
+					t.Fatalf("late review left c at %d in wait %s, want it held for attestation at place 1", c.At, c.Wait)
+				}
+			},
+		},
+		{
 			// The control of late_report_of_merged_input_taken: the same state with the reviewer's row completed, so
 			// the report is current and row 7 still refuses it (LEGION 2026-12-17 22:48Z, (i)(a)).
 			name:   "current_report_of_merged_input_refused",
@@ -4638,6 +4653,18 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 		Evidence: []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1",
 			ReadHead: "c1", Verdict: workflow.VerdictFail}},
 	}
+}
+
+func joinedLateReview() workflow.State {
+	s := lateReportOfMergedInput(false)
+	s.Tasks[0].State, s.Tasks[0].PullState, s.Tasks[0].Pass = workflow.TaskRunning, workflow.PullRequestOpen, 1
+	review := s.Tasks[1].Line[0]
+	review.Together = true
+	s.Tasks[1].Line = []workflow.LineStep{
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true}, review,
+	}
+	s.Runs[1].Place, s.Rows[0].Place, s.Evidence[0].Position = 2, 2, 2
+	return s
 }
 
 // lostRoleStale is Faults/OweLeavesPlace.lean's stale: a at its testing place 3 again, the tester's start owed there
