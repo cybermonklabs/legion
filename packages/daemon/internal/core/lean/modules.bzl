@@ -729,6 +729,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneKeptStep": [
         "Cores.Workflow.DoneKeptWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.DoneKeptWalk": [
         "Cores.Workflow.DoneKept",
@@ -739,6 +740,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyStep": [
         "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
