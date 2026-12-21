@@ -28,7 +28,7 @@ import (
 // cleared_pull_requests.repo (20261120144241), production_checks.repo (0049),
 // repo_notes.resolved_repo (0047), the merge snapshot's issues.merge_repo (20261201223437) and the
 // repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656),
-// and close_comments.repo (20261220063322), whose key the pass makes again of the new name.
+// and close_comments.repo (20261221033520), whose key the pass makes again of the new name.
 // The pass also writes pull_request_links.repo and the queued payloads listed in renamedPayloadKinds.
 // The claims' and claim capabilities' locators name a tmux pane or a Sandbox, and
 // processed_events.event_id only embeds one in a dedupe key. The pass leaves these stored names as

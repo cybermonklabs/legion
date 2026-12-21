@@ -14,7 +14,7 @@ import (
 )
 
 // CloseComment is the comment a close row writes on pull request Number of Repo for Issue, as the
-// table close_comments (migration 20261220063322) holds it under Key (CloseCommentKey), with Digest,
+// table close_comments (migration 20261221033520) holds it under Key (CloseCommentKey), with Digest,
 // the SHA-256 of its body in lower-case hex, which a rename of the repository makes the key again
 // from (RenameIssueRepository).
 type CloseComment struct {

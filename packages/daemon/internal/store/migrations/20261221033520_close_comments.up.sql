@@ -1,4 +1,4 @@
--- 20261220063322_close_comments.up.sql — the comment a close of task pull requests writes on each
+-- 20261221033520_close_comments.up.sql — the comment a close of task pull requests writes on each
 -- pull request it closes (record's CloseComment).
 --
 -- close_comments holds one row for each comment, keyed by the operation: a SHA-256 of the
@@ -23,7 +23,7 @@
 --
 -- begin;
 -- drop table if exists close_comments;
--- delete from schema_version where version = 20261220063322;
+-- delete from schema_version where version = 20261221033520;
 -- commit;
 create table close_comments (
   key text primary key check (key ~ '^[0-9a-f]{64}$'),
