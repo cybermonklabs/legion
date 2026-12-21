@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -172,6 +173,7 @@ type Input struct {
 
 type Depth struct {
 	Simulate, Exhaustive *Search
+	Inductive            *Inductive
 	Faults               *FaultModule
 	Seeds                []string
 	Cases                json.Number
@@ -198,8 +200,41 @@ func (d Depth) Leg(name string) (Leg, bool) {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
+	// Timeout bounds each `quint run` of the simulate stage, where set.
+	Timeout string
 	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
 	Timeouts map[string]string
+	// View names the definition TLC reads as its VIEW in each non-temporal exhaustive run.
+	View string
+}
+
+// The inductive stage's bounds where the manifest omits them.
+const (
+	DefaultInductiveTimeout = "1800s"
+	DefaultInductiveHeap    = "3G"
+)
+
+// Inductive is a depth's inductive stage: one `quint verify --inductive-invariant Invariant` in
+// Main's Module decides each hold staged `inductive`. Timeout and Heap hold their defaults where
+// the manifest omits them, and Faults is true unless the manifest sets it false.
+type Inductive struct {
+	Main, Module, Invariant, Timeout, Heap string
+	Faults                                 bool
+}
+
+// Entry resolves the inductive check's main file and module.
+func (i Inductive) Entry(config Quint) QuintEntry {
+	e := QuintEntry{Main: config.Main, Module: config.Module, ModuleField: "module"}
+	if i.Main != "" {
+		e.Main = i.Main
+	}
+	if i.Module != "" {
+		e.Module = i.Module
+	}
+	if e.Main != "" {
+		e.Main = filepath.Clean(e.Main)
+	}
+	return e
 }
 
 // FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
@@ -260,7 +295,11 @@ func runnerDepth(o object) Depth {
 		s := o.obj(stage)
 		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
 			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
-		if stage == "exhaustive" {
+		switch stage {
+		case "simulate":
+			bounds.Timeout = s.text("timeout")
+		case "exhaustive":
+			bounds.View = s.text("view")
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
 			for _, kind := range tlcKinds {
 				bounds.Timeouts[kind] = tlcTimeout(s, kind)
@@ -282,7 +321,13 @@ func runnerDepth(o object) Depth {
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
+	var inductive *Inductive
+	if o.has("inductive") {
+		i := o.obj("inductive")
+		inductive = &Inductive{Main: i.text("main"), Module: i.text("module"), Invariant: i.text("invariant"),
+			Timeout: cmp.Or(i.text("timeout"), DefaultInductiveTimeout), Heap: cmp.Or(i.text("heap"), DefaultInductiveHeap), Faults: i.get("faults") != false}
+	}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Inductive: inductive, Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {
