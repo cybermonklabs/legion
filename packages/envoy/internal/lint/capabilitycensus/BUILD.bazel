@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "capabilitycensus",
     srcs = [
+        "atcalls.go",
         "built.go",
         "capabilitycensus.go",
         "drops.go",

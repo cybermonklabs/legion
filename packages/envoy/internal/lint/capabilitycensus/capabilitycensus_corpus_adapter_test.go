@@ -23,6 +23,7 @@ func (table corpusTable) census(pins string) Census {
 		DocsReads:       table.docsReads,
 		OutboundReads:   table.outboundReads,
 		Calls:           map[SiteKey]Call{},
+		AtCalls:         map[SiteKey][]string{},
 	}
 	for name, stop := range table.walk {
 		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop)}
@@ -30,7 +31,7 @@ func (table corpusTable) census(pins string) Census {
 	for route, stops := range table.routes {
 		census.Routes[route] = map[string]RouteStop{}
 		for name, stop := range stops {
-			census.Routes[route][name] = RouteStop{Reason: stop.reason, AtCall: stop.atCall, Kind: kindOf(stop)}
+			census.Routes[route][name] = RouteStop{Reason: stop.reason, Kind: kindOf(stop)}
 		}
 	}
 	for name, codes := range table.sites {
@@ -57,6 +58,9 @@ func (table corpusTable) census(pins string) Census {
 	}
 	for site, call := range table.calls {
 		census.Calls[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = Call{Read: call.read, Followed: call.followed, Reason: call.reason}
+	}
+	for site, rules := range table.atCalls {
+		census.AtCalls[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = rules
 	}
 	for _, write := range table.resolution {
 		census.Resolution = append(census.Resolution, ResolutionWrite{

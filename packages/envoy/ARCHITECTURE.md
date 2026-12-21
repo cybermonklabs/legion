@@ -100,8 +100,8 @@ The three share one module, which pins their dependency versions, and one image;
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
-- Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time.
-  A refusal that only a lock not taken in time or another writer's concurrent change decides, that the write meets only after a rule the route names at call time, or that only stored state no write of this server produces can cause, is neither.
+- Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
+  A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.
   The route judges in one read-only transaction and writes nothing, and the code-rule analyzer `capabilitycensus` (`internal/lint/capabilitycensus`), which `//packages/envoy:code_rules_vet` runs, holds every such write to this.
 
 ## Delegated credentials

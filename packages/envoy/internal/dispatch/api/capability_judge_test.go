@@ -188,10 +188,10 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	if judge.calls != 1 || judge.last.path.PathValue("key") != open || judge.last.decoded == nil || !judge.last.decoded.bodyRead {
 		t.Errorf("the route's judge ran %d times, last on %+v, want once, on the step's key and decoded body", judge.calls, judge.last)
 	}
-	judge.refusal, judge.atCall = nil, ruleAtCallOf(apicode.PreconditionFailed, "the document's text moved", refuseClosed)
+	judge.refusal, judge.atCall = nil, ruleAtCallOf(apicode.PreconditionFailed, "the document's text moved")
 	expect("a rule the judge cannot judge",
 		verdictOf("judge at call", owner, planned(patch, stepPath{"key": open}, title)),
-		atCallStep(ruleAtCallOf(apicode.PreconditionFailed, "the document's text moved", refuseClosed)))
+		atCallStep(ruleAtCallOf(apicode.PreconditionFailed, "the document's text moved")))
 	judge.atCall = nil
 	expect("a step no check refuses", verdictOf("allowed", owner, planned(patch, stepPath{"key": open}, title)), allowedStep())
 	judge.refusal = errorf(apicode.InternalError, "the judge failed")

@@ -2,9 +2,8 @@
 // package-level variable's value (a census a test file declares), a census's composite literal and
 // the string constants it holds, the declaration a stale census entry is reported at, the name a
 // declared function or method goes by and the name a call is written by, a file by its base name,
-// the files of a package the build leaves out, and the rule a capability judge names at call time
-// without running it. A census written in a form a rule cannot read is reported where it is,
-// through package report.
+// and the files of a package the build leaves out. A census written in a form a rule cannot read
+// is reported where it is, through package report.
 package astread
 
 import (
@@ -12,7 +11,6 @@ import (
 	"go/constant"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"iter"
 	"path/filepath"
 
@@ -20,43 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
-
-// AtCallRule is the rule argument of call where call is a call of a function of the module named
-// ruleAtCallOf (package api's) and that argument names a function in place (a function, a method
-// value or a method expression), and nil for any other call: a capability judge names there the
-// rule a step meets at call time, such as a writer of the store whose own write refuses, and never
-// runs it, so a rule about what a function runs reads no call or write in that argument.
-func AtCallRule(info *types.Info, call *ast.CallExpr) ast.Expr {
-	var name *ast.Ident
-	switch fun := ast.Unparen(call.Fun).(type) {
-	case *ast.Ident:
-		name = fun
-	case *ast.SelectorExpr:
-		name = fun.Sel
-	}
-	if name == nil || len(call.Args) != 3 {
-		return nil
-	}
-	fn, ok := info.Uses[name].(*types.Func)
-	if !ok || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) || fn.Name() != "ruleAtCallOf" {
-		return nil
-	}
-	rule := ast.Unparen(call.Args[2])
-	var named *ast.Ident
-	switch value := rule.(type) {
-	case *ast.Ident:
-		named = value
-	case *ast.SelectorExpr:
-		named = value.Sel
-	}
-	if named == nil {
-		return nil
-	}
-	if _, isFunc := info.Uses[named].(*types.Func); !isFunc {
-		return nil
-	}
-	return call.Args[2]
-}
 
 // Vars is each name a top-level var declaration of files declares one name to one value, with
 // that value, in the order of the files and of their declarations.

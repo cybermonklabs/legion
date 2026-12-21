@@ -86,11 +86,13 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 	}
 }
 
-// census is the reading of package api's test pass the rule judges.
+// census is the reading of package api's test pass the rule judges; atCallRules are the rules each
+// ruleAtCallOf call names (readAtCalls).
 type checker struct {
 	*reader
 	files, tests []*ast.File
 	read         *routes.Result
+	atCallRules  map[*ast.CallExpr][]*node
 }
 
 // finding is one thing the rule reports: at a place of the pass's own files, or at site, a place
@@ -170,6 +172,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, unread...)
 	judges, faults := c.judges()
 	findings = append(findings, faults...)
+	findings = append(findings, c.readAtCalls(table.AtCalls)...)
 	r := &run{c: c, stops: resolved, beneath: map[*node][]beneathRead{}, walks: map[string]*walk{}, convertedStops: map[*node][]string{}}
 	if table.RowIndependent != nil {
 		found, faults := c.readFirst(table.RowIndependent)

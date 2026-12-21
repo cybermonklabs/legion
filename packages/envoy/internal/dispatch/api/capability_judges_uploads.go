@@ -8,7 +8,6 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 var (
@@ -44,7 +43,8 @@ func (s *server) judgeAgentUpload(ctx context.Context, q queryer, caller ruleCal
 // uploadArtifactV2, storeUpload and storeArtifact run their rules, reading on q with no lock what
 // storeArtifact reads under the owner's lock. A JSON body is a markdown document, whose text only
 // the document service writes into the live document (docs.WriteDocumentText), so a step that
-// sends text, or replaces a document, is at-call there; the seed of a new document from blank
+// sends text, or replaces a document, is at-call there, with the move and the carry of a replaced
+// document's approval and its form of The Spec after it; the seed of a new document from blank
 // content cannot refuse. A client sends no prose to a check, so a rule the content decides is
 // at-call where the check leaves the content out. The write re-reads a project document's
 // retirement under its owner's lock (refuseRetiredUnderOwnerLock) for one that committed between
@@ -98,18 +98,18 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 	switch {
 	case !sent:
 		return ruleAtCallOf(apicode.InvalidMarkdown,
-			"the document service writes the upload's text, which the check does not send, into the live document", docs.WriteDocumentText), nil
+			"the document service writes the upload's text, which the check does not send, into the live document"), nil
 	case (destination.created || destination.converted) && input.blank:
 		return nil, nil
 	case destination.created || destination.converted:
 		return ruleAtCallOf(apicode.InvalidMarkdown,
-			"the document service seeds the upload's text into the live document, which only the call itself writes", docs.WriteDocumentText), nil
+			"the document service seeds the upload's text into the live document, which only the call itself writes"), nil
 	case input.precondition != nil:
 		return ruleAtCallOf(apicode.PreconditionFailed,
-			"the document service checks the token the upload names against the live document, which only the call itself reads", docs.WriteDocumentText), nil
+			"the document service checks the token the upload names against the live document, which only the call itself reads"), nil
 	}
 	return ruleAtCallOf(apicode.InvalidMarkdown,
-		"the document service replaces the live document's text, which only the call itself writes", docs.WriteDocumentText), nil
+		"the document service replaces the live document's text, which only the call itself writes"), nil
 }
 
 // blankUploadAtCall is the rule of an upload with no content at destination
@@ -118,9 +118,9 @@ func blankUploadAtCall(destination uploadDestination) *ruleAtCall {
 	const detail = "an upload with no content is refused where its name lands, and the check does not send the content"
 	switch {
 	case destination.created:
-		return ruleAtCallOf(apicode.ArtifactRoleName, detail, blankUploadRefusal)
+		return ruleAtCallOf(apicode.ArtifactRoleName, detail)
 	case destination.converted:
-		return ruleAtCallOf(apicode.ArtifactKindMismatch, detail, blankUploadRefusal)
+		return ruleAtCallOf(apicode.ArtifactKindMismatch, detail)
 	}
-	return ruleAtCallOf(apicode.ArtifactInput, detail, blankUploadRefusal)
+	return ruleAtCallOf(apicode.ArtifactInput, detail)
 }

@@ -47,7 +47,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -609,17 +608,7 @@ func writesOf(pass *analysis.Pass, unit unit, importsStore bool) []write {
 	if !importsStore {
 		return writes
 	}
-	// A judge's at-call names the store's writer whose write refuses, and runs nothing.
-	named := map[ast.Node]bool{}
 	ast.Inspect(unit.uses, func(node ast.Node) bool {
-		if named[node] {
-			return false
-		}
-		if call, ok := node.(*ast.CallExpr); ok {
-			if rule := astread.AtCallRule(pass.TypesInfo, call); rule != nil {
-				named[rule] = true
-			}
-		}
 		selector, ok := node.(*ast.SelectorExpr)
 		if !ok {
 			return true

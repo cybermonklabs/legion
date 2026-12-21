@@ -480,8 +480,7 @@ var (
 )
 
 // corpusKind is a walk or route stop's kind: Drops, whose claim is that a refusal beneath it never
-// reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse. A route stop
-// with an at-call takes none.
+// reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse.
 type corpusKind int
 
 const (
@@ -492,12 +491,10 @@ const (
 
 // corpusStop is one walk or route stop. dropsToday is today's census's reading of a Drops stop
 // ("own" for a function that drops its callees' errors, "callers" for one whose callers drop its
-// error), which the adapter reads until r3-drops; atCall is a route stop's at-call until r3-closed
-// step 4.
+// error), which the adapter reads until r3-drops.
 type corpusStop struct {
 	kind       corpusKind
 	dropsToday string
-	atCall     string
 	reason     string
 }
 
@@ -1186,9 +1183,7 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		routes: map[string]map[string]corpusStop{
-			"POST /api/v2/route/plain":   {"plantstore.Store.Mark": {kind: corpusHolds, reason: "a corpus row of the route tree"}},
-			"POST /api/v2/route/unnamed": {"api.refuseAfterProof": {atCall: "api.checkProvedByCI", reason: "the handler reaches it only after checkProvedByCI"}},
-			"POST /api/v2/route/named":   {"api.refuseAfterProofNamed": {atCall: "api.checkProvedByCI", reason: "the handler reaches it only after checkProvedByCI"}},
+			"POST /api/v2/route/plain": {"plantstore.Store.Mark": {kind: corpusHolds, reason: "a corpus row of the route tree"}},
 		},
 		atCalls: map[corpusSite][]string{
 			{function: "api.server.judgeUnnamed", form: "ruleAtCallOf", ordinal: 1}: {"api.checkProvedByCI"},

@@ -382,12 +382,14 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": capabilityTitled}, policy: map[string]any{"in_reply_to": matrixMessageID(matrixRootMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixIssuesGate, wantDenied("MESSAGE_INPUT"), nil)},
 
+	// A send to a session is targeted, so its settle's read of the attempt under its claim is the
+	// call's alone (messageSendAtCall).
 	{tool: "dispatch_send_to_agent", state: "send", traced: true,
 		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixPersonRouteGate, wantAllowed(), nil)},
+		want: matrixMessagesWant(matrixPersonRouteGate, wantRuleAtCall("NOT_FOUND"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-in-its-conversation",
 		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
-		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantAllowed(), nil)},
+		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantRuleAtCall("NOT_FOUND"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
 		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantDenied("MESSAGE_INPUT"), nil)},

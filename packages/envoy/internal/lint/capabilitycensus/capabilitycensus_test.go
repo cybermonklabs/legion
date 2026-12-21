@@ -36,7 +36,8 @@ func held(t *testing.T, census Census, module string) Census {
 // given, as the server's does.
 var answerers = map[string]string{"api.refusalPair": "it answers the status of the code it is given"}
 
-// planted is the planted module's census: one stop of each shape.
+// planted is the planted module's census: one stop of each shape, and the rules each at-call of
+// the full module's judges names, refuseAfterAtCall after checkProvedByCI's.
 var planted = Census{
 	StatusAnswerers: answerers,
 	Walk: map[string]WalkStop{
@@ -52,14 +53,24 @@ var planted = Census{
 	},
 	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	Routes: map[string]map[string]RouteStop{
-		"POST /api/v2/plant/a": {
-			"api.refuseAfterAtCall": {Reason: "the handler reaches it only after checkProvedByCI", AtCall: "api.checkProvedByCI"},
-		},
 		"PATCH /api/v2/plant/c": {
 			"plantstore.Store.Mark": {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
-			"api.refuseLateRule":    {Reason: "the handler reaches it only after refuseNeverNamed", AtCall: "api.refuseNeverNamed"},
 		},
 	},
+	AtCalls: plantedAtCalls,
+}
+
+// plantedAtCalls are the rules each ruleAtCallOf call of the full module's judges names: judgeA's
+// five wrong ones among them.
+var plantedAtCalls = map[SiteKey][]string{
+	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"api.server.decideBeneath"},
+	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 2}: {"api.checkProvedByCI", "api.refuseAfterAtCall"},
+	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 3}: {"api.writeRefusalDirectly"},
+	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 4}: {"api.noRefusal"},
+	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 5}: {"plantstore.Store.Quiet"},
+	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 6}: {"plantstore.checker.Check"},
+	{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 7}: {"api.refuseClosedIssue"},
+	{Function: "api.server.judgeC", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Stamp"},
 }
 
 // handler is the start of the report of a rule the walk reaches from route's handler, declared at
@@ -87,19 +98,19 @@ const (
 // persisting are what the census reports whatever the judges reach: a rule the handler makes
 // inline, which no judge can call; a rule two calls deep that a judge names at-call through the
 // function above it, whose other route reaches it alone; a rule two routes share that one judge
-// reaches; a rule after a route stop's at-call that the other route reaches with no stop; a
-// general route stop whose at-call the route's judge never names; a site stop whose function
-// makes a second refusal of its code beside the one the stop counts, a call of a constructor that
-// makes the code on two paths, which counts once; and a refusal of a stopped code that a
-// parameter brings, which no site stop holds.
+// reaches; a rule one route's judge names after an at-call's predicate that the other route
+// reaches with no at-call; a rule the handler reaches after an at-call that the route's judge does
+// not name; a site stop whose function makes a second refusal of its code beside the one the stop
+// counts, a call of a constructor that makes the code on two paths, which counts once; and a
+// refusal of a stopped code that a parameter brings, which no site stop holds.
 var persisting = []string{
-	reported(census, 171, "stop", "api.refuseLateRule", routeC+": the route stop ends the step at api.refuseNeverNamed, which the route's judge does not name at-call"),
 	handler(census, 188, routeA, "api.server.handleA", "403 ACTOR_SESSION_MISMATCH, 409 ISSUE_CLAIMED, 409 ISSUE_CLOSED") + "; the handler makes it inline",
 	handler(census, 451, routeB, "api.refuseSharedRule", "409 ALREADY_ACTIONED"),
 	handler(census, 518, routeA, "api.refuseBeneath", "403 PROJECT_SCOPE"),
 	handler(census, 532, routeB, "api.refuseAfterAtCall", "409 ISSUE_CLAIMED"),
-	reported(census, 561, "stop", "api.server.createProject", "the site stop of its refusals of PROJECT_EXISTS counts 1, and it makes 2"),
-	handler(census, 578, routeB, "api.server.createProjectWith", "409 PROJECT_EXISTS"),
+	handler(census, 539, routeC, "api.refuseLateRule", "409 ISSUE_CLOSED"),
+	reported(census, 554, "stop", "api.server.createProject", "the site stop of its refusals of PROJECT_EXISTS counts 1, and it makes 2"),
+	handler(census, 571, routeB, "api.server.createProjectWith", "409 PROJECT_EXISTS"),
 }
 
 // fallbacks are the planted writers' fallbacks that answer a refusal to an error no branch maps,
@@ -118,19 +129,20 @@ var fallbacks = []string{
 // a code it cannot read, a 400 that takes a queryer, follows a read, or is passed a row's field or
 // a read's local, the refusals beneath an entry of another package (a package-level error returned
 // and wrapped, an error type built, by an unexported method, through Unwrap, and two packages
-// deep), each of the at-calls a route stop ends at, and routeLayers' literal on every route. It
-// never names a check of the body alone, the refusals inside the writers and the constructors, a
-// viewer filter, a walk stop with a rule beneath it, the reads that refuse nothing, a contention
-// refusal in a retry's literal, an entry a route stop names, or a method that renders an error.
+// deep), the rule a judge of the full module names at-call and the rules its handler meets after
+// it, and routeLayers' literal on every route. It never names a check of the body alone, the
+// refusals inside the writers and the constructors, a viewer filter, a walk stop with a rule
+// beneath it, the reads that refuse nothing, a contention refusal in a retry's literal, an entry a
+// route stop names, or a method that renders an error.
 func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "blind"), newAnalyzer(held(t, planted, "blind")), linttest.Unmatched, apiTree),
+	blind := planted
+	blind.AtCalls = nil
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "blind"), newAnalyzer(held(t, blind, "blind")), linttest.Unmatched, apiTree),
 		fallbacks[0],
-		reported(census, 169, "stop", "api.refuseAfterAtCall", routeA+": the route stop ends the step at api.checkProvedByCI, which the route's judge does not name at-call"),
-		persisting[0],
 		reported(census, 179, "rule", "api.server.refuseForeignSession", "each covered route: the function literal at internal/dispatch/api/census.go:179 in "+
 			"api.server.refuseForeignSession 403 ACTOR_SESSION_MISMATCH, from routeLayers, is not reached from judgeStep"),
-		persisting[1],
+		persisting[0],
 		handler(census, 300, routeA, "api.refuseWithoutProject", "403 PROJECT_SCOPE"),
 		handler(census, 307, routeA, "api.refuseSpecForm", "409 SPEC_FORM"),
 		handler(census, 314, routeA, "api.refuseHeldClaim", "409 ISSUE_CLAIMED"),
@@ -148,12 +160,14 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 		handler(census, 437, routeA, "api.mergeLabels", "400 LABELS_INPUT"),
 		handler(census, 444, routeA, "api.limitLabels", "400 LABELS_INPUT"),
 		handler(census, 451, routeA, "api.refuseSharedRule", "409 ALREADY_ACTIONED"),
-		persisting[2],
+		persisting[1],
 		handler(census, 479, routeA, "api.server.requireDocument", "410 ARTIFACT_DELETED"),
 		handler(census, 504, routeA, "api.refuseStoredState", "409 PRECONDITION_FAILED"),
 		handler(census, 511, routeA, "api.server.decideBeneath", "409 ISSUE_CLOSED"),
-		persisting[3],
+		persisting[2],
 		handler(census, 525, routeA, "api.checkProvedByCI", "409 CHECK_PROVED_BY_CI"),
+		handler(census, 532, routeA, "api.refuseAfterAtCall", "409 ISSUE_CLAIMED"),
+		persisting[3],
 		persisting[4],
 		persisting[5],
 		persisting[6],
@@ -433,7 +447,9 @@ func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 // only what persists and each wrong at-call: a rule that takes a writer, a function of package api
 // that makes no refusal, an entry of another package whose walk reaches no rule, an unexported
 // method of another package, and a code the rule makes nowhere. An entry named at-call by a method
-// expression is reached, with the code it is named with.
+// expression is reached, with the code it is named with, and so is a rule an at-call's entry names
+// after its predicate (refuseAfterAtCall on POST /api/v2/plant/a); a rule the handler reaches after
+// an at-call whose entry does not name it is reported (refuseLateRule).
 func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, planted, "full")), linttest.Unmatched, apiTree),
@@ -448,13 +464,46 @@ func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing
 	)
 }
 
+// An at-call names the rules of its entry of Census.AtCalls, by the function that makes the call
+// and its ordinal among that function's ruleAtCallOf calls, whatever the call's arguments name
+// (testdata/full): an entry of an ordinal the function has no call of, a call with no entry, whose
+// at-call names nothing so that the pin of the rule it named before is stale, an entry that names
+// no rule, and one that names no function of the module are reported; and so are two
+// entries shifted by one call, whose first rules make no refusal of the codes their calls pass.
+func TestAnAtCallNamesTheRulesOfItsEntry(t *testing.T) {
+	t.Parallel()
+	shifted := planted
+	shifted.AtCalls = maps.Clone(plantedAtCalls)
+	judgeA := func(ordinal int) SiteKey {
+		return SiteKey{Function: "api.server.judgeA", Form: atCallForm, Ordinal: ordinal}
+	}
+	shifted.AtCalls[judgeA(1)], shifted.AtCalls[judgeA(2)] = plantedAtCalls[judgeA(2)], plantedAtCalls[judgeA(1)]
+	delete(shifted.AtCalls, judgeA(3))
+	shifted.AtCalls[judgeA(4)] = []string{"api.renamedAway"}
+	shifted.AtCalls[judgeA(5)] = []string{}
+	shifted.AtCalls[judgeA(8)] = []string{"api.checkProvedByCI"}
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, shifted, "full")), linttest.Unmatched, apiTree),
+		fallbacks[0], persisting[0], persisting[1], persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
+		reported(census, 6, "held", "api.writeRefusalDirectly", "Census.Held pins what atcall api.writeRefusalDirectly holds, and the census has no such stop"),
+		reported(census, 6, "matrix", states, noMatrix),
+		fallbacks[1],
+		reported(judges, 19, "atcall", "api.server.judgeA", "Census.AtCalls names its ruleAtCallOf call 8, and it makes 7 ruleAtCallOf calls"),
+		reported(judges, 21, "atcall", "api.server.judgeA", "names at-call api.checkProvedByCI with 409 ISSUE_CLOSED, which the census finds nowhere beneath it"),
+		reported(judges, 24, "atcall", "api.server.judgeA", "names at-call api.server.decideBeneath with 409 CHECK_PROVED_BY_CI, which the census finds nowhere beneath it"),
+		reported(judges, 55, "atcall", "api.server.judgeA", "its ruleAtCallOf call 3 has no entry in Census.AtCalls"),
+		reported(judges, 56, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 4 in Census.AtCalls names api.renamedAway, which is no function of package api"),
+		reported(judges, 57, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 5 in Census.AtCalls names no rule"),
+		reported(judges, 58, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check, an unexported function of another package"),
+		reported(judges, 59, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue with 410 ARTIFACT_DELETED, which the census finds nowhere beneath it"),
+	)
+}
+
 // A stop that names a function or a route the program does not hold is reported, at the clause of
 // the package it names, so a rename cannot leave one behind: a walk stop, a site stop and a route
 // stop of a function of api, a walk stop of a function of another package, a route stop's route;
 // a literal stop is reported at its function where it names no literal that makes its code; a
 // site stop, of a function or of a literal, that counts more refusals of its code than it makes,
-// or counts none, is reported at it; and so are a walk stop with no kind and a route stop that
-// ends the step at an at-call and has one.
+// or counts none, is reported at it; and so is a walk stop with no kind.
 func TestAStaleStopIsReported(t *testing.T) {
 	t.Parallel()
 	stale := planted
@@ -472,23 +521,17 @@ func TestAStaleStopIsReported(t *testing.T) {
 	}
 	stale.Routes = maps.Clone(planted.Routes)
 	stale.Routes["POST /api/v2/plant/gone"] = map[string]RouteStop{}
-	stale.Routes[routeA] = withStops(planted.Routes[routeA], map[string]RouteStop{
-		"api.renamedAway": {Kind: Holds, Reason: "gone"},
-		"api.refuseAfterAtCall": {Kind: Holds, Reason: "the handler reaches it only after checkProvedByCI, written with a kind",
-			AtCall: "api.checkProvedByCI"},
-	})
+	stale.Routes[routeA] = map[string]RouteStop{"api.renamedAway": {Kind: Holds, Reason: "gone"}}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, stale, "full")), linttest.Unmatched, apiTree),
-		fallbacks[0], persisting[0], persisting[1],
+		fallbacks[0], persisting[0],
 		reported(census, 259, "stop", "api.server.handleB", "the site stop of its function literal that makes ISSUE_CLOSED names 0 literals, want 1"),
 		reported(census, 259, "stop", "api.server.handleB", "the site stop of its refusals of ISSUE_CLOSED counts 0, and it makes 0"),
-		persisting[2],
+		persisting[1],
 		reported(census, 458, "stop", "api.server.notifyLater", "the walk stop of api.server.notifyLater has no kind"),
 		reported(census, 479, "stop", "api.server.requireDocument", "the site stop of its refusals of NOT_FOUND counts 2, and it makes 1"),
 		reported(census, 494, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in the function literal at internal/dispatch/api/census.go:494 "+
 			"in api.server.retryWrite counts 2, and it makes 1"),
-		persisting[3], persisting[4],
-		reported(census, 532, "stop", "api.refuseAfterAtCall", routeA+": the route stop of api.refuseAfterAtCall ends the step at an at-call, which takes no kind"),
-		persisting[5], persisting[6],
+		persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
 		reported(census, 6, "matrix", states, noMatrix),
 		reported(census, 6, "stop", "POST /api/v2/plant/gone", "a route stop names this route, which the census does not cover"),
 		reported(census, 6, "stop", "api.renamedAway", routeA+": the route stop names no function"),
@@ -535,6 +578,7 @@ var counted = Census{
 			"plantstore.Store.Sweep": {Kind: Drops, Reason: "a sweep that drops the lock refusal of each name it meets"},
 		},
 	},
+	AtCalls: map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Hold"}},
 }
 
 // Each stop holds only what it counts or Census.Held pins for it (testdata/stops), so each refusal,
@@ -610,7 +654,8 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 func TestEachRuleWithNoStateInTheVerdictMatrixIsReported(t *testing.T) {
 	t.Parallel()
 	matrix := "internal/dispatch/api/capability_matrix_test.go"
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "matrix"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "matrix")), linttest.Unmatched, apiTree),
+	table := held(t, Census{StatusAnswerers: answerers, AtCalls: map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"api.refuseFive"}}}, "matrix")
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "matrix"), newAnalyzer(table), linttest.Unmatched, apiTree),
 		reported(matrix, 18, "matrix", "capabilityMatrixCase", "a capabilityMatrixCase whose tool or state is not written"),
 		reported(matrix, 30, "matrix", "api.refuseOne", "the state of api.refuseOne names dispatch_a/ghost, which no capabilityMatrixCase literal declares"),
 		reported(matrix, 33, "matrix", "api.refuseFour", "POST /api/v2/m/b: the states of api.refuseFour (dispatch_a/one) ask no tool bound to this route"),

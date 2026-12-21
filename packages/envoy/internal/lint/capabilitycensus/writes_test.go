@@ -23,7 +23,10 @@ const writesRows = "internal/dispatch/api/rows_writes.go"
 // whose end the collapsed SQL no longer holds, reports as one the census cannot read.
 func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) {
 	t.Parallel()
-	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly}, "writes")
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, AtCalls: map[SiteKey][]string{
+		{Function: "api.server.judgeSteps", Form: atCallForm, Ordinal: 1}: {"api.server.recordStep"},
+		{Function: "api.server.judgeSteps", Form: atCallForm, Ordinal: 2}: {"api.auditStep"},
+	}}, "writes")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writes"), newAnalyzer(census), linttest.Unmatched, apiTree),
 		reported(writesRows, 107, "writes", "api.readLineCommentDraft", `it sends "-- drafts: whether the draft is held select exists (select 1 from drafts where key = $1)", which is neither a read nor a write`),
 		reported(writesRows, 39, "writes", "api.server.stepDetail", `it sends "update step_details set read_at = now() where key = $1", a write off the check's read-only transaction`),
