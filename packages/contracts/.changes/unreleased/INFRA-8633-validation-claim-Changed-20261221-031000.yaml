@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `CATCHUP_AUTHORITY_VALIDATION_HEADER` states when a validation record's claim holds. One that
+  expects a sequence above 0 stands as stored, since NATS refuses that write where the subject's
+  last message is another or cannot be read. One that expects 0 holds only where one scan of the
+  subject at the stream's leader finds no message before it and the scan is complete against a
+  STREAM.INFO reading after it; a message before it makes it a race write that proves nothing, and
+  a stream that allows deletes or per-message TTLs, a scan that stays short and a read that cannot be
+  made answer unavailable. `decodeCatchupChained` points to that rule.
+time: 2026-12-21T03:10:00Z
+custom:
+    Issue: INFRA-8633

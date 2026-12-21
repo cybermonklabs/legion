@@ -494,8 +494,22 @@ export const CATCHUP_REPLAY_HEADER = "Envoy-Replay" as const;
  * read. The header's one value is Q as `formatSequence` writes it, with no sign and no leading
  * zero, and 0 where the subject held no message. A validation record holds no set and no
  * visibility and decides nothing: its store carries the subject's own condition, not the copy
- * fence. The next record on the subject names it as its `predecessor_seq`, and a reader or a walk
- * that reaches it reads the message at Q in its place, none where Q is 0 (`decodeCatchupChained`).
+ * fence. The next record on the subject names it as its `predecessor_seq`. A validation record at
+ * X that expects a Q above 0 stands as it is: NATS stores a write that expects a last sequence above
+ * 0 only where the subject's last message is the one at Q, and refuses it where that message cannot
+ * be read. One that expects 0 claims that the subject held no message before X, which a write can
+ * pass through a read fault, so its claim holds only where one scan of the subject at the stream's
+ * leader finds no message of the subject before X and is complete: a STREAM.INFO reading after the
+ * scan gives the subject's count, which must equal the scanned messages from the front on, the front
+ * being the oldest scanned message that a read by sequence at the leader still finds, and the
+ * subject's last sequence, which must be the scan's last message. Any other difference reads again.
+ * Two shortfalls in a row under an unchanged last sequence, a stream whose settings allow deletes or
+ * per-message TTLs, under which a message can leave a subject other than from its front, and a read
+ * that cannot be made answer unavailable. A claim's result stands for the stream's identity and X. A
+ * reader or a walk that reaches a validation record whose claim holds reads the message at Q in its
+ * place, none where Q is 0 (`decodeCatchupChained`); one whose scan finds a message before X is a
+ * race write, which proves nothing, and the reader or walk goes on from the subject's last message
+ * before X.
  * At the largest Q, one below the largest sequence, its header line is 50 bytes.
  */
 export const CATCHUP_AUTHORITY_VALIDATION_HEADER = "Envoy-Authority-Validation" as const;
