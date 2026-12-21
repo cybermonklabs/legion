@@ -53,7 +53,7 @@ func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
 			if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc, Source: record.PlanSourceOwner,
 					GivenBy: w.sub.token, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
-				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", Merges: true, State: record.TaskWaiting}
+				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
 				steps := []record.PlanStep{
 					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
 					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 2, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},

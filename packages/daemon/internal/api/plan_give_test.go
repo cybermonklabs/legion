@@ -757,7 +757,7 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 			if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc, Source: record.PlanSourceOwner,
 					GivenBy: w.root.token, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
-				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", Merges: true, State: record.TaskWaiting}
+				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
 				steps := []record.PlanStep{
 					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
 					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 2, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
@@ -837,7 +837,8 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 			if issue := recordedChild(t, w.h, key); issue == nil || issue.Phase != phase.Done {
 				t.Fatalf("the child before its new plan = %+v, want it closed", issue)
 			}
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer acceptance:owner"),
+				needing(taskBlock("b", "implementer reviewer acceptance:owner"), "a"))
 			answer := registerPlan(w.h, w.root.grant(t), key, childDoc, 2)
 			if answer.Code != http.StatusOK {
 				t.Fatalf("the closed child's plan version = %d %s, want 200:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
