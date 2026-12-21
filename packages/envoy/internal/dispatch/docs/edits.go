@@ -2864,46 +2864,45 @@ func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
 
 // optionOwner is the block of tree whose options hold the block carrying id, whatever its state:
 // the nearest block above it of a type the installed manifest makes wait on a person
-// (pmdoc.TypeWaitsOnPerson), where a bullet list stands between the two, so the block sits at some
-// depth under that block's option list with no waiting block nearer to it. A waiting block nested
-// in an option owns its own options. It is nil where no block carries id, or where the nearest
-// waiting block above it holds it outside any list.
+// (pmdoc.TypeWaitsOnPerson) with a bullet list between the two, the block itself counted as the
+// list when it is one. A waiting block nested in an option owns its own options, while its
+// question is content of the outer block's option: where a waiting block holds the block outside a
+// list, the walk goes on up. It is nil where no block carries id or no such block stands above it.
 func optionOwner(tree *pmdoc.Node, id string) *pmdoc.Node {
-	above := blocksAbove(tree, id)
-	for at := len(above) - 1; at >= 0; at-- {
-		if !pmdoc.TypeWaitsOnPerson(above[at].Type) {
+	path := pathToBlock(tree, id)
+	for at := len(path) - 2; at >= 0; at-- {
+		if !pmdoc.TypeWaitsOnPerson(path[at].Type) {
 			continue
 		}
-		if slices.ContainsFunc(above[at+1:], func(node *pmdoc.Node) bool { return node.Type == "bullet_list" }) {
-			return above[at]
+		if slices.ContainsFunc(path[at+1:], func(node *pmdoc.Node) bool { return node.Type == "bullet_list" }) {
+			return path[at]
 		}
-		return nil
 	}
 	return nil
 }
 
-// blocksAbove is the nodes of tree above the block carrying id, tree first, or nil where no block
-// carries id.
-func blocksAbove(tree *pmdoc.Node, id string) []*pmdoc.Node {
-	var above []*pmdoc.Node
+// pathToBlock is the nodes of tree from tree down to the block carrying id, both included, or nil
+// where no block carries id.
+func pathToBlock(tree *pmdoc.Node, id string) []*pmdoc.Node {
+	var path []*pmdoc.Node
 	var walk func(node *pmdoc.Node) bool
 	walk = func(node *pmdoc.Node) bool {
+		path = append(path, node)
 		if node.ID() == id {
 			return true
 		}
-		above = append(above, node)
 		for _, child := range node.Children {
 			if walk(child) {
 				return true
 			}
 		}
-		above = above[:len(above)-1]
+		path = path[:len(path)-1]
 		return false
 	}
 	if id == "" || !walk(tree) {
 		return nil
 	}
-	return above
+	return path
 }
 
 // listItemSelected is the id of the list item a find's list marker selected (resolveEditQuote's
