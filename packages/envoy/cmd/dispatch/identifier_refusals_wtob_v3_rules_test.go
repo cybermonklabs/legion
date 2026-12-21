@@ -25,6 +25,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-29", wtobV3TestWB29)
 	t.Run("WB-33", wtobV3TestWB33)
 	t.Run("WB-34-35", wtobV3TestWB34WB35)
+	t.Run("WB-37", wtobV3TestWB37)
 }
 
 func wtobV3TestWB9d(t *testing.T) {
@@ -502,4 +503,25 @@ func wtobV3TestWB34WB35(t *testing.T) {
 	wtobFxExpect(t, "an R4 events row's other visibility", false,
 		wtobFxR4(compareWToB, observed("project.created", wPayload, map[string]any{"key": "IDRF", "visibility": "private"}), both))
 	wtobFxExpect(t, "an R4 events row of another type", false, wtobFxR4(compareWToB, observed("issue.created", wPayload, bPayload), both))
+}
+
+func wtobV3TestWB37(t *testing.T) {
+	const stream = "held_warn"
+	line := func(msg string, attrs ...string) r4LogEntry {
+		return wtobFxLogLine("WARN", msg, append([]string{"owner", "issue:K-1", "session", "ses-a"}, attrs...)...)
+	}
+	build := func(w, b r4LogEntry) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/outputs/held/lone-cr",
+			W: r4Observation{Logs: map[string][]r4LogEntry{stream: {w}}}, B: r4Observation{Logs: map[string][]r4LogEntry{stream: {b}}}}
+	}
+	recorded := build(line(wtobWB37HeldWarning), line(wtobWB37HeldWarning, "kept_role", ""))
+	wtobFxExpect(t, "B's empty kept_role", true, wtobFxR4(compareWToB, recorded, wtobWB37Observation))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB37Observation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }))
+	wtobFxExpect(t, "a role named", false, wtobFxR4(compareWToB, build(line(wtobWB37HeldWarning), line(wtobWB37HeldWarning, "kept_role", "reviewer")), wtobWB37Observation))
+	wtobFxExpect(t, "kept_role on W too, with another value", false,
+		wtobFxR4(compareWToB, build(line(wtobWB37HeldWarning, "kept_role", "reviewer"), line(wtobWB37HeldWarning, "kept_role", "")), wtobWB37Observation))
+	wtobFxExpect(t, "another attribute that differs", false,
+		wtobFxR4(compareWToB, build(line(wtobWB37HeldWarning), line(wtobWB37HeldWarning, "kept_role", "", "session", "ses-b")), wtobWB37Observation))
+	wtobFxExpect(t, "the attribute on another line", false, wtobFxR4(compareWToB, build(line("dispatch: other"), line("dispatch: other", "kept_role", "")), wtobWB37Observation))
 }
