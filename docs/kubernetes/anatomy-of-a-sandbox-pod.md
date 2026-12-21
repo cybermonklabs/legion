@@ -49,9 +49,8 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    No line names a signed address, its query, a token, or a ref's contents.
    Once the fill may start — at once, or once the cache is ready — the bucket attempt has 15
    minutes (`workspace.BucketFetchTimeout`), `/tar`'s verification 30 (`workspace.FetchTimeout`),
-   and the delta from GitHub 30 of its own, less what the read of GitHub's `HEAD` before the clone's
-   `git init` took, so neither leaves the delta short; the fill's waits, transfers and checks end
-   within 205 minutes (`workspace.FetchBudget`).
+   and the delta 30 of its own, less the first read of GitHub's `HEAD`, so neither leaves the delta
+   short; the fill's waits, transfers and checks end within 205 minutes (`workspace.FetchBudget`).
 
    The clone holds the current GitHub default branch, the issue branch `legion/<KEY>` and its task
    branches `legion/<KEY>.*` when GitHub has them, and no tag.
