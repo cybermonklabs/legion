@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The code quality and deep review agents identify wrong skill instructions when they affect
-  the current review. They send a correction to their earlier words only when the recipient
-  would otherwise decide or act wrongly now.
-time: 2026-12-21T06:45:42Z
-custom:
-  Issue: late-corrections
