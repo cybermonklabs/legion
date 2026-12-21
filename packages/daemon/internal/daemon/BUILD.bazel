@@ -4,6 +4,8 @@ load("//bazel/sh:defs.bzl", "harness_test", "test_tags")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "daemon",
     # Every .go file of the directory but the tests: a file added later is in the library with no

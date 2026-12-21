@@ -72,7 +72,8 @@ tool_harness_test(
 # by the sha256 of its tree, so commits of the same files share one, and maps each commit to its
 # build in its manifest. It runs in the checkout, for git, which reads the base's README in a
 # blobless checkout from the network. `env` runs the command by its runfiles path, which checkout.sh
-# expands.
+# expands. The memory reservation retains the earlier run's 1,864 MB peak with a tenth more (run
+# 50592398535's test-arm64 (1), 06:50:04Z); that run built the servers inside the test.
 # keep
 step_test(
     name = "readme_guard",
@@ -101,5 +102,6 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2100",
     ],
 )

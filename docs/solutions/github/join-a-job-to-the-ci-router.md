@@ -66,6 +66,11 @@ So a test joins CI by being a Bazel test target, and by nothing else.
    `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
    artifacts and its `ci-targets` manifest, both downloaded into one directory per run
    (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`).
+   `bazel run //tools/bazelci/cmd/test-times -- supplement --runs <ids> --artifacts <dir>` folds
+   later runs of any event, downloaded the same way, into the committed table: the tests they
+   executed get new rows, rows they did not measure keep their old measurement, and
+   `supplemental_heads` names those runs. Both commands also read the run's API object in the
+   same directory (`gh api repos/{owner}/{repo}/actions/runs/<run> > <artifacts>/<run>/run.json`).
 
 ## What a test does not need
 

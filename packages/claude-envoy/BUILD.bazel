@@ -79,11 +79,14 @@ bun_script_test(
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# resources:memory: its processes held 1,084 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:56Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["resources:memory:1200"],
     tools = ["node"],
 )
 
@@ -119,17 +122,19 @@ _ALONE = [
     "tests/codex-real.test.ts",
 ]
 
+# The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
+# (--path-ignore-patterns in its bun_args).
+_BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
+
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
 # build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
 # the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
-# tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
-# daemon is outside the sandbox's mounts, so the target runs outside it.
+# refusing on GitHub Actions without it. This command excludes the files of _ALONE, which
+# bun_test_alone runs, and _BUILD_INPUTS_TEST, which bun_test_build_inputs runs. They stay in this
+# copy because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun
+# processes it starts and expects open-asks-hook.test.ts among them. bun_test and bun_test_alone
+# reserve all four CPUs (cpu:4), so neither runs beside another test on a leg's four-CPU runner.
+# The runner's Docker daemon is outside the sandbox's mounts, so the target runs outside it.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -140,10 +145,17 @@ bun_test(
         ["**/*.test.ts"],
         # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
         # case), so no CI run reports its opt-in skip as a pass.
-        exclude = _ALONE + ["tests/codex-shared-real.test.ts"],
+        exclude = _ALONE + [
+            "tests/codex-shared-real.test.ts",
+            _BUILD_INPUTS_TEST,
+        ],
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE + _PACKS,
+    bun_args = [
+        "--path-ignore-patterns",
+        _BUILD_INPUTS_TEST,
+    ],
+    data = _TEST_DATA + _ALONE + _PACKS + [_BUILD_INPUTS_TEST],
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     store_in_copy = True,
@@ -203,8 +215,8 @@ bun_test(
 # refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
-    srcs = ["tests/build-inputs.test.ts"],
-    bun_args = ["tests/build-inputs.test.ts"],
+    srcs = [_BUILD_INPUTS_TEST],
+    bun_args = [_BUILD_INPUTS_TEST],
     data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
