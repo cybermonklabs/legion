@@ -73,7 +73,7 @@ test.describe("inbox search", () => {
     await expect(box).toHaveValue("");
 
     // And `f` inside the box is a letter, not the key: the binding is not `inEditable` and a
-    // `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so the registry
+    // `search` input takes typed text (`text-entry.ts`'s `TEXT_INPUT_TYPES`), so the registry
     // passes the key through to the field rather than re-focusing what the reader is already
     // in. The word is the seed's own, so the narrowing it makes is real too.
     await page.keyboard.type("drift");

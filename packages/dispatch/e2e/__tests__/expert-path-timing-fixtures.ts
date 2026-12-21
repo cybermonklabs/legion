@@ -273,7 +273,8 @@ export function pressExamples(
               path: route
                 .replace("{id}", uuid(2000 + 100 * i + n))
                 .replace("{key}", key ?? required(issues[n % 2]))
-                .replace("{session_id}", `session-${n}`),
+                .replace("{session_id}", `session-${n}`)
+                .replace("{block_id}", "ship_it"),
               elapsed_ms: serverMs,
               web_build: asset,
               request_id: requestId,
@@ -286,7 +287,8 @@ export function pressExamples(
   );
 }
 
-export function allSteps() {
+/** Every step's marks and requests over 40 presses, the Inbox opens naming `inboxRoute`. */
+export function allSteps(inboxRoute: (typeof inboxPressRoutes)[number] = ROUTES.ask) {
   const events: JournalEvent[] = [];
   const requests: RequestRow[] = [];
   const askIssues = new Map<string, string>();
@@ -312,7 +314,7 @@ export function allSteps() {
         )
       );
     }
-    for (const example of pressExamples(n)) {
+    for (const example of pressExamples(n, inboxRoute)) {
       const mark = required(projectMark(example.mark, scope));
       const request = required(projectRequest(example.request));
       marks.push(mark);
@@ -502,12 +504,7 @@ export function fixtureAccessFilters(from: string, to: string) {
     200
   );
   const supplement = [
-    match(
-      [ROUTES.ask, ROUTES.issueComments, ROUTES.issueMessages, ROUTES.artifactComments].map(route),
-      "GET",
-      "user",
-      200
-    ),
+    match(inboxPressRoutes.filter((value) => value !== ROUTES.live).map(route), "GET", "user", 200),
     match([route(ROUTES.askAnswer)], "POST", "user", 200),
     match([ROUTES.issueComments, ROUTES.live, ROUTES.sendV2].map(route), "POST", "user", 201),
     match([route(ROUTES.accept)], "POST", "session", 200),

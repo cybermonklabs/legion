@@ -192,6 +192,8 @@ for (const { dismissWhilePending, title } of cases) {
       await expect(paneScroller(page)).toBeFocused();
       const pane = inboxPane(page);
       const box = pane.getByRole("textbox", { name: "Reply" });
+      // The stepped-to thread draws its reply box once its own read answers.
+      await expect(box).toBeVisible();
       const tab = tabWalk(page, 40);
       await tab(box, "Tab reaches the reply box");
       await page.keyboard.type(REPLY);
