@@ -51,7 +51,7 @@
 #     does not model can skip the build on a change the trigger let through, and reading it as
 #     ungated would assert coverage the build does not have. GitHub compares case-insensitively,
 #     so this check does too.
-#     One more term is admitted, in a job's `if:` only: a
+#     One term admitted in a job's `if:` only is a
 #     CALL MODE, `inputs.<name> == ''`, exactly the empty literal, on a <name> the workflow's
 #     own `on.workflow_call.inputs` declares `type: string` with no `default` or `default:
 #     ""`, and that its `on.workflow_dispatch.inputs` leaves out or declares the same way. A
@@ -62,17 +62,17 @@
 #     `inputs.attest_digest == ''`, so release.yaml's attest-only call, which sets
 #     attest_digest, skips it. The caller picks that value, not the change, and every caller's
 #     triggers and gates are traced below as triggers of this workflow anyway. That shape is
-#     the one this check admits, because it knows it to be '' wherever no starter sets it; the
-#     check does not model GitHub's number coercion beyond it, so every other test of an input
-#     is refused rather than reasoned about, whether or not it would hold while the input is
+#     the one comparison this check admits, because it knows it to be '' wherever no starter
+#     sets it. Other comparisons are refused, whether or not they would hold while the input is
 #     left out: `== ''` on a non-empty default, on a boolean or number input, or on one
 #     `workflow_dispatch` declares with a non-empty default or another type; any `!=`; and
 #     `== '<non-empty>'`. The one gap: this check does not read a caller's `with:`, so a
 #     caller passing a path-derived value (a job's output, say) into such an input
-#     would narrow by path unseen. No caller does that today, and review holds it. Everywhere
-#     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
-#     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
-#     and in any shape but `== ''`.
+#     would narrow by path unseen. No caller does that today, and review holds it.
+#     A job may also use `!inputs.<name>` for a `workflow_dispatch` boolean with `default: false`
+#     in a workflow that cannot be called. Automatic events supply no input, so the negation is
+#     true; only an operator setting the flag can skip the job. No input term is admitted in a
+#     step's `if:`.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
 #     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES below lists a gate by
 #     (workflow, job, the term's exact text) with the argument that makes it sound, and a
@@ -503,6 +503,7 @@ EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
 # `== ''''` (GitHub's escaped quote, the one-quote string) is not one. Neutral only for the input
 # names call_inputs admits for the job's own workflow, the `modes` gate_terms is handed.
 CALL_MODE = re.compile(r"inputs\.([\w-]+)\s*==\s*''", re.I)
+DISPATCH_FLAG = re.compile(r"!\s*inputs\.([\w-]+)", re.I)
 INPUTS_TERM = re.compile(r"(?<![\w.])inputs\.", re.I)
 
 
@@ -546,12 +547,28 @@ def call_inputs(document: dict) -> dict[str, str | None]:
     return modes
 
 
-def neutral(term: str, modes: dict[str, str | None]) -> bool:
-    """True for an `if:` term that cannot narrow which CHANGES reach a job: a NEUTRAL term, or
-    a CALL_MODE comparison on an input `modes` admits."""
+def dispatch_flags(document: dict) -> set[str]:
+    found = events(document)
+    dispatch = found.get("workflow_dispatch")
+    if "workflow_call" in found or not isinstance(dispatch, dict):
+        return set()
+    declared = dispatch.get("inputs")
+    if not isinstance(declared, dict):
+        return set()
+    return {
+        str(name).lower()
+        for name, spec in declared.items()
+        if isinstance(spec, dict) and spec.get("type") == "boolean" and spec.get("default") is False
+    }
+
+
+def neutral(term: str, modes: dict[str, str | None], flags: set[str]) -> bool:
+    """True for an `if:` term that cannot narrow which changes reach a job."""
     term = unwrap(term).strip()
     if NEUTRAL.fullmatch(term):
         return True
+    if (flag := DISPATCH_FLAG.fullmatch(term)) is not None:
+        return flag.group(1).lower() in flags
     mode = CALL_MODE.fullmatch(term)
     return bool(mode) and mode.group(1).lower() in modes and modes[mode.group(1).lower()] is None
 
@@ -1151,6 +1168,7 @@ def unwrap(expression: str) -> str:
 def gate_terms(
     condition: str,
     modes: dict[str, str | None],
+    flags: set[str],
     excused_terms: dict[str, tuple[str, str, str, str]],
 ) -> tuple[set[str], bool, list[tuple[str, str, str, str]]]:
     """The trigger events an `if:` admits, whether it skips a draft, and the PINNED_IMAGE_GATES
@@ -1162,8 +1180,8 @@ def gate_terms(
     coverage the job does not have. Each top-level `&&` conjunct is therefore made entirely of
     terms that do not narrow by path — `always()`, `success()`, `!cancelled()`,
     `needs.<job>.result`, the two event terms `!github.event.pull_request.draft` and
-    `github.event.action != 'closed'`, `github.run_attempt == '1'`, and a CALL_MODE comparison on
-    an input `modes` admits; or an event term — `github.event_name == '<event>'` tests joined by
+    `github.event.action != 'closed'`, `github.run_attempt == '1'`, and the input terms admitted
+    by `modes` or `flags`; or an event term — `github.event_name == '<event>'` tests joined by
     `||`, which admits only those events, or one `github.event_name != '<event>'`, which excludes
     that event, and which, ||-joined with such neutral terms, excludes none of them; or it is
     refused, quoting the term. The `if:` skips a draft when one of those neutral conjuncts holds
@@ -1184,7 +1202,7 @@ def gate_terms(
             taken.append(entry)
             continue
         terms = [unwrap(term).strip() for term in split_top(part, "||")]
-        if all(neutral(term, modes) for term in terms):
+        if all(neutral(term, modes, flags) for term in terms):
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
             continue
         named = [EVENT_TERM.fullmatch(term) for term in terms]
@@ -1197,7 +1215,7 @@ def gate_terms(
         # reaches the job whenever the neutral term holds, so no event is excluded and, since no
         # term of the disjunct narrows by path, nothing is. A term that is neither leaves the
         # disjunct refused, as `github.event_name == 'pull_request' || vars.RUN_IT == 'true'` is.
-        rest = [term for term in terms if not neutral(term, modes)]
+        rest = [term for term in terms if not neutral(term, modes, flags)]
         excluded = EVENT_TERM.fullmatch(rest[0]) if len(rest) == 1 else None
         if excluded and excluded.group(1) == "!=":
             if len(rest) == len(terms):
@@ -1216,7 +1234,8 @@ def gate_terms(
                 "; an `inputs.<name> == ''` comparison is admitted only in a job's if:, on a "
                 "`type: string` input the workflow's `on.workflow_call.inputs` declares with no "
                 'default or `default: ""` and its `on.workflow_dispatch.inputs` leaves out or '
-                "declares the same way"
+                "declares the same way; `!inputs.<name>` is admitted only for a dispatch-only "
+                "`type: boolean` input with `default: false`"
             )
         else:
             hint = ""
@@ -1236,11 +1255,12 @@ def gate_events(
     describe: str,
     holder: dict,
     modes: dict[str, str | None] | None,
+    flags: set[str],
     job_name: str,
 ) -> set[str]:
     """The trigger events an `if:` admits. The holder is a job that builds an image, a job that
     calls a workflow which does, a job either of those needs, or the build step itself, in
-    `workflow`; `modes` are the CALL_MODE inputs its `if:` may test, none for a step. A gate this
+    `workflow`; `modes` and `flags` are the admitted job-level inputs, empty for a step. A gate this
     check cannot evaluate is reported, never ignored, since ignoring it would treat a gated build
     as one that runs on every change. So is a draft term under a trigger that does not build the
     head once the draft is marked ready (the comment above NEUTRAL). `job_name` is the job the
@@ -1250,7 +1270,7 @@ def gate_events(
     could excuse no term at all."""
     condition = str(holder.get("if", ""))
     try:
-        admitted, skips_draft, taken = gate_terms(condition, modes or {}, excused_gate_terms(workflow, job_name))
+        admitted, skips_draft, taken = gate_terms(condition, modes or {}, flags, excused_gate_terms(workflow, job_name))
     except Unreadable as error:
         problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
         return set(PATH_EVENTS)
@@ -1334,8 +1354,9 @@ def inherited_gates(workflow: Path, job_name: str) -> list[tuple[str, set[str]]]
     each of its deciding_jobs, in `workflow`."""
     document = documents[workflow]
     modes = call_inputs(document)
+    flags = dispatch_flags(document)
     return [
-        (f"jobs.{name}.if", gate_events(workflow, f"jobs.{name}", (document.get("jobs") or {}).get(name) or {}, modes, name))
+        (f"jobs.{name}.if", gate_events(workflow, f"jobs.{name}", (document.get("jobs") or {}).get(name) or {}, modes, flags, name))
         for name in deciding_jobs(document, job_name)
     ]
 
@@ -1735,7 +1756,7 @@ for workflow, job_name, step, context, dockerfile, selected_call in builds:
     if str(step.get("if", "")):
         where = step.get("name") or "an unnamed step"
         describe = f"jobs.{job_name} step '{where}'"
-        gates.append((f"{describe} if", gate_events(workflow, describe, step, None, job_name)))
+        gates.append((f"{describe} if", gate_events(workflow, describe, step, None, set(), job_name)))
     triggers = apply_gates(triggers_for(workflow, selected_call), gates)
     read = {path for _, files in inputs for path in files}
     for label, event, filters, origin in triggers:

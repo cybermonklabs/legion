@@ -679,6 +679,32 @@ run_check "$root"
 check "inputs.mode != '''' is refused" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "jobs.docker builds or calls an image, and its if: is narrowed by \`inputs.mode != ''''\`")"
 
+echo "case: a negated dispatch-only boolean leaves every push in the image audit"
+root=$(fixture dispatch-only-mode)
+sed -i -e 's|^  workflow_dispatch:$|&\n    inputs:\n      archive-only:\n        type: boolean\n        default: false|' \
+  -e 's|^  docker:$|&\n    if: ${{ !inputs.archive-only }}|' "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "admits the push when the dispatch-only input is absent" "$(is "$status" 0)"
+check "still checks push coverage" "$(contains "$out" 'against .github/workflows/image.yaml on.push.paths')"
+sed -i '/^      - "packages\/app\/\*\*"$/d' "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "refuses a missing push path under the admitted job condition" "$(is "$status" 1)"
+check "reports the missing path" "$(contains "$out" 'on.push.paths does not cover packages/app')"
+
+root=$(fixture dispatch-mode-default-true)
+sed -i -e 's|^  workflow_dispatch:$|&\n    inputs:\n      archive-only:\n        type: boolean\n        default: true|' \
+  -e 's|^  docker:$|&\n    if: ${{ !inputs.archive-only }}|' "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "does not admit a true default" "$(is "$status" 1)"
+check "names the refused condition" "$(contains "$out" 'narrowed by `!inputs.archive-only`')"
+
+root=$(fixture dispatch-mode-also-callable)
+sed -i -e 's|^  workflow_dispatch:$|  workflow_call:\n    inputs:\n      archive-only:\n        type: boolean\n&\n    inputs:\n      archive-only:\n        type: boolean\n        default: false|' \
+  -e 's|^  docker:$|&\n    if: ${{ !inputs.archive-only }}|' "$root/.github/workflows/image.yaml"
+run_check "$root"
+check "does not admit the flag on a callable workflow that could receive it from a push" "$(is "$status" 1)"
+check "names the refused condition" "$(contains "$out" 'narrowed by `!inputs.archive-only`')"
+
 echo "case: an inputs. term is refused where it is no call mode of the job's own workflow"
 # A caller's own if: in a workflow with no workflow_call: there `inputs.` is whatever its
 # own trigger supplies, which this check does not trace.

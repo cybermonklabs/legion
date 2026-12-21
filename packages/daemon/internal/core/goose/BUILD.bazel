@@ -57,6 +57,7 @@ deadline_test(
         "perennial.patch",
         "update.sh",
         "//:.github/workflows/image-publish.yaml",
+        "//:bazel_pins",
         "//.github/actions/setup-bazel:go-version.sh",
         "//:go.work",
         "//packages/daemon/internal/core/lean:goose_inputs",
