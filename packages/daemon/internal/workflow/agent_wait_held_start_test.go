@@ -27,10 +27,10 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
-// attestationBlockIdentityStamp is the stamp of 20261221105704_attestation_block_identity, which
+// attestationBlockIdentityStamp is the stamp of 20261221211005_attestation_block_identity, which
 // adds plan_tasks.block_id and step_starts.block_id with defaults. record's plan writes name them,
 // so a fixture that seeds through record below that stamp applies it first, out of order.
-const attestationBlockIdentityStamp = 20261221105704
+const attestationBlockIdentityStamp = 20261221211005
 
 // The fixture seeds a run through current readers that name step_starts.attestation_pulls.
 const attestationPullsStamp = 20261221103934
