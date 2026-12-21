@@ -286,12 +286,14 @@ def placesFrom (keep : LineStep → Bool) : List LineStep → Int64 → List Int
 def mergePlace (t : Task) : Int64 :=
   (placesFrom (fun step => step.phase == Merging) t.line 1).headD 0
 
+def typedStaleStep (step : LineStep) (testing : Bool) : Bool :=
+  !step.owner && step.phase != Accepting &&
+    (step.phase == Reviewing || step.type == TypeReview || testing && (step.phase == Testing || step.type == TypeTesting))
+
 /-- The steps of `t`'s line, before its merge, selected by type: the steps of the type review, the owner's acceptance
 aside, and with `testing` the steps of the type testing too. -/
 def typedStalePlaces (t : Task) (testing : Bool) : List Int64 :=
-  placesFrom (fun step => !step.owner && step.phase != Accepting &&
-    (step.phase == Reviewing || step.type == TypeReview || testing && (step.phase == Testing || step.type == TypeTesting)))
-    t.line 1 |>.filter (· < mergePlace t)
+  placesFrom (typedStaleStep · testing) t.line 1 |>.filter (· < mergePlace t)
 
 /-- The places before `t`'s merge whose current pass at the head the merge waits for on a plan whose tasks attest: the
 approval's own step, the reviewer's (`rolePlace t Reviewer`: the merger merges only on a standing approval, A8, and only
@@ -365,13 +367,14 @@ def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
           (rerunWords t why) with s.tasks := st.s.tasks }
     else st
 
-/-- Why the merger holds, A8. Where the approval reads no, the words name why it last reset in brackets, and drop the
-brackets where it never reset (`resetWhy` empty: every push at the merge before a first approval; CoreDeletions,
-2026-12-19). -/
+def approvalRerunUnavailable : String := "no reviewer step can run again before this merge"
+
+/-- Give the exact hold reason when no reviewer can run; otherwise explain how to regain approval. -/
 def holdWhy (pr : PullRequest) (t : Task) : String :=
-  if !pr.approval.yes then
-    let why := if pr.resetWhy == "" then "" else s!" ({pr.resetWhy})"
-    s!"its approval reads no{why}; a review that approves the head sets it to yes"
+  if rolePlace t Reviewer != 0 && !pr.approval.yes then
+    if pr.resetWhy == approvalRerunUnavailable then pr.resetWhy else
+      let why := if pr.resetWhy == "" then "" else s!" ({pr.resetWhy})"
+      s!"its approval reads no{why}; a review that approves the head sets it to yes"
   else if !t.reruns.isEmpty then "a step whose pass went stale runs again"
   else s!"the approval reads yes at head {pr.head}"
 
@@ -422,9 +425,13 @@ def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) (discarde
     return st
   let place := rolePlace t Reviewer
   let atMerge := standing t == Merging
-  if !isStepPlace t place || place >= t.«at» ||
-      !discarded && (!atMerge || pr.resetWhy != "" || !t.reruns.isEmpty) ||
-      !atMerge && t.«at» >= mergePlace t then
+  let merge := mergePlace t
+  if !isStepPlace t place || place >= t.«at» || !atMerge && (!discarded || t.«at» >= merge) then
+    return st
+  if place >= merge || !typedStaleStep (stepAt t place).1 false then
+    if pr.resetWhy == approvalRerunUnavailable then return st
+    return { st with s.pullRequest.resetWhy := approvalRerunUnavailable, s.pullRequest.mergerTold := "" }
+  if !discarded && (pr.resetWhy != "" || !t.reruns.isEmpty) then
     return st
   if completionApproves (rowAt st.s.rows t.id place Reviewer) fromHead then
     return { st with s.pullRequest.approval := { yes := true, head := fromHead } }
@@ -461,15 +468,22 @@ def tellMergerApproval (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let status := if merges then "merge" else "hold"
   let told := status ++ "@" ++ pr.head
   if pr.mergerTold == told then return st
-  let st := { st with s.pullRequest.mergerTold := told }
+  let mut st := { st with s.pullRequest.mergerTold := told }
   let merger := claimOf st.s t t.«at»
-  if merger == "" then return st
+  let reviewStuck := needsReview && !pr.approval.yes && pr.resetWhy == approvalRerunUnavailable
+  if merger == "" && !reviewStuck then return st
   let words :=
     if !merges then mergeHoldWords pr (holdWhy pr t)
     else if needsReview then mergeMayWords pr pr.head
     else s!"No stale step remains for pull request {prName pr.repo pr.number}: merge head {pr.head} only."
-  return (emit st { (default : Effect) with
-    kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
+  if reviewStuck then
+    st := (emit st { (default : Effect) with
+      kind := EffectNotice
+      notice := { to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», why := words } }).2
+  if merger != "" then
+    st := (emit st { (default : Effect) with
+      kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
+  return st
 
 /-- The merger can use a saved approval only after checking its completion evidence. -/
 def tellMerger (st : Stepping) (ti : Nat) : Stepping :=
@@ -485,7 +499,7 @@ def afterEntry (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
     if !t.reruns.isEmpty then tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
     else
       let (changed, st) := checkMergerApproval st ti
-      if changed then tellMergerApproval st ti else st
+      if changed || st.s.pullRequest.resetWhy == approvalRerunUnavailable then tellMergerApproval st ti else st
 
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do

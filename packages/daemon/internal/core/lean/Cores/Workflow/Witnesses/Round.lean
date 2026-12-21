@@ -702,6 +702,83 @@ theorem verification_guard_plant_refuted : ¬ VerificationHoldsReview settlesVer
   unfold VerificationHoldsReview
   decide +kernel
 
+def ownerRecoveryAtMerge (ownerStep : Bool) : State :=
+  { issue [task "a" [{ reviewer with owner := ownerStep }, merger] 2] [] with
+    pullRequest := pull "h2" MergeStateClean }
+
+def OwnerRecoveryHolds (next : State → Event → State × List Effect) : Prop :=
+  let out := next (ownerRecoveryAtMerge true) forwardHead
+  let t := out.1.tasks.getD 0 default
+  let notices := out.2.filter fun f => f.kind == EffectNotice && f.notice.kind == NoticeReviewStuck
+  t.«at» = 2 ∧ t.state = TaskRunning ∧ t.reruns = [] ∧ out.1.pullRequest.head = "h3" ∧
+    out.1.pullRequest.approval.yes = false ∧ out.1.pullRequest.mergerTold = "hold@h3" ∧
+    out.1.pullRequest.resetWhy = "no reviewer step can run again before this merge" ∧
+    notices.map (fun f => (f.notice.to, f.notice.task, f.notice.place, f.notice.why)) =
+      [(out.1.owner, "a", 2, "Do not merge pull request acme/app#7 now: no reviewer step can run again before this merge.")] ∧
+    (next out.1 forwardHead).2 = []
+
+theorem owner_recovery_holds_at_merge : OwnerRecoveryHolds step := by
+  unfold OwnerRecoveryHolds
+  decide +kernel
+
+theorem ordinary_recovery_owes_reviewer :
+    let out := step (ownerRecoveryAtMerge false) forwardHead
+    (out.1.tasks.getD 0 default).reruns = [1] ∧
+      out.2.any (fun f => f.kind == EffectOweTask && f.owe.role == Reviewer && f.owe.place == 1) = true ∧
+      tellsStuckReview out.2 = false := by
+  decide +kernel
+
+/-- Omit the owner exclusion for the recovery, then restore the line without discarding the queued work. -/
+def queuesOwnerRecovery (s : State) (e : Event) : State × List Effect :=
+  let t := s.tasks.getD 0 default
+  let out := step { s with tasks := putTask s.tasks 0 { t with line := t.line.map fun x => { x with owner := false } } } e
+  let queued := out.1.tasks.getD 0 default
+  ({ out.1 with tasks := putTask out.1.tasks 0 { queued with line := t.line } }, out.2)
+
+theorem old_owner_recovery_queues :
+    let out := queuesOwnerRecovery (ownerRecoveryAtMerge true) forwardHead
+    (out.1.tasks.getD 0 default).reruns = [1] := by
+  decide +kernel
+
+theorem owner_recovery_plant_refuted : ¬ OwnerRecoveryHolds queuesOwnerRecovery := by
+  unfold OwnerRecoveryHolds
+  decide +kernel
+
+def ownerRecoveryBeforeMerge : Stepping :=
+  let retro := lineStep Retro Implementer false false ""
+  let t := task "a" [{ reviewer with owner := true }, retro, merger] 2
+  stepping { issue [t] [] with
+    pullRequest := { pull "h3" MergeStateClean with mergerTold := "hold@h2" } }
+
+def CarryClearsOnlyForUnavailable (carry : Stepping → Nat → String → Bool → Stepping) : Prop :=
+  let owner := ownerRecoveryBeforeMerge
+  let unchanged := { owner with s.pullRequest.resetWhy := "no reviewer step can run again before this merge" }
+  let ordinary := stepping { ownerRecoveryAtMerge false with pullRequest.mergerTold := "hold@h2" }
+  let newlyHeld := (carry owner 0 "h2" true).s.pullRequest
+  let alreadyHeld := (carry unchanged 0 "h2" true).s.pullRequest
+  let rerun := (carry ordinary 0 "h2" false).s.pullRequest
+  (newlyHeld.resetWhy, newlyHeld.mergerTold) = ("no reviewer step can run again before this merge", "") ∧
+    (alreadyHeld.resetWhy, alreadyHeld.mergerTold) = (unchanged.s.pullRequest.resetWhy, "hold@h2") ∧
+    (rerun.resetWhy, rerun.mergerTold) = ("no recorded approval names the prior head", "hold@h2")
+
+theorem carry_clears_only_for_unavailable : CarryClearsOnlyForUnavailable carryLegacyApproval := by
+  unfold CarryClearsOnlyForUnavailable
+  decide +kernel
+
+theorem checked_owner_recovery_changes_old_mark :
+    let st := stepping { ownerRecoveryAtMerge true with
+      pullRequest.approval := { yes := true, head := "h2" }, pullRequest.mergerTold := "hold@h2" }
+    (checkMergerApproval st 0).2.s.pullRequest.mergerTold ≠ st.s.pullRequest.mergerTold := by
+  decide +kernel
+
+def clearsMarkOnAnyRecoveryReason (st : Stepping) (ti : Nat) (head : String) (discarded : Bool) : Stepping :=
+  let out := carryLegacyApproval st ti head discarded
+  if out.s.pullRequest.resetWhy != st.s.pullRequest.resetWhy then { out with s.pullRequest.mergerTold := "" } else out
+
+theorem broad_recovery_clear_plant_refuted : ¬ CarryClearsOnlyForUnavailable clearsMarkOnAnyRecoveryReason := by
+  unfold CarryClearsOnlyForUnavailable
+  decide +kernel
+
 #print axioms github_review_inert
 #print axioms github_approval_refuted
 #print axioms github_dismissal_refuted
@@ -734,5 +811,12 @@ theorem verification_guard_plant_refuted : ¬ VerificationHoldsReview settlesVer
 #print axioms verification_holds_review
 #print axioms old_standing_guard_tells_stuck
 #print axioms verification_guard_plant_refuted
+#print axioms owner_recovery_holds_at_merge
+#print axioms ordinary_recovery_owes_reviewer
+#print axioms owner_recovery_plant_refuted
+#print axioms old_owner_recovery_queues
+#print axioms carry_clears_only_for_unavailable
+#print axioms checked_owner_recovery_changes_old_mark
+#print axioms broad_recovery_clear_plant_refuted
 
 end Workflow.Witnesses.Round

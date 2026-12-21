@@ -775,6 +775,31 @@
       "test": "TestLean_ReviewReturnControls/verification_holds_review"
     },
     {
+      "name": "Workflow.Witnesses.Round.owner_recovery_holds_at_merge",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/owner_recovery_holds_at_merge"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.ordinary_recovery_owes_reviewer",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/ordinary_recovery_owes_reviewer"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.old_owner_recovery_queues",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/old_owner_recovery_queues"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.carry_clears_only_for_unavailable",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/carry_clears_only_for_unavailable"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.checked_owner_recovery_changes_old_mark",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/checked_owner_recovery_changes_old_mark"
+    },
+    {
       "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
       "module": "Cores.Workflow.Witnesses.DraftLinked",
       "test": "TestLean_Witnesses_DraftLinked_no_linked_moves"
@@ -11365,6 +11390,24 @@
       "witness": "Workflow.Witnesses.Round.verification_guard_plant_refuted",
       "test": "TestLean_ReviewReturnControls/verification_guard_plant_refuted",
       "valid_test": "TestVerificationHeldReviewAgreesWithLean"
+    },
+    {
+      "id": "approval-recovery-queues-owner-review",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.owner_recovery_holds_at_merge",
+      "witness": "Workflow.Witnesses.Round.owner_recovery_plant_refuted",
+      "test": "TestLean_ReviewReturnControls/owner_recovery_plant_refuted",
+      "valid_test": "TestOwnerReviewRecoveryAgreesWithLean"
+    },
+    {
+      "id": "approval-recovery-clears-mark-on-any-reason",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.carry_clears_only_for_unavailable",
+      "witness": "Workflow.Witnesses.Round.broad_recovery_clear_plant_refuted",
+      "test": "TestLean_ReviewReturnControls/broad_recovery_clear_plant_refuted",
+      "valid_test": "TestOwnerReviewRecoveryAgreesWithLean"
     },
     {
       "id": "review-rerun-attests-at-merge",

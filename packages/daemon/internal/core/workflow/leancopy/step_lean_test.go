@@ -5788,6 +5788,87 @@ func TestLegacyMergeApprovalRecoveryAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestOwnerReviewRecoveryAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name               string
+		owner, beforeMerge bool
+	}{
+		{name: "owner at merge", owner: true},
+		{name: "owner before merge", owner: true, beforeMerge: true},
+		{name: "ordinary review reruns"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mergeAt := int64(2)
+			pr := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2"}
+			start := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+				PullRequest: pr, Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning,
+					Line: []workflow.LineStep{
+						{Phase: workflow.Reviewing, Type: workflow.TypeReview, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Owner: c.owner},
+						{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+					}}}}
+			pr.Head = "h3"
+			change := workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: "synchronize", PullRequest: pr})
+			events := []workflow.Event{change}
+			if c.beforeMerge {
+				mergeAt = 3
+				start.Tasks[0].Line = slices.Insert(start.Tasks[0].Line, 1,
+					workflow.LineStep{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)})
+				start.Runs = []workflow.Run{caseRun("a", 2, workflow.Implementer, 2)}
+				start.PullRequest.Approval = workflow.Approval{Yes: true, Head: "h2"}
+				start.PullRequest.MergerTold = "hold@h2"
+				report := caseReport("owner-recovery-retro", workflow.Implementer, 2, "", "retro", "")
+				report.Rating, report.Reason, report.MustRate, report.Commit = 4, "reviewed the plan", true, pr.Head
+				events = append(events, workflow.NewReport(400, report))
+			}
+			held := len(events) - 1
+			if c.owner {
+				events = append(events, change)
+			}
+			states, effects := goAnswers(start, events)
+			if c.beforeMerge {
+				p := states[0].PullRequest
+				if p.MergerTold != "" || p.ResetWhy != "no reviewer step can run again before this merge" ||
+					len(states[0].Tasks[0].Reruns) != 0 {
+					t.Fatalf("before merge: want the old mark cleared without queuing a reviewer; pull request=%+v task=%+v",
+						p, states[0].Tasks[0])
+				}
+			}
+			got := states[held]
+			task := got.Tasks[0]
+			if task.At != mergeAt || task.State != workflow.TaskRunning || got.PullRequest.Head != pr.Head ||
+				got.PullRequest.Approval.Yes || got.PullRequest.MergerTold != "hold@h3" {
+				t.Fatalf("want held merge at %d: task=%+v pull request=%+v", mergeAt, task, got.PullRequest)
+			}
+			var notices []workflow.Notice
+			var reviewerOwed bool
+			for _, e := range effects[held] {
+				if e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticeReviewStuck {
+					notices = append(notices, e.Notice)
+				}
+				reviewerOwed = reviewerOwed || (e.Kind == workflow.EffectOweTask || e.Kind == workflow.EffectAwaitAgent) &&
+					e.Owe.Place == 1 && e.Owe.Role == workflow.Reviewer
+			}
+			if c.owner {
+				const why = "no reviewer step can run again before this merge"
+				want := workflow.Notice{To: genOwner, Kind: workflow.NoticeReviewStuck, Task: "a", Place: mergeAt,
+					Why: "Do not merge pull request o/r#7 now: " + why + "."}
+				if len(task.Reruns) != 0 || reviewerOwed || got.PullRequest.ResetWhy != why ||
+					len(notices) != 1 || !reflect.DeepEqual(notices[0], want) || len(effects[held+1]) != 0 {
+					t.Fatalf("owner recovery: task=%+v reason=%q notices=%+v repeat=%+v", task, got.PullRequest.ResetWhy,
+						notices, effects[held+1])
+				}
+			} else if !slices.Equal(task.Reruns, []int64{1}) || !reviewerOwed || len(notices) != 0 {
+				t.Fatalf("ordinary review did not rerun: task=%+v effects=%+v", task, effects[held])
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
+				t.Fatalf("compare approval recovery: %v %v", d, err)
+			}
+		})
+	}
+}
+
 func TestForwardMergeWithoutReviewNeverRerunsAFinalPlaceAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

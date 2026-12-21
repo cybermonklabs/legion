@@ -119,7 +119,8 @@ theorem comment_keeps :
 /-- The merger at a merge whose approval never read yes and never reset (`resetWhy` empty: a push before a first
 approval) is told to hold with no empty brackets. -/
 theorem hold_words_never_reset :
-    mergeHoldWords (at_head "h2" "main") (holdWhy (at_head "h2" "main") default) =
+    mergeHoldWords (at_head "h2" "main")
+        (holdWhy (at_head "h2" "main") ((atMerge default).tasks.getD 0 default)) =
       "Do not merge pull request acme/app#7 now: its approval reads no; a review that approves the head sets it " ++
         "to yes." := by
   decide
@@ -127,7 +128,8 @@ theorem hold_words_never_reset :
 /-- The merger at a merge whose approval reset is told why, in brackets. -/
 theorem hold_words_reset :
     mergeHoldWords (at_head "h2" "main")
-        (holdWhy { at_head "h2" "main" with resetWhy := "a review was dismissed" } default) =
+        (holdWhy { at_head "h2" "main" with resetWhy := "a review was dismissed" }
+          ((atMerge default).tasks.getD 0 default)) =
       "Do not merge pull request acme/app#7 now: its approval reads no (a review was dismissed); a review that " ++
         "approves the head sets it to yes." := by
   decide

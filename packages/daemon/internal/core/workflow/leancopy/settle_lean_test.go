@@ -511,6 +511,9 @@ var reviewReturnControls = [...]string{
 	"expiry_tells_without_settling", "expired_observation_plant_refuted",
 	"sibling_recovery_keeps_approval", "sibling_rebinding_refuted",
 	"verification_holds_review", "old_standing_guard_tells_stuck", "verification_guard_plant_refuted",
+	"owner_recovery_holds_at_merge", "ordinary_recovery_owes_reviewer",
+	"old_owner_recovery_queues", "owner_recovery_plant_refuted",
+	"carry_clears_only_for_unavailable", "checked_owner_recovery_changes_old_mark", "broad_recovery_clear_plant_refuted",
 }
 
 var reviewReturnProofs = func() *leanlink.Theorems {

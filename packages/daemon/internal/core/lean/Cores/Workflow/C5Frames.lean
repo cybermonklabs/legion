@@ -119,7 +119,7 @@ theorem stalePlaces_testing {s : State} {t : Task} {testing : Bool} {p : Int64} 
     simp only [List.mem_filter] at h ⊢
     refine ⟨placesFrom_mono ?_ _ _ _ h.1, h.2⟩
     intro step hs
-    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.true_and] at hs ⊢
+    simp only [typedStaleStep, Bool.and_eq_true, Bool.or_eq_true, Bool.true_and] at hs ⊢
     obtain ⟨h1, h2⟩ := hs
     refine ⟨h1, ?_⟩
     rcases h2 with h2 | ⟨-, h3⟩
