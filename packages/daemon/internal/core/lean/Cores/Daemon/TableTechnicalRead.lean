@@ -43,7 +43,7 @@ theorem technical_read_never_escalates (l : Limits) (t : Table) (at_ : Time) (id
 /-- At the scheduled time (not at the original point on a retry), the table tells the workflow. -/
 theorem technical_read_work_point (l : Limits) (t : Table) (at_ : Time) (id : ID) (e : Entry)
     (held : find? id t.entries = some e) (notDue : e.workDue = false)
-    (arrived : (if e.retryPoint = 0 then e.workPoint else e.retryPoint) ≤ at_) :
+    (arrived : e.deliveryPoint ≤ at_) :
     stepTable l t (pointEvent at_ id pointWork) =
       ({ t with entries := put id { e with workDue := true } t.entries, lastEffect := t.lastEffect + 1 },
        [{ id := t.lastEffect + 1, kind := "work_point", ref := id }]) := by

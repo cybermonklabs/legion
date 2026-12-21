@@ -379,6 +379,7 @@ MODULES = {
     ],
     "Cores.Daemon.TableProofs": [
         "Cores.Daemon.TableSpec",
+        "Cores.Daemon.TableTechnicalRead",
     ],
     "Cores.Daemon.TableRules": [
         "Cores.Daemon.Table",
