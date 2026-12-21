@@ -1417,6 +1417,9 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 	return append(settings, scan...)
 }
 
+// presentSearchTx is the transaction a search of the present uses.
+var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
 // beginSearchScan opens a read transaction with scan applied to it after the bound
 // (searchScanSettings): `set local` holds every setting to this transaction, so a pooled
 // connection carries none of them - the bound included - back to the next request. The caller
@@ -1465,7 +1468,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, presentSearchTx)
 	if err != nil {
 		return nil, err
 	}
