@@ -24,7 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The issues of TestMergeBotResultsReadsRuntime, by number, ranked in that order.
+// The issues of TestMergeBotResultsReadsRuntime, by number, ranked in that order. While no check of
+// an issue names branches, a check with no result at a head keeps no pull request out (the owner's
+// interim, mergebot.IssueResults.NoBranchNoResult), so each check whose answer the test reads
+// through the bot's judgement of a run that proves nothing names its pull request's branch.
 const (
 	// gateIssue is ACME-1, whose one check CI proves, c1 of the run go-checks, names no branch.
 	gateIssue = 1
@@ -33,14 +36,16 @@ const (
 	gateBranchIssue = 2
 	// gateLowerIssue is ACME-3, below both, with no Verification document.
 	gateLowerIssue = 3
-	// gateOldNameIssue is ACME-4, whose check o1 names gateOldJob.
+	// gateOldNameIssue is ACME-4, whose check o1 names gateOldJob and gateOldName's branch.
 	gateOldNameIssue = 4
+	// gateOtherAppIssue is ACME-5, whose check b1 of the run go-checks names gateOtherApp's branch.
+	gateOtherAppIssue = 5
 )
 
 // The pull requests of TestMergeBotResultsReadsRuntime whose rows read a check CI proves, each of
 // whose records holds one go-checks run that passed, unless it says otherwise.
 const (
-	// gateOtherApp is ACME-1's, whose run is runtimeOtherApp's alone.
+	// gateOtherApp is ACME-5's, whose run is runtimeOtherApp's alone.
 	gateOtherApp = 1
 	// gateCIApp is ACME-1's, whose run is the CI App's.
 	gateCIApp = 2
@@ -82,7 +87,7 @@ const (
 const (
 	gateVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose Go checks fail.\" ci_check=\"go-checks\"}\n" +
 		"The Go checks pass at the head.\n:::\n"
-	gateOldNameVerification = ":::check{#o1 when=\"before_merge\" negative_control=\"A head whose unit tests fail.\" ci_check=\"" + gateOldJob + "\"}\n" +
+	gateOldNameVerification = ":::check{#o1 when=\"before_merge\" negative_control=\"A head whose unit tests fail.\" ci_check=\"" + gateOldJob + "\" branches=\"feature-11\"}\n" +
 		"The unit tests pass at the head.\n:::\n"
 )
 
@@ -131,7 +136,7 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 // runs.
 //
 // At #1, whose record holds a passing go-checks run of another App alone, the window lists go-checks
-// passed and the gate reads c1 not passing, while #2, whose passing run is the CI App's, passes it.
+// passed and the gate reads b1 not passing, while #2, whose passing run is the CI App's, passes c1.
 // #11 passes o1, which names a job CI renamed, through the CI checks map's entry for it. #3's record
 // lacks its run's suite's facts and #4's head is also held in an overflowed record; on ACME-2, whose
 // checks name branches, #5 and #6 are the same. Each reads its check not passing with the gate's
@@ -139,15 +144,15 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 // server logs each such answer with the head and the fact missing ("suite facts missing", "record
 // overflowed"). #12's record holds attempt 2 of a suite and not attempt 1, which would decide
 // between its two runs, so the gate reads c1 ambiguous there, not passing, and the server logs the
-// head with the fact "earlier attempts not recorded". Every gate line of ACME-1 names the five
+// head with the fact "earlier attempts not recorded". Every gate line of ACME-1 names the four
 // heads its read selected, one watch of the keys of the one pull request at its head and one get
 // of each key there; with the two other loops that read a head's record so held off by their
 // leases, the consumers the bucket's stream is asked for at each of those heads, which the test
 // counts on its own NATS connection, are one for each gate read there and as many as the lines
-// name; and the GitHub stand-in lists no check run of ACME-1's heads, nor of ACME-2's, which the
-// gate reads by its ordinary read. The bot's step line counts the heads a listing would have
-// listed. All of it is read through the bot's runtimeResultsSteps steps of results reads after the
-// first group it records.
+// name; and the GitHub stand-in lists no check run of ACME-1's heads, nor of the heads of the issues
+// whose checks name branches, which the gate also reads by its ordinary read. The bot's step line
+// counts the heads a listing would have listed. All of it is read through the bot's
+// runtimeResultsSteps steps of results reads after the first group it records.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {
@@ -168,9 +173,10 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
 	unfolded := []runtimeCIRun{{Name: "go-checks", Conclusion: "success", Unfolded: true}}
 	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true,
-		Issues: map[int]int{gateOtherApp: gateIssue, gateCIApp: gateIssue, gateGap: gateIssue, gateOverflow: gateIssue, gateLaterAttempt: gateIssue,
+		Issues: map[int]int{gateOtherApp: gateOtherAppIssue, gateCIApp: gateIssue, gateGap: gateIssue, gateOverflow: gateIssue, gateLaterAttempt: gateIssue,
 			gateBranchGap: gateBranchIssue, gateBranchOverflow: gateBranchIssue, gateOldName: gateOldNameIssue},
-		Verifications: map[int]string{gateIssue: gateVerification, gateBranchIssue: gateBranchVerification, gateOldNameIssue: gateOldNameVerification},
+		Verifications: map[int]string{gateIssue: gateVerification, gateBranchIssue: gateBranchVerification, gateOldNameIssue: gateOldNameVerification,
+			gateOtherAppIssue: gateBranchCheck(gateOtherApp)},
 		CIRuns: map[int][]runtimeCIRun{
 			gateOtherApp: {{Name: "go-checks", Conclusion: "success", App: runtimeOtherApp}},
 			gateCIApp:    passed("go-checks"), gateGap: unfolded, gateOverflow: passed("go-checks"),
@@ -224,8 +230,9 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	}
 
 	head := func(number int) string { return h.pulls[number-1].Head }
-	issueHeads := []string{head(gateOtherApp), head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
-	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt([]string{head(gateBranchGap), head(gateBranchOverflow)})
+	issueHeads := []string{head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
+	branchHeads := []string{head(gateOtherApp), head(gateBranchGap), head(gateBranchOverflow), head(gateOldName)}
+	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt(branchHeads)
 	// A gate read creates its consumer before it writes its line, so the consumers counted between
 	// two reads of the log are at least those of the lines of the first and at most those of the
 	// lines of the second, which comes after a step of the bot that ended after the count has ended
@@ -366,7 +373,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Logf("%d steps after the first group, the last group %+v", runtimeResultsSteps, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
 		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; consumers of ACME-1's heads on the bucket against their reads and watches %+v; "+
-		"listings of ACME-1's heads %d, of ACME-2's %d; %d lines of the bot's reads, the most heads one step's reads selected %d",
+		"listings of ACME-1's heads %d, of the heads of the issues whose checks name branches %d; %d lines of the bot's reads, the most heads one step's reads selected %d",
 		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged,
 		len(counts), miscounted, uncounted, watches, listed, branchListed, len(steps), most)
 
@@ -374,7 +381,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
 	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0, fmt.Sprintf("%d listings of ACME-1's heads", listed))
 	h.assert("no-ordinary-read-listing", check, []string{"results-ordinary-lists-github"}, branchListed == 0,
-		fmt.Sprintf("%d listings of ACME-2's heads, which the gate reads by its ordinary read", branchListed))
+		fmt.Sprintf("%d listings of the heads of the issues whose checks name branches, which the gate also reads by its ordinary read", branchListed))
 	h.assert("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
 	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
 	h.assert("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
