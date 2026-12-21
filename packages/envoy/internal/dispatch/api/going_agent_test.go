@@ -757,6 +757,14 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	defer cancel()
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	issue := createInteractionIssue(t, mux, "RSTR", "Fixture claim", "Fixture spec").Key
+	createReferenceAPIProject(t, mux, "ROST")
+	createReferenceAPIProject(t, mux, "RSALT")
+	if _, err := db.Pool.Exec(ctx, `
+		insert into session_projects_filled default values on conflict do nothing;
+		insert into session_projects (session_id, project_key) values
+			('ses-first', 'ROST'), ('ses-second', 'ROST'), ('ses-second', 'RSALT')`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Pool.Exec(ctx, `
 		update issues set claimed_by = '{"kind":"session","id":"ses-first"}', claimed_at = now() where key = $1`, issue); err != nil {
 		t.Fatal(err)
@@ -833,8 +841,21 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		_, err := block()
 		requireAgentCode(t, err, agentwire.CodeCallRefused)
 	})
+	if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'RSTR'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("removed-private-session", func(t *testing.T) {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSALT'`); err != nil {
+			t.Fatal(err)
+		}
+		if current := read(t); strings.Contains(current, "Second fixture") || !strings.Contains(current, issue) {
+			t.Fatalf("current roster must omit the private session but keep the public claim: %s", current)
+		}
+		_, err := block()
+		requireAgentCode(t, err, agentwire.CodeCallRefused)
+	})
 	t.Run("heartbeat-only-takeover", func(t *testing.T) {
-		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'RSTR'`); err != nil {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'RSALT'`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run); err != nil {

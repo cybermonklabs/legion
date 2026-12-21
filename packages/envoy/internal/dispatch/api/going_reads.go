@@ -1,14 +1,19 @@
 package api
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -53,39 +58,99 @@ type goingRosterRow struct {
 	Claims []goingRosterClaim `json:"claims,omitempty"`
 }
 
+type goingRoster struct {
+	Total    int              `json:"total"`
+	Sessions []goingRosterRow `json:"sessions"`
+}
+
+func sameGoingRoster(saved, current []byte) bool {
+	if len(saved) == 0 {
+		return false
+	}
+	if bytes.Equal(saved, current) {
+		return true
+	}
+	var prior, now goingRoster
+	if json.Unmarshal(saved, &prior) != nil || json.Unmarshal(current, &now) != nil {
+		return false
+	}
+	// Only compare saved bodies that the roster encoder could have written. Otherwise decoding
+	// might discard fields that are still present in the body the worker would receive.
+	if encoded, err := json.Marshal(prior); err != nil || !bytes.Equal(encoded, saved) {
+		return false
+	}
+	for _, rows := range [][]goingRosterRow{prior.Sessions, now.Sessions} {
+		for i := range rows {
+			rows[i].LastSeen = 0
+		}
+		// The route sorts by heartbeat, so a heartbeat alone can also move a row.
+		slices.SortStableFunc(rows, func(a, b goingRosterRow) int { return cmp.Compare(a.SessionID, b.SessionID) })
+	}
+	return reflect.DeepEqual(prior, now)
+}
+
 func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
-	if answer.Status != http.StatusOK || answer.Cut {
+	if answer.Status != http.StatusOK {
+		return answer, nil
+	}
+	if answer.Cut {
+		// This is an unfiltered prefix from the agents route, not a roster the viewer may read.
+		answer.Body = nil
 		return answer, nil
 	}
 	var listed []agentResponse
 	if err := json.Unmarshal(answer.Body, &listed); err != nil {
 		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
 	}
+	viewer, err := s.viewerOf(ctx, reader)
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	ids := make([]string, len(listed))
+	for i := range listed {
+		ids[i] = listed[i].SessionID
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select i.claimed_by->>'id', i.key, i.claimed_at from issues i
-		where i.closed_at is null and i.claimed_at is not null and i.claimed_by->>'kind' = 'session'
-		  and coalesce(i.claimed_by->>'id', '') <> '' and `+refs.VisibleKind("issue", "i.key", "$1")+`
-		order by i.claimed_at desc, i.key`, refs.VisibilityArg(reader))
+		with claims as (
+			select i.claimed_by->>'id' as holder, i.key, i.claimed_at from issues i
+			where i.closed_at is null and i.claimed_at is not null and i.claimed_by->>'kind' = 'session'
+			  and coalesce(i.claimed_by->>'id', '') <> ''
+			  and `+refs.VisibleKind("issue", "i.key", "$1")+`
+			  and `+access.ProjectClause("i.project_key", "$2")+`
+		), sessions as (
+			select unnest($3::text[]) as id
+			union select holder from claims
+		)
+		select s.id, c.key, c.claimed_at from sessions s left join claims c on c.holder = s.id
+		where `+access.SessionClause("s.id", "$2")+`
+		order by c.claimed_at desc nulls last, c.key`, refs.VisibilityArg(reader), access.VisibilityArgument(viewer), ids)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
 	defer rows.Close()
 	claims := make(map[string][]goingRosterClaim)
+	visible := make(map[string]bool, len(listed))
 	var holders []string
 	for rows.Next() {
 		var id string
-		var claim goingRosterClaim
-		if err := rows.Scan(&id, &claim.Issue, &claim.At); err != nil {
+		var issue *string
+		var at *time.Time
+		if err := rows.Scan(&id, &issue, &at); err != nil {
 			return agentwire.CallAnswer{}, err
+		}
+		visible[id] = true
+		if issue == nil {
+			continue
 		}
 		if _, found := claims[id]; !found {
 			holders = append(holders, id)
 		}
-		claims[id] = append(claims[id], claim)
+		claims[id] = append(claims[id], goingRosterClaim{Issue: *issue, At: *at})
 	}
 	if err := rows.Err(); err != nil {
 		return agentwire.CallAnswer{}, err
 	}
+	listed = slices.DeleteFunc(listed, func(row agentResponse) bool { return !visible[row.SessionID] })
 	known := make(map[string]bool, len(listed))
 	for _, agent := range listed {
 		known[agent.SessionID] = true
@@ -102,10 +167,7 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
-	result := struct {
-		Total    int              `json:"total"`
-		Sessions []goingRosterRow `json:"sessions"`
-	}{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
+	result := goingRoster{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
 	for _, agent := range listed[:min(len(listed), maxSessions-len(kept))] {
 		result.Sessions = append(result.Sessions, goingRosterRow{agentResponse: agent, Claims: claims[agent.SessionID]})
 	}

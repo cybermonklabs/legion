@@ -291,7 +291,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	authority := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken}
 	caller, refusal := a.authorizeCall(ctx, authority)
 	if refusal != nil {
-		return nil, refusal
+		return nil, a.finishRefusedClaim(ctx, run, refusal)
 	}
 	if len(run.History) != 0 {
 		checked := make(map[string]bool)
@@ -301,7 +301,8 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 			}
 			tool, args, err := agentwire.ReadSavedCall(step.Source)
 			if err != nil {
-				return nil, goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no readable source")
+				refusal := goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no readable source")
+				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
 			var roster []byte
 			if tool == "read_roster" {
@@ -310,11 +311,11 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				}
 			}
 			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, roster, checked); refusal != nil {
-				return nil, refusal
+				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
 		}
 		if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
-			return nil, refusal
+			return nil, a.finishRefusedClaim(ctx, run, refusal)
 		}
 	}
 	claimed := &agentwire.ClaimedRun{ID: run.ID, Conversation: run.Conversation, Words: run.Words,
@@ -333,6 +334,26 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Body: step.Body, Note: step.Note})
 	}
 	return claimed, nil
+}
+
+// Claim already committed the lease. End a refused claim before discarding its token.
+func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Claimed, refusal *agentwire.Error) *agentwire.Error {
+	if refusal.Code == agentwire.CodeStaleLease {
+		return refusal
+	}
+	end := goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code}
+	if refusal.Code == agentwire.CodeGrantEnded {
+		end.State = agentwire.StateStopped
+		if refusal.Reason != "" {
+			end.Reason = refusal.Reason
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), goingClaimWait)
+	defer cancel()
+	if err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, run.ID, run.LeaseToken, end); err != nil {
+		return goingWorkerError(agentwire.CallClaim, run.ID, err)
+	}
+	return refusal
 }
 
 func (a *AgentListener) storeContext(ctx context.Context) context.Context {

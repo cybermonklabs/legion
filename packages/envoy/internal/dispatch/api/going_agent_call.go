@@ -54,10 +54,10 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
 	}
-	if refusal != nil {
-		return agentwire.CallAnswer{}, refusal
+	if _, lost := a.authorizeCall(ctx, request); lost != nil {
+		return agentwire.CallAnswer{}, lost
 	}
-	if _, refusal = a.authorizeCall(ctx, request); refusal != nil {
+	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
 	return answer, nil
@@ -225,7 +225,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	}
 	if tool == going.ReadRoster {
 		answer, refusal := a.routeCall(ctx, req, caller)
-		if refusal == nil && answer.Status == http.StatusOK && !answer.Cut && len(saved) != 0 && bytes.Equal(answer.Body, saved) {
+		if refusal == nil && answer.Status == http.StatusOK && !answer.Cut && sameGoingRoster(saved, answer.Body) {
 			return nil
 		}
 		return goingAgentRefusal(agentwire.CodeCallRefused, "the saved view of roster claims cannot be reused; read the current roster")
