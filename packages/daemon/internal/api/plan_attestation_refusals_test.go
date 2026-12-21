@@ -173,7 +173,7 @@ func TestRegisterPlanJudgesSharedKeysAgainstTaskState(t *testing.T) {
 			w.givesWithSlug()
 			blocks := func(steps string) []dispatch.DocumentBlock {
 				return []dispatch.DocumentBlock{taskBlock("a", steps),
-					needing(taskBlock("finish", "implementer reviewer"), childRef("a"))}
+					needing(taskBlock("finish", "implementer reviewer acceptance:owner"), childRef("a"))}
 			}
 			w.h.handoffs.givePlan(childDoc, 1, blocks(old)...)
 			if tc.version > 1 {
@@ -193,6 +193,7 @@ func TestRegisterPlanJudgesSharedKeysAgainstTaskState(t *testing.T) {
 					{Issue: issue, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
 					{Issue: issue, Generation: 1, Task: "finish", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 					{Issue: issue, Generation: 1, Task: "finish", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+					{Issue: issue, Generation: 1, Task: "finish", Position: 3, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview},
 				}
 				if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 					return err

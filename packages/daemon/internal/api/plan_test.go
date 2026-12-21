@@ -123,12 +123,7 @@ func TestRegisterPlanRequiresOwnerAcceptanceLastForMergingTasks(t *testing.T) {
 			}
 			versions, tasks := world.versionsOf(t, 1), world.tasksOf(t, 1)
 			if tc.want == http.StatusConflict {
-				var refusal PlanRefusal
-				decodeInto(t, answer, &refusal)
-				if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
-					refusal.Reasons[0].Task != "change" || !strings.Contains(refusal.Reasons[0].Reason, "acceptance:owner") {
-					t.Fatalf("want the owner acceptance refusal for change, got %+v", refusal)
-				}
+				assertPlanRefused(t, answer, PlanReason{Task: "change", Reason: "task change merges, so its last step must be acceptance:owner."})
 				if len(versions) != 0 || len(tasks) != 0 {
 					t.Fatalf("refused plan wrote versions %v and tasks %v", versions, tasks)
 				}

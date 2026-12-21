@@ -127,7 +127,7 @@ admission to close. The architect:
 3. decides how many pull requests deliver the work best, and files any child issues that takes;
 4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, releases the children with their dependencies;
 5. decides what to do when a phase gets stuck, a task keeps coming back from review, or CI keeps failing;
-6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
+6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). A [legacy merging task without an acceptance step](#the-plan-of-an-issue) can still reach the merge and retro.
 
 The architect writes no code. A child issue runs the steps its own plan names, or the default
 steps, as its root does, with a pull request of its own, inside the same tree.
@@ -207,8 +207,8 @@ working copy and no bookmark reaches, such as a side head, is not kept.
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the task's own pull request and each open linked pull request that is not a draft on GitHub, and submits on each an approval of its head, or changes requested. | review App |
 | `step` | the role of the deployment the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below). Its agent does what its `prompt_file` asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
-| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
-| `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
+| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where acceptance ends the task that merges, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+| `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and for a legacy merging task without an acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
 | `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands at its head, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
 
@@ -236,7 +236,10 @@ since each of those reads the pull request the implementer opens,
 and after each other step of the type implementation,
 since Legion's retro is done by the implementer,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
-Legion refuses a merging task whose explicit steps do not end with `acceptance:owner`.
+If a plan version adds a merging task or can change its steps, any explicit steps for that task must end with `acceptance:owner`.
+Tasks that do not merge need no acceptance step.
+The owner can give the version already in force again.
+A later version can carry forward a legacy merging task whose steps it cannot change.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step of such a role runs in the phase `step`: its agent does what the block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for another type or for none.
@@ -262,7 +265,7 @@ An owner can correct a waiting task's shared key in the same version. Steps that
 A refusal keeps the plan in force and starts no steps.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
-such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
+such as `:::plan_task{#a steps="implementer reviewer acceptance:owner"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its
 first step in the next admission pass, which runs within one rest and one pass of the release (the
@@ -283,8 +286,10 @@ of its merge, and a member of a live tree is another architect's: each is refuse
 leaves of each record it moves beneath the member and a person's backlog leaves of a child, takes
 its plan the same way where its next todo, from `release_children` or `rerun_child`, runs it again
 at a first step: the plan waits at generation 0, and that step runs it. Legion runs only those steps,
-in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
-planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
+in the order the plan names them.
+In this example, the issue runs no planner and no tester.
+The merge and the retro start together after the architect accepts the task.
+Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
 take, a key's 32 bytes, and collisions between effective claim slots and the runtime's volume or GitHub-directory names.
 The answer holds the
@@ -350,14 +355,14 @@ With no reviewer step, no reviewer approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
 at each round, and before each completion, its retro's included, answers and resolves each bot
-review thread still open, naming each one it declined to the architect. With no acceptance step,
-the last step passing starts the merger and the retro together, and the retro reports a requirement
-it finds unmet as a defect to the architect of the tree's root; a parent that gets there while
-something holds its acceptance is held before its merge and its retro, and its architect is told
-what holds it: an issue beneath it still in the workflow and not in `verifying`, a root of another
-tree whose design rests on its approval and is still in the workflow, or an open Dispatch child of
-it, one never released included. Legion starts the two together by itself once none of them holds
-it.
+review thread still open, naming each one it declined to the architect.
+
+For a legacy merging task without an acceptance step, the last step starts the merger and the retro together once it passes.
+The retro reports any unmet requirement to the architect of the tree's root as a defect.
+A parent on this path still has to meet the conditions for acceptance before Legion starts the merge or the retro.
+Legion tells the architect what holds it: an issue beneath it still in the workflow and not in `verifying`, a root of another tree whose design rests on its approval and is still in the workflow, or any open Dispatch child, even one never released.
+Legion starts the merge and the retro together once no hold remains.
+
 `dispatch steps --issue <KEY>` prints each run of each step of an issue.
 
 ## Admission and the `legion` label

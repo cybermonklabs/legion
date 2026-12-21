@@ -277,9 +277,8 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	return r.key
 }
 
-// holdForChildren walks a stored plan from before mandatory sign-off. The child's work holds the
-// parent before its retro after its last review passes. A current plan cannot reach that hold
-// this way: the child in reviewing refuses the parent's sign-off.
+// holdForChildren needs a stored plan that reaches the wait after review without a sign-off.
+// The parent's sign-off cannot reach this wait while the child is reviewing.
 func (r *ownerStepsRig) holdForChildren() string {
 	r.t.Helper()
 	r.seedPreAcceptanceReviewPlan()

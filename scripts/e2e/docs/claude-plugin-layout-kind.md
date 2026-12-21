@@ -61,11 +61,12 @@ The launches are:
 
 5. `D-deployment-head`: issue D advances to its configured checker step on the head-built image during the second boot.
 
-The configuration defines `checker` with testing type, a real prompt file and the Claude backend, and gives its default task the steps `implementer checker`.
+The configuration defines `checker` with testing type, a real prompt file and the Claude backend, and gives its default task the steps `implementer checker acceptance:owner`.
 A and C retain their suspended-implementer seed.
 B and D start at step 1 of a stored configured default task; their real implementers register, answer ready and complete through the same-session handoff API.
 The production workflow advances the task to step 2 and starts checker, rather than the driver inserting or operator-spawning a checker claim.
 Checker uses its configured prompt without a per-claim prompt override.
+The driver captures the checker at step 2 and does not run the stored acceptance step for B or D.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
 A boot may start a seeded claim itself, so the driver sends the operator's resume only while that claim is suspended, and records every response status.
 The idle-release period is 120 minutes, above the driver's 90-minute deadline.

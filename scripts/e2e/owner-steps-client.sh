@@ -38,7 +38,7 @@
 #     as a phase no role works; the taken pass above fails the same check;
 #   - for each host, `omp` (Oh My Pi's createLegionTool with pi-shared's phase reminder) and then
 #     `claude` (Claude Code's answerLegionTool with its phase hook endpoint), on an issue of its
-#     own given the plan `implementer tester`:
+#     own given the plan `implementer tester acceptance:owner`:
 #     - control-<host>-report-required: the implementer's handoff_complete with no report is
 #       refused for want of it, the issue stands in implementing, no tester is launched, and the
 #       record check of <host>-one-call-completion fails;

@@ -2365,7 +2365,9 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // PlanGiven is the plan the owner of an issue gave Legion with register_plan (api's
 // registerPlan): the blocks of one version of its plan document, as the route read them from
 // Dispatch at that version and held them to plan.Supported and plan.Validate, so a plan either
-// check refuses never reaches the workflow. Generation is the issue's generation the route read,
+// check refuses never reaches the workflow, but a plan whose one reason is its merging task's
+// missing final acceptance:owner, which it carries as FinalAcceptanceRefusal for the workflow to
+// judge against the plan in force. Generation is the issue's generation the route read,
 // and 0 for an issue the daemon has not recorded, whose plan waits at generation 0 until the
 // issue's first step takes the newest plan its owner gave, or, where the issue's experiment's
 // group runs the project's default steps, passes it over. GivenBy is the claim of the architect
@@ -2410,8 +2412,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
 //
 // No release encodes a PlanGiven or reads one another release made: the route makes it and
-// applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
-// change no fact a release before reads.
+// applies it at once, in its own process (ApplyFact records its id alone), so Held, Adopting and
+// FinalAcceptanceRefusal change no fact a release before reads.
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
@@ -2419,6 +2421,9 @@ type PlanGiven struct {
 	GivenBy    claim.Token
 	Held       HeldPlan
 	Adopting   string
+	// FinalAcceptanceRefusal is plan.RegistrationRefusals' finalAcceptance: the one refusal the
+	// route found, which the workflow judges against the plan in force under the fact lock.
+	FinalAcceptanceRefusal *plan.Refusal
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }

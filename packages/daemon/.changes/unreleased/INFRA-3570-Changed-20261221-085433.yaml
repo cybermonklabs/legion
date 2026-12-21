@@ -1,6 +1,8 @@
 kind: Changed
 body: |-
-  Legion refuses a merging task whose explicit steps do not end with `acceptance:owner`. The same check applies to a project's configured default steps. A task that does not merge does not need owner acceptance.
+  Legion refuses a merging task whose explicit steps do not end with `acceptance:owner`. A task that does not merge does not need owner acceptance.
+  Before upgrading, end each project's configured `default_steps` with `acceptance:owner` and check those settings before applying them. Run the new binary's `legion config check` on each configuration. A daemon whose configured steps fail this check will not start.
+  A plan already in force continues as registered. Giving that exact version again still works. A later version must fix a missing final acceptance on a merging task whose steps it can change. The current workflow carries the old steps of running, held, passed, and done tasks without rechecking them for owner acceptance.
 time: 2026-12-21T08:54:33Z
 custom:
   Issue: INFRA-3570

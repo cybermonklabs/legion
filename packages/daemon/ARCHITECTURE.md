@@ -89,10 +89,19 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
-  Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
-  The workflow checks the steps a version may change and carries the other steps as registered. It refuses an attester that shares an implementation key with work it attests, or a step that now attests a done task it did not attest before. These refusals leave the plan in force and start no steps. They do not apply to Legion's generated plan in the owner-alone experiment group.
-  Configuration loading applies the key refusal to `default_steps` before any plan can run those steps.
+  A task with no implementer must need other tasks and have no step of the type implementation.
+  Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  The `internal/plan` package checks that the merging task's explicit steps end with `acceptance:owner`.
+  A later version can carry a merging task without final acceptance if it cannot change that task's steps.
+  Under the fact lock, `compareVersion` lets the owner give the version in force again.
+  Each implementation task needs a testing or review step after its last implementation step, or such a step in a task that needs it and does not implement.
+  Owner acceptance does not attest implementation work.
+  The workflow refuses new or newly unattested tasks when it records a version under the fact lock.
+  It warns about one the plan in force holds unchanged (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`).
+  The workflow refuses an attester that shares a key with an implementation step it attests, or one that now attests a done task it did not attest before.
+  These attestation refusals leave the plan in force and start no steps.
+  They do not apply to Legion's generated plan in the owner-alone experiment group.
+  Configuration loading checks the final acceptance and attester keys of `default_steps`.
   The engine and these checks judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.

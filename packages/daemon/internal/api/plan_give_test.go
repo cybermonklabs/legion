@@ -633,6 +633,107 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	assertProcessedEvent(t, w.h, id)
 }
 
+func (w planWorld) seedMergeWithoutAcceptance(t *testing.T, state record.TaskState) {
+	t.Helper()
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc,
+			Source: record.PlanSourceOwner, GivenBy: w.root.token, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1,
+			BlockText: "Do the change.", State: state}
+		if state == record.TaskRunning {
+			task.Place = record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		}
+		steps := []record.PlanStep{
+			{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview},
+		}
+		return record.NewStore().PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
+	}); err != nil {
+		t.Fatalf("store the previously registered plan: %v", err)
+	}
+}
+
+func TestAWaitingMergeTaskInAStoredPlanStartsWithoutFinalAcceptance(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.seedMergeWithoutAcceptance(t, record.TaskWaiting)
+	w.firstStep(t)
+	if got := w.phaseOf(t); got != phase.Implementing {
+		t.Fatalf("LEGION-209 started in %s, want implementing from its stored plan", got)
+	}
+	if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, []versionRow{ownersVersion(1, w.root)}) {
+		t.Fatalf("start changed the plan in force: %+v", got)
+	}
+	if got := w.notTaken(t); len(got) != 0 {
+		t.Fatalf("the already registered plan raised a plan-not-taken notice: %v", got)
+	}
+}
+
+func TestRegisterPlanChecksFinalAcceptanceWhenTheTaskCanChange(t *testing.T) {
+	const legacy = "implementer reviewer"
+	const compliant = "implementer reviewer acceptance:owner"
+	for _, tc := range []struct {
+		name     string
+		state    record.TaskState
+		version  int
+		steps    string
+		wantCode int
+	}{
+		{name: "first give", version: 1, steps: legacy, wantCode: http.StatusConflict},
+		{name: "same version in force", state: record.TaskWaiting, version: 1, steps: legacy, wantCode: http.StatusOK},
+		{name: "waiting task still lacks acceptance", state: record.TaskWaiting, version: 2, steps: legacy, wantCode: http.StatusConflict},
+		{name: "waiting task gains acceptance", state: record.TaskWaiting, version: 2, steps: compliant, wantCode: http.StatusOK},
+		{name: "carry the running task", state: record.TaskRunning, version: 2, steps: legacy, wantCode: http.StatusOK},
+		{name: "carry the done task", state: record.TaskDone, version: 2, steps: legacy, wantCode: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			if tc.state != "" {
+				w.seedMergeWithoutAcceptance(t, tc.state)
+			}
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", legacy))
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
+			before := testdb.TableRows(t, w.h.store.Pool())
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, tc.version)
+			if answer.Code != tc.wantCode {
+				t.Fatalf("register_plan version %d = %d %s, want %d", tc.version, answer.Code, answer.Body, tc.wantCode)
+			}
+			changed := testdb.ChangedTables(before, testdb.TableRows(t, w.h.store.Pool()))
+			if tc.wantCode == http.StatusConflict {
+				assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "task a merges, so its last step must be acceptance:owner."})
+				if len(changed) != 0 {
+					t.Fatalf("refused give changed the rows of %q", changed)
+				}
+				return
+			}
+			if tc.version == 1 {
+				if !slices.Equal(changed, []string{"processed_events"}) {
+					t.Fatalf("give again changed the rows of %q, want the delivery record only", changed)
+				}
+			} else if got := w.versionsOf(t, 1); len(got) != 2 || got[1].Version != 2 {
+				t.Fatalf("the version in force was not advanced to 2: %+v", got)
+			}
+			var accepted PlanRegisterResponse
+			decodeInto(t, answer, &accepted)
+			if len(accepted.Plan.Tasks) != 1 || !slices.Equal(accepted.Plan.Tasks[0].Steps, strings.Fields(tc.steps)) {
+				t.Fatalf("register_plan returned %+v, want task a with %q", accepted.Plan.Tasks, tc.steps)
+			}
+			if tc.version == 2 && tc.steps == legacy {
+				stored, err := store.ReadOnly(t.Context(), w.h.store.Pool(), "read the carried task", func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
+					return record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
+				})
+				if err != nil || stored == nil {
+					t.Fatalf("read the carried plan: %v, %v", stored, err)
+				}
+				task, _ := stored.TaskOf("a")
+				steps := []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
+				if task.State != tc.state || !slices.Equal(record.NamedSteps(stored.Steps["a"]), steps) {
+					t.Fatalf("carried task = %s, steps %+v, want %s and %+v", task.State, stored.Steps["a"], tc.state, steps)
+				}
+			}
+		})
+	}
+}
+
 // The plan in force of LEGION-209 is version 1 of childDoc. Task a ends in owner acceptance but
 // has no attester: a release before the attestation check took it from the root's architect.
 // The workflow compares later versions with it (compareVersion, plan.UnattestedSince). Version 2

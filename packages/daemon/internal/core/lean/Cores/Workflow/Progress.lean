@@ -278,7 +278,7 @@ def Progressing (reaches : Notice → Prop) (s : State) : Prop :=
 /-! ## The input's contract -/
 
 /-- R14, R29: the plan's needs have no cycle. `plan.Validate` refuses a plan with a cycle of needs
-(`packages/daemon/internal/plan/validate.go:336-340`, reason `needsItself`), and `register_plan` stores only plans it
+(`cycles` in `packages/daemon/internal/plan/validate.go`, reason `needsItself`), and `register_plan` stores only plans it
 takes. Stated as a rank that every need of a task of the state lowers. -/
 def NeedsAcyclic (s : State) : Prop :=
   ∃ rank : String → Nat, ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id
@@ -338,7 +338,7 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
 `corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
 contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
-(there is no unresolved `needs` word in a valid plan, `plan/validate.go:185, 246`). -/
+(the `unresolvedNeed` reason in `plan/validate.go`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧

@@ -1,7 +1,7 @@
 // Package plan is the plan the owner of an issue gives Legion: its tasks, the steps of each task,
-// the roles those steps name, and the two checks a plan passes before Legion takes it — Validate,
-// what Legion cannot carry out in any release, and Supported, what this release does not carry
-// out yet. It reads the blocks of one version of the plan document, each task block in its place
+// the roles those steps name, and the checks a plan passes before Legion takes it: Validate
+// checks its structure and Supported checks what the current workflow accepts.
+// It reads the blocks of one version of the plan document, each task block in its place
 // and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
 // judges a later version's change of a running task (RunningChange), and judges whether the one
 // that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
@@ -685,8 +685,9 @@ func Line(steps []Step, merges bool) []phase.Phase {
 // 41 of the 57 pairs of phase.MovePairs. The other 16 are a move back of no line: each step phase,
 // step among them, to retro or to merging, and retro to merging, since the retro and the merge end
 // every line that holds them; and implementing to testing, reviewing or accepting, since every
-// tester, reviewer and acceptance step comes after the implementer's (stepReasons). The
-// configuration loader takes a hook's moves from this set alone (config's
+// tester, reviewer and acceptance step comes after the implementer's (stepReasons).
+// The set includes lines of tasks that do not merge, which have no retro or merge.
+// The configuration loader takes a hook's moves from this set alone (config's
 // readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
 // reason MoveBackRefusal gives.
 func CanMoveBack(from, to phase.Phase) bool {
@@ -715,8 +716,9 @@ var movesBack = sync.OnceValue(func() map[[2]phase.Phase]bool {
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
 		if len(steps) > 0 {
+			// Adding a sink makes the same steps a non-merging input task.
 			tasks := [...]Task{{ID: DefaultTask, Steps: steps}, {ID: "sink", Needs: []string{DefaultTask}}}
-			validAsMergingTask := endsInOwnerAcceptance(steps) && len(Refusals(Plan{Tasks: tasks[:1]}, d)) == 0
+			validAsMergingTask := len(Refusals(Plan{Tasks: tasks[:1]}, d)) == 0
 			if validAsMergingTask || len(Refusals(Plan{Tasks: tasks[:]}, d)) == 0 {
 				line := Line(steps, validAsMergingTask)
 				for at, from := range line {

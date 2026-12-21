@@ -238,8 +238,8 @@ func (r *ownerStepsRig) givePlan(steps ...string) string {
 	return artifact
 }
 
-// seedPreAcceptanceReviewPlan leaves the plan an older daemon could store, for walks whose
-// subject is the state reached by the last review without sign-off.
+// seedPreAcceptanceReviewPlan stores a legacy plan that ends in review.
+// The walks use it to reach the workflow state after review passes without an owner's sign-off.
 func (r *ownerStepsRig) seedPreAcceptanceReviewPlan() {
 	r.t.Helper()
 	artifact := r.document("plan.md", planOf("implementer", "reviewer"))

@@ -20,13 +20,24 @@ import (
 // word of at most MostQuotedBytes (quoted), a list of at most MostReasons ids (listed) and a chain
 // of at most MostReasons needs, of two ids each (chainOf).
 
-// Refusals is every reason Legion does not take p whatever the plan in force: Supported's, what
-// this release does not carry out yet, then Validate's, what no release can. Each check bounds its
-// own kinds (reasons), and the two share none, so joining their reasons bounds each kind of the
-// refusal. Every caller that takes or refuses a plan reads it here: register_plan, whose workflow
-// then judges attestation (UnattestedSince), the loader's check of default steps, and CanMoveBack.
+// Refusals judges a plan without a plan in force: Supported's reasons, then Validate's.
+// The project configuration loader and CanMoveBack use this check.
 func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
+}
+
+// RegistrationRefusals is Refusals for register_plan, except that a plan whose one reason is its
+// merging task's missing final acceptance:owner gets that reason back as finalAcceptance instead:
+// the workflow judges it against the plan in force, which can hold that task with steps that no
+// later version may change.
+func RegistrationRefusals(p Plan, d Deployment) (immediate []Refusal, finalAcceptance *Refusal) {
+	var supported reasons
+	supportReasons(p, d, &supported)
+	invalid := Validate(p, d)
+	if len(invalid) == 0 && len(supported.named) == 1 && supported.named[0].kind == mergingAcceptance {
+		return nil, &supported.named[0].Refusal
+	}
+	return append(supported.refusals(), invalid...), nil
 }
 
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
@@ -86,7 +97,7 @@ func listed(ids []string) string {
 // is Validate's and does not say "yet".
 const noTask = "the plan has no task block, so it gives Legion no work."
 
-// notYet ends each reason of Supported: what a later release carries out.
+// notYet ends a reason for work that a later release can carry out.
 const notYet = " This release of Legion does not carry it out yet."
 
 // recordForm is the end of each refusal of a role's name or a role's type outside the one form
@@ -97,15 +108,13 @@ const recordForm = "is not of the form [a-z][a-z0-9-]* with at most 32 character
 // reasons bounds each kind apart, so no kind of cause pushes another out of the answer.
 type cause int
 
-// The kinds, in the order the checks find them. Some give one reason in a plan at most (its tasks
-// that no task needs, its tasks that merge, no task block); the others give one for each item.
+// The kinds of refusal, grouped by the check that finds them.
 const (
 	manySinks cause = iota
 	manyMerges
 	taskOwner
 	taskPartOf
 	taskIssue
-	mergingAcceptance
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -114,6 +123,7 @@ const (
 	implementationAfter
 	joinOff
 	joinRole
+	mergingAcceptance
 	noTaskBlock
 	roleName
 	roleTaken
@@ -146,7 +156,6 @@ var causeWords = [causes]string{
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	taskIssue:              "tasks that bind another issue's workflow",
-	mergingAcceptance:      "merging tasks whose last step is not acceptance:owner",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
@@ -155,6 +164,7 @@ var causeWords = [causes]string{
 	implementationAfter:    "steps of the type implementation after the step implementer",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
+	mergingAcceptance:      "merging tasks whose last step is not acceptance:owner",
 	noTaskBlock:            "plans with no task block",
 	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
 	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
@@ -846,11 +856,17 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // no implementation-type step may omit the implementer: Legion opens its pull request and its
 // owner does its retro. The one sink's work merges as the issue's.
 //
-// The final step of a merging task must be the owner's acceptance. A task without steps uses
-// the project's validated defaults unless it names a sub-owner.
+// Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
+// order. The last step of the merging task is the owner's acceptance (mergingAcceptance). A task
+// with no steps uses the project's defaults, which pass these same checks.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
+	supportReasons(p, d, &found)
+	return found.refusals()
+}
+
+func supportReasons(p Plan, d Deployment, found *reasons) {
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
@@ -864,9 +880,8 @@ func Supported(p Plan, d Deployment) []Refusal {
 	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
-		steps := StepsOf(task, defaultSteps)
-		if len(steps) == 0 || endsInOwnerAcceptance(steps) {
+		taskReasons(task, roles, found)
+		if !task.NamesSteps() || endsInOwnerAcceptance(task.Steps) {
 			continue
 		}
 		if _, merges := slices.BinarySearch(merging, task.ID); merges {
@@ -875,7 +890,6 @@ func Supported(p Plan, d Deployment) []Refusal {
 			})
 		}
 	}
-	return found.refusals()
 }
 
 func endsInOwnerAcceptance(steps []Step) bool {

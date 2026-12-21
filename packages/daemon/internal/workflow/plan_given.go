@@ -346,6 +346,13 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // refusal (refusedUnattested), and the warned ones given.warned, which planGiven logs once the
 // version is taken (warnUnattested). A later version's reasons of attestation come after the
 // comparison's other reasons, in one refusal.
+//
+// The route leaves to compareVersion a plan whose only refusal is a merging task without a final
+// acceptance:owner (intake.PlanGiven.FinalAcceptanceRefusal). A first plan is refused for it. The
+// version in force given again is taken. A later version is refused for it unless the plan in force
+// holds that task as the task that merges and its steps can no longer change
+// (finalAcceptanceRefusal). That reason comes before the reasons of attestation and names no task
+// another reason names.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -364,16 +371,22 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.passedOver, given.stored = &given.stored.Version, nil
 		}
 	}
+	given.taken = given.stored != nil && sameVersion(given.stored.Version, fact.Plan)
 	if given.stored == nil {
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
-		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
-			return intake.PlanRefused(given.unattested), nil
+		given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment)
+		refused := given.unattested
+		if missing := finalAcceptanceRefusal(fact, nil); missing != nil {
+			refused = append([]plan.Refusal{*missing}, refused...)
+		}
+		if len(refused) > 0 {
+			return intake.PlanRefused(refused), nil
 		}
 		return nil, nil
 	}
-	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+	if given.taken {
 		given.warned = plan.Unattested(fact.Plan, e.cfg.Deployment)
 		return nil, nil
 	}
@@ -416,11 +429,32 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		running = append(running, moved...)
 	}
+	if missing := finalAcceptanceRefusal(fact, given.stored); missing != nil &&
+		!slices.ContainsFunc(running, func(r plan.Refusal) bool { return r.Task == missing.Task }) {
+		running = append(running, *missing)
+	}
 	if running = append(running, unattested...); len(running) > 0 {
 		given.unattested = unattested
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
+}
+
+// finalAcceptanceRefusal is fact's refusal of its merging task for the task's final step
+// (plan.RegistrationRefusals), or nil where stored holds that task as the task that merges and
+// its steps can no longer change (canChangePlanTaskSteps): a plan registered before the rule runs
+// to its end as registered, while a version that can change the task must give it the step.
+func finalAcceptanceRefusal(fact intake.PlanGiven, stored *record.StoredPlan) *plan.Refusal {
+	missing := fact.FinalAcceptanceRefusal
+	if missing == nil || stored == nil {
+		return missing
+	}
+	if merging, ok := stored.MergingTask(); ok && merging == missing.Task {
+		if task, _ := stored.TaskOf(merging); !canChangePlanTaskSteps(task.State) {
+			return nil
+		}
+	}
+	return missing
 }
 
 func canChangePlanTaskSteps(state record.TaskState) bool {

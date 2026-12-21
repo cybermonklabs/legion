@@ -4,7 +4,7 @@
 
   the whole daemon runs an owner's plan of several tasks in the order that the tasks' needs set.
   The four issues' run walks the example plan, tasks `a` to `e`, and three smaller plans.
-  The joined case walks tasks `a`, `b` and `c`: `c`'s tester fails `a`, `a` is repaired, and `c`'s attestation gates the merge.
+  The joined case walks tasks `a`, `b` and `c`: `c`'s tester fails `a`, `a` is repaired, and the merge waits for `c`'s attestations and the owner's sign-off.
   Dispatch, the PostgreSQL, the `nats-server` and `git` are real.
   GitHub, the runtime and the agents are stand-ins.
   Each value of `TASKS_CONTROL` makes one check fail.
@@ -72,13 +72,13 @@ The first issue gets the example plan:
 - `c` and `d` are `implementer:cd reviewer:r`.
   `c` needs `b`, and `d` needs `a` and `c`.
 
-- `e` is `tester`, and needs `d`.
+- `e` is `tester acceptance:owner`, and needs `d`.
 
 | check | issue | what it holds |
 | :--- | :--- | :--- |
-| `tasks-at-one-time` | first | `a` and `b` run at one time, each later task starts once its needs passed their own steps, and the issue merges with every launch in its one pod |
+| `tasks-at-one-time` | first | `a` and `b` run at one time, each later task starts once its needs passed their own steps, and after `e`'s tester passes and the owner signs off, the issue merges with every launch in its one pod |
 | `steps-read` | first | `dispatch steps` prints each task, its needs and the state of each step, while `a` and `b` run and again once the issue is done |
-| `step-waits-for-agent` | second: `x` and `y` each `implementer:k`, `z` a `tester` that needs both | `y`'s step waits until the agent `k` is free, and then runs in `k`'s one session |
+| `step-waits-for-agent` | second: `x` and `y` each `implementer:k`, `z` is `tester acceptance:owner` and needs both | `y`'s step waits until the agent `k` is free and then runs in `k`'s one session; the check ends once `z` starts |
 | `later-version` | third | version 2 adds, changes and removes tasks that have not started, and is taken, and version 3 changes the running task `a` and is refused `409 PLAN_REFUSED` |
 | `cycle-refused` | fourth | a plan where `a` needs `b` and `b` needs `a` is refused `409 PLAN_REFUSED`, and no plan row is written |
 
@@ -90,7 +90,7 @@ The joined issue's plan has three tasks:
 
 - `a` and `b` are `implementer`, and need nothing.
 
-- `c` is `tester reviewer`, and needs `a` and `b`.
+- `c` is `tester reviewer acceptance:owner`, and needs `a` and `b`.
 
 The driver stops the daemon and boots it again on the same store four times during the walk.
 Beside the joined issue, an issue of one task from the release before walks to done.
@@ -107,7 +107,7 @@ Beside the joined issue, an issue of one task from the release before walks to d
 | `joined-stale-rejected` | deliveries and approvals of an earlier attempt or head change no verdict, certificate or merge decision, and while `a`'s fix is pending no merge of `c` starts, no merger is launched and no merger claim is made |
 | `joined-merge-gated` | an own-step pass attests nothing: the attestation predicate answers false for `a`, and no merge of `c` starts, no merger is launched and no merger claim is made, there and once `a`'s fix passed |
 | `joined-post-fix-unattested` | in a fixture of the predicate, a certificate of `a`'s final commit does not attest `a`'s fixed commit |
-| `joined-merge-ready` | after the approval, `c`'s merge gate admits the merge at the corrected head, where `c`'s tester and reviewer attested both inputs, making at most one start of `c`'s merge, one merger launch and one merger claim |
+| `joined-merge-ready` | after the reviewer approves and the owner signs off, `c`'s merge gate admits the merge at the corrected head, where `c`'s tester and reviewer attested both inputs, making at most one start of `c`'s merge, one merger launch and one merger claim |
 | `joined-retro-start` | `c`'s retro goes to the architect's pane at the approved head |
 | `joined-merger-start` | a merger launched after the approval merges `c`, the gate's opening having made exactly one start of `c`'s merge, one merger launch and one merger claim, and the issue is done |
 | `joined-restart-replay` | each of the four restarts keeps every task's state and place, every count of starts and every launch |
@@ -118,6 +118,7 @@ Beside the joined issue, an issue of one task from the release before walks to d
 Under the rules of task attestations, a task whose own steps passed stands `passed`, not done.
 That pass lets a task that needs it start (`joined-start-after-own-pass`).
 That pass does not let the merge start.
+The owner signs off after `c`'s reviewer approves the corrected head.
 The merge gate admits the merge only when `c`'s tester and reviewer certified each input's recorded commit at a head that holds it.
 `joined-merge-gated`, `joined-post-fix-unattested` and `joined-merge-ready` check this rule.
 The driver asks the old workflow package's attestation predicate `workflow.TaskAttested`, which `packages/daemon/internal/workflow/attestation_gate.go` exports for this proof alone; the daemon decides with the workflow core's own predicate (`taskAttested` in `packages/daemon/internal/core/workflow/attest.go`).

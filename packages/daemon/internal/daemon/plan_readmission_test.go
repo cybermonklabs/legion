@@ -26,8 +26,8 @@ import (
 )
 
 // The architect of a tree gives a plan for a child the daemon has not recorded, which stores it at
-// generation 0. The root walks a stored plan from before mandatory sign-off: the backlog child
-// would refuse a sign-off, and the test needs that child open when the root reaches verifying. A person
+// generation 0. The root's stored plan must reach verifying without sign-off: the open backlog
+// child would refuse sign-off, and the test needs that child open at verifying. A person
 // closes the root, the linger closes its tree, and a person sets the root todo again. The root's
 // work merged, so that request starts the root's next change at generation 2 (D17 of the
 // done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The

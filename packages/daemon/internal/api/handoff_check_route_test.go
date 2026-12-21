@@ -400,13 +400,10 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 	})
 }
 
-// closedBehindAnImplementingTurn drives a root's run as far as its close while the implementer's
-// turn of implementing runs (INFRA-5602's s20). LEGION-208's owner gives its plan, and its
-// implementing step starts as the admission pass starts the run. The implementer takes its task,
-// and a person sets the issue done while that turn runs.
-// The run had no retro, so the close keeps the implementer, the agent of the retro on main, for
-// the retro it owes, whose start waits behind the running turn. It answers the harness, its
-// record of every fact the routes applied, and the implementer's claim.
+// closedBehindAnImplementingTurn starts the root's implementation step on its registered plan.
+// A person sets the issue done while the implementer's turn is active. The run has no retro, so
+// the close queues one for the implementer behind that turn.
+// It returns the harness, the record of applied facts, and the implementer's claim.
 func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	const root = "LEGION-208"

@@ -208,11 +208,10 @@ The runner's contract is that `State.tasks` comes from the `plan_tasks` rows of 
 
 No line step in phase `Merging` carries `Implements`. A merging step marked as implementing admits an `entry_superseded` moot with no work carrier on the unrestricted core state. The runner's [`lineSteps`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L156-L170) sets `Implements` only on a `PlaceStep`; its synthetic merge is a `PlaceMerge` ([`taskPlace`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L98-L108)), and [`plan.RunsAs`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/plan/plan.go#L410-L415) does not map a planned role to `Merging`. LEGION is adding a projection test for the contract.
 
-A task's place holds one step: no plan the daemon registers runs two steps together. `plan.Refusals`, which every
-caller that takes or refuses a plan reads (`packages/daemon/internal/plan/validate.go:23-30`: `register_plan`, the
-configuration loader's check of a project's default steps, and `CanMoveBack`), refuses every join of steps
-(`validate_steps.go:238-242`, the cause `joinOff`, "joins of steps", `validate.go:114,154`, raised for each join
-`joins(t.Steps)` finds, whatever its roles), so `record.PlanStep.Together` is false on every stored step and the
+A task's place holds one step: no plan the daemon registers runs two steps together.
+`plan.Supported`'s checks, which registration (`plan.RegistrationRefusals`), the project default-step check and `CanMoveBack` run, refuse every join of steps
+(`stepReasons` in `validate_steps.go`, the cause `joinOff` in `validate.go`, raised for each join
+`joins(t.Steps)` finds, regardless of role), so `record.PlanStep.Together` is false on every stored step and the
 engine's `Walk.joinAt` (`packages/daemon/internal/workflow/join.go:38-49`) answers the one place. The copy reads the
 agent of the step at the task's place alone (`agentBusy`, `Step.lean`, and the Go core's `agentBusy`, `step.go`),
 which is the whole busy rule only under that contract: `LineStep` has no `Together` and `Task` no `JoinReported`. The

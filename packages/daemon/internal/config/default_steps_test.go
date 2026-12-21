@@ -79,14 +79,6 @@ func TestDefaultStepsRefuseAnAttesterWithTheImplementersKey(t *testing.T) {
 // refusal names the key, then gives each reason of each check, in the plan's own words; an entry
 // outside the role grammar is refused by its place, never as written, since it can be a token.
 func TestDefaultStepsAreReadAndRefused(t *testing.T) {
-	t.Run("default steps end at the reviewer", func(t *testing.T) {
-		_, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, reviewer]}")), noEnv)
-		if err == nil || !strings.HasPrefix(err.Error(), "projects.ACME.default_steps:") ||
-			!strings.Contains(err.Error(), "acceptance:owner") {
-			t.Fatalf("Load error = %v; want a default_steps refusal that names acceptance:owner", err)
-		}
-	})
-
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, reviewer, acceptance:owner]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -138,6 +130,8 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		name, value, refusal string
 	}{
 		{name: "no step", value: "[]", refusal: "projects.ACME.default_steps names no step"},
+		{name: "default steps end at the reviewer", value: "[implementer, reviewer]",
+			refusal: "projects.ACME.default_steps: task default merges, so its last step must be acceptance:owner."},
 		{name: "a role nobody defines", value: "[implementer, checker, reviewer, acceptance:owner]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer, tester, acceptance:owner]",

@@ -151,22 +151,23 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 
 // assertUnattestedRefusal says whether register_plan refused version of shape's plan, answered
 // status and body, before being what the rig's issue held of its plans before the give: it fails
-// the test unless the answer is 409 PLAN_REFUSED with unattestedReason alone, the store holds the
-// versions, task rows and step rows it held before, the daemon logged no plan_would_refuse line for
-// it, and it logged one plan_refused_unattested line naming the version, and logs the OUTCOME of a
-// refusal.
-func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, body string, before planRecord) bool {
+// the test unless the answer is 409 PLAN_REFUSED with the reasons first, then unattestedReason, and
+// no other, the store holds the versions, task rows and step rows it held before, the daemon logged
+// no plan_would_refuse line for it, and it logged one plan_refused_unattested line naming the
+// version, and logs the OUTCOME of a refusal.
+func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, body string, before planRecord, first ...api.PlanReason) bool {
 	r.t.Helper()
+	want := slices.Concat(first, []api.PlanReason{unattestedReason})
 	if status != http.StatusConflict {
-		r.t.Errorf("R24: register_plan version %d of %s = %d %s, want 409 PLAN_REFUSED with the reason %+v", version, shape, status, body, unattestedReason)
+		r.t.Errorf("R24: register_plan version %d of %s = %d %s, want 409 PLAN_REFUSED with the reasons %+v", version, shape, status, body, want)
 		return false
 	}
 	var refusal api.PlanRefusal
 	if err := json.Unmarshal([]byte(body), &refusal); err != nil {
 		r.t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
 	}
-	if refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, []api.PlanReason{unattestedReason}) {
-		r.t.Fatalf("register_plan version %d of %s = %d %s, want PLAN_REFUSED with the one reason %+v", version, shape, status, body, unattestedReason)
+	if refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
+		r.t.Fatalf("register_plan version %d of %s = %d %s, want PLAN_REFUSED with the reasons %+v", version, shape, status, body, want)
 	}
 	after := r.planRecordNow()
 	if !slices.Equal(after.versions, before.versions) || after.tasks != before.tasks || after.steps != before.steps {
@@ -183,15 +184,21 @@ func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, bo
 	return true
 }
 
-// Version 1 is a stored plan whose task a has `implementer acceptance:owner` but no attester.
-// After a restart, the daemon takes the unchanged version again and logs one plan_would_refuse warning.
-// Version 2 changes only a's text. Version 3 adds a planner before acceptance, and version 4 keys
-// the implementer. All three are refused without changing any rows and log plan_refused_unattested
-// instead. The control, version 5, adds an attesting reviewer and is taken without a warning.
+// The plan in force of the issue is version 1, task a with the one step implementer, stored as a
+// release before the checks of attestation and of the final acceptance took it
+// (seedUnattestedPlan); the daemon then restarts on the same store. After the restart, a give again
+// of version 1 is taken, the old plan untouched, with exactly one plan_would_refuse line at Warn
+// that names the version, a and the reason. Version 2, which changes only a's text, is refused
+// naming a twice: a waits, so the version can change its steps and must end them with
+// acceptance:owner, and the change leaves a unattested. Version 3, which changes a's steps to
+// `implementer planner acceptance:owner`, and version 4, which gives its implementer a key, are
+// refused naming a as unattested alone. Each refused version stores nothing and logs one
+// plan_refused_unattested line and no warning (assertUnattestedRefusal). The control, version 5,
+// attests a with a reviewer before the acceptance, and is taken with no warning.
 func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	artifact := r.document("plan.md", r.planText(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer acceptance:owner"}}))
+	artifact := r.document("plan.md", r.planText(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}}))
 	r.seedUnattestedPlan(artifact)
 	r.restartAttestation()
 	give := func(version int) (int, string, []string, planRecord) {
@@ -227,9 +234,11 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	for _, change := range []struct {
 		what, steps string
 		version     int
+		first       []api.PlanReason
 	}{
-		{what: "version 2, which changes only a's text", version: 2},
-		{what: "version 3, which adds a planner before acceptance", steps: "implementer planner acceptance:owner", version: 3},
+		{what: "version 2, which changes only a's text", version: 2,
+			first: []api.PlanReason{{Task: "a", Reason: "task a merges, so its last step must be acceptance:owner."}}},
+		{what: "version 3, which adds a planner and the acceptance", steps: "implementer planner acceptance:owner", version: 3},
 		{what: "version 4, which gives a's implementer a key", steps: "implementer:solo acceptance:owner", version: 4},
 	} {
 		if change.steps != "" {
@@ -237,7 +246,7 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 		}
 		var before planRecord
 		status, body, _, before = give(change.version)
-		r.assertUnattestedRefusal(change.what, change.version, status, body, before)
+		r.assertUnattestedRefusal(change.what, change.version, status, body, before, change.first...)
 		stored("after "+change.what, 1)
 	}
 
@@ -299,18 +308,17 @@ func (r *tasksRig) storedPlans() (versions []int, tasks, steps int) {
 	return versions, tasks, steps
 }
 
-// seedUnattestedPlan stores version 1 as a release before the attestation check would have: its
-// only task implements and ends in owner acceptance, but nothing attests the implementation.
+// seedUnattestedPlan stores version 1 of artifact as the plan in force of the rig's issue at
+// generation 1, its one task a with the one step implementer, given by the issue's architect: a
+// plan a release before the checks of attestation and of the final acceptance took, which this
+// release never judged.
 func (r *tasksRig) seedUnattestedPlan(artifact string) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: strings.ToLower(artifact), Source: record.PlanSourceOwner,
 			GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: r.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Write a.txt, the work of task a.", State: record.TaskWaiting}
-		steps := []record.PlanStep{
-			{Issue: r.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
-			{Issue: r.key, Generation: 1, Task: "a", Position: 2, Role: "acceptance", Type: "review", AgentKey: "owner"},
-		}
+		steps := []record.PlanStep{{Issue: r.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
 		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	}); err != nil {
 		r.t.Fatalf("store version 1 of the plan of %s as a release before the check took it: %v", r.key, err)
