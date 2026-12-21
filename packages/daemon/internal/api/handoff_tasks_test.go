@@ -397,8 +397,8 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 	}{
 		{one, claim.RoleTester, "test", "pass", "handoff:" + one + ":1:1:1:tester:testing:a:2:0::pass"},
 		{several, claim.RoleTester, "test", "pass", "handoff:" + several + ":1:1:1:tester:testing:a:3:0::pass"},
-		{reviewed, claim.RoleReviewer, "review", "", "handoff:" + reviewed + ":1:1:1:reviewer:reviewing:a:1:0::"},
-		{reviewedTwice, claim.RoleReviewer, "review", "", "handoff:" + reviewedTwice + ":1:1:1:reviewer:reviewing:a:1:0::"},
+		{reviewed, claim.RoleReviewer, "review", "changes", "handoff:" + reviewed + ":1:1:1:reviewer:reviewing:a:review-2-1:0:" + headSHA + ":fail"},
+		{reviewedTwice, claim.RoleReviewer, "review", "changes", "handoff:" + reviewedTwice + ":1:1:1:reviewer:reviewing:a:review-2-1:0:" + headSHA + ":fail"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			worker := newLiveClaim(t, h, tc.key, tc.role)
@@ -412,8 +412,12 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 				t.Fatalf("seed the %s's row of %s: %v", tc.role, tc.key, err)
 			}
 			written := worker.report(tc.word, 1)
+			commit := ""
+			if tc.role == claim.RoleReviewer {
+				commit = headSHA
+			}
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reported after the task moved", Verdict: tc.verdict,
-				Report: written}))
+				Commit: commit, Report: written}))
 			if got, want := completionKeys(t, h, tc.key), tc.want; len(got) != 1 || got[0] != want {
 				t.Fatalf("the completion keys of %s = %q, want [%q]: the late completion is of task a, at the phase its run is of", tc.key, got, want)
 			}

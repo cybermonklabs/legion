@@ -27,7 +27,8 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 		mergeState record.MergeState
 		wantReason string
 	}{
-		{name: "technical_review", wantReason: "with no review that decides it"},
+		{name: "legacy report without a verdict", wantReason: "the reviewer has not recorded a verdict"},
+		{name: "completion at a confirmed conflict", mergeState: record.MergeStateDirty, wantReason: "GitHub reports that head dirty"},
 		{name: "kept_approval_on_behind_head", mergeState: record.MergeStateBehind, wantReason: "GitHub reports that head behind"},
 		{name: "kept_approval_on_clean_head", mergeState: record.MergeStateClean},
 	} {
@@ -36,31 +37,47 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 			pool := migratedPool(t)
 			engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 			revB := agentClaim(t, key, "rev-b")
-			decision := &record.ReviewDecision{
-				DeferredStuck: &record.DeferredReviewStuck{
-					Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB,
-					HandoffRecord: "review-b", HandoffVersion: 1,
-				},
-			}
-			if tc.mergeState != "" {
+			if tc.mergeState == record.MergeStateDirty {
 				onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, _ TaskScope, pr *record.PullRequest) error {
-					pr.ConflictingHead = ""
-					pr.Mergeability, pr.MergeState = record.MergeabilityMergeable, tc.mergeState
-					pr.Approval = &record.Approval{Yes: true, Head: approvedHead}
-					pr.CheckedHead = pr.HeadSHA
-					pr.CheckRuns = []record.AttemptRun{{Name: "ci", ID: 1, Head: pr.HeadSHA, Conclusion: record.RunSucceeded}}
+					pr.Mergeability, pr.MergeState = record.MergeabilityConflicting, record.MergeStateDirty
 					return engine.store.PutPullRequest(ctx, tx, *pr)
 				})
-				decision.State, decision.Head = "approved", approvedHead
+				entryOnOpenRun(t, pool, key, stepPlace(3).StepPlace("b"), record.RunEntry{Entry: 1, Task: "Review task b."})
+				run := taskRoleRun(t, pool, engine, key, "b", claim.RoleReviewer)
+				report := reviewCompletionOfRun(key, run, ownTaskHeadB, "pass")
+				report.HandoffRecord = "review-b"
+				mustTake(t, "b's reviewer completion", complete(t, pool, engine, "review-b", report))
+				row := taskRoleRow(t, pool, engine, key, "b", claim.RoleReviewer)
+				if row.Decision == nil || row.Decision.DeferredStuck == nil || row.Decision.DeferredStuck.HandoffRecord != report.HandoffRecord {
+					t.Fatalf("b's reviewer row = %+v, want a deferred review after its completion", row)
+				}
+				clockReads(engine, engine.now().Add(classify.NullMergeableTellAfter+time.Minute))
+			} else {
+				row := record.PhaseRow{
+					Issue: key, Role: claim.RoleReviewer, Claim: revB,
+					StepTask: "b", StepPlace: 3, Entry: 1,
+					CompletedAt:   engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+					HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1,
+					Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
+						Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB,
+						HandoffRecord: "review-b", HandoffVersion: 1,
+					}},
+				}
+				if tc.mergeState != "" {
+					onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, _ TaskScope, pr *record.PullRequest) error {
+						pr.ConflictingHead = ""
+						pr.Mergeability, pr.MergeState = record.MergeabilityMergeable, tc.mergeState
+						pr.Approval = &record.Approval{Yes: true, Head: approvedHead}
+						pr.CheckedHead = pr.HeadSHA
+						pr.CheckRuns = []record.AttemptRun{{Name: "ci", ID: 1, Head: pr.HeadSHA, Conclusion: record.RunSucceeded}}
+						return engine.store.PutPullRequest(ctx, tx, *pr)
+					})
+					row.Verdict, row.HandoffCommit = "pass", approvedHead
+					row.Decision.State, row.Decision.Head, row.Decision.Entry = "approved", approvedHead, 1
+				}
+				// Task a's reviewer has the newer entry. The saved wait belongs to b.
+				seedPhase(t, pool, row)
 			}
-			// Task a's reviewer row has the newer entry. The due wait belongs to b.
-			seedPhase(t, pool, record.PhaseRow{
-				Issue: key, Role: claim.RoleReviewer, Claim: revB,
-				StepTask: "b", StepPlace: 3, Entry: 1,
-				CompletedAt:   engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
-				HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1,
-				Decision: decision,
-			})
 
 			before := tasksOf(t, pool, engine, key)["b"]
 			for range 2 {

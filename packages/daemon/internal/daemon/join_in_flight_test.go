@@ -71,7 +71,7 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 			t.Fatalf("stored serial walk: %v", err)
 		}
 		r.test()
-		r.review("APPROVED", phase.Accepting)
+		r.review("approve", phase.Accepting)
 		r.accept()
 		r.retro()
 		r.merge()
@@ -85,7 +85,7 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 		t.Fatalf("post-boot serial walk: %v", err)
 	}
 	r.test()
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()

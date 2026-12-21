@@ -14,7 +14,7 @@ import (
 )
 
 // replayKeptKind is the kind kept_pull_request_facts names a fact of matrix kind by.
-var replayKeptKind = map[string]string{"synchronize": "synchronize", "close": "closed", "merge": "merged", "dequeue": "dequeued", "review": "review",
+var replayKeptKind = map[string]string{"synchronize": "synchronize", "close": "closed", "merge": "merged", "dequeue": "dequeued",
 	"settlement": "checks"}
 
 // replayMatrixSpec is the row of one run of the matrix: the issue of a handoff's run stands in
@@ -233,10 +233,6 @@ func replayCheckRule(t *testing.T, r *replayRow, recorder, kind string, before b
 	case "dequeue":
 		if recorder != "handoff" && rec.MergeQueueReads != 1 {
 			t.Errorf("%s's merge-queue reads = %d, want 1: a dequeue applies whether older or newer than the recording", r.key, rec.MergeQueueReads)
-		}
-	case "review":
-		if recorder != "handoff" && rec.Decision != "approved" {
-			t.Errorf("%s's decision = %q, want approved: a review applies whether older or newer than the recording", r.key, rec.Decision)
 		}
 	case "settlement":
 		if rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result") {

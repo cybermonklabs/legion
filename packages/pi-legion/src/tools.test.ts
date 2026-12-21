@@ -355,7 +355,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
     reason: { type: "string" },
     decision: { type: "string", enum: ["retry", "escalate"] },
     summary: { type: "string" },
-    verdict: { type: "string", enum: ["pass", "pending", "fail"] },
+    verdict: { type: "string", enum: ["pass", "pending", "fail", "approve", "changes"] },
     wake_at: { type: "string" },
     waiting_on: { type: "string" },
     check_opened_at: { type: "string" },
@@ -364,6 +364,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
     plan_reason: { type: "string" },
     // Zod renders a whole number with no stated bound above as the largest safe integer.
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+    commit: { type: "string" },
     failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
     report: { type: "string" },
     event: { type: "string", enum: ["approve", "request_changes", "comment"] },
@@ -566,7 +567,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
     content: [
       {
         type: "text",
-        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`,
+        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, commit, report, failed_tasks; ${refusal}`,
       },
     ],
   });
@@ -1126,16 +1127,15 @@ test("read_release_records reads the window with this session's claim, and repor
 
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
-// no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the deployment or of the issue's plan, are not held: the description names them in other
-// sentences too, so a check of them could not fail. The case holds no word of it.
+// no phase worker gets a separate tool description. Check the public verdict values it gives.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
-  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
+  expect(
+    namesMissing(described[0] ?? "", ["`verdict`", "pass", "fail", "approve", "changes"])
+  ).toEqual([]);
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -2697,7 +2697,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       claimSession("tester"),
       { summary: "x", verdict: "maybe" },
-      "verdict is pass, pending or fail",
+      "verdict is pass, pending, fail, approve or changes",
     ],
     [claimSession("planner"), { summary: "x", phase: "plan" }, 'does not accept field "phase"'],
     [
@@ -2723,7 +2723,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail.",
+      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a review step, send approve or changes. The tester and nonreview custom roles send pass or fail.",
     },
   ]);
   expect(calls).toHaveLength(before);

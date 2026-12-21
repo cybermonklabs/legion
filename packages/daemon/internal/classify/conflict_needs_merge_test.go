@@ -150,6 +150,27 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 	}
 }
 
+func TestAReviewCompletionAtAConfirmedConflictRequestsOnlyANeededMerge(t *testing.T) {
+	const head = "h2"
+	pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head, HeadChecks: record.HeadChecksConcluded}
+	rules := &record.BaseRules{Required: []string{"ci"}}
+	for _, tc := range []struct {
+		state string
+		want  record.ConflictWhy
+	}{
+		{"approved", record.ConflictCheckNotGreen},
+		{"changes_requested", ""},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			reviewer := record.PhaseRow{HandoffRecord: "review", HandoffCommit: head,
+				Decision: &record.ReviewDecision{State: tc.state, Head: head, Entry: 1}}
+			if got := ConflictNeedsMerge(phase.Reviewing, nil, false, phase.Order, &pr, &reviewer, rules, nil); got != tc.want {
+				t.Errorf("conflict with review completion %s = %q, want %q", tc.state, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing.T) {
 	const head = "h2"
 	issue := record.Issue{Phase: phase.Reviewing}

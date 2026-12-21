@@ -243,6 +243,13 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	}
 	switch {
 	case handoff.Verdict == "":
+	case handoff.Role == claim.RoleReviewer:
+		switch handoff.Verdict {
+		case "pass":
+			text += " Reviewer's verdict: approve."
+		case "fail":
+			text += " Reviewer's verdict: changes."
+		}
 	case claim.IsDeploymentRole(handoff.Role):
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)

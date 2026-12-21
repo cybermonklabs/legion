@@ -162,15 +162,11 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	if len(startsOfTask(t, pool, root.Key, claim.RoleMerger, "c")) != 0 {
 		t.Fatal("merge started before the reviewer attested both inputs")
 	}
-	reviewed := completedBy(t, root.Key, claim.RoleReviewer, "reviewer", "c", "")
-	reviewed.Commit, reviewed.HandoffRecord = "joined-2", "fixed-review-report"
-	mustTake(t, "C's completed review", completeRaw(t, pool, engine, "reviewed-c", reviewed))
-	// GitHub reads C's head clean, and a person approves it: the workflow core decides the round,
-	// attests both inputs at joined-2 and moves C on (INFRA-3570 S3).
+	reviewed := reviewCompletionOfRun(root.Key, taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleReviewer), "joined-2", "pass")
+	reviewed.HandoffRecord = "fixed-review-report"
 	cPull.MergeState, cPull.Mergeability, cPull.StateReadAt, cPull.EvidenceReadAt = record.MergeStateClean, record.MergeabilityMergeable, engine.Now(), engine.Now()
 	seedPR(t, pool, cPull)
-	mustTake(t, "C's approval", apply("approved-c", intake.PullRequestReview{Repo: cPull.Repo, Number: cPull.Number, ID: 8001,
-		State: "approved", CommitID: "joined-2", Author: "a-person", AuthorCanWrite: true, SubmittedAt: engine.Now()}))
+	mustTake(t, "C's completed review", completeRaw(t, pool, engine, "reviewed-c", reviewed))
 	for _, id := range []string{"a", "b", "c"} {
 		proveTaskHead(t, pool, engine, root.Key, id)
 	}
@@ -492,95 +488,92 @@ func TestAnImplementingDependentContinuesItsOwnStepsDuringAnInputRepair(t *testi
 	}
 }
 
-func TestReviewRejectionAndCompletionKeepTheReportInEitherOrder(t *testing.T) {
+func TestReviewCompletionReturnsOnlyTheFailedInputWithItsReport(t *testing.T) {
 	t.Parallel()
-	for _, first := range []string{"rejection", "completion"} {
-		t.Run(first+" first", func(t *testing.T) {
-			f := newAttestationFixture(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-			pr := f.pulls["c"]
-			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true,
-				Body: "Full rejection body.\nKeep the second paragraph."}
-			apply := applyFactsRaw(t, f.pool, f.engine)
-			if first == "completion" {
-				mustTake(t, "the report before the event", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report", "a"))
-			}
-			mustTake(t, "the rejection event", apply("rejection", rejection))
-			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
-				t.Fatalf("the rejection did not return A once and preserve C's wait: %+v", tasks)
-			}
-			start := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")[0]
-			if !strings.Contains(start.Task, rejection.Body) || !strings.Contains(start.Task, "head-c") {
-				t.Fatalf("the return dropped the rejection body or its head: %s", start.Task)
-			}
-			if first == "rejection" {
-				wrong := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-c", "c", "")
-				wrong.Commit, wrong.HandoffRecord = "another-head", "wrong-report"
-				if result := completeRaw(t, f.pool, f.engine, "wrong-late-report", wrong); result.Refusal == nil || taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer).Completed() {
-					t.Fatal("a report of another head changed the rejected review")
-				}
-				mustTake(t, "the first valid late report", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
-				messages := attestationMessages(t, f.pool, f.issue.Key)
-				if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "impl-a") ||
-					!strings.Contains(messages[0].Body, rejection.Body) || !strings.Contains(messages[0].Body, "review version 1") {
-					t.Fatalf("the implementation lost the late handoff record or rejection: %+v", messages)
-				}
-			}
-			row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
-			if row.HandoffRecord != "review-report" || row.HandoffVersion != 1 || row.HandoffCommit != "head-c" {
-				t.Fatalf("the first valid report was not preserved: %+v", row)
-			}
-			writtenReport := false
-			for _, write := range stepWrites(t, f.pool, f.issue.Key) {
-				if write.Report != nil && *write.Report == "review-report" {
-					writtenReport = true
-				}
-			}
-			if !writtenReport {
-				t.Fatal("the review's ended step lost its handoff report")
-			}
-			var failed []string
-			if first == "completion" {
-				failed = []string{"a"}
-			}
-			if result := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report", failed...); !result.Duplicate {
-				t.Fatalf("replay did not preserve the report's recorded outcome: %+v", result)
-			}
-			if tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].Counts.Pass != 1 {
-				t.Fatal("the late report or replay returned A twice")
-			}
-		})
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	key := f.issue.Key
+	deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
+	report := reviewCompletion(t, f.pool, key, "head-c", "fail")
+	report.HandoffRecord = "review-report"
+	report.Report = "Full rejection body.\nKeep the second paragraph."
+	report.FailedTasks = []string{"a"}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+
+	wrong := report
+	wrong.Commit = "another-head"
+	if result := apply("wrong-review-head", wrong); result.Refusal == nil || reviewerRowOf(t, f.pool, key, "c").Completed() {
+		t.Fatalf("the wrong review head was not refused without recording a completion: %+v", result)
+	}
+	mustTake(t, "the reviewer's failure of A", apply("review-failed-a", report))
+	tasks := tasksOf(t, f.pool, f.engine, key)
+	if tasks["a"].State != record.TaskRunning || tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
+		t.Fatalf("the completion did not return A once and preserve C's wait: %+v", tasks)
+	}
+	starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "a")
+	if len(starts) != 1 || startClaim(t, key, starts[0]) != agentClaim(t, key, "impl-a") ||
+		!strings.Contains(starts[0].Task, report.Report) || !strings.Contains(starts[0].Task, report.Commit) ||
+		!strings.Contains(starts[0].Task, "review version 1") {
+		t.Fatalf("A's implementation did not receive the review report and its head: %+v", starts)
+	}
+	row := reviewerRowOf(t, f.pool, key, "c")
+	if row.HandoffRecord != report.HandoffRecord || row.HandoffVersion != 1 || row.HandoffCommit != "head-c" {
+		t.Fatalf("the valid report was not preserved: %+v", row)
+	}
+	written := false
+	for _, write := range stepWrites(t, f.pool, key) {
+		if write.Report != nil && *write.Report == report.HandoffRecord {
+			written = true
+		}
+	}
+	if !written {
+		t.Fatal("the review's ended step lost its handoff report")
+	}
+	if result := apply("review-failed-a", report); !result.Duplicate {
+		t.Fatalf("replay did not preserve the report's recorded outcome: %+v", result)
+	}
+	if got := tasksOf(t, f.pool, f.engine, key)["a"].Counts.Pass; got != 1 {
+		t.Fatalf("replay returned A again: %d passes, want 1", got)
 	}
 }
 
-func TestAMultiInputReviewCompletedBeforeItsRejectionRequestsAndAcceptsClarification(t *testing.T) {
+func TestAMultiInputReviewFailureRequiresValidFailedTasks(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
-	mustTake(t, "the undecided completed read", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
-	pr := f.pulls["c"]
-	event := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c",
-		Author: "maintainer", AuthorCanWrite: true, Body: "A failed. B passed."}
-	mustTake(t, "the later multi-input rejection", applyFactsRaw(t, f.pool, f.engine)("rejected", event))
-	messages := attestationMessages(t, f.pool, f.issue.Key)
-	if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "failed_tasks") {
-		t.Fatalf("the reviewer received no actionable durable clarification: %+v", messages)
+	key := f.issue.Key
+	deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
+	report := reviewCompletion(t, f.pool, key, "head-c", "fail")
+	report.Report = "A failed. B passed."
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	for _, tc := range []struct {
+		code   string
+		failed []string
+	}{
+		{code: "FAILED_TASKS_REQUIRED"},
+		{code: "FAILED_TASK_INVALID", failed: []string{"c"}},
+	} {
+		report.FailedTasks = tc.failed
+		result := apply(tc.code, report)
+		if result.Refusal == nil || result.Refusal.Code != tc.code || !result.Unspent {
+			t.Fatalf("review naming %v returned %+v (refusal %+v), want %s, unspent", tc.failed, result, result.Refusal, tc.code)
+		}
+		tasks := tasksOf(t, f.pool, f.engine, key)
+		if tasks["a"].State != record.TaskPassed || tasks["b"].State != record.TaskPassed ||
+			tasks["c"].StepWait != record.StepWaitNone || reviewerRowOf(t, f.pool, key, "c").Completed() {
+			t.Fatalf("refused review recorded a completion, wait, or return: %+v", tasks)
+		}
 	}
-	if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].State != record.TaskPassed || tasks["b"].State != record.TaskPassed {
-		t.Fatal("an ambiguous review guessed a failed input")
-	}
-	refused := f.complete("c", claim.RoleReviewer, "rev-c", "", "invalid-correction", "c")
-	if refused.Refusal == nil || refused.Refusal.Code != "FAILED_TASK_INVALID" {
-		t.Fatalf("an invalid correction was accepted: %+v", refused)
-	}
-	mustTake(t, "the structured correction reusing the report", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report", "a"))
-	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-	if tasks["a"].Counts.Pass != 1 || tasks["a"].State != record.TaskRunning || tasks["b"].State != record.TaskPassed {
-		t.Fatalf("the correction did not return only A once: %+v", tasks)
+
+	report.FailedTasks = []string{"a"}
+	mustTake(t, "the corrected completion with the same report", apply("review-failed-a", report))
+	tasks := tasksOf(t, f.pool, f.engine, key)
+	if tasks["a"].Counts.Pass != 1 || tasks["a"].State != record.TaskRunning || tasks["b"].State != record.TaskPassed ||
+		tasks["c"].StepWait != record.StepWaitAttestation {
+		t.Fatalf("the corrected completion did not return only A once: %+v", tasks)
 	}
 }
 
@@ -1253,53 +1246,58 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	}
 }
 
-// C reviews A alone, and A's own pull request merged. A maintainer requests changes on C's review.
-// The failure names only merged work, which no return can take back, so it is main's: A is not
-// returned, C does not wait for an attestation, C's reviewer is told once that the failure is
-// main's, and its report of that failure is refused FAILED_INPUTS_ON_MAIN. A's implementer is told
-// nothing, and the reviewer is not started again.
-//
-// The faults it catches are a rejection of merged work that leaves C waiting for an attestation no
-// return will bring, a late report that tells A's implementer of a failure it was never returned
-// for, and a rejoin that starts the reviewer again with no word that the failure is main's.
-func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+func TestAReviewFailureOfMergedInputsIsRefusedWithoutReturningWork(t *testing.T) {
 	t.Parallel()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-	merged := f.pulls["a"]
-	merged.State = record.PullRequestMerged
-	seedPR(t, f.pool, merged)
-	reviewers := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c"))
-	pr := f.pulls["c"]
-	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-		CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
-	mustTake(t, "the rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
-	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
-		t.Fatalf("A, whose own pull request merged, after the rejection = %+v, want it passed and not returned", a)
-	}
-	if c := tasks["c"]; c.StepWait == record.StepWaitAttestation {
-		t.Fatalf("C after the rejection of merged work = %+v, want no wait for an attestation no return will bring", c)
-	}
-	told := func(when string) {
-		t.Helper()
-		messages := attestationMessages(t, f.pool, f.issue.Key)
-		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "failure is main's") {
-			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the failure is main's", when, messages)
+	for _, afterTest := range []bool{false, true} {
+		name, steps, agents, place := "review alone", []string{"reviewer"}, []claim.Agent{"rev-c"}, 1
+		if afterTest {
+			name, steps, agents, place = "review after testing", []string{"tester", "reviewer"}, []claim.Agent{"test-c", "rev-c"}, 2
 		}
-	}
-	told("after the rejection")
-	report := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
-	if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
-		t.Fatalf("the reviewer's report of the failure of merged A = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
-	}
-	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
-	})
-	told("after the report and a settle")
-	if again := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c")); again != reviewers {
-		t.Fatalf("C's reviewer starts went from %d to %d: the reviewer was started again on the failure of main", reviewers, again)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: steps, agents: agents, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			key := f.issue.Key
+			merged := f.pulls["a"]
+			merged.State = record.PullRequestMerged
+			seedPR(t, f.pool, merged)
+			if afterTest {
+				deliverStart(t, f.pool, key, "c", claim.RoleTester)
+				mustTake(t, "C's test of merged A", f.complete("c", claim.RoleTester, "test-c", "pass", "passed-testing"))
+			}
+			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
+			before := tasksOf(t, f.pool, f.engine, key)["c"]
+			report := reviewCompletion(t, f.pool, key, "head-c", "fail")
+			report.FailedTasks = []string{"a"}
+			report.Report = "A fails."
+			result := completeRaw(t, f.pool, f.engine, "review-failed-merged-a", report)
+			if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent ||
+				!strings.Contains(result.Refusal.Message, "the failure is main's") {
+				t.Fatalf("the review of merged A = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN explaining why, unspent", result, result.Refusal)
+			}
+			tasks := tasksOf(t, f.pool, f.engine, key)
+			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
+				t.Fatalf("A, whose own pull request merged, after the refusal = %+v, want it passed and not returned", a)
+			}
+			if c := tasks["c"]; c.Place != stepPlace(place) || c.StepWait != record.StepWaitNone || c.JoinAttempt != before.JoinAttempt {
+				t.Fatalf("C after the refusal = %+v, want it still reviewing at join attempt %d with no wait", c, before.JoinAttempt)
+			}
+			if row := reviewerRowOf(t, f.pool, key, "c"); row.Completed() || row.Decision != nil {
+				t.Fatalf("refused review changed C's review row: %+v", row)
+			}
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return f.engine.coreEvents.Settle(ctx, tx, key, "settle:"+key)
+			})
+			if again := startsOfTask(t, f.pool, key, claim.RoleReviewer, "c"); len(again) != 0 {
+				t.Fatalf("the refused review started C's reviewer again: %+v", again)
+			}
+			for _, message := range attestationMessages(t, f.pool, key) {
+				if message.Claim == agentClaim(t, key, "impl-a") {
+					t.Fatalf("A's implementer received a return notice for merged work: %+v", message)
+				}
+			}
+		})
 	}
 }
 
@@ -1541,18 +1539,17 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	}
 }
 
-// The joined reviewer can be told of a failure on merged work without returning it or
-// joining it again. An App review cannot trigger that notice under comment reviews.
-func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+// A stored join must not turn a GitHub review into a return or a failure notice.
+func TestAGitHubReviewOfMergedInputsDoesNotDecideAStoredJoin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		byApp, comment bool
-		want           int
+		author         string
 	}{
-		{name: "writer under comment reviews", comment: true, want: 1},
-		{name: "App under deciding reviews", byApp: true, want: 1},
-		{name: "App under comment reviews", byApp: true, comment: true},
+		{name: "writer under comment reviews", author: "maintainer", comment: true},
+		{name: "App under approve mode", author: testReviewApp, byApp: true},
+		{name: "App under comment reviews", author: testReviewApp, byApp: true, comment: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1566,14 +1563,13 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 			seedPR(t, f.pool, merged)
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
 			pr := f.pulls["c"]
-			reviewer := agentClaim(t, f.issue.Key, "rev-c")
 			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
+				CommitID: "head-c", HeadSHA: "head-c", Author: tc.author, AuthorCanWrite: !tc.byApp, Body: "A fails."}
 			if tc.byApp {
-				rejection.Author, rejection.AuthorCanWrite = testReviewApp, false
-				rejection.Submitted = submittedAt(reviewer, "head-c", 0)
+				run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
+				rejection.Submitted = submittedAt(run.Claim, "head-c", run.Entry.Entry)
 			}
-			mustTake(t, "the joined rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
+			mustTake(t, "the GitHub review of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
 			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
 			})
@@ -1581,31 +1577,20 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 				t.Fatalf("A after the joined rejection = %+v, want it passed and not returned", a)
 			}
-			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != 0 {
+			if c := tasks["c"]; c.Place != before.Place || c.StepWait != before.StepWait || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != before.Counts.Pass {
 				t.Fatalf("C after the joined rejection = %+v, want no attestation wait and no join again", c)
 			}
-			messages := attestationMessages(t, f.pool, f.issue.Key)
-			told := 0
-			for _, message := range messages {
-				if message.Claim == reviewer && strings.Contains(message.Body, "failure is main's") {
-					told++
-				}
+			if row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer); row.Decision != nil || row.Completed() {
+				t.Fatalf("GitHub review changed the joined reviewer's row: %+v", row)
 			}
-			if told != tc.want {
-				t.Fatalf("C's reviewer was told %d times that the failure is main's, want %d: %+v", told, tc.want, messages)
+			if messages := attestationMessages(t, f.pool, f.issue.Key); len(messages) != 0 {
+				t.Fatalf("GitHub review of merged work sent %+v, want no failure notice", messages)
 			}
 		})
 	}
 }
 
-// C implements, and its own reviewer reviews it. A maintainer requests changes on C's pull request.
-// While C's pull request is open, C goes back to its implementer. Once C's own pull request merged
-// into the issue's base, the failure names only merged work, so it is main's: C is not sent back,
-// and C's reviewer is told once that the failure is main's.
-//
-// The fault it catches is the review path asking whether a failure is main's only for a task that
-// implements nothing, so an implementing task's own review sends merged work back.
-func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+func TestAReviewFailureDoesNotReturnItsOwnMergedImplementation(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{false, true} {
 		name := "its pull request open"
@@ -1616,50 +1601,46 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 			t.Parallel()
 			f := newAttestationFixture(t,
 				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			key := f.issue.Key
 			pr := f.pulls["c"]
 			if merged {
 				pr.State = record.PullRequestMerged
 				seedPR(t, f.pool, pr)
 			}
-			// C's implementer passed at the pull request's head, so its reviewer's report has a recorded input.
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
-				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
+				return f.engine.store.SetPassedHead(t.Context(), tx, key, 1, "c", pr.HeadSHA)
 			})
-			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
-			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-				CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C fails."}
-			mustTake(t, "the rejection of C's own review", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
-			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			returned := c.Place == stepPlace(1) || c.Counts.Pass > 0
-			told := 0
-			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
-					told++
+			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
+			report := reviewCompletion(t, f.pool, key, pr.HeadSHA, "fail")
+			report.Report = "C fails."
+			result := completeRaw(t, f.pool, f.engine, "review-failed-c", report)
+			c := tasksOf(t, f.pool, f.engine, key)["c"]
+			if !merged {
+				mustTake(t, "the failure of C's open pull request", result)
+				if c.Place != stepPlace(1) || c.Counts.Pass != 1 {
+					t.Fatalf("C after review of its open pull request = %+v, want one return to implementation", c)
 				}
+				return
 			}
-			if !merged && (!returned || told != 0) {
-				t.Fatalf("C, its pull request open, after its own review's rejection = %+v, told %d times; want it returned, told nothing", c, told)
+			mustTake(t, "the review failure of merged C", result)
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return f.engine.coreEvents.Settle(ctx, tx, key, "settle:"+key)
+			})
+			c = tasksOf(t, f.pool, f.engine, key)["c"]
+			if c.Place == stepPlace(1) || c.Counts.Pass != 0 || len(startsOfTask(t, f.pool, key, claim.RoleImplementer, "c")) != 0 {
+				t.Fatalf("C after the merged work's review and settle = %+v, want no return to implementation", c)
 			}
-			if merged && (returned || told != 1) {
-				t.Fatalf("C, its own pull request merged, after its own review's rejection = %+v, told %d times; want it not sent back, told once", c, told)
+			messages := onMainReviewMessages(t, f.pool, key)
+			if len(messages) != 1 || messages[0].Role != string(report.Claim) ||
+				!strings.Contains(messages[0].Body, "Nothing was sent back") {
+				t.Fatalf("review of merged C sent %+v, want one message to %s explaining why nothing returned", messages, report.Claim)
 			}
-			if merged {
-				report := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
-				if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
-					t.Fatalf("C's own reviewer's report of the failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
-				}
-				applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-					return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
-				})
-				again := 0
-				for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-					if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
-						again++
-					}
-				}
-				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; again != 1 || c.Counts.Pass != 0 {
-					t.Fatalf("after the refused report and a settle, C = %+v, its reviewer told %d times; want C not sent back, told once", c, again)
-				}
+			if writes := stepWrites(t, f.pool, key); !slices.ContainsFunc(writes, func(write record.StepRecord) bool {
+				return write.Task == "c" && write.Role == string(claim.RoleReviewer) &&
+					write.Report != nil && *write.Report == report.HandoffRecord &&
+					write.Result != nil && *write.Result == string(ResultPassed)
+			}) {
+				t.Fatalf("the completed review of merged C did not end its step as passed: %+v", writes)
 			}
 		})
 	}

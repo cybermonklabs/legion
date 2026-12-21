@@ -121,7 +121,7 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	r.implement()
 	r.test()
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()

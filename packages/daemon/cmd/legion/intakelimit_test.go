@@ -13,9 +13,8 @@ import (
 // line. The numbers in it are the derivation's — three windows of 300 s — so a change to the
 // derivation or to the wording fails this row and is read by a person before it ships.
 const derivedIntakeHandlerLimitLine = "intake: one fact's handling is cut after 900s: " +
-	"worker_rpc_timeout_seconds (300) bounds each read a review makes — whether its pull request is recorded " +
-	"and its author's repository permission — and one window more is left for the part nothing bounds, " +
-	"the fact's transaction and its wait on the apply lock\n"
+	"worker_rpc_timeout_seconds (300) bounds the Dispatch event read-back and any issue or repository preparation, " +
+	"one window each — and one window more is left for the part nothing bounds, the fact's transaction and its wait on the apply lock\n"
 
 // Two configurations that differ in one line, `worker_rpc_timeout_seconds`, run through the same
 // check: the check names the intake handler limit when the window derives one above the floor,

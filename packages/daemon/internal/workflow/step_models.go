@@ -158,8 +158,6 @@ func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([
 // pullRequestOf is the repository and number of the pull request fact is of, for a fact of one.
 func pullRequestOf(fact intake.Fact) (string, int, bool) {
 	switch fact := fact.(type) {
-	case intake.PullRequestReview:
-		return fact.Repo, fact.Number, true
 	case intake.PullRequestChecks:
 		return fact.Repo, fact.Number, true
 	case intake.PullRequestMergeability:

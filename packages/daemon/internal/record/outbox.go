@@ -446,22 +446,12 @@ var artifactSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // estimate for the row's place instead (the daemon's pacedCatchUps and deliverNotice).
 var CatchUpHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// mergeForwardRoles is Legion's roles each step of a merge forward may go to: the ask to the
-// implementer, or in merging to the merger, whose merge it is; the hold to a worker of the phase
-// the issue stays in that is neither the role asked, whom the ask tells, nor the architect, whom
-// the checks-red notice tells; the landed to the worker of that phase, the merger included, which
-// in merging made the merge and learns from it to merge the new head as MergedHeadApproval says;
-// the review, which nothing writes, to the reviewer; and the withdrawal to the implementer, whose
-// ask the merger's ends. The
-// hold and the landed go to each role that works the head in the
-// workspace every role of the issue shares: the planner, whose step may follow the implementer's,
-// the tester, the reviewer, and the merger, which is held in merging while another role's merge
-// forward of the head stands (MergeForwardHolds, which names the worker a hold told to wait).
+// A plan can put planning after implementation, so a merge can hold a planner.
+// Another role can still owe the merge when the merger starts, so a merge can also hold a merger.
 var mergeForwardRoles = map[MergeForwardStep][]claim.Role{
 	MergeForwardAsk:       {claim.RoleImplementer, claim.RoleMerger},
 	MergeForwardHold:      {claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
 	MergeForwardLanded:    {claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
-	MergeForwardReview:    {claim.RoleReviewer},
 	MergeForwardWithdrawn: {claim.RoleImplementer},
 }
 

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -26,7 +25,7 @@ import (
 // in engine_dispatch.go's dispatchIssue). Every write of a pull request row in this package goes
 // through it but four, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
-// its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
+// its second read (conflictConfirmDone), a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
 // (clearMergeForward), and the answer to a queued pre-upgrade forward-merge read.
 // Routing them through one function is what makes forgetting it hard rather than easy.
@@ -134,7 +133,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		return err
 	}
 	if recording {
-		if err := e.noteRecorded(ctx, tx, pr); err != nil {
+		if err := intake.NoteRecorded(ctx, tx, intake.PullRequestNamesOf(e.cfg.RepositoryRenames, pr.Repo), pr.Number); err != nil {
 			return err
 		}
 	}
@@ -142,44 +141,6 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
-}
-
-// noteRecorded tells intake that this fact recorded pr as a new row, under both names of its pair
-// (intake.NoteRecorded), so the facts kept for it apply after this fact's handlers.
-func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	return intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number)
-}
-
-// PullRequestNames is intake's ReviewResolver's: repo and the other name of its configured rename
-// pair, the names a pull request of repo can be kept under (intake.PullRequestNamesOf).
-func (e *Engine) PullRequestNames(repo string) []string {
-	return intake.PullRequestNamesOf(e.cfg.RepositoryRenames, repo)
-}
-
-// Logger is intake's ReviewResolver's: the engine's log, where a recording writes the give-up of a
-// kept review GitHub reports gone.
-func (e *Engine) Logger() *slog.Logger { return e.log }
-
-// Project is intake's ReviewResolver's: the project this engine records pull requests for, whose
-// kept reviews alone a recording reads before it applies them.
-func (e *Engine) Project() string { return e.cfg.Project }
-
-// GiveUpGoneReview is intake's ReviewResolver's: it gives up the kept review id GitHub reports gone
-// through the engine's records (record.Store.GiveUpGoneKeptReview), in the recording's transaction
-// tx, at the engine's clock, so the daemon's records wake the notice that counts it on commit.
-func (e *Engine) GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, lastError string) (record.IntakeFailure, bool, error) {
-	return e.store.GiveUpGoneKeptReview(ctx, tx, id, lastError, e.now())
-}
-
-// ResolveKeptReview is intake's ReviewResolver: a review kept while its pull request was not
-// recorded, with the reads its webhook would have taken had the pull request been recorded made
-// now, before the transaction that records the pull request applies it (Config.ResolveReview). With
-// no reader configured the review is answered as it was kept.
-func (e *Engine) ResolveKeptReview(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error) {
-	if e.cfg.ResolveReview == nil {
-		return review, nil
-	}
-	return e.cfg.ResolveReview(ctx, review)
 }
 
 // KeptFact is intake's Keeper: a close or a merge of a pull request the record holds no row of,

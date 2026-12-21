@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -933,21 +932,146 @@ func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T
 	}
 }
 
-// A completion that arrives after the issue has left its role's phase - the reviewer's, once its
-// own request for changes moved the issue to implementing - is of the phase the role left, and the
-// workflow core records it there for the next phase to read (its left-phase rule): the daemon writes
-// the reviewer's report as the review record and the row names it.
+func reviewCompletionWorker(t *testing.T, h *harness) liveClaim {
+	t.Helper()
+	const key = "LEGION-208"
+	seedIssueAt(t, h, key, phase.Reviewing)
+	seedPullRequest(t, h, key, headSHA)
+	seedEntry(t, h, key, claim.RoleReviewer, 1)
+	reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+	takeTask(t, h, reviewer.token, "outbox:review", "Review the change.", 1, 1)
+	return reviewer
+}
+
+func TestAReviewStepsVerdictWithItsCommitFillsItsReviewDecision(t *testing.T) {
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	reviewer := reviewCompletionWorker(t, h)
+	report := reviewer.report("review", 1)
+	completion(t, h.complete(HandoffCompleteRequest{
+		GrantID: reviewer.grant(t), Summary: "approved", Verdict: "approve", Commit: headSHA, Report: report,
+	}))
+
+	if decision := reviewerDecision(t, h); decision == nil || decision.State != "approved" || decision.Head != headSHA {
+		t.Fatalf("review decision = %+v, want approved at %s", decision, headSHA)
+	}
+	row := phaseRowOf(t, h, reviewer.issue, claim.RoleReviewer)
+	if row == nil || row.HandoffRecord != h.writtenRecord(report).ID || row.HandoffSession != reviewer.session {
+		t.Fatalf("reviewer's row = %+v, want the review report under its session %s", row, reviewer.session)
+	}
+}
+
+func TestAReviewVerdictWithNoCommitIsRefused(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	reviewer := reviewCompletionWorker(t, h)
+	refused(t, h.complete(HandoffCompleteRequest{
+		GrantID: reviewer.grant(t), Summary: "approved", Verdict: "approve", Report: reviewer.report("review", 1),
+	}), http.StatusBadRequest, "VERDICT_COMMIT_REQUIRED")
+	assertNoReviewCompletion(t, h, facts)
+}
+
+func TestAnotherClaimsReviewVerdictIsRefused(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	reviewer := reviewCompletionWorker(t, h)
+	token, err := claim.AgentToken(testProject, reviewer.issue, "reviewer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, boot := h.launchAs(reviewer.tree, reviewer.issue, claim.RoleReviewer, token)
+	const session = "ses_other_reviewer"
+	other := liveClaim{h: h, token: token, session: session, secret: h.registered(boot, session).Secret,
+		tree: reviewer.tree, issue: reviewer.issue}
+	working(t, h, token, other.issue)
+
+	refused(t, h.complete(HandoffCompleteRequest{
+		GrantID: other.grant(t), Summary: "approved", Verdict: "approve", Commit: headSHA, Report: other.report("review", 1),
+	}), http.StatusForbidden, "VERDICT_CALLER_FORBIDDEN")
+	assertNoReviewCompletion(t, h, facts)
+}
+
+func TestAModernReviewCompletionRequiresAReviewVerdict(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	reviewer := reviewCompletionWorker(t, h)
+	for _, verdict := range []string{"", "pass", "fail", "pending", "other"} {
+		t.Run(verdict, func(t *testing.T) {
+			req := HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Verdict: verdict,
+				Commit: headSHA, Report: reviewer.report("review", 1)}
+			answer := h.request(http.MethodPost, "/legion/v1/handoff/complete", req,
+				http.Header{pluginContractHeader: {fmt.Sprint(entryNumber(reviewerCompletionVerdictContract) - 1)}})
+			refused(t, answer, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
+			assertNoReviewCompletion(t, h, facts)
+		})
+	}
+}
+
+func TestAStaleReviewerPassIsApproveAndFailIsChanges(t *testing.T) {
+	for _, tc := range []struct{ old, modern, verdict string }{
+		{old: "pass", modern: "approve", verdict: "pass"},
+		{old: "fail", modern: "changes", verdict: "fail"},
+	} {
+		t.Run(tc.old, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			reviewer := reviewCompletionWorker(t, h)
+			h.makeStale(t, reviewer.token, reviewer.session, reviewer.secret, entryNumber(reviewerCompletionVerdictContract)-1)
+			req := HandoffCompleteRequest{Summary: "reviewed", Commit: headSHA, Report: reviewer.report("review", 1)}
+
+			req.GrantID = reviewer.grant(t)
+			message := refused(t, h.complete(req), http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
+			if !strings.Contains(message, "pass (approve)") || !strings.Contains(message, "fail (changes)") {
+				t.Fatalf("refusal = %q, want both review verdicts and their pre-entry spellings", message)
+			}
+			assertNoReviewCompletion(t, h, facts)
+
+			req.Verdict, req.GrantID = tc.old, reviewer.grant(t)
+			completion(t, h.complete(req))
+			if fact := lastCompletion(t, facts); fact.Verdict != tc.verdict || fact.Commit != headSHA {
+				t.Fatalf("review fact = %+v, want %s at %s", fact, tc.verdict, headSHA)
+			}
+
+			req.Verdict, req.GrantID = tc.modern, reviewer.grant(t)
+			refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+			if len(facts.recorded()) != 1 || len(h.handoffs.written) != 1 {
+				t.Fatal("the same verdict under its other spelling applied another completion or wrote another report")
+			}
+		})
+	}
+}
+
+func assertNoReviewCompletion(t *testing.T, h *harness, facts *factRecorder) {
+	t.Helper()
+	if len(facts.recorded()) != 0 || len(h.handoffs.written) != 0 {
+		t.Fatalf("the refusal applied %+v and wrote %+v, want neither", facts.recorded(), h.handoffs.written)
+	}
+}
+
+func TestTheTestersCompletionIsUnchanged(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-208"
+	seedIssueAt(t, h, key, phase.Testing)
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	req := HandoffCompleteRequest{Summary: "tests ran", Report: tester.report("test", 1)}
+	for _, verdict := range []string{"", "approve", "changes"} {
+		req.Verdict, req.GrantID = verdict, tester.grant(t)
+		refused(t, h.complete(req), http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
+	}
+	assertNoReviewCompletion(t, h, facts)
+
+	req.Verdict, req.GrantID = "pass", tester.grant(t)
+	completion(t, h.complete(req))
+	if fact := lastCompletion(t, facts); fact.Role != claim.RoleTester || fact.Verdict != "pass" || fact.Commit != "" || fact.Session != tester.session {
+		t.Fatalf("tester fact = %+v, want the tester's pass with no commit under %s", fact, tester.session)
+	}
+}
+
+// A review completed after the task moved back can still leave its report without deciding a round.
 func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
-	// The reviewer's run of reviewing, step 4 of the default plan, which its request for changes
-	// ended when it moved the task back to its implementer's step: the run the late completion is
-	// of (record.Run.Phase).
-	ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+	takeTask(t, h, reviewer.token, "outbox:left-review", "Review the change.", 1, 1)
 	report := reviewer.report("review", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Report: report}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed",
+		Commit: headSHA, Verdict: "changes", Report: report}))
 	written := h.writtenRecord(report)
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != written.ID || row.HandoffReport != report ||
 		row.HandoffSession != reviewer.session || written.Phase != "review" {
@@ -956,20 +1080,17 @@ func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 	assertIssuePhase(t, h, phase.Implementing)
 }
 
-// The reviewer's own approval moves the issue on as well: the review event takes reviewing to the
-// task's next step, accepting in the default steps this issue walks, the architect's sign-off and
-// a phase that ends with no handoff record, before the reviewer's completion lands. That
-// completion is still of reviewing, the phase the reviewer left, so the route reads its own new
-// review record back against reviewing's word rather than refusing a record for accepting, and
-// the engine records it on the reviewer's row and leaves the issue in accepting for the architect.
+// A late completion must not replace a decision that is already recorded.
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	seedApproval(t, h, "LEGION-208", "ccddee")
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
+	takeTask(t, h, reviewer.token, "outbox:left-review", "Review the change.", 1, 1)
 	own := reviewer.report("review", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved", Report: own}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved",
+		Commit: "ccddee", Verdict: "approve", Report: own}))
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != h.writtenRecord(own).ID || row.HandoffVersion != 1 {
 		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming the record of %s, version 1", row, own)
 	}

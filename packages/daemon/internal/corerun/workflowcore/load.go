@@ -207,8 +207,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventPullRequest:
 		var reviewFallback *record.PullRequest
-		if e.PullRequest.Cause == workflow.CauseReview || e.PullRequest.Cause == workflow.CauseDeferredReviewExpired {
-			reviewFallback, _ = ctx.Value(reviewRoundPullKey{}).(*record.PullRequest)
+		if e.PullRequest.Cause == workflow.CauseDeferredReviewExpired {
+			reviewFallback, _ = ctx.Value(deferredReviewPullKey{}).(*record.PullRequest)
 		}
 		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, reviewFallback, &s); err == nil {
 			// The handler wrote the head it moved the pull request to before this event: the state

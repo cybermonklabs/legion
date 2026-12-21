@@ -96,7 +96,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	r.plan()
 	r.implement()
 	r.test()
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	r.accept()
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.retro()
@@ -126,7 +126,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 		t.Fatalf("%s, given `implementer reviewer tester`, opened its gate at %s, want implementing", reordered, first)
 	}
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
-	r.review("APPROVED", phase.Testing)
+	r.review("approve", phase.Testing)
 	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), r.lastStepInto())
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.retro()
@@ -265,7 +265,7 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
 	}
-	r.review("APPROVED", phase.Retro)
+	r.review("approve", phase.Retro)
 	r.retro()
 	r.merge()
 	r.waitPhase(phase.Done)

@@ -1354,7 +1354,7 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *l
 	case "pr":
 		decoded.fact, decoded.foreign, err = decodePullRequest(repository, links, raw)
 	case "review":
-		decoded.fact, decoded.unread, err = decodeReview(repository, links, raw)
+		decoded.fact = decodeReview(repository, links, raw)
 	case "push":
 		decoded.fact, err = decodePush(repository, links, raw)
 	case "checks":
@@ -1516,43 +1516,15 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 	return repository.String()
 }
 
-// decodeReview decodes a review event: a submitted review, and a dismissed one (GitHub's action
-// `dismissed`, whose review state reads `dismissed`), which the workflow core takes back the
-// decisions of and which resets the approval of the task's own pull request (INFRA-3570 spec v117,
-// R13: "a dismissal"). Every other review action decides nothing and is no fact.
-func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
+// A submitted or dismissed review can change which review requests GitHub still holds open.
+// Only GitHub's fresh merge-state answer, not the webhook's review state, can clear that wait.
+func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) Fact {
 	number, action, ok := githubIdentity(raw)
 	if !ok || action != "submitted" && action != "dismissed" {
-		return nil, nil, nil
+		return nil
 	}
-	state, _ := rawString(raw, "state")
-	if action == "dismissed" {
-		state = "dismissed"
-	}
-	commitID, _ := rawString(raw, "commit_id")
-	headSHA, _ := rawString(raw, "head_sha")
-	author, _ := rawString(raw, "author")
-	body, _ := rawString(raw, "body")
-	// The listener carries GitHub's review id as a decimal string; one that predates it carries
-	// none, and the review is then ordered by when it is processed.
-	var id int64
-	if text, ok := rawString(raw, "review_id"); ok && text != "" {
-		parsed, err := strconv.ParseInt(text, 10, 64)
-		if err != nil || parsed <= 0 {
-			return nil, nil, fmt.Errorf("review_id %q is not a positive integer", text)
-		}
-		id = parsed
-	}
-	// submitted_at is GitHub's RFC 3339 time; a listener that predates it carries none. One that
-	// cannot be read is taken as none, and reported: a review without a time is ordered by its id,
-	// so it is recorded rather than lost as poison.
-	submittedAt, ok := rawTimestamp(raw, "submitted_at")
-	var unread []string
-	if !ok {
-		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
-	}
-	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
-		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body}, unread, nil
+	head, _ := rawString(raw, "head_sha")
+	return PullRequestReviewRequests{Repo: linkName(links, repository, number), Number: number, HeadSHA: head}
 }
 
 // decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or

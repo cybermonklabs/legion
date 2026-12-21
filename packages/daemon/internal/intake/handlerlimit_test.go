@@ -11,23 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The three rows of this file hold the relation dispatch://INFRA-1574 put in the place of the
-// fixed ten-minute intake handler limit: the limit one fact's handling runs under is derived from
-// the acknowledgement window that bounds each of that fact's reads, so a deployment which widens
-// worker_rpc_timeout_seconds widens the limit with it, instead of leaving a review's two
-// bounded reads to fill a limit that never moved. The relation is worth a test of its own because
-// nothing in the daemon refuses a configuration that breaks it: a window wide enough for the
-// reads to outlast a fixed limit would simply have every review cut, over and over, with the cut
-// warning as its only sign.
-//
-// The first row is the derivation itself, over the windows a legion.yaml can carry, and it drives
-// the one path the daemon's own configuration takes to that derivation, normalizedSpec. The
-// second is the guard on the count the derivation multiplies: boundedReadsPerFact is a constant,
-// and only a row that walks ConsumerSpec's own fields can notice when a read is added to the spec
-// and the constant is left behind. The third is the witness, on a live consumer, that what the
-// derivation promises is what a review's handling is actually given: one whole window for each
-// bounded read, and the handling as a whole inside the derived limit.
-
 // maxTimerWindow is the largest worker_rpc_timeout_seconds a legion.yaml may carry: the largest
 // whole number of seconds whose milliseconds fit a signed 32-bit timer, the bound both daemons
 // hold every duration key to (maxTimerSeconds in
@@ -127,62 +110,32 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 	}
 }
 
-// reviewBoundedReads are the ConsumerSpec function fields a review fact's handling reads, by field
-// name, with what each one reads: the reads boundedReadsPerFact counts, each of them cut at one
-// AckWait inside handleMessage and made one after another, so they add up rather than overlap.
-var reviewBoundedReads = map[string]string{
-	"ReviewPermission": "whether the review's author may write to the repository, which is what lets the review decide a round (resolveReviewPermission)",
+// boundedFactReads take an acknowledgement window inside the handling of a fact.
+var boundedFactReads = map[string]string{
+	"PrepareRepository":        "prepare the repository for an issue event after read-back",
+	"PrepareArtifact":          "prepare the issue for an artifact event after read-back",
+	"ReadDispatchEvent":        "read back an issue event before preparation",
+	"ReadDispatchProjectEvent": "read back a project event without preparation",
+	"ReadHeadCommits":          "read the recorded head and compare the commits before applying a head move",
 }
 
-// otherFactBoundedReads are the ConsumerSpec function fields the handling of some message other
-// than a review reads, by field name, with the message that makes the read and why its handling
-// makes fewer of them than a review's does. They are bounded reads like the two above, and they
-// are not counted, because boundedReadsPerFact is the most any one handling makes and no handling
-// here makes more than two: a Dispatch fact's read-back and then its one preparation.
-var otherFactBoundedReads = map[string]string{
-	"PrepareRepository":        "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and the review resolver does not touch it: one read in all beside its read-back",
-	"PrepareArtifact":          "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all beside its read-back",
-	"ReadDispatchEvent":        "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, as many as a review's",
-	"ReadDispatchProjectEvent": "a project rank cue reads one stored project event before it applies (readDispatchFact), instead of ReadDispatchEvent, and takes no preparation: one bounded window",
-	"ReadHeadCommits":          "a synchronize, close, reopen or merge of a pull request reads the commits its new head brought before it is applied (readHeadCommits): one AckWait window holds the recorded-head read and the GitHub comparison; the review resolver does not read these facts",
-	"WatchedRunReplaced":       "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
+// consumerSpecOutsideFactBudget lists hooks that do not take a fact's acknowledgement window.
+var consumerSpecOutsideFactBudget = map[string]string{
+	"RankWatch":          "check the in-process rank watch",
+	"WakeOutbox":         "signal the outbox after a give-up commits",
+	"DispatchGivenUp":    "wake issue reconciliation after a give-up commits",
+	"DispatchGap":        "signal a gap while opening a consumer",
+	"Connect":            "dial a consumer's NATS connection outside fact handling",
+	"WatchedRunReplaced": "read a failed workflow run under its own fixed bound, outside the fact path",
 }
 
-// consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
-// name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
-var consumerSpecNotReads = map[string]string{
-	"RankWatch":       "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
-	"WakeOutbox":      "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
-	"DispatchGivenUp": "the issue reconcile's wake a give-up of a Dispatch message calls once its transaction has committed, after the handling; it records the issue under a mutex, signals a channel and waits on nothing",
-	"DispatchGap":     "the issue reconcile's wake the creation of the Dispatch consumer past a gap calls, at an open of the consumers, outside every handling; it marks a flag under a mutex, signals a channel and waits on nothing",
-	"Connect":         "the dial of one fresh consumer name's own NATS connection, which the consumers make when they open, create or read a consumer (OpenConsumers, SetRepositories, SetRankProjects, Lag) on fresh names; no fact's handling calls it",
-}
-
-// recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot
-// find: recordedPullRequest asks the pool whether the review's pull request is recorded, under
-// one AckWait of its own and before either GitHub read, and it reads the pool the Consumers were
-// opened on rather than a function field of the spec, so ConsumerSpec has no field for it to be
-// classified as. The row below names it here, by hand, because leaving it out would make the
-// count come to one less than boundedReadsPerFact and the guard would read as a derivation that
-// overcounts.
-const recordedPullRequestRead = 1
-
-// This row is the guard that keeps boundedReadsPerFact honest, and it is the one thing in the
-// tree that can: the constant is the count of the bounded reads one fact's handling makes, the
-// derivation multiplies it, and a read added to ConsumerSpec later compiles, runs and is bounded
-// at AckWait without a single existing test noticing that the limit no longer covers it. So the
-// row reads ConsumerSpec's own function fields, the way
-// packages/daemon/internal/api/settings_test.go reads config.Config's
-// (settingsConfigTypes, TestSettingsOfClassifiesEveryConfigField), and holds every one of them to
-// exactly one of three tables: a bounded read a review makes, a bounded read the handling of some
-// other message makes, or no read at all. A field in none of them fails this row by name, so
-// whoever adds the read has to say which it is and bring boundedReadsPerFact with them.
+// A new callback must say whether it spends a window in the fact path. Otherwise
+// adding a read that the budget does not cover would leave the derivation tests green.
 func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
 	t.Parallel()
 	tables := map[string]map[string]string{
-		"reviewBoundedReads":    reviewBoundedReads,
-		"otherFactBoundedReads": otherFactBoundedReads,
-		"consumerSpecNotReads":  consumerSpecNotReads,
+		"boundedFactReads":              boundedFactReads,
+		"consumerSpecOutsideFactBudget": consumerSpecOutsideFactBudget,
 	}
 	spec := reflect.TypeFor[ConsumerSpec]()
 	seen := map[string]bool{}
@@ -205,10 +158,9 @@ func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
 		switch len(in) {
 		case 1:
 		case 0:
-			t.Errorf("ConsumerSpec.%s is in none of reviewBoundedReads, otherFactBoundedReads and consumerSpecNotReads: decide whether a review's handling makes this read, whether the handling of some other message does, or whether it is no read at all, put it in one of the three tables, and have boundedReadsPerFact count it where it counts",
-				field.Name)
+			t.Errorf("ConsumerSpec.%s is unclassified: say whether it takes a window in the fact path", field.Name)
 		default:
-			t.Errorf("ConsumerSpec.%s is in more than one table (%v): a read a review makes, a read another message makes and no read at all are three different things for the limit", field.Name, in)
+			t.Errorf("ConsumerSpec.%s appears in multiple classifications: %v", field.Name, in)
 		}
 	}
 	for name, table := range tables {
@@ -217,13 +169,6 @@ func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
 				t.Errorf("%s names %s, which is no function field of ConsumerSpec", name, field)
 			}
 		}
-	}
-
-	// And the count itself: a review's reads are the one the spec carries plus the one it does
-	// not (recordedPullRequestRead), and that is the number the derivation gives a window each.
-	if counted := len(reviewBoundedReads) + recordedPullRequestRead; counted != boundedReadsPerFact {
-		t.Errorf("a review's handling makes %d bounded reads (%d function fields of ConsumerSpec and recordedPullRequest), while boundedReadsPerFact is %d: HandlerLimitFor gives each read a window, so the two must agree",
-			counted, len(reviewBoundedReads), boundedReadsPerFact)
 	}
 }
 
@@ -257,34 +202,6 @@ func (r *recordedDeadline) read() (called, hasDeadline bool, remaining time.Dura
 	return r.called, r.hasDeadline, r.remaining
 }
 
-// reviewApproval is the captured review envelope with its payload rewritten to carry a review id;
-// the capture names an author and an approval already, which is what makes the review decide a
-// round and so makes resolveReviewPermission read. The payload is rewritten the way
-// TestDecodingCarriesTheReviewOrder rewrites it: the envelope carries its payload as JSON text, so
-// the text is parsed, changed and written back.
-func reviewApproval(t *testing.T) []byte {
-	t.Helper()
-	var envelope map[string]any
-	if err := json.Unmarshal(capturedGitHubEnvelope(t, "review.json"), &envelope); err != nil {
-		t.Fatalf("parse the captured review: %v", err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
-		t.Fatalf("parse the captured review's payload: %v", err)
-	}
-	payload["review_id"] = "5325101010"
-	text, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("encode the review's payload: %v", err)
-	}
-	envelope["payload"] = string(text)
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatalf("encode the review: %v", err)
-	}
-	return data
-}
-
 // readSlack is how much less than a whole acknowledgement window a bounded read may be left with
 // before this row calls the window broken. A read's context is made with
 // context.WithTimeout(work, spec.AckWait) at the moment the read is reached, so what it loses is
@@ -295,19 +212,9 @@ func reviewApproval(t *testing.T) []byte {
 // anything other than the window (a third of it, say, or the limit itself) fails the row.
 const readSlack = 5 * time.Second
 
-// This row is the witness on a real consumer that the derived limit is not just arithmetic: a
-// review fact, whose handling makes both bounded reads, is published to the daemon's own GitHub
-// durable, and each step says what deadline it was handed. The one the spec carries gets a whole
-// acknowledgement window, and the handler — the last thing the handling reaches, past every read —
-// still has more than both windows left, under the derived limit. That is the claim the issue's
-// change makes, and no unit test of HandlerLimitFor can make it: it depends on handleMessage
-// nesting each read's bound under the work context and on consumeMessage building that work
-// context from the spec's own limit.
-//
-// It waits for nothing. The window is wide (ten minutes derives thirty) exactly so that no
-// deadline here can pass while the row runs, and the fact is handled the moment it is delivered;
-// what the row measures are deadlines, not elapsed time.
-func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
+// Dispatch read-back and repository preparation give two real reads on a single fact.
+// Observe their deadlines without using elapsed time to decide whether they fit.
+func TestADispatchIssueFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
@@ -321,16 +228,20 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 		t.Fatalf("HandlerLimitFor(%s) = %s, %t; want %s and a derived limit, which is what this row runs the consumer under", spec.AckWait, limit, derived, want)
 	}
 
-	var permission, handler recordedDeadline
-	spec.ReviewPermission = func(ctx context.Context, _ PullRequestReview) (bool, error) {
-		permission.record(ctx)
-		return true, nil
+	feed := newDispatchFeed()
+	payload := dispatchEventEnvelope(t, feed, 1, "issue.updated", map[string]any{
+		"key": "CAPTURE-3", "status": "todo", "title": "widgets", "rank": "A", "labels": []string{},
+		"resolved_repo": "sjawhar/legion", "blocked_by": []string{},
+	})
+	var readBack, preparation, handler recordedDeadline
+	spec.ReadDispatchEvent = func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		readBack.record(ctx)
+		return feed.read(ctx, key, id)
 	}
-
-	// The workflow applies a review only to a pull request it records, and a review of any other
-	// is acknowledged before either GitHub read is reached (recordedPullRequest), so the row
-	// records the pull request the captured review names first.
-	recordPullRequest(t, pool, "LEGION-208", 42)
+	spec.PrepareRepository = func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error) {
+		preparation.record(ctx)
+		return issue, nil
+	}
 
 	stop := startConsume(t, js, spec, pool, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
 		handler.record(ctx)
@@ -338,15 +249,20 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	}))
 	defer stop()
 
-	published := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42.review", reviewApproval(t))
-	waitAcknowledged(t, stream, githubConsumerName(spec.Project), published)
+	published := publishAt(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", payload)
+	waitAcknowledged(t, stream, dispatchConsumerName(spec.Project), published)
 
-	for _, read := range []struct {
+	reads := []struct {
 		name     string
 		recorded *recordedDeadline
 	}{
-		{"the review author's repository permission", &permission},
-	} {
+		{"Dispatch's stored event", &readBack},
+		{"the issue's repository preparation", &preparation},
+	}
+	if len(reads) != boundedReadsPerFact {
+		t.Fatalf("a Dispatch issue uses %d bounded reads, want the budget of %d", len(reads), boundedReadsPerFact)
+	}
+	for _, read := range reads {
 		called, hasDeadline, remaining := read.recorded.read()
 		if !called {
 			t.Fatalf("%s was never read: the row cannot say what window a read it did not make was given", read.name)

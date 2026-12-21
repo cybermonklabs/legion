@@ -482,12 +482,8 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // (acceptanceHandoff): it raises no entry and writes no completion, so the move out of it, which the
 // core's settle of attestations makes once its sign-off passed it, carries an empty report of the
 // architect's, and that report is an empty row of the architect's at accepting, with no row read.
-// Every other report is a row whose work stands as the core reads it: a completion the record
-// holds, the completion the core made from the report this apply's step applied where the start it
-// owes carries that report and the record holds none (appliedRow), or the reviewer's own approval
-// (ownApproval), on which the core can move the task on before the reviewer completes.
-// A report neither the record holds nor this step applied is an error.
-// A review rejection without a handoff takes the no-report route in reportOf.
+// The core may replace the report's row when it returns a task to the same step. In that case,
+// use the completion applied in this transaction (appliedRow).
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
@@ -499,7 +495,7 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	var found record.PhaseRow
 	var place int64
 	for _, row := range rows {
-		stands := row.Completed() || !row.CompletedAt.IsZero() || ownApproval(row)
+		stands := row.Completed() || !row.CompletedAt.IsZero()
 		noStep := row.StepTask == "" && row.StepPlace == 0
 		if string(row.Role) != h.Role || row.StepTask != on.line.task.Task && !noStep || !stands || row.HandoffVersion != int(h.Version) ||
 			row.HandoffSession != h.Session || row.HandoffReport != h.Body || row.HandoffCommit != h.Head || row.Verdict != h.Verdict ||
@@ -531,14 +527,6 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 func acceptanceHandoff(h workflow.Handoff) bool {
 	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" &&
 		h.Verdict == "" && h.Summary == ""
-}
-
-// ownApproval says whether row holds a review's approval no person gave, the reviewer's own: the
-// core reads a step's work as standing once its row completed or on that approval (its settle of
-// attestations, internal/core/workflow's doc.go), so a move it makes on that approval carries the
-// row before the reviewer completes it.
-func ownApproval(row record.PhaseRow) bool {
-	return row.Decision != nil && row.Decision.State == workflow.DecisionApproved && !row.Decision.Person
 }
 
 // raised fails unless the run of o's role at o's place that raised its latest entry there holds the
@@ -1156,7 +1144,7 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 		return c.flow.ReleaseHeldStep(ctx, tx, issue, m.line.task.Task, record.ObligationRef{}, 0, time.Time{})
 	}
 	if m.state == workflow.TaskRunning {
-		report, err := c.lastReport(ctx, tx, issue.Key, m.line, m.from)
+		report, err := c.lastReport(ctx, tx, issue.Key, m.line.task.Task)
 		if err != nil {
 			return err
 		}
@@ -1170,26 +1158,17 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task)
 }
 
-// lastReport is the report of the step at the core's place from, the one a move from there left,
-// on l's task: that step's row where it is the reviewer's own approval (ownApproval), the row whose
-// work stands before the reviewer completes, as handoffOf reads a report; else the completed phases
-// row of l's task whose completion is the latest, the zero row for none. An approval holds no
-// moment of its completion to order it by, so only the step the move left reads one: an approval an
-// earlier step's row still holds is no report of a later step's move.
-func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line, from int64) (record.PhaseRow, error) {
+func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue, task string) (record.PhaseRow, error) {
 	rows, err := c.store.Phases(ctx, tx, issue)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}
 	var last record.PhaseRow
 	for _, row := range rows {
-		if row.StepTask != l.task.Task {
+		if row.StepTask != task {
 			continue
 		}
 		completed := row.Completed() || !row.CompletedAt.IsZero()
-		if !completed && ownApproval(row) && from >= 1 && l.rowPlace(row) == from {
-			return row, nil
-		}
 		if completed && row.CompletedAt.After(last.CompletedAt) {
 			last = row
 		}

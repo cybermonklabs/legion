@@ -68,7 +68,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`.
+  A person's Dispatch status write, the controller's `set_status` and GitHub's merge events can also move phases.
 
 - A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
 
@@ -102,10 +103,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
 
-- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
-  Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
-  A review, dismissal or request for changes outside a standing review round does not move the task or restart a step.
-  At the merge, the core keeps a pass at the approved head or through a chain of forward merges of the repository's default branch; otherwise it starts the stale steps again without moving the task off its merge.
+- The workflow reads a review verdict only from the completion of the claim running that review step. The completion binds `approve` or `changes` to the commit the reviewer read.
+  `submit_review` publishes findings as a GitHub comment review. In `review_on_github: approve` it also lets the reviewer satisfy a required repository approval separately. Neither submission decides the workflow.
+  A forward merge of `main` keeps the verdict at the approved commit. A fresh GitHub approval of the resulting head is only for repository protection. When new work makes a pass stale at the merge, the workflow reruns the stale steps without moving the task off its merge.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.

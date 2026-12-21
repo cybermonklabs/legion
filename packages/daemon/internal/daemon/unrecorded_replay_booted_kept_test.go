@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -55,38 +54,15 @@ func replayChanged(rec replayRecord, kind string) string {
 		return "the merge"
 	case kind == "dequeue" && rec.MergeQueueReads != 1:
 		return "the dequeue's merge-queue read"
-	case kind == "review" && rec.Decision != "approved":
-		return "the review's decision"
 	case kind == "settlement" && (rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result")):
 		return "the settlement's checks"
 	}
 	return ""
 }
 
-// c-unrecorded-replay's condition test, through startDaemon. At this head every fact still holds
-// the fact lock (C3 is not merged), so the scopes it asserts at step 2's head (the shared barrier,
-// no tree key, no legion.apply_fact) are C3's; this test holds what main can show.
-//
-//   - keeps only its fact: a synchronize, a close, a merge, a dequeue, a review and a check
-//     settlement of a pull request the daemon does not record, each delivered by the booted
-//     consumer, commit only their kept fact: no row of the pull request, no outbox row of its issue,
-//     and no handler applies it.
-//   - a linked close and a linked merge: where the issue links the pull request, the fact keeps
-//     itself and queues the read of its link (record.PullRequestLinkRead), the link's own read held
-//     unrun.
-//   - a kept review reads nothing until it applies: a person's review whose body GitHub truncated
-//     is kept with no read of its body or of its author's permission; once the link read records the
-//     pull request, both are read, once each.
-//   - recorded in its transaction: each kind is held at the start of its apply, after the consumer's
-//     read found its pull request unrecorded, while the link read records it; its read in its
-//     transaction then finds the pull request recorded, and it changes the record, keeping nothing.
-//     A review, which made no read of GitHub when it was found unrecorded, ends that attempt with no
-//     write and runs again from its read.
-//
-// Controls: let a fact whose read finds the pull request recorded commit its kept fact, and a kept
-// fact is left with no change on the record; let a linked close keep its fact with no link read,
-// and no read of its link is queued; read a review's body and its author's permission when it is
-// kept, and the stand-in for GitHub counts a read before the recording.
+// Hold the recorder and consumer on opposite sides of the pull request's identity lock so a stale
+// unrecorded read cannot let a later fact escape replay. A review notification is different: it
+// asks for a merge-state read of a recorded pull request and does not carry a decision to replay.
 func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 	t.Parallel()
 	b := newReplayBoot(t)
@@ -98,7 +74,7 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 	for _, kind := range []string{"close", "merge"} {
 		linked[kind] = b.row(replayKindRow("linked "+kind+" queues its link read", kind))
 	}
-	reads := b.row(replayRowSpec{name: "a kept review reads nothing until it applies", at: phase.Reviewing, reviewer: true})
+	reviews := b.row(replayRowSpec{name: "GitHub reviews are not kept as decisions", at: phase.Reviewing, reviewer: true})
 	for _, kind := range replayKinds {
 		recorded[kind] = b.row(replayKindRow("recorded in its transaction/"+kind, kind))
 	}
@@ -151,27 +127,21 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			r.settle()
 		})
 	}
-	// A person's review is the one whose author's permission the daemon reads, and the review App's
-	// review, whose body the listener truncated, is read for nothing: the daemon reads no review's
-	// body, since no footer in a body decides anything. The subtest keeps one of each.
-	t.Run("a kept review reads nothing until it applies", func(t *testing.T) {
-		r := reads
+	t.Run("reviews are not kept as decisions", func(t *testing.T) {
+		r := reviews
 		r.runs(t)
 		r.awaitMark("github", r.publishKind("review", ""))
 		r.awaitMark("github", r.publishKind("review-truncated", ""))
-		if got := r.kept(); !slices.Equal(got, []string{"review", "review"}) {
-			t.Fatalf("kept facts of #%d = %v, want the two reviews", r.number, got)
-		}
-		if body, permission := r.pull.reads(); body != 0 || permission != 0 {
-			t.Fatalf("the kept reviews read a body %d times and an author's permission %d times, want neither while they are kept", body, permission)
+		if got := r.kept(); len(got) != 0 {
+			t.Fatalf("unrecorded #%d kept %v after GitHub reviews, want none", r.number, got)
 		}
 		r.triggerRead("link read")()
 		r.settle()
-		if body, permission := r.pull.reads(); body != 0 || permission != 1 {
-			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want the person's permission once and no body", body, permission)
+		if got := r.record(); !got.Recorded || got.Decision != "" || len(got.Kept) != 0 {
+			t.Fatalf("%s = %+v, want a recorded pull request with no decision from GitHub", r.key, got)
 		}
-		if got := r.record(); got.Decision != "approved" || len(got.Kept) != 0 {
-			t.Fatalf("%s = %+v, want the person's approval and nothing kept", r.key, got)
+		if body, permission := r.pull.reads(); body != 0 || permission != 0 {
+			t.Fatalf("review delivery and pull request recording read %d review bodies and %d author permissions, want neither", body, permission)
 		}
 	})
 	for _, kind := range replayKinds {
@@ -196,9 +166,6 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			}
 			if missing := replayChanged(rec, kind); missing != "" {
 				t.Fatalf("%s = %+v lacks %s: the %s found its pull request recorded and changes the record", r.key, rec, missing, kind)
-			}
-			if starts := r.starts(id); kind == "review" && starts != 2 {
-				t.Fatalf("the review began %d times, want twice: once ending with no write, once applied", starts)
 			}
 		})
 	}
@@ -335,50 +302,38 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 	}
 }
 
-// A recording reads only the kept reviews its own project kept: the reviews another project's
-// daemon kept for the same pull request in the shared database
-// are the ones the recording never takes (record.TakeKeptPullRequestFacts takes the recording
-// issue's project's), so their reads are not made, and one whose read fails holds nothing back.
-// Another project's kept review of the row's pull request, a person's, whose author's permission
-// the daemon would read before applying it, stands in the table, and GitHub's stand-in answers
-// every read of an author's permission on the repository 500. The row's opened records the pull
-// request with no permission read and no body read, and the other project's review stays kept.
-//
-// Control: read every project's kept reviews before the recording, and the other project's
-// review's failed read holds the recording back: the opened never records the pull request.
-func TestARecordingReadsOnlyItsOwnProjectsKeptReviews(t *testing.T) {
+// The foreign row has the same pull request identity, so filtering by repository and number
+// without the project would take it.
+func TestARecordingReadsOnlyItsOwnProjectsKeptFacts(t *testing.T) {
 	t.Parallel()
 	b := newReplayBoot(t)
-	r := b.row(replayRowSpec{name: "another project's kept review", at: phase.Reviewing, reviewer: true})
+	r := b.row(replayRowSpec{name: "another project's kept close", at: phase.Reviewing})
 	b.boot(nil)
 	r.runs(t)
 	const other = "OTHERPROJECT"
-	review, err := json.Marshal(intake.PullRequestReview{Repo: r.spelled, Number: r.number, ID: replayReviewID + 7, State: "approved",
-		CommitID: r.head, HeadSHA: r.head, Author: "a-writer", Body: "approved"})
+	closed, err := json.Marshal(intake.PullRequestClosed{Repo: r.spelled, Number: r.number, HeadSHA: r.head})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	if err := store.Transact(ctx, b.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: other, Repo: r.spelled, Number: r.number, Kind: "review",
-			Source: "github", EventID: other + "/review", StreamCreated: b.streamPoint().Created, StreamSeq: 1, Fact: review, KeptAt: time.Now()},
-			record.IntakeMessage{Project: other, Consumer: "legion-go-" + other + "-github", Subject: r.subjectOf(r.number, ".review"),
+		return record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: other, Repo: r.spelled, Number: r.number, Kind: "closed",
+			Source: "github", EventID: other + "/closed", StreamCreated: b.streamPoint().Created, StreamSeq: 1, Fact: closed, KeptAt: time.Now()},
+			record.IntakeMessage{Project: other, Consumer: "legion-go-" + other + "-github", Subject: r.subjectOf(r.number, ""),
 				StreamSeq: 1, StoredAt: time.Now(), Payload: []byte(`{}`)})
 	}); err != nil {
-		t.Fatalf("keep %s's review of #%d: %v", other, r.number, err)
+		t.Fatalf("keep %s's close of #%d: %v", other, r.number, err)
 	}
-	r.pull.failPermission(http.StatusInternalServerError)
 	r.publishKind("opened", "")
-	r.awaitRecorded("#" + r.key + " recorded by its opened beside " + other + "'s kept review")
-	if body, permission := r.pull.reads(); body != 0 || permission != 0 {
-		t.Fatalf("the recording read a kept review's author's permission %d times and its body %d times, want neither: %s's review is no review its recording takes",
-			permission, body, other)
+	r.awaitRecorded("#" + r.key + " recorded by its opened beside " + other + "'s kept close")
+	if got := r.record(); got.State != "open" || slices.Contains(r.applies(), "close") {
+		t.Fatalf("the opened beside another project's kept close left %+v and applied %v, want only the open", got, r.applies())
 	}
 	var kept int
 	if err := b.pool.QueryRow(ctx, `select count(*) from kept_pull_request_facts where project = $1 and number = $2`, other, r.number).Scan(&kept); err != nil {
 		t.Fatal(err)
 	}
 	if kept != 1 {
-		t.Fatalf("%s's kept reviews of #%d after the recording = %d, want its one, which no recording of this project takes", other, r.number, kept)
+		t.Fatalf("%s's kept facts of #%d after the recording = %d, want its one, which no recording of this project takes", other, r.number, kept)
 	}
 }
