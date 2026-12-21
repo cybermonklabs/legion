@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Response is the status and body returned by the write route. It is not a
@@ -16,6 +15,51 @@ import (
 type Response struct {
 	Status int
 	Body   json.RawMessage
+}
+
+// These projections describe the fields consumed from Dispatch route JSON.
+// The tests encode the server's actual response types rather than these projections.
+type issueSnapshot struct {
+	Key              string          `json:"key"`
+	Project          string          `json:"project"`
+	Title            string          `json:"title"`
+	Status           string          `json:"status"`
+	Priority         *int            `json:"priority"`
+	ResolvedPriority *int            `json:"resolved_priority"`
+	PriorityFrom     *string         `json:"priority_from"`
+	Rank             string          `json:"rank"`
+	Labels           []string        `json:"labels"`
+	Parent           *string         `json:"parent"`
+	BlockedBy        []string        `json:"blocked_by"`
+	Assignee         *string         `json:"assignee"`
+	Components       json.RawMessage `json:"components"`
+	Route            *string         `json:"route"`
+	Repo             *string         `json:"repo"`
+	DueDate          *string         `json:"due_date"`
+	LastSeq          int64           `json:"last_seq"`
+	AdvancesRevision int64           `json:"advances_revision"`
+	ExternalLinks    []externalLink  `json:"external_links"`
+	Advances         []struct {
+		ID        string `json:"id"`
+		Inherited bool   `json:"inherited"`
+	} `json:"advances"`
+	Claim *struct {
+		Actor Holder `json:"actor"`
+	} `json:"claim"`
+}
+
+type externalLink struct {
+	URL  string `json:"url"`
+	Kind string `json:"kind,omitempty"`
+}
+
+type askTarget struct {
+	ID       string  `json:"id"`
+	IssueKey *string `json:"issue_key"`
+}
+
+type askFollower struct {
+	SessionID string `json:"session_id"`
 }
 
 // Observe reads the proposed change through the person's lookups when answer is
@@ -45,7 +89,7 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 			shown.Issue = *change.ask.IssueKey
 		}
 		followers, err := readPlanItem[struct {
-			Followers *[]model.AskFollower `json:"followers"`
+			Followers *[]askFollower `json:"followers"`
 		}](ctx, lookups, "ask_followers", change.ask.ID)
 		if err != nil {
 			return Observation{}, err
@@ -53,7 +97,7 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 		if followers.Followers == nil {
 			return Observation{}, fmt.Errorf("ask %s's read did not return its followers", change.ask.ID)
 		}
-		before = followingValue(slices.ContainsFunc(*followers.Followers, func(item model.AskFollower) bool {
+		before = followingValue(slices.ContainsFunc(*followers.Followers, func(item askFollower) bool {
 			return item.SessionID == lookups.SessionID
 		}))
 		after = followingValue(change.route.Method == http.MethodPut)
@@ -95,7 +139,7 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 	}
 	if class == goingtools.Link {
 		if status == http.StatusOK {
-			var follower model.AskFollower
+			var follower askFollower
 			if err := json.Unmarshal(answer.Body, &follower); err != nil {
 				return Observation{}, fmt.Errorf("decode ask follower: %w", err)
 			}
@@ -107,7 +151,7 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 	}
 	// The v2 PATCH and claim answers embed Issue, as does the create's
 	// response. The PATCH has no previous snapshot; Before stays the read.
-	var issue model.Issue
+	var issue issueSnapshot
 	if err := json.Unmarshal(answer.Body, &issue); err != nil {
 		return Observation{}, fmt.Errorf("decode %s response: %w", row.Tool, err)
 	}
@@ -142,11 +186,11 @@ func observationAfter(shown Observation, value any) (Observation, error) {
 	return shown, nil
 }
 
-func issueHolder(issue *model.Issue) *Holder {
+func issueHolder(issue *issueSnapshot) *Holder {
 	if issue.Claim == nil {
 		return nil
 	}
-	return &Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID}
+	return &issue.Claim.Actor
 }
 
 func followingValue(following bool) map[string]bool {
@@ -186,7 +230,7 @@ func observedFields(tool string, class goingtools.WriteClass, args map[string]an
 	return fields
 }
 
-func issueValues(issue *model.Issue, fields []string) map[string]any {
+func issueValues(issue *issueSnapshot, fields []string) map[string]any {
 	values := make(map[string]any, len(fields))
 	for _, field := range fields {
 		switch field {
@@ -230,7 +274,7 @@ func issueValues(issue *model.Issue, fields []string) map[string]any {
 	return values
 }
 
-func proposedIssueValues(issue *model.Issue, fields []string, body map[string]any) map[string]any {
+func proposedIssueValues(issue *issueSnapshot, fields []string, body map[string]any) map[string]any {
 	after := pickFields(body, fields...)
 	if added, ok := body["labels_add"].([]any); ok {
 		labels := append([]string{}, issue.Labels...)

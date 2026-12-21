@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Lookups is a read-only view bound to the authenticated person by the caller.
@@ -103,11 +102,11 @@ func readPlanItem[T any](ctx context.Context, lookups Lookups, kind, reference s
 	return item, nil
 }
 
-func readPlanIssue(ctx context.Context, lookups Lookups, reference string) (model.Issue, error) {
+func readPlanIssue(ctx context.Context, lookups Lookups, reference string) (issueSnapshot, error) {
 	if _, symbolic := issueRef(reference); symbolic {
-		return model.Issue{}, refusal("a change's target cannot name a new issue")
+		return issueSnapshot{}, refusal("a change's target cannot name a new issue")
 	}
-	issue, err := readPlanItem[model.Issue](ctx, lookups, "issue", reference)
+	issue, err := readPlanItem[issueSnapshot](ctx, lookups, "issue", reference)
 	if err == nil && issue.Key == "" {
 		err = fmt.Errorf("issue lookup %q returned no key", reference)
 	}
@@ -117,8 +116,8 @@ func readPlanIssue(ctx context.Context, lookups Lookups, reference string) (mode
 type fieldChange struct {
 	route   goingtools.Route
 	body    map[string]any
-	issue   model.Issue
-	ask     model.Ask
+	issue   issueSnapshot
+	ask     askTarget
 	project string
 }
 
@@ -136,7 +135,9 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 	var err error
 	switch tool.Class {
 	case goingtools.CreatePlain:
-		project, err := readPlanItem[model.Project](ctx, lookups, "project", args["project"].(string))
+		project, err := readPlanItem[struct {
+			Key string `json:"key"`
+		}](ctx, lookups, "project", args["project"].(string))
 		if err != nil {
 			return change, err
 		}
@@ -150,7 +151,7 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 		if !hasText(lookups.SessionID) {
 			return change, refusal("following an ask needs the caller's bound session")
 		}
-		change.ask, err = readPlanItem[model.Ask](ctx, lookups, "ask", args["ask"].(string))
+		change.ask, err = readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
 		if err == nil && change.ask.ID == "" {
 			err = fmt.Errorf("ask lookup %q returned no ID", args["ask"])
 		}
@@ -179,7 +180,7 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 	return change, resolveIssueArguments(ctx, lookups, row, change.body, preview)
 }
 
-func issueUpdateBody(args map[string]any, issue *model.Issue) map[string]any {
+func issueUpdateBody(args map[string]any, issue *issueSnapshot) map[string]any {
 	body := pickFields(args, "status", "title", "labels", "labels_add", "priority", "assignee", "route", "parent",
 		"components", "advances", "advances_revision", "repo", "due_date", "expected_sequence")
 	for _, name := range []string{"parent", "repo"} {
@@ -191,12 +192,12 @@ func issueUpdateBody(args map[string]any, issue *model.Issue) map[string]any {
 		body["rank"] = rank
 	}
 	if addresses, ok := args["external_links"].([]any); ok {
-		links := []model.ExternalLink{}
+		links := []externalLink{}
 		if len(addresses) != 0 {
 			links = slices.Clone(issue.ExternalLinks)
 			for _, address := range addresses {
-				if !slices.ContainsFunc(links, func(link model.ExternalLink) bool { return link.URL == address }) {
-					links = append(links, model.ExternalLink{URL: address.(string)})
+				if !slices.ContainsFunc(links, func(link externalLink) bool { return link.URL == address }) {
+					links = append(links, externalLink{URL: address.(string)})
 				}
 			}
 			// The route replaces the full link list. Do not overwrite a change
