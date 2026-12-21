@@ -341,7 +341,11 @@ func (r *run) exited(ctx, parent context.Context, what string, err error) ending
 
 // checkTools reads the tools the process offers the model, before anything is asked of it: they
 // must be exactly the ones the engine offered; one more, as an extension or an MCP server adds, or
-// one fewer is ToolList.
+// one fewer is ToolList. Oh My Pi is ready only once each MCP server it starts has listed its tools
+// or failed (Engine.process), so the list holds every tool a server lists at its start. A server
+// can still add a tool later, by announcing a changed tool list or by connecting again once its
+// connection closes, and the pin has no way to keep MCP servers out of the process or to report
+// such a change; the configuration directory, the engine's own, holds no MCP server.
 func (r *run) checkTools(state omprpc.State) ending {
 	offered := []string{replyTool}
 	for _, t := range r.req.offeredTools() {

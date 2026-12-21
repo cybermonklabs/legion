@@ -173,6 +173,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -212,6 +213,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -508,6 +510,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -719,6 +722,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:context_files",
         "//packages/envoy/internal/cipher/appops:context_files",
         "//packages/envoy/internal/cipher/approval:context_files",
+        "//packages/envoy/internal/cipher/approvalload:context_files",
         "//packages/envoy/internal/cipher/awssdk:context_files",
         "//packages/envoy/internal/cipher/ciphertest:context_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:context_files",
@@ -758,6 +762,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:context_files",
         "//packages/envoy/internal/cipher/policy:context_files",
         "//packages/envoy/internal/cipher/policy/policytest:context_files",
+        "//packages/envoy/internal/cipher/policyrev:context_files",
         "//packages/envoy/internal/cipher/projectaccess:context_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:context_files",
         "//packages/envoy/internal/cipher/projectrepos:context_files",
@@ -1054,6 +1059,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:context_files",
         "//packages/envoy/internal/measurebounds:context_files",
         "//packages/envoy/internal/measurebounds/census:context_files",
+        "//packages/envoy/internal/mergestate:context_files",
         "//packages/envoy/internal/metrics:context_files",
         "//packages/envoy/internal/nettimeout:context_files",
         "//packages/envoy/internal/oauthrefusal:context_files",
@@ -1462,6 +1468,11 @@ harness_test(
 # build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
 # the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
 # in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
+# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
+# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
+# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
+# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
+# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",
@@ -1476,6 +1487,10 @@ with_tools_test(
         "./agentloop/",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:2400",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1507,6 +1522,10 @@ with_tools_test(
 # Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
 # leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
+# resources and cpu, as go_vet_modellive_agentloop's: their compiles held 2,837 MB
+# (cipher_no_kubernetes, run 50601219288's test-arm64 (3), 08:29:19Z), 2,698 MB (cipher_no_google,
+# run 50592398535's test-arm64 (11), 06:54:38Z) and 3,122 MB (cipher_no_github, run 50592398535's
+# test-arm64 (3), 06:54:27Z) at once, each with margin.
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
@@ -1525,6 +1544,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3200",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1550,6 +1573,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3000",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1575,6 +1602,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3500",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1623,6 +1654,10 @@ sh_binary(
     ],
 )
 
+# resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
+# (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
+# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive: Bazel
+# runs exclusive tests after all the others, so its 9.5 minutes would be its leg's serial tail.
 # keep
 with_tools_test(
     name = "go_vet_linux",
@@ -1636,6 +1671,10 @@ with_tools_test(
         "./...",
     ],
     env = {"GOOS": "linux"},
+    tags = [
+        "cpu:2",
+        "resources:memory:7100",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -2017,6 +2056,7 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/cipherd:cipherd_test_time_unit",
+        "//packages/envoy/cmd/cipherd:cipherd_test_uppercase_off",
         "//packages/envoy/cmd/code-rules",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
@@ -2083,6 +2123,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/approvalload",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/podclient",
@@ -2121,6 +2162,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/projectrepos",
@@ -2411,6 +2453,7 @@ go_srcs(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mcpbridge:mcpbridge_test_mock_server",
         "//packages/envoy/internal/measurebounds/census",
+        "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
@@ -2597,6 +2640,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:go_files",
         "//packages/envoy/internal/cipher/appops:go_files",
         "//packages/envoy/internal/cipher/approval:go_files",
+        "//packages/envoy/internal/cipher/approvalload:go_files",
         "//packages/envoy/internal/cipher/awssdk:go_files",
         "//packages/envoy/internal/cipher/ciphertest:go_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:go_files",
@@ -2636,6 +2680,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:go_files",
         "//packages/envoy/internal/cipher/policy:go_files",
         "//packages/envoy/internal/cipher/policy/policytest:go_files",
+        "//packages/envoy/internal/cipher/policyrev:go_files",
         "//packages/envoy/internal/cipher/projectaccess:go_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:go_files",
         "//packages/envoy/internal/cipher/projectrepos:go_files",
@@ -2932,6 +2977,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:go_files",
         "//packages/envoy/internal/measurebounds:go_files",
         "//packages/envoy/internal/measurebounds/census:go_files",
+        "//packages/envoy/internal/mergestate:go_files",
         "//packages/envoy/internal/metrics:go_files",
         "//packages/envoy/internal/nettimeout:go_files",
         "//packages/envoy/internal/oauthrefusal:go_files",
