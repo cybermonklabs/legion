@@ -2376,3 +2376,43 @@ test("a thread selected under another block of a document already drawn opens un
     realClock();
   }
 });
+
+// A thread selected under another block of the section a document already drawn shows, its read
+// already held: the section the commit that selects it places shows that thread's mark and the
+// start of its first unread reply, so the column stays at the section, as it does for a thread
+// whose read lands after the selection, rather than bringing that reply to its top.
+test("in a document already drawn, a thread selected with its read held opens at its section where the section shows the start of its first unread reply, in the commit that selects it", async () => {
+  jest.useFakeTimers();
+  getComment.mockImplementation(async (id) =>
+    id === "comment-5" ? SECOND_THREAD_READ : THREAD_READ
+  );
+  /** Where the column stood at the end of each commit since the reader selected the thread. */
+  let painted: number[] | undefined;
+  const { rerender, runtime, view } = renderPane(
+    issueThread(),
+    drawTwoMarkedBlocks,
+    (client) => client.setQueryData(["comment", "comment-5"], SECOND_THREAD_READ),
+    () => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      if (column !== null) painted?.push(column.scrollTop);
+    }
+  );
+  // From the heading down to the foot of the reply under `limits`.
+  const layout = layOutThread(
+    (PLACED_TURNS["comment-6"] ?? 0) + LIMITS_BELOW + TURN_HEIGHT - HEADING_AT
+  );
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await placeThread(runtime, view.container);
+    painted = [];
+    rerender(THREAD_UNDER_LIMITS);
+    expect(painted[0], "in the commit that selects it").toBe(HEADING_AT);
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(painted, "every commit since").toEqual(painted.map(() => HEADING_AT));
+    expect(scroller.scrollTop, "once its passes have run").toBe(HEADING_AT);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});

@@ -287,10 +287,10 @@ function ThreadTurns({
   // The document owner is told again each time the thread comes to stand alone, under either
   // order, since it opens a thread standing alone as the pane opens one, and lets the column go
   // after that. It is told the thread's own turn under its block too, where its block took it in
-  // the commit that selects it, so it still opens there (`PaneDocument`). Told in the commit that
-  // draws the turns, so the scroll that brings the first unread one into view comes before the
-  // browser paints what it brings: what Chromium paints out of view, it times as painted out of
-  // view, and times no more.
+  // the commit that selects it, so it opens there where its section does not show that turn's
+  // start (`PaneDocument`). Told in the commit that draws the turns, so the scroll that brings the
+  // first unread one into view comes before the browser paints what it brings: what Chromium paints
+  // out of view, it times as painted out of view, and times no more.
   useLayoutEffect(() => {
     if (placement !== undefined) {
       placement.opened(threadId, openedOldestFirst ? firstUnread.current : null);

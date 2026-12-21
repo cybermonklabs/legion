@@ -30,10 +30,6 @@ export interface EarlyThread {
    *  offline the read is paused, and the column stays held until the reader acts or selects
    *  another item. */
   readonly opening: () => boolean;
-  /** The thread stands under its block, has told where it opens and opens in this layout phase
-   *  (`DocumentThreadPlacement.opened`): selected in a document already drawn, its block takes it
-   *  before it tells. No section or mark is placed over it first. */
-  readonly opensUnderBlock: () => boolean;
   /** The turn the early stage and then the placement hold in place. */
   readonly theirTurn: RefObject<TheirTurn | undefined>;
 }
