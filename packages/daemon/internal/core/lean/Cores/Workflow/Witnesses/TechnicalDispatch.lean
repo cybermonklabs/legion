@@ -138,4 +138,42 @@ theorem repeated_receipt_does_not_run_report_suffix :
     planted.s.technicalReads = [] ∧ planted.effects.map (·.kind) = [EffectRefuse, EffectMoot] := by
   decide +kernel
 
+def noTechnicalStart : State := { (default : State) with issue := "LEG-7", generation := 3, lingers := true }
+
+def orphanedStartRef : WorkPoint := ⟨ObligationTechnicalRead, "LEG-7/gone/2/technical-read", 7⟩
+
+def orphanedStart : State := { noTechnicalStart with technicalReads := [orphanedStartRef] }
+
+def startFollowUp : Event := NewWorkPoint 300 "start" "LEG-7/a/1/start" 8
+
+def availableFollowUp : Event := NewAgentAvailable 300 3
+
+/-- The planted dispatcher keeps the ordinary held-start action but drops its technical suffix. -/
+def dropsStartTechnicalSuffix (s : State) (e : Event) : State × List Effect :=
+  if (e.kind == EventWorkPoint && e.point.kind == "start") ||
+      (e.kind == EventAgentAvailable && e.agentGeneration == s.generation)
+  then stepEvent s e else step s e
+
+/-- A start-point delivery withdraws the orphan without opening or closing an ordinary start. With
+no orphan, applying the suffix returns exactly the prior ordinary output. -/
+theorem start_work_point_withdraws_orphan :
+    let out := step orphanedStart startFollowUp
+    out.1.technicalReads = [] ∧
+    out.2.map (fun f => (f.kind, f.moot.kind, f.moot.subject, f.moot.episode)) =
+      [(EffectMoot, orphanedStartRef.kind, orphanedStartRef.subject, orphanedStartRef.episode)] ∧
+    dropsStartTechnicalSuffix orphanedStart startFollowUp = (orphanedStart, []) ∧
+    step noTechnicalStart startFollowUp = (noTechnicalStart, []) := by
+  decide +kernel
+
+/-- Current-generation availability withdraws the same orphan, even when the tree lingers.
+Without the orphan the same event returns the ordinary result. -/
+theorem agent_available_withdraws_orphan :
+    let out := step orphanedStart availableFollowUp
+    out.1.technicalReads = [] ∧
+    out.2.map (fun f => (f.kind, f.moot.kind, f.moot.subject, f.moot.episode)) =
+      [(EffectMoot, orphanedStartRef.kind, orphanedStartRef.subject, orphanedStartRef.episode)] ∧
+    dropsStartTechnicalSuffix orphanedStart availableFollowUp = (orphanedStart, []) ∧
+    step noTechnicalStart availableFollowUp = (noTechnicalStart, []) := by
+  decide +kernel
+
 end Workflow.Witnesses.TechnicalDispatch

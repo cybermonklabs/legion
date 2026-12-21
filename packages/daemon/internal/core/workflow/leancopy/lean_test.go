@@ -436,13 +436,17 @@ func TestLean_held_starts_kept_coverage(t *testing.T) {
 }
 
 var c5Points = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Points",
-	"Workflow.start_point_rule", "Workflow.agent_available_rule", "Workflow.start_rules_coverage")
+	"Workflow.start_point_rule", "Workflow.agent_available_rule", "Workflow.start_rules_coverage",
+	"Workflow.start_point_rule_refutes_dropped_technical_suffix",
+	"Workflow.agent_available_rule_refutes_dropped_technical_suffix")
 
 func TestLean_start_point_rule(t *testing.T) {
 	c5Points.Check(t, "Workflow.start_point_rule")
+	c5Points.Check(t, "Workflow.start_point_rule_refutes_dropped_technical_suffix")
 }
 func TestLean_agent_available_rule(t *testing.T) {
 	c5Points.Check(t, "Workflow.agent_available_rule")
+	c5Points.Check(t, "Workflow.agent_available_rule_refutes_dropped_technical_suffix")
 }
 func TestLean_start_rules_coverage(t *testing.T) {
 	c5Points.Check(t, "Workflow.start_rules_coverage")

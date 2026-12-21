@@ -765,6 +765,7 @@ MODULES = {
     ],
     "Cores.Workflow.C5Points": [
         "Cores.Workflow.Proofs",
+        "Cores.Workflow.Witnesses.TechnicalDispatch",
     ],
     "Cores.Workflow.C5Queue": [
         "Cores.Workflow.Stepping",
