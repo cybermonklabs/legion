@@ -312,7 +312,8 @@ func agentWaitReady(s State, index int) bool {
 // awaitAgent takes start, the start of a step the engine's start found its agent busy for (the
 // engine's waitForAgent), onto the issue's one wait for that agent, so the engine writes no wait of
 // its own. It takes it where the task runs at start's place and its step there is start's Role,
-// Phase and Claim; a hand-off of a start the state no longer holds changes nothing. A wait the core
+// Phase and Claim, and the task does not wait for its attestation, which its own step no longer
+// runs for; a hand-off of a start the state no longer holds changes nothing. A wait the core
 // holds for that task, place and generation already, still valid (invalidAgentWait), stands as it
 // is: a start found busy again opens no second wait. Otherwise a task still owed at that place and
 // role, the start the busy agent kept from being made, is withdrawn, the task's reservation of its
@@ -332,8 +333,8 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	}
 	t := s.Tasks[ti]
 	step, ok := stepAt(t, start.Place)
-	if !ok || t.At != start.Place || t.State != TaskRunning || step.Role != start.Role || step.Phase != start.Phase ||
-		claimOf(s, t, start.Place) != start.Claim {
+	if !ok || t.At != start.Place || t.State != TaskRunning || t.Wait == WaitAttestation || step.Role != start.Role ||
+		step.Phase != start.Phase || claimOf(s, t, start.Place) != start.Claim {
 		return s, nil
 	}
 	since := at
