@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A page of the issue listing at a past time (`GET /api/v1/issues?as_of=<cut>&limit=…`) no longer
+  reads every issue in the database to count its rows' children. At a cut the page counted them
+  with one grouped read over the issues shadow, which, unable to take its `parent_key` filter to an
+  index, rebuilt the state of every issue of every project to test each one's parent against the
+  page. It now counts each page row's children from their candidates, the issues whose events name
+  that row as parent, each read by key, as the single-issue read at a cut already does. The
+  unpaged listing at a cut keeps the grouped read, which costs it less than a read per row. Every
+  listing at a cut now runs under `plan_cache_mode = force_custom_plan` for its own transaction,
+  so it is planned for the project and the page it asks for. The answers are unchanged, and the
+  per-project cost of selecting and ordering the page is unchanged.
+time: 2026-12-19T12:09:07Z
+custom:
+    Issue: INFRA-4847

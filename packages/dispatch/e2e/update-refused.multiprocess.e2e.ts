@@ -138,9 +138,12 @@ async function storedState(artifactId: string): Promise<Uint8Array> {
   return stored;
 }
 
-/** A fresh issue of the corpus document, and its document's stored state. */
+/** A fresh issue of the corpus document, and its document's stored state. Every issue of this
+ *  file holds that one spec, and the near-copy gate scores the spec with the title, so each create
+ *  is a near copy of any committed before it. It is forced past the gate, which no row here tests,
+ *  so rows that seed at once never depend on which create commits first. */
 async function seededDocument(title: string) {
-  const issue = await createIssue({ project: "REFUSE", spec: SEED, title });
+  const issue = await createIssue({ force: true, project: "REFUSE", spec: SEED, title });
   return {
     id: issue.primary_artifact_id,
     key: issue.key,
