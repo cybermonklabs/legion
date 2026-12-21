@@ -7,6 +7,8 @@
 package protocol_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -60,14 +62,14 @@ const (
 // testVisibility is the project visibility reader the tests give the core.
 type testVisibility struct{}
 
-func (testVisibility) Visibility(project string) native.ProjectVisibility {
+func (testVisibility) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
 	switch project {
 	case publicProject:
-		return native.ProjectVisibilityPublic
+		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
 	case unreadProject:
-		return native.ProjectVisibilityUnknown
+		return protocol.ProjectVisibility{}, errors.New("the tests' visibility reader cannot read this project")
 	}
-	return native.ProjectVisibilityPrivate
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // config is cfg of partition among partitions, with the contracts' native.ScopePermits, which

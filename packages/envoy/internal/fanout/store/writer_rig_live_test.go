@@ -8,6 +8,7 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -239,8 +240,8 @@ func retirementOf(rec protocol.ContextRecord) protocol.ContextRecord {
 // privateProjects is the project visibility reader the tests' cores take: every project private.
 type privateProjects struct{}
 
-func (privateProjects) Visibility(string) native.ProjectVisibility {
-	return native.ProjectVisibilityPrivate
+func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // coreOf is a protocol core of one partition, which every session belongs to, with the contracts'

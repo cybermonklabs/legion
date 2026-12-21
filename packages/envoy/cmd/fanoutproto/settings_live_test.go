@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,7 +16,10 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -39,6 +43,7 @@ func prototypeEnvironment(t *testing.T) []string {
 		layoutSetting + "=scan", natsURLsSetting + "=nats://127.0.0.1:4222", credentialsFileSetting + "=" + path,
 		holderSetting + "=replica-a", partitionsSetting + "=2", contextCapSetting + "=8", projectsSetting + "=INFRA",
 		cipherURLSetting + "=http://127.0.0.1:8080", cipherTokenFileSetting + "=" + path,
+		dispatchURLSetting + "=http://127.0.0.1:8081", dispatchTokenFileSetting + "=" + path,
 	}
 }
 
@@ -65,6 +70,45 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 	for _, value := range []string{"", "0", "-1", "1.5", "many", " 4", "4 "} {
 		if _, err := readSettings(append(prototypeEnvironment(t), batchSetting+"="+value)); err == nil || !strings.Contains(err.Error(), batchSetting) {
 			t.Fatalf("readSettings with %s=%q: %v; want an error naming that setting", batchSetting, value, err)
+		}
+	}
+}
+
+// ENVOY_FANOUT_DISPATCH_URL and ENVOY_FANOUT_DISPATCH_TOKEN_FILE are where partition 0's authority
+// writer reads each project's visibility, Dispatch's membership answer, and the projected token it
+// presents there, read from its file. Each is required: unset, a URL that is no http or https URL
+// with a host, and a file that cannot be read are refused, naming the setting.
+func TestTheDispatchSettingsAreWhereAndAsWhomTheWriterReadsEachProjectsVisibility(t *testing.T) {
+	records := fanouttest.StartProjectRecords(t)
+	records.Set("INFRA", "closing", 4)
+	token := filepath.Join(t.TempDir(), "dispatch-token")
+	if err := os.WriteFile(token, []byte(fanouttest.ProjectRecordsToken), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := readSettings(append(prototypeEnvironment(t), dispatchURLSetting+"="+records.URL, dispatchTokenFileSetting+"="+token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: 4}
+	if got, err := armConfig(v, nil, nil, nil, nil).Authority.Visibility.Visibility(testwait.Context(t), "INFRA"); err != nil || got != want {
+		t.Fatalf("the writer's read of INFRA's visibility = %+v, %v; want %+v", got, err, want)
+	}
+	without := func(name string) []string {
+		return slices.DeleteFunc(prototypeEnvironment(t), func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
+	}
+	for _, row := range []struct {
+		setting string
+		environ []string
+	}{
+		{dispatchURLSetting, without(dispatchURLSetting)},
+		{dispatchURLSetting, append(prototypeEnvironment(t), dispatchURLSetting+"= ")},
+		{dispatchURLSetting, append(prototypeEnvironment(t), dispatchURLSetting+"=ftp://dispatch.example")},
+		{dispatchURLSetting, append(prototypeEnvironment(t), dispatchURLSetting+"=dispatch.example")},
+		{dispatchTokenFileSetting, without(dispatchTokenFileSetting)},
+		{dispatchTokenFileSetting, append(prototypeEnvironment(t), dispatchTokenFileSetting+"="+filepath.Join(t.TempDir(), "absent"))},
+	} {
+		if _, err := readSettings(row.environ); err == nil || !strings.Contains(err.Error(), row.setting) {
+			t.Errorf("readSettings of %v: %v; want an error naming %s", row.environ, err, row.setting)
 		}
 	}
 }

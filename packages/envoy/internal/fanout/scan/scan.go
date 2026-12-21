@@ -171,8 +171,9 @@ type Config struct {
 	// spec's 60 s.
 	FreshnessWindow time.Duration
 	// Authority is partition 0's authority writer's configuration: its projects, Cipher and
-	// account, required, and its intervals. The arm fills its Stored from the state partition 0's
-	// owner recovers, and runs a pass at once on taking the partition and each PassEvery after.
+	// account, and its reader of each project's visibility, required, and its intervals. The arm
+	// fills its Stored from the state partition 0's owner recovers, and runs a pass at once on taking
+	// the partition and each PassEvery after.
 	Authority store.AuthorityConfig
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are each owner's intervals
 	// (store.Config), 0 for the store's constants.

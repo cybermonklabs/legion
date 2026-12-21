@@ -1,0 +1,20 @@
+Control closing-not-private of fanout-v-eligibility: the reader of Dispatch's project record takes a
+visibility other than public or private, closing among them, as no answer, so a project whose
+switch to private runs has no visibility in its pass line rather than private.
+It must fail TestAClosingProjectIsNamedPrivateInItsPassLine and
+TestDispatchsMembershipAnswerGivesEachProjectsVisibilityAndItsRevision:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestAClosingProjectIsNamedPrivateInItsPassLine|TestDispatchsMembershipAnswerGivesEachProjectsVisibilityAndItsRevision)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -94,6 +94,10 @@
+ 	if answer.Project != project || answer.Visibility == "" {
+ 		return protocol.ProjectVisibility{}, fmt.Errorf("Dispatch answered for project %q with visibility %q, not a visibility of %s", answer.Project, answer.Visibility, project)
+ 	}
++	// Control closing-not-private: a visibility other than public or private is no answer.
++	if answer.Visibility != string(native.ProjectVisibilityPublic) && answer.Visibility != string(native.ProjectVisibilityPrivate) {
++		return protocol.ProjectVisibility{}, fmt.Errorf("Dispatch answered the visibility %q, neither public nor private", answer.Visibility)
++	}
+ 	read := protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate, Revision: answer.VisibilityRevision}
+ 	if answer.Visibility == string(native.ProjectVisibilityPublic) {
+ 		read.Visibility = native.ProjectVisibilityPublic
