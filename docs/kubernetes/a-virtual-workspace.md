@@ -123,9 +123,14 @@ A link there to anywhere else is refused by the guards, and the daemon keeps the
 A task's virtual working copy is beside the issue's, at `/vws/workspaces/<owner>/<repo>/<issue>.<part>`.
 The part includes a later give's number, such as `plan-1.2`, so two gives never share a mount or a save workspace.
 The clone stays on the issue volume.
-The shim fetches the task branch, finds its unique fork point with the clone's trunk, asks `record.sock` to mount that commit through `mount_task_copy`, and registers a non-colocated jj `vws` working copy over it.
+The shim fetches the task branch, resolves the clone's trunk in jj, and finds their unique fork point with Git's complete ancestry, since jj may still hold the shallow boundaries it first imported.
+It asks `record.sock` to mount that commit through `mount_task_copy`, and registers a non-colocated jj `vws` working copy over it.
 No full checkout or git worktree entry is made.
-An adoption of a task already registered keeps its local edits.
+After a mount restores a retained upper, the shim inspects its `.jj` before choosing registration or adoption.
+A task the clone still registers keeps that registration and its local edits.
+If the shim is interrupted after mounting but before registration, it can repeat the request for the same part and commit on the record socket.
+The sidecar returns the existing mount and the shim registers the workspace without unmounting it or calling the admin socket.
+A retained upper whose stored base differs from the newly computed fork is also refused by the sidecar, not moved or discarded.
 
 A virtual role's mount namespace is a recursive slave of the container's mounts.
 A task mount made after roles start reaches those roles, while a mount made by a role reaches neither the container nor another role.

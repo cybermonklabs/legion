@@ -118,6 +118,7 @@ go_test(
         "virtual_refs_test.go",
         "virtual_retry_test.go",
         "virtual_task_fallback_test.go",
+        "virtual_task_recovery_test.go",
         "virtual_task_role_test.go",
         "virtual_task_test.go",
         "virtual_test.go",

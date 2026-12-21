@@ -506,6 +506,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.dumpable()
 	case "propagation":
 		return s.propagation()
+	case "outbound-propagation":
+		return s.outboundPropagation()
 	case "admin":
 		return s.admin()
 	case "store-token":
