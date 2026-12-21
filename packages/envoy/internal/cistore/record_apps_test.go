@@ -310,3 +310,18 @@ func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
+	const name = contracts.MergeBotCheck
+	older := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 100}}}
+	newer := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 200, MergeBot: true}}}
+	for _, order := range [][]State{{older, newer}, {newer, older}} {
+		st := MergeStates(order...)
+		if got := st.Checks[name]; got.CheckRunID != 200 || !got.MergeBot {
+			t.Fatalf("primary run = %+v, want marked run 200", got)
+		}
+		if len(st.ChecksByApp) != 0 {
+			t.Errorf("secondary App runs = %+v, want none for the primary App", st.ChecksByApp)
+		}
+	}
+}
