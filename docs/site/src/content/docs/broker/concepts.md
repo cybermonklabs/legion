@@ -1185,29 +1185,6 @@ A `github-app-kms` source serves installation tokens as a `github-app` source do
 It serves no profile whose `github.value` is `app` (`profile-block-mismatch`), since no App JSON Web Token leaves the broker.
 A broker of a release before this type refuses such a secret as `type-unknown`.
 
-### A GitHub profile held to its project's repositories
-
-A profile of a `github-app` or `github-app-kms` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
-Such a profile names no repository of its own: each request names the repositories it wants with `--target ACCOUNT/REPOSITORY`, once for each repository of one of the profile's accounts.
-Each repository must be one the issues of a project the requesting credential names resolve to, as Dispatch answers it (`BROKER_PROJECT_REPOSITORIES_URL`, [Operate](/legion/broker/operate/#what-it-depends-on)), compared without regard to case.
-The credential's projects are the ones a session's enrollment names, the one a pod's or a machine's exchange entry maps it to, or a job entry's list.
-
-The broker asks Dispatch afresh, and keeps no answer, at each request, before anybody is asked and before the check mint; at each approval, before it grants; and at each release, before it mints.
-It refuses, `400 TARGET_REFUSED`, before anybody is asked and with nothing written:
-
-- a request with no target, or with the account form `--target ACCOUNT`, which would reach every repository the installation does;
-- a request of a credential that names no project;
-- a target naming a repository no issue of those projects resolves to, which the refusal names.
-
-An approval given once Dispatch has stopped listing a repository of the request's target is refused the same way and grants nothing.
-A release of a grant whose target names such a repository answers `400 TARGET_REFUSED` (`403 TARGET_REFUSED` at the airlock's proxy) and mints nothing; the grant stays live and releases again once Dispatch lists the repository.
-While Dispatch cannot answer, and on a broker with no `BROKER_PROJECT_REPOSITORIES_URL`, each request, approval and release of such a profile is refused `503 PROJECT_ACCESS_UNAVAILABLE`, deciding and releasing nothing.
-The token the release asks GitHub for names exactly the target's repositories, and one GitHub answers wider than that is revoked and released to nobody (`502 MINT_FAILED`).
-
-Any other string in `github.repositories` is refused, by the boot and by `profiles check` alike.
-The form is refused beside `"value": "app"`, and on a profile of a `github-installations` source (`profile-block-mismatch`), whose tokens were minted ahead of any request and cannot be cut to the repositories one names.
-Adding or removing the form changes the profile's fingerprint, which ends the grants made under the other entry; a profile of a list, or of no repositories, keeps the fingerprint it had.
-
 ### GitHub App operations
 
 A few reads and one write of GitHub's API take the App's own JSON Web Token and no installation token: the App itself, its installations, and its webhook's deliveries.
