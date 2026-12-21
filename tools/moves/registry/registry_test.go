@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -31,6 +30,10 @@ const main = "origin/main"
 // to: the test skips, naming the missing base, whatever range the environment names. The other
 // tests of this package read their own fixtures' histories and run as ever.
 func TestRegistryMoves(t *testing.T) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		checkDeclared(t)
+		return
+	}
 	if comparison, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
 		if comparison != "none" {
 			t.Fatalf("CI_COMPARISON_KIND is %q: a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND", comparison)
@@ -40,9 +43,7 @@ func TestRegistryMoves(t *testing.T) {
 	ctx := context.Background()
 	report, err := registryReport(ctx)
 	if err != nil {
-		var formatted strings.Builder
-		refuse.Print(&formatted, err)
-		t.Fatal(strings.TrimSuffix(formatted.String(), "\n"))
+		failRegistry(t, err)
 	}
 	for _, problem := range report.Problems {
 		t.Error(problem)
@@ -83,11 +84,9 @@ func registryReport(ctx context.Context) (check.Report, error) {
 	}
 }
 
-// TestMain runs the tests in the checkout's directory of this package, whose history
-// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
-// test in its runfiles tree of links to the target's files, the directory this file's link
-// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
-// another repository's history changes into it itself (report_test.go).
-func TestMain(m *testing.M) {
-	testcheckout.Main(m, "registry_test.go")
+func failRegistry(t *testing.T, err error) {
+	t.Helper()
+	var formatted strings.Builder
+	refuse.Print(&formatted, err)
+	t.Fatal(strings.TrimSuffix(formatted.String(), "\n"))
 }
