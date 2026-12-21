@@ -186,22 +186,19 @@ func (j NativeJob) step(label string) (NativeStep, bool) {
 
 // jobOutcomes is each check ID's outcome in one job of a GitHub run, read from its steps'
 // conclusions; for a test leg whose selection says docker, a canary step that did not run is
-// missing. A leg's verdict is its own "Judge this leg" step, bazel-cache verdict as ci-leg.sh reads
-// it; the comparison reads it and never judges the leg again.
+// missing. A step that the run's own ci.yaml does not have (LoadNative labels the steps by it) was
+// owed by no run of that file, so an entry the table gained after the run reads not owed. A leg's
+// verdict is its own "Judge this leg" step, bazel-cache verdict as ci-leg.sh reads it; the
+// comparison reads it and never judges the leg again.
 func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	out := map[string]Outcome{}
-	ran := len(job.Steps) > 0
 	for _, check := range RequiredChecks {
 		if check.Job != job.Job {
 			continue
 		}
 		o := NotOwed
-		if ran {
-			if s, ok := job.step(check.Step); ok {
-				o = conclusionOutcome(s.Conclusion)
-			} else {
-				o = Missing
-			}
+		if s, ok := job.step(check.Step); ok {
+			o = conclusionOutcome(s.Conclusion)
 		}
 		out[check.ID] = worse(out[check.ID], o)
 	}
@@ -237,10 +234,10 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 // NativeVerdict reproduces ci-ok's conclusion of a GitHub group run from its evidence, as
 // ci-ok-judge.sh and ci-ok's other steps reach it: each needed job succeeded, or skipped itself
 // while targets succeeded, a failed test job admitted only where the untouched step said pass; on
-// the merge bot's staging push, private-names succeeded; ci-ok's own steps passed; and ci-ok itself
-// succeeded. A job's result is read from its steps, not from its recorded conclusion alone: a leg
-// whose owed check failed or left no result (the canary of a docker leg, its verdict step, the
-// graph checks) is failed.
+// the merge bot's staging push, private-names succeeded and the run is its first attempt; ci-ok's
+// own steps passed; and ci-ok itself succeeded. A job's result is read from its steps, not from its
+// recorded conclusion alone: a leg whose owed check failed or left no result (the canary of a
+// docker leg, its verdict step, the graph checks) is failed.
 func NativeVerdict(n NativeEvidence) Verdict {
 	var v Verdict
 	results := map[string]cievidence.Conclusion{}
@@ -282,8 +279,9 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		admitted = map[string]bool{"test-arm64": true, "test-x86_64": true, "test-browser": true}
 	}
 	targets := results["targets"]
+	staging := n.Event == "push" && strings.HasPrefix(n.HeadBranch, "automation/merge-bot/")
 	for _, job := range n.CiOkNeeds {
-		if job == "private-names" {
+		if job == "private-names" && staging {
 			continue
 		}
 		result, ok := results[job]
@@ -295,11 +293,11 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		}
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: %s ended %s", job, result))
 	}
-	if n.Event == "push" && strings.HasPrefix(n.HeadBranch, "automation/merge-bot/") && results["private-names"].Class() != cievidence.ClassPass {
+	if staging && results["private-names"].Class() != cievidence.ClassPass {
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: private-names ended %q on the merge bot's staging push", results["private-names"]))
 	}
-	if n.Attempt != 1 {
-		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: attempt %d of a group run", n.Attempt))
+	if n.Event == "push" && n.Attempt != 1 {
+		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: attempt %d of a merge-bot staging run", n.Attempt))
 	}
 	all := nativeCheckOutcomes(n)
 	if o := all["browser-rows"]; o == Failed || o == Missing {

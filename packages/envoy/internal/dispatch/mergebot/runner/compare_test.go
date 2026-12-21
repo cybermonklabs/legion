@@ -84,6 +84,55 @@ func TestNativeVerdictReproducesCiOk(t *testing.T) {
 	}
 }
 
+// NativeVerdict judges each group route as ci.yaml's ci-ok does: only the merge bot's staging push
+// refuses an attempt after the first, since a merge group's failed jobs may run again in the same
+// run; and off the staging push, private-names is judged as every other needed job.
+func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
+	asMergeGroup := func(n *NativeEvidence) {
+		n.Event = "merge_group"
+		n.HeadBranch = "gh-readonly-queue/main/pr-7055-b53a7a8d"
+	}
+	for _, row := range []struct {
+		name   string
+		mutate func(t *testing.T, n *NativeEvidence)
+		// reason is the reason the verdict must give; empty where it stays green.
+		reason string
+	}{
+		{
+			name:   "a merge group's second attempt",
+			mutate: func(t *testing.T, n *NativeEvidence) { asMergeGroup(n); n.Attempt = 2 },
+		},
+		{
+			name:   "a staging push's second attempt",
+			mutate: func(t *testing.T, n *NativeEvidence) { n.Attempt = 2 },
+			reason: "ci-ok: attempt 2 of a merge-bot staging run",
+		},
+		{
+			name: "a merge group whose private-names failed",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				asMergeGroup(n)
+				jobLeg(t, n, "private-names", "").Conclusion = "failure"
+			},
+			reason: "ci-ok: private-names ended failure",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			n := load(t, greenStaging)
+			row.mutate(t, &n)
+			v := NativeVerdict(n)
+			if row.reason == "" {
+				if !v.Green {
+					t.Fatalf("want green; reasons:\n%s", strings.Join(v.Reasons, "\n"))
+				}
+				return
+			}
+			if v.Green || !slices.Equal(v.Reasons, []string{row.reason}) {
+				t.Fatalf("want red for %q alone; green=%v, reasons:\n%s", row.reason, v.Green, strings.Join(v.Reasons, "\n"))
+			}
+		})
+	}
+}
+
 // A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
 // reads every check ID and every target of both sides.
 func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
