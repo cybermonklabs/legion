@@ -624,7 +624,7 @@ theorem completeAux_answers (c : AuxCarrier) (r : Report) (h : (completeAux c r)
     have hi : (completeAux c r).1 = .ignored := by simp only [completeAux, hf]
     exact absurd hi h
   | some e =>
-    have hit : (fun x => answers x r) e = true := List.find?_some hf
+    have hit := List.find?_some (p := fun x => answers x r) hf
     exact ⟨e, List.mem_of_find?_eq_some hf, hit⟩
 
 /-- **Only a real failed verdict returns.** A completion writes no task unless its verdict is fail. -/
@@ -645,6 +645,8 @@ theorem completeAux_tasks (c : AuxCarrier) (r : Report) :
 /-! ## Witnesses -/
 
 namespace Witness
+
+set_option maxRecDepth 100000
 
 def implStep : LineStep :=
   { (default : LineStep) with phase := Implementing, role := Implementer, claim := "impl", implements := true }
@@ -771,6 +773,13 @@ theorem earlier_entry_does_not_describe_current_b :
     (bMovedAfterGive.st.s.tasks.getD 1 default).passedHead = "hb2" ∧
     (bMovedAfterGive.entries.getD 0 default).read.inputs = bAt "hb" ∧
     answers (bMovedAfterGive.entries.getD 0 default) (reportU 2 "hu" (bAt "hb") VerdictFail) = true := by
+  decide +kernel
+
+/-- The old head's result must not increment the input's return counter. -/
+theorem stale_failure_keeps_return_count :
+    let before := bMovedAfterGive
+    let after := (completeAux before (reportU 2 "hu" (bAt "hb") VerdictFail)).2
+    (after.st.s.tasks.getD 1 default).pass = (before.st.s.tasks.getD 1 default).pass := by
   decide +kernel
 
 /-- A failure at B's old head leaves B alone, and the next settle owes a new entry at its

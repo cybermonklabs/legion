@@ -112,4 +112,31 @@ theorem m_reaches_its_own_gate :
     (mergeAttested x 3).1 = false ∧ staleAttesterMoves x.s = [] := by
   decide +kernel
 
+/-- A subsequent settle does not move M or give the stale attester another run. -/
+theorem settle_repeats_the_wait :
+    let out := step mReadAnswered (NewSettle 650)
+    (out.1.tasks.getD 3 default).wait = WaitAttestation ∧
+      (out.1.tasks.getD 3 default).«at» = 1 ∧
+      !out.2.any (fun f => (f.kind == EffectJoin && f.join.task == "b") ||
+        (f.kind == EffectOweTask && (f.owe.task == "m" || f.owe.task == "b"))) = true := by
+  decide +kernel
+
+/-- A person merging M's own pull is a different external fact. It can open the
+already-on-main branch of this gate without repairing the older evidence. -/
+def mergeM : List Task := mReadAnswered.tasks.set 3 { mReadAnswered.tasks.getD 3 default with
+  pullState := PullRequestMerged, pullHead := "hm", pullRepo := "o/r", pullNumber := 14 }
+
+def mOnMain : State := { mReadAnswered with tasks := mergeM }
+
+theorem person_merges_m :
+    EngineWrite mReadAnswered mOnMain (mergeTakes mReadAnswered mergeM) [] := by
+  exact .gitHub mReadAnswered _ _ _ _ (by unfold GitHubWrite; decide +kernel)
+
+theorem external_merge_opens_the_gate :
+    let x : Stepping := { s := mOnMain, effects := [], «at» := 660 }
+    (mergeAttested x 3).1 = true := by
+  decide +kernel
+
+#print axioms m_reaches_its_own_gate
+
 end Workflow.Witnesses.GatePassedOnMain
