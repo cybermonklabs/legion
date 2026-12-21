@@ -1,0 +1,480 @@
+// Package processhub starts a hub of three external nats-server processes, clustered on the
+// loopback, with the auth callout's calloutd beside them: the release binaries a deployed hub
+// runs, for a test that drives processes against such a hub (internal/topology/realhub,
+// internal/storeaudit). The caller gives the members' authorization and accounts block; the hub
+// gives ports, configurations, the members, the wait for a cluster that places three copies, the
+// one calloutd it runs at a time and reads of the members' monitoring endpoints.
+package processhub
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// Binaries are the programs a hub runs: nats-server 2.15.4 and calloutd.
+type Binaries struct{ Server, Calloutd string }
+
+// FindBinaries are the builds Bazel declares to the test (cmdtest's ENVOY_TEST_BINARIES, commands
+// nats-server and calloutd), else host go builds of the module's own, nats-server from its tool
+// dependency at the version go.mod pins. module is the module's root, relative to the test's
+// package.
+func FindBinaries(t testing.TB, module string) Binaries {
+	t.Helper()
+	return Binaries{
+		Server:   cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: module, Target: "github.com/nats-io/nats-server/v2"}),
+		Calloutd: cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: module, Target: "./internal/testnats/cmd/calloutd"}),
+	}
+}
+
+// Config is what a hub is started with.
+type Config struct {
+	Binaries
+	// Name is the cluster's name.
+	Name string
+	// Keys are the callout's keys, which Authorization names and calloutd reads.
+	Keys testnats.CalloutKeys
+	// Authorization is each member's authorization and accounts block, after its own JetStream and
+	// cluster blocks.
+	Authorization string
+	// AdminSeed is the seed of a static user whose account has JetStream and who may publish
+	// $JS.API.> and subscribe _INBOX.>: the wait for the cluster reads and probes JetStream as it.
+	AdminSeed string
+}
+
+// Hub is one external three-member cluster.
+type Hub struct {
+	Binaries
+	// Dir is the hub's own temporary directory; Keys the directory of the callout's seeds in it.
+	Dir, Keys string
+	// URLs, Monitors and Confs are member i's client URL, monitoring URL and configuration file at
+	// i. A caller may rewrite a member's configuration before it sends the member its reload signal.
+	URLs, Monitors, Confs []string
+	Members               []*cmdtest.Process
+	adminSeed             string
+	callout               *cmdtest.Process
+	http                  *http.Client
+	ctx                   context.Context
+}
+
+// ErrCalloutRuns is a calloutd's start refused while another calloutd of the hub still runs.
+var ErrCalloutRuns = errors.New("a calloutd of this hub still runs")
+
+// Start writes the cluster's keys and configurations into a temporary directory of its own and
+// starts the members, and returns once the cluster places a three-copy stream (awaitCluster).
+// NATS cannot inherit a listener, and every route must be known before the members start, so a
+// bind lost after LoopbackPorts returns retries the whole start on fresh ports and a fresh host.
+func Start(t *testing.T, config Config) *Hub {
+	t.Helper()
+	h := &Hub{Binaries: config.Binaries, Dir: t.TempDir(), adminSeed: config.AdminSeed, ctx: testwait.Context(t)}
+	h.http = &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(h.http.CloseIdleConnections)
+	h.Keys = filepath.Join(h.Dir, "keys")
+	if err := os.Mkdir(h.Keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Keys.WriteSeeds(h.Keys); err != nil {
+		t.Fatal(err)
+	}
+	// Registered before the processes start: cmdtest's cleanups stop them before these final logs.
+	t.Cleanup(func() {
+		if h.callout != nil {
+			t.Logf("calloutd whole output:\n%s", h.callout.Output.String())
+		}
+		for i, p := range h.Members {
+			t.Logf("member n%d whole output:\n%s", i+1, p.Output.String())
+		}
+	})
+	err := testport.RetryAddressInUse(func() error {
+		host, ports, err := testport.LoopbackPorts(9)
+		if err != nil {
+			return err
+		}
+		h.URLs, h.Monitors, h.Confs, h.Members = nil, nil, nil, nil
+		address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
+		var routes []string
+		for i := range 3 {
+			routes = append(routes, strconv.Quote("nats-route://"+address(ports[3*i+1])))
+		}
+		attempt := filepath.Join(h.Dir, rand.Text())
+		for i := range 3 {
+			dir := filepath.Join(attempt, fmt.Sprintf("n%d", i+1))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			conf := fmt.Sprintf(`server_name: "n%d"
+listen: %q
+http: %q
+jetstream { store_dir: %q, max_file_store: %d }
+cluster {
+  name: %q
+  listen: %q
+  no_advertise: true
+  routes: [ %s ]
+}
+%s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
+				int64(testnats.LargeFileStoreLimit), config.Name, address(ports[3*i+1]), strings.Join(routes, ", "), config.Authorization)
+			path := filepath.Join(dir, "nats.conf")
+			if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.Confs = append(h.Confs, path)
+			h.URLs = append(h.URLs, "nats://"+address(ports[3*i]))
+			h.Monitors = append(h.Monitors, "http://"+address(ports[3*i+2]))
+			cmd := exec.Command(h.Server, "-c", path)
+			cmd.Env = CleanEnvironment()
+			t.Logf("$ %s", cmd.String())
+			h.Members = append(h.Members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
+		}
+		var failure error
+		testwait.Until(t, "every member to log that its server is ready", func() (string, bool) {
+			ready := 0
+			for _, p := range h.Members {
+				out := p.Output.String()
+				if strings.Contains(out, "address already in use") {
+					failure = errors.New(out)
+					return "", true
+				}
+				select {
+				case <-p.Exited:
+					failure = fmt.Errorf("member exited before ready:\n%s", out)
+					return "", true
+				default:
+				}
+				if strings.Contains(out, "Server is ready") {
+					ready++
+				}
+			}
+			return fmt.Sprintf("%d of %d members ready", ready, len(h.Members)), ready == len(h.Members)
+		})
+		if failure != nil {
+			for _, p := range h.Members {
+				_ = p.Cmd.Process.Kill()
+				p.WaitExit(t, "a failed cluster start")
+				t.Logf("failed start whole output:\n%s", p.Output.String())
+			}
+		}
+		return failure
+	})
+	if err != nil {
+		t.Fatalf("start three external nats-server processes: %v", err)
+	}
+	h.awaitCluster(t)
+	return h
+}
+
+// CleanEnvironment is this process's environment without the settings that would change a
+// member's, calloutd's or a client's choice of server, credential or naming mode.
+func CleanEnvironment() []string {
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "NATS_") || strings.HasPrefix(entry, "ENVOY_CONSUMER_NAMES=")
+	})
+}
+
+// StartCallout starts calloutd with the hub's keys and member n1's URL, then args, and returns
+// once it is ready and its subscription reaches every member. Every calloutd queue-subscribes to
+// $SYS.REQ.USER.AUTH in one group, so two at once would each answer some connects: while a
+// calloutd of the hub still runs, StartCallout starts nothing and returns ErrCalloutRuns.
+func (h *Hub) StartCallout(t *testing.T, args ...string) error {
+	t.Helper()
+	if h.callout != nil {
+		select {
+		case <-h.callout.Exited:
+			t.Logf("calloutd ended on its own; its whole output:\n%s", h.callout.Output.String())
+		default:
+			return fmt.Errorf("%w: pid %d", ErrCalloutRuns, h.callout.Cmd.Process.Pid)
+		}
+	}
+	cmd := exec.Command(h.Calloutd, append([]string{"-keys", h.Keys, "-nats", h.URLs[0]}, args...)...)
+	cmd.Env = CleanEnvironment()
+	t.Logf("$ %s", cmd.String())
+	h.callout = cmdtest.Start(t, "calloutd", cmd)
+	h.callout.WaitForOutput(t, "calloutd: ready")
+	testwait.Until(t, "calloutd's subscription on every cluster member", func() (string, bool) {
+		for i := range h.Monitors {
+			if i == 0 {
+				var info struct {
+					Total int `json:"total"`
+				}
+				if err := h.Monitor(i, "/subsz?subs=1&test="+url.QueryEscape("$SYS.REQ.USER.AUTH"), &info); err != nil || info.Total < 1 {
+					return fmt.Sprintf("member %d subscription: %+v, %v", i, info, err), false
+				}
+			} else if subjects, err := h.Routed(i); err != nil || !subjects["$SYS.REQ.USER.AUTH"] {
+				return fmt.Sprintf("member %d auth route: %v, %v", i, subjects, err), false
+			}
+		}
+		return "", true
+	})
+	return nil
+}
+
+// Callout is the calloutd StartCallout last started, nil once StopCallout stopped it.
+func (h *Hub) Callout() *cmdtest.Process { return h.callout }
+
+// StopCallout stops the hub's calloutd and waits for that exact process to exit, keeping its whole
+// log, so a calloutd started after it is the only one.
+func (h *Hub) StopCallout(t *testing.T) {
+	t.Helper()
+	h.callout.Terminate(t)
+	h.callout.WaitExit(t, "SIGTERM before its replacement")
+	t.Logf("stopped calloutd whole output:\n%s", h.callout.Output.String())
+	h.callout = nil
+}
+
+// Monitor reads member i's loopback-only HTTP monitoring endpoint path into into, without an
+// environment proxy.
+func (h *Hub) Monitor(i int, path string, into any) error {
+	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.Monitors[i]+path, nil)
+	if err != nil {
+		return err
+	}
+	response, err := h.http.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("monitor returned %s", response.Status)
+	}
+	return json.NewDecoder(response.Body).Decode(into)
+}
+
+// Route is one route connection of a member's /routez, with the fields a hub reads. Account names
+// the account nats-server pins the route to, empty for a route of the pool, and Subjects come only
+// with ?subs=1.
+type Route struct {
+	Rid        uint64    `json:"rid"`
+	RemoteName string    `json:"remote_name"`
+	Account    string    `json:"account"`
+	Start      time.Time `json:"start"`
+	Subjects   []string  `json:"subscriptions_list"`
+}
+
+// Routes reads member i's route connections from /routez with query.
+func (h *Hub) Routes(i int, query string) ([]Route, error) {
+	var info struct {
+		Routes []Route `json:"routes"`
+	}
+	err := h.Monitor(i, "/routez"+query, &info)
+	return info.Routes, err
+}
+
+// Routed is every subject member i's routes carry interest in.
+func (h *Hub) Routed(i int) (map[string]bool, error) {
+	routes, err := h.Routes(i, "?subs=1")
+	subjects := map[string]bool{}
+	for _, route := range routes {
+		for _, subject := range route.Subjects {
+			subjects[subject] = true
+		}
+	}
+	return subjects, err
+}
+
+// admin connects to server as the admin static user.
+func (h *Hub) admin(t *testing.T, server string) *nats.Conn {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, server, h.adminSeed, nats.Name(t.Name()+"/hub admin"))
+	if err != nil {
+		t.Fatalf("connect to %s as the hub's admin: %v", server, err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// awaitCluster requires a common meta leader that holds its two followers current and online,
+// primes the per-member JetStream reply wildcards and waits for those wildcards to reach every
+// route, and then waits until the leader places a three-copy stream while every route stays as it
+// was. The leader places copies only on members whose JetStream configuration and statistics it
+// holds, which reach it in each member's STATSZ and which /jsz does not show. A member also forgets
+// both when it registers the first route of a peer's pool (internal/topology's IsMomentary), as
+// each reconnect after a duplicate route does in a cluster's first seconds; until the peer's next
+// STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
+// (internal/testnats's statisticsHeld, required by Cluster.AwaitReady).
+func (h *Hub) awaitCluster(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {
+		leader, ready := "", 0
+		for i := range h.Monitors {
+			var info struct {
+				Meta struct {
+					Name, Leader string
+					Replicas     []struct {
+						Name             string
+						Current, Offline bool
+					}
+				} `json:"meta_cluster"`
+			}
+			if err := h.Monitor(i, "/jsz", &info); err != nil {
+				return err.Error(), false
+			}
+			if info.Meta.Leader == "" || (leader != "" && leader != info.Meta.Leader) {
+				return fmt.Sprintf("member %d meta: %+v", i, info.Meta), false
+			}
+			leader = info.Meta.Leader
+			if leader == fmt.Sprintf("n%d", i+1) {
+				for _, replica := range info.Meta.Replicas {
+					if replica.Current && !replica.Offline {
+						ready++
+					}
+				}
+			}
+		}
+		return fmt.Sprintf("leader %s holds %d followers current and online", leader, ready), ready == 2
+	})
+	for i, server := range h.URLs {
+		conn := h.admin(t, server)
+		reads := testnats.NewReadLimit()
+		testwait.Until(t, fmt.Sprintf("JetStream answers through member %d", i+1), func() (string, bool) {
+			msg, err := h.Request(reads, conn, "$JS.API.INFO", nil)
+			if err != nil {
+				return err.Error(), false
+			}
+			t.Logf("$ NATS request as admin through %s: $JS.API.INFO\n%s", server, msg.Data)
+			var answer struct{ Type string }
+			err = json.Unmarshal(msg.Data, &answer)
+			return string(msg.Data), err == nil && answer.Type == "io.nats.jetstream.api.v1.account_info_response"
+		})
+		conn.Close()
+	}
+	testwait.Until(t, "every member's JetStream reply wildcard routed to its peers", func() (string, bool) {
+		for i := range h.Monitors {
+			var info struct {
+				Subscriptions []struct{ Subject string } `json:"subscriptions_list"`
+			}
+			if err := h.Monitor(i, "/subsz?subs=1&acc=%24SYS&limit=100000", &info); err != nil {
+				return err.Error(), false
+			}
+			var wildcards []string
+			for _, sub := range info.Subscriptions {
+				if strings.HasPrefix(sub.Subject, "_R_.") && strings.HasSuffix(sub.Subject, ".>") {
+					wildcards = append(wildcards, sub.Subject)
+				}
+			}
+			if len(wildcards) == 0 {
+				return fmt.Sprintf("member %d has no reply wildcard", i+1), false
+			}
+			for j := range h.Monitors {
+				if i == j {
+					continue
+				}
+				routed, err := h.Routed(j)
+				if err != nil {
+					return err.Error(), false
+				}
+				for _, subject := range wildcards {
+					if !routed[subject] {
+						return fmt.Sprintf("member %d lacks member %d's %s", j+1, i+1, subject), false
+					}
+				}
+			}
+		}
+		return "", true
+	})
+	admin := h.admin(t, h.URLs[0])
+	defer admin.Close()
+	const placement = "PROCESSHUB_PLACEMENT"
+	config, err := json.Marshal(nats.StreamConfig{
+		Name: placement, Subjects: []string{"processhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := testnats.NewReadLimit()
+	request := func(subject string, body []byte) string {
+		msg, err := h.Request(reads, admin, subject, body)
+		if err != nil {
+			return err.Error()
+		}
+		var answer struct {
+			Error *struct{ Description string } `json:"error"`
+		}
+		if err := json.Unmarshal(msg.Data, &answer); err != nil {
+			return err.Error()
+		}
+		if answer.Error != nil {
+			return answer.Error.Description
+		}
+		return ""
+	}
+	testwait.Until(t, "settled routes, on which the meta leader places a three-copy stream", func() (string, bool) {
+		before, settled, err := h.routeSet()
+		if err != nil || !settled {
+			return fmt.Sprint(before, err), false
+		}
+		if refused := request("$JS.API.STREAM.CREATE."+placement, config); refused != "" {
+			return refused, false
+		}
+		if refused := request("$JS.API.STREAM.DELETE."+placement, nil); refused != "" {
+			return "delete the placement probe's stream: " + refused, false
+		}
+		after, settled, err := h.routeSet()
+		if err != nil || !settled || after != before {
+			return fmt.Sprintf("routes changed during the probe: %s, then %s (%v)", before, after, err), false
+		}
+		return "", true
+	})
+}
+
+// routeSettle is how long each route of every member must have stood before the placement probe.
+const routeSettle = 2 * time.Second
+
+// routeSet is every member's route connections, each as member, route id and peer, sorted, and
+// whether they are settled: each member routes to both of its peers, and each route started at
+// least routeSettle ago. The first route of a peer's pool that registers again resets the peer's
+// record on its member (internal/topology's IsMomentary).
+func (h *Hub) routeSet() (string, bool, error) {
+	var set []string
+	for i := range h.Monitors {
+		routes, err := h.Routes(i, "")
+		if err != nil {
+			return "", false, err
+		}
+		peers := map[string]bool{}
+		for _, route := range routes {
+			if age := time.Since(route.Start); age < routeSettle {
+				return fmt.Sprintf("member %d's route %d to %s started %s ago", i+1, route.Rid, route.RemoteName, age.Round(time.Millisecond)), false, nil
+			}
+			peers[route.RemoteName] = true
+			set = append(set, fmt.Sprintf("n%d/%d/%s", i+1, route.Rid, route.RemoteName))
+		}
+		if len(peers) != len(h.Monitors)-1 {
+			return fmt.Sprintf("member %d routes to %v", i+1, slices.Sorted(maps.Keys(peers))), false, nil
+		}
+	}
+	slices.Sort(set)
+	return strings.Join(set, " "), true, nil
+}
+
+// Request sends one JetStream API request, bounded as testnats.ReadWithin bounds a read: only the
+// meta leader answers some requests, so one sent across a leader change gets no answer, and its
+// caller, inside testwait.Until, sends it again under the longer wait the ReadLimit has grown to.
+// The placement probe's create and delete go through it too, and were sent again on a lost answer
+// before: a create of the config the server already holds is answered as one, and after a delete
+// the server applied but did not answer, the probe's next round creates the stream again.
+func (h *Hub) Request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
+	return testnats.ReadWithin(h.ctx, reads, func(ctx context.Context) (*nats.Msg, error) {
+		return conn.RequestWithContext(ctx, subject, body)
+	})
+}

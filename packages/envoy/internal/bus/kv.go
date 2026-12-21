@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 // KeyValue is a KV handle that checks a key before nats.go builds a subject from it, since nats.go
@@ -308,6 +309,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	if err != nil {
 		return KeyValue{}, err
 	}
+	js = siterecord.JetStreamNew(js)
 	request := "KV_" + kv.Bucket() + " handle open"
 	if owner != nil && owner.streamMessageReads {
 		kv, err = newStreamMessageReads(owner, conn, kv)
@@ -1532,7 +1534,7 @@ func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uin
 // bucket as a direct get, so a call through it that reads a key (GetWithin, CreateWithin) reads
 // from the leader on such a handle. It is a type assertion, so a read pays nothing for it.
 func (kv KeyValue) readsFromLeader() bool {
-	stated, ok := kv.legacy.(statedReads)
+	stated, ok := unwrapped(kv.legacy).(statedReads)
 	return ok && !stated.readsDirectly()
 }
 
@@ -1933,7 +1935,9 @@ type boundedAnswer[T any] struct {
 // startBounded starts call on a goroutine of its own.
 func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 	run := &boundedRun[T]{answers: make(chan boundedAnswer[T], 1)}
+	caller := siterecord.Spawn()
 	go func() {
+		defer caller.Adopt()()
 		defer func() {
 			panicked := recover()
 			if panicked == nil {
