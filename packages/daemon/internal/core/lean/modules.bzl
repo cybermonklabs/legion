@@ -1296,6 +1296,10 @@ MODULES = {
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.GroupedIntakeWitnessAudit": [
+        "Cores.Workflow.AttestRules",
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.HandGroupFacts": [
         "Cores.Workflow.Rows.EnterExact",
     ],
@@ -2255,6 +2259,7 @@ MODELS = {
         "Cores.Workflow.ChildWaitMove",
         "Cores.Workflow.Faults.HoldCutover",
         "Cores.Workflow.Faults.HoldLinger",
+        "Cores.Workflow.GroupedIntakeWitnessAudit",
         "Cores.Workflow.HoldCutoverAxiomAudit",
         "Cores.Workflow.MigratedTerminal",
         "Cores.Workflow.NoObsoleteHold",
