@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `testparallel.RequireTag` now reads a test file whose `//go:build` line is a disjunction of bare
-  tags that holds the tag (`twobuild || e2e`), as the tagged-tests wrapper's tag filter
-  (`TaggedFilter` in `tools/bazelci/cmd/tagged-tests`) runs that file's tests under the tag. It
-  still refuses a file that names the tag under `&&`, `!` or parentheses.
-time: 2026-12-18T17:52:00Z
-custom:
-    Issue: INFRA-7327

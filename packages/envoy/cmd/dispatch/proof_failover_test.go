@@ -5,14 +5,15 @@
 // its own. It runs in a Job, never in a
 // pod beside other agents, with
 //
-//	go test -tags failover -count=1 -v -run '^(TestAProofSpentBeforeAFailoverIsRefusedAfterIt|TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore|TestAMemoryProofStoreAcceptsTheReplayAfterARestart)$' ./cmd/dispatch
+//	go test -tags failover,multiprocess -count=1 -v -run '^(TestAProofSpentBeforeAFailoverIsRefusedAfterIt|TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore|TestAMemoryProofStoreAcceptsTheReplayAfterARestart)$' ./cmd/dispatch
 //
-// from packages/envoy. The two drills start Postgres servers of their own with initdb and pg_ctl
-// of Postgres 18 (failoverPostgresBin) and pg_basebackup from the PATH: Dispatch's database, as a
-// primary with a synchronous standby where the drill fails one over, and a separate server for the
-// secrets broker (ciphertest.NewRig), so the broker outlives the failover. A program that is
-// missing, or a test run as root, which initdb and pg_ctl refuse, fails the drill: it never skips,
-// since a skip would read as a pass in the Job's log.
+// from packages/envoy: multiprocess builds the broker-token and proof helpers the drill shares with
+// the multiprocess rows (broker_rig_test.go). The two drills start Postgres servers of their own
+// with initdb and pg_ctl of Postgres 18 (failoverPostgresBin) and pg_basebackup from the PATH:
+// Dispatch's database, as a primary with a synchronous standby where the drill fails one over, and
+// a separate server for the secrets broker (ciphertest.NewRig), so the broker outlives the
+// failover. A program that is missing, or a test run as root, which initdb and pg_ctl refuse,
+// fails the drill: it never skips, since a skip would read as a pass in the Job's log.
 //
 // Dispatch's servers are each test's own: each data directory of theirs is under t.TempDir(),
 // each socket in a directory of testtmp's, and a cleanup of the test stops each server with

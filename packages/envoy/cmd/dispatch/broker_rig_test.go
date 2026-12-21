@@ -1,4 +1,4 @@
-//go:build multiprocess || failover
+//go:build multiprocess
 
 package main
 

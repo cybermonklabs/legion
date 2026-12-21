@@ -688,11 +688,10 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
 def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, images = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
-    runs only the tests in the package's files constrained by `//go:build <tag>`, alone or in a
-    disjunction of bare tags, which //tools/bazelci/cmd/tagged-tests names when the test runs (it
-    refuses a constraint that names the tag in another shape, and a package with no such test). For
-    a package each of whose test files carries the tag, give go_test `tagged` instead, which keeps
-    the plain label.
+    runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
+    //tools/bazelci/cmd/tagged-tests names when the test runs (it refuses a constraint that names
+    the tag in another shape, and a package with no such test). For a package each of whose test
+    files carries the tag, give go_test `tagged` instead, which keeps the plain label.
 
     It takes, unless it gives its own, `of`'s sources, dependencies, embedded library, data and
     the attributes a go_test_part inherits (env, env_inherit, x_defs, gc_goopts, size, timeout,
