@@ -956,6 +956,8 @@ function RecordAskHeader({
   trailing,
 }: PlaceProps): ReactNode {
   const author = ask?.author;
+  const labelBox = useInboxOpenElementTiming();
+  const labelClass = `inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`;
   // A failed copy's words take a line of their own under the record's sentence.
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
@@ -972,13 +974,21 @@ function RecordAskHeader({
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
         <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5">
-          {facts.stateLabel === null ? null : (
-            <span
-              className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}
-              {...facts.stateLabel.attributes}
-            >
+          {facts.stateLabel === null ? null : labelBox === undefined ? (
+            <span className={labelClass} {...facts.stateLabel.attributes}>
               {facts.stateLabel.words}
             </span>
+          ) : (
+            // Inside an Inbox result the label is the record's timed part: a box of its own that
+            // holds no link or control, built again for each generation and each wording.
+            <InboxOpenTextBox
+              attributes={facts.stateLabel.attributes}
+              className={labelClass}
+              identifier={labelBox}
+              shows={[facts.stateLabel.words]}
+            >
+              {facts.stateLabel.words}
+            </InboxOpenTextBox>
           )}
           {!facts.provenance || author === undefined ? null : (
             <>

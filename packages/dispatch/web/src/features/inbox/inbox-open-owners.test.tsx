@@ -20,6 +20,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import type {
   Agent,
   Artifact,
+  Ask,
   InboxRow,
   IssueReferenceSummary,
   Message,
@@ -40,6 +41,7 @@ import {
 } from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
+import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskChoiceRow } from "../ask-body/AskOptionRow";
 import { type AskTextRenderer, markdownText } from "../ask-body/ask-text";
 import { AgentName } from "../refs/AgentName";
@@ -426,6 +428,105 @@ test("an option row's text box is built again when its pending part completes, t
     expect(completed?.textContent).toBe(LONG_LABEL);
     expect(view.getByRole("radio")).toBe(input);
     expect(input.nextElementSibling === completed).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+const LONG_REASON = `Superseded by the rollout plan${" words".repeat(400)}`;
+
+/** A question alice asked in its decision block, which the Planner resolved with `LONG_REASON`,
+ *  long enough to parse in the worker. */
+const RESOLVED_BY_PLANNER: Ask = {
+  anchor: null,
+  answer: null,
+  artifact_id: null,
+  asked_of: null,
+  asked_of_at: null,
+  asked_of_by: null,
+  author: { id: "alice", kind: "user" },
+  block_id: null,
+  created_at: "2026-10-12T00:00:00Z",
+  edited_at: null,
+  id: "ask-1",
+  issue_key: "CORE-1",
+  kind: "question",
+  multiple: false,
+  opened_event_id: 1,
+  options: [],
+  question: "Ship it behind a flag?",
+  resolution: { actor: PLANNER, at: "2026-10-12T01:00:00Z", kind: "resolved", reason: LONG_REASON },
+  state: "resolved",
+  urgency: "low",
+};
+
+const RESOLVED_RECORD = (
+  <AskCompletionCard artifactSlug={undefined} ask={RESOLVED_BY_PLANNER} edits={[]} frame="block" />
+);
+
+test("a resolved record's state label and reason are built tagged beside the byline link it keeps, the reason again once it parses, timed or not", async () => {
+  await drawsTheSameTimedOrNot({
+    allowed: (words) => ["Resolved", UNNAMED, NAMED, LONG_REASON].includes(words),
+    arrange: () => {
+      const worker = installFakeParseWorker();
+      const name = heldRegistry();
+      return {
+        client: heldClient(),
+        settle: async () => {
+          await name();
+          await onRealTurns(() => worker.requests.length > 0, "the reason's parse asked", {
+            each: () => act(() => jest.advanceTimersByTime(1)),
+          });
+          void worker.answer(0);
+        },
+      };
+    },
+    draw: () => RESOLVED_RECORD,
+    focus: (root) =>
+      root.querySelector("[data-markdown-pending], [data-markdown-source]") === null
+        ? root.querySelector<HTMLElement>("[data-agent-name] a")
+        : null,
+    kept: (root) => [
+      root.querySelector("[data-ask-record]"),
+      root.querySelector("[data-agent-name]"),
+      root.querySelector("[data-agent-name] a"),
+    ],
+    settled: (words) => words.join("|") === ["Resolved", NAMED, LONG_REASON].join("|"),
+    waiting: (root) =>
+      root.querySelector(`[data-agent-name][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null,
+  });
+});
+
+test("a resolved record's byline link keeps its element and the focus while the reason's box is built again around its late words", async () => {
+  const worker = installFakeParseWorker();
+  const name = heldRegistry();
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <InboxOpenPaintScope threadId={THREAD}>{RESOLVED_RECORD}</InboxOpenPaintScope>
+    </MemoryRouter>
+  );
+  try {
+    await name();
+    const link = view.container.querySelector<HTMLElement>("[data-agent-name] a");
+    if (link === null) throw new Error("the resolver's byline has no link");
+    act(() => link.focus());
+    const reason = () => view.container.querySelector("[data-ask-resolution-reason]");
+    const parsing = reason();
+    expect(
+      parsing?.querySelector("[data-markdown-pending], [data-markdown-source]"),
+      "cannot decide: the reason is not still parsing"
+    ).not.toBeNull();
+    await worker.waitForRequests(1);
+    await act(() => worker.answer(0));
+    await onRealTurns(
+      () =>
+        view.container.querySelector("[data-markdown-pending], [data-markdown-source]") === null &&
+        reason() !== parsing,
+      "the reason parsed and its box built again"
+    );
+    expect(reason()?.textContent).toBe(LONG_REASON);
+    expect(view.container.querySelector("[data-agent-name] a") === link).toBe(true);
+    expect(document.activeElement === link).toBe(true);
   } finally {
     view.unmount();
   }
