@@ -647,9 +647,6 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 			runs = append(runs, read)
 		}
 	}
-	slices.SortFunc(runs, func(x, y workflow.Run) int {
-		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role), cmp.Compare(x.Entry, y.Entry))
-	})
 	return runs, nil
 }
 
