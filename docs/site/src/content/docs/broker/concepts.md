@@ -2545,8 +2545,8 @@ placeholder for), with the installation token of that account. A request it cann
 refused, and nothing reaches GitHub: `400 GITHUB_ACCOUNT_UNNAMED` when the request names no
 account, a node id of another type or a legacy id of anything but a repository included (the
 answer says to name the repository with `-R OWNER/REPO` or the header; a repository's legacy id
-names it, read as GitHub reads it, with dots, spaces or no padding too), or names more than 8
-repositories by node id,
+names it, read as GitHub reads it, as described below), or names more than 8 repositories by
+node id,
 `400 GITHUB_ACCOUNTS_MIXED` when it names two accounts, a node id's among them,
 `400 GITHUB_REPOSITORY_UNKNOWN` for a repository id GitHub answers 404 under every name of the
 grant, `403 GITHUB_REPOSITORY_NOT_SERVED` when no name of the grant serves the repository, and
@@ -2588,10 +2588,14 @@ lands: the repository of each target and of every other node id the request hold
 request's head repository. Every string of the request that has a node id's form is read so,
 text a comment's body quotes among them: a comment that quotes the id of an object outside
 `serves` is refused too, which errs on the side of refusing. A legacy id is read as GitHub reads
-it, so one written with dots, spaces or no padding is read as the id written plainly. A target
-GitHub shows the token none of, or any of these in a repository the `serves` does not cover, is
-refused. A GraphQL body
-the broker does not read is refused, since it cannot tell a read from a write. Each is
+it: decoded as Ruby's `unpack("m")` decodes, which drops every byte outside base64's alphabet and
+a `=` where a group of four holds its first or second character, and stops at one where it holds
+its third or fourth; then read as `<length>:<type><id>`, the length and the id each as Ruby's
+`String#to_i` reads a number (spaces, a sign and underscores included). Any decoded text with a
+number before a `:` counts as a node id under a stored token, so a string GitHub might read as one
+is refused rather than sent. A target GitHub shows the token none of, or any of these in a
+repository the `serves` does not cover, is refused. A GraphQL body the broker does not read is
+refused, since it cannot tell a read from a write. Each is
 `403 GITHUB_REPOSITORY_NOT_SERVED`, naming the part refused. An installation token needs none of
 this: GitHub refuses it on another installation's repository. The App's chooser still reads a node
 id's repository from the id itself, so a forged id sends a call under the wrong installation,
