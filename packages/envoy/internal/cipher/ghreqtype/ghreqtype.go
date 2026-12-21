@@ -98,13 +98,15 @@ func Match(method, path string) (Endpoint, bool) {
 // Keys returns the sorted permission keys of the GitHub table.
 func Keys() []string { return slices.Clone(upstream.keys) }
 
-// ValidPermission accepts a table key followed by read, write or admin.
+// The legacy profiles carry GitHub Packages scopes, which have no REST endpoint
+// entry. Keep them valid in annotations without classifying any endpoint:
+// https://docs.github.com/en/packages/learn-github-packages/about-permissions-for-github-packages
 func ValidPermission(s string) bool {
 	key, access, _ := strings.Cut(s, ":")
 	switch access {
 	case "read", "write", "admin":
 		_, ok := slices.BinarySearch(upstream.keys, key)
-		return ok
+		return ok || key == "packages"
 	default:
 		return false
 	}

@@ -144,6 +144,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
 	"BROKER_KMS_APP_SECRETS":          givesNone("a Cloud KMS key version for each secret"),
 	"BROKER_GITHUB_APP_OPERATIONS":    givesNone("a secret and an App id for each caller name, whose account BROKER_API_ACCOUNTS gives"),
+	"BROKER_POLICY_ADMINISTRATORS":    givesNone("the person group that administers Cedar policy"),
 	"BROKER_GITHUB_APP_REPOSITORIES":  givesNone("repositories for each account BROKER_API_ACCOUNTS lists"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
 	"BROKER_DIRECTORY_ACCOUNT":        givesNone("a Google account the group read mints for"),
