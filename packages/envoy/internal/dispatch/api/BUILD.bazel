@@ -1276,6 +1276,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/releaseonepin",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
