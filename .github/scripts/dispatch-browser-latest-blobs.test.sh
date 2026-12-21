@@ -306,7 +306,7 @@ echo "case: another caller's artifacts read under its own id"
 # dispatch-browser reads its own: a caller with the id dispatch-browser-pr has its merge job read
 # dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
-root=$(fixture pr-caller)
+root=$(fixture prefixed-caller)
 leg "$root" shard-1 1 first-attempt
 leg "$root" shard-1 2 second-attempt
 run_select "$root"
@@ -320,18 +320,18 @@ echo "case: the other caller's artifact is refused, never merged"
 # reached the directory anyway would merge that caller's rows into this one's report, so it fails
 # by name, as any name that does not read does.
 root=$(fixture other-caller)
-leg "$root" shard-1 1 full-lane
-caller=dispatch-browser-other leg "$root" shard-1 1 another-caller
+leg "$root" shard-1 1 this-caller
+caller=dispatch-browser-pr leg "$root" shard-1 1 other-caller
 run_select "$root"
 check "fails" "$(is "$status" 1)"
-check "names the other caller's directory" "$(contains "$out" 'down/dispatch-browser-other-blob-shard-1-1 is not a leg')"
+check "names the other caller's directory" "$(contains "$out" 'down/dispatch-browser-pr-blob-shard-1-1 is not a leg')"
 check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
 
 root=$(fixture other-caller-reversed)
-leg "$root" shard-1 1 full-lane
-caller=dispatch-browser-other
+leg "$root" shard-1 1 other-caller
+caller=dispatch-browser-pr
 run_select "$root"
-check "the other caller refuses the full lane's artifact too" "$(is "$status" 1)"
+check "dispatch-browser-pr refuses dispatch-browser's artifact too" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'down/dispatch-browser-blob-shard-1-1 is not a leg')"
 caller=dispatch-browser
 

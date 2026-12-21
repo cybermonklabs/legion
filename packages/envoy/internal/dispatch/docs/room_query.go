@@ -403,6 +403,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 		r.send(ctx, query, answer, s.connectedActors(query.Room), updates)
 	case roomQueryFlush:
 		classes := s.unstoredSnapshot(query.Room, live)
+		s.hooks.releaseFlushHold(query.Room)
 		// The room's pending appends are asked for before the wait begins and left asked for
 		// until it ends: a batch of this room's keystrokes lingering for more of them
 		// (roomAppendLinger) goes at once, so the asker is answered a linger sooner and no

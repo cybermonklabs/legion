@@ -49,12 +49,10 @@ import { asUser } from "./users";
  * comment's hit while its author deletes it. Every other surface that prints a body is covered
  * by a test of its component in `web/src`, which CI runs.
  *
- * The full lane, which the merge queue and the nightly run, holds all six. The stubbed layer
- * cannot take these rows, because each writes to the server — a `PATCH` of a message, a
- * `DELETE` of a comment — and then reads the page that write produced, which is the shape a
- * recording answers with the state it recorded before the write
- * (`packages/dispatch/e2e/stub/README.md`, "The stubbed layer"). The spec is run on the pull
- * request itself by the role driving the issue, which is what `chk-pages` asks for.
+ * The stubbed layer cannot take these rows, because each writes to the server — a `PATCH` of a
+ * message, a `DELETE` of a comment — and then reads the page that write produced, which is the
+ * shape a recording answers with the state it recorded before the write
+ * (`packages/dispatch/e2e/stub/README.md`, "The stubbed layer").
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host
  * or project.

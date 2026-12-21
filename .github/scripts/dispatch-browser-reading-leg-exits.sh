@@ -7,7 +7,7 @@
 # .github/workflows/dispatch-browser.yaml's merge job. It takes no argument: it reads
 # $RUNNER_TEMP/jobs.json, which reading one wrote, and the legs' blob reports in
 # $RUNNER_TEMP/selected-blobs/blob-report: an alone leg's is named for the leg, and a shard leg's
-# are its groups', one for each identity (<lane>-shard-<n>) its manifest
+# are its groups', one for each identity (full-shard-<n>) its manifest
 # $RUNNER_TEMP/selected-blobs/rows/shard-<k>.targets names. A shard leg with no manifest, a
 # manifest that names no group or holds a line that is no group's identity, or a group whose
 # report is absent, is named as a leg whose run is unknown, and no file named for the shard leg is

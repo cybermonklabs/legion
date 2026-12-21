@@ -590,7 +590,6 @@ test("keys pressed through the build of a long document leave its text and caret
   }
 });
 
-// Its fast unit regression (web/src/features/doc/editor.test.ts) runs on pull requests.
 // SLOW(>=2s): a real sign-in and a 120-block document loaded through its first usable batch.
 test("the document editor is named and multiline from its first usable batch", async ({
   browser,

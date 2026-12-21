@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -88,14 +90,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. A run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText +
-			", or carries no started_at, derives no result and reads as case absent: from then a pull request's run of ci.yaml " +
-			"runs no test job. Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run " +
+			", or carries no started_at, derives no result and reads as case absent: a check names the job or the test " +
+			"target that proves it, and ci-ok, which judges every job of its run, names neither. Of a head's runs of " +
+			"ci-ok's, the newest that started before then decides, whatever later run " +
 			"of the name the head holds. ci's line, on the check and on each subject, marks each run of consecutive " +
 			"dropped words with one … in its place. A check that names branches takes these reads only at the " +
 			"heads on its branches, and a check that is not yet due carries no ci. Where Dispatch holds no head of " +
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
-			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
+			"checks with that one commit, " + commitid.Words + " (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
 			"an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and " +
 			"carries as ci the read at the first head that commit is " +

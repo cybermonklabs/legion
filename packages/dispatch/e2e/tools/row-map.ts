@@ -1,6 +1,6 @@
 /** `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer and what
- *  stayed on the real stack. The tool prints the map, and `--write`
- *  writes it to `e2e/row-map.md`, which git ignores.
+ *  stayed on the real stack. The tool prints the map, and `--write` writes it to
+ *  `e2e/row-map.md`, which git ignores.
  *
  *  dispatch://INFRA-1407's k2 asks, for every row the change moved, what it asserted before and
  *  what it asserts after, and for every row it did not move, the server behaviour its assertion
@@ -14,16 +14,13 @@
  *
  *  Where each half comes from:
  *
- *  - **A row that moved** is a row of a `*.stub.e2e.ts` file. A move renames the file, lifts
- *    the shared seeding into the fixture and adds the lane tag to the title, and usually
- *    changes no line of what the row asserts, which is what makes "before and after" a
- *    mechanical claim rather than a prose one. A row where something did change says so, from
- *    `e2e/stub/moved-row-notes.ts`. The `@stack stub` text in its file says why it may be stubbed.
+ *  - **A row that moved** is a row of a `*.stub.e2e.ts` file. A move renames the file and lifts
+ *    the shared seeding into the fixture, and usually changes no line of what the row asserts,
+ *    which is what makes "before and after" a mechanical claim rather than a prose one. A row
+ *    where something did change says so, from `e2e/stub/moved-row-notes.ts`. The `@stack stub`
+ *    text in its file says why it may be stubbed.
  *  - **A row that stayed** carries its file's `@stack real` text, which says what server
  *    behaviour its rows need.
- *
- *  Except for the manual-only view-switch timing rows, every row runs on the full lane, which the
- *  merge queue and the nightly run, so it gates `main`.
  *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
@@ -139,10 +136,10 @@ if (strayFiles.length > 0) {
 }
 
 // Every committed recording belongs to a row the listing still names and expects to run.
-// Nothing else on a pull request checks this: record mode writes the path of the row it is
+// Nothing else before a change merges checks this: record mode writes the path of the row it is
 // running and deletes nothing, so a row that is renamed or removed leaves its `.har` and
 // `.scene.json` behind, the contract test goes on reading them because they are still valid
-// bodies, and the pull request merges green. The first nightly on `main` then re-records,
+// bodies, and the change merges green. The first nightly on `main` then re-records,
 // finds a committed file no row wrote, and fails - with the full lane in that same run red
 // beside it. This is the one-way half of that comparison, and it needs no harness: the
 // listing names the rows, and `recordingFor` is the same rule the fixture writes by.
@@ -227,12 +224,12 @@ choice in its own \`@stack\` tag. Before listing rows, the generation reads thes
 ## The rows that moved
 
 Each row's third column says what the move did to what it asserts. What a move changes is the
-file the row lives in, the fixture it takes, the server behind it, and the \` @pr\` the title
-gained for the lane axis; usually it touches no line of what the row asserts, which is what
-makes "before and after" a mechanical claim rather than a prose one, and a row where something
-did change says so in that column. A row of a file written in the stubbed layer from the start
-never moved, and that column says so instead. The fourth column reads the file's \`@stack stub\`
-text, which says why a recording or a builder can answer its rows.
+file the row lives in, the fixture it takes and the server behind it; usually it touches no line
+of what the row asserts, which is what makes "before and after" a mechanical claim rather than a
+prose one, and a row where something did change says so in that column. A row of a file written
+in the stubbed layer from the start never moved, and that column says so instead. The fourth
+column reads the file's \`@stack stub\` text, which says why a recording or a builder can answer
+its rows.
 
 ${table(["file", "row", "assertion before and after", "why a recording can answer it"], movedLines)}
 
@@ -240,7 +237,7 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 One line per file, with the text of its \`@stack real\` declaration.
 The rows of \`e2e/issue-page-view-ack.e2e.ts\` are manual-only: no CI job runs them.
-Every other row of these files runs on the full lane: at the merge queue, which gates \`main\`,
+Every other row of these files runs on the full lane: in the merge queue, which gates \`main\`,
 and on the nightly.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}

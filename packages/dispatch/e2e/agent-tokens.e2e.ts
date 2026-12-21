@@ -117,8 +117,7 @@ test("a personal agent token attributes its ask, remains private, and is revoked
   }
 });
 
-// @pr: Settings and read-only tokens: the form makes tokens that only read, their rows list what they may do, and Dispatch answers each as a token that only reads.
-test("read-only tokens made in Settings list their scopes, read whoami, and are refused a comment @pr", async ({
+test("read-only tokens made in Settings list their scopes, read whoami, and are refused a comment", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -290,17 +289,16 @@ func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent
 	t.Helper()
 	var refusals []int
 	for at, event := range events {
-		var failure *pgconn.PgError
-		if event.ended && errors.As(event.err, &failure) && failure.Code == "55P03" {
+		if event.ended && store.ReadSQLState(event.err).Is(pgerrcode.LockNotAvailable) {
 			refusals = append(refusals, at)
 		}
 	}
 	if len(refusals) == 0 {
-		t.Fatalf("the test pool's statements ended with %v, want the removal's lock_not_available (55P03) at its lock_timeout", events)
+		t.Fatalf("the test pool's statements ended with %v, want the removal's lock_not_available (%s) at its lock_timeout", events, pgerrcode.LockNotAvailable)
 	}
 	if len(refusals) != 1 {
-		t.Fatalf("%d of the test pool's statements ended with lock_not_available (55P03), want the removal's one refusal at its lock_timeout; statements: %v",
-			len(refusals), events)
+		t.Fatalf("%d of the test pool's statements ended with lock_not_available (%s), want the removal's one refusal at its lock_timeout; statements: %v",
+			len(refusals), pgerrcode.LockNotAvailable, events)
 	}
 	failed := refusals[0]
 	pid := events[failed].pid

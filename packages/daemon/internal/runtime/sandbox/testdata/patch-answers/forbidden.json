@@ -1,0 +1,20 @@
+{
+  "code": 403,
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "kind": "Status",
+    "apiVersion": "v1",
+    "metadata": {},
+    "status": "Failure",
+    "message": "sandboxes.agents.x-k8s.io \"legion-legion-legion-208\" is forbidden: User \"system:serviceaccount:legion:no-grant\" cannot patch resource \"sandboxes\" in API group \"agents.x-k8s.io\" in the namespace \"legion\"",
+    "reason": "Forbidden",
+    "details": {
+      "name": "legion-legion-legion-208",
+      "group": "agents.x-k8s.io",
+      "kind": "sandboxes"
+    },
+    "code": 403
+  }
+}

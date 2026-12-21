@@ -62,7 +62,7 @@ function editorRoot(testId: string, editable: boolean): string {
   );
 }
 
-test("listItems reads a document's items and no list of a block's slots, editable or read-only, whole or in a block @pr", async ({
+test("listItems reads a document's items and no list of a block's slots, editable or read-only, whole or in a block", async ({
   page,
 }) => {
   await page.setContent(
