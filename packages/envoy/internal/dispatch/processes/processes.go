@@ -34,7 +34,7 @@
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261220135957). admit writes
+// highest version form the process reads (VersionForms, migration 20261221050726). admit writes
 // each in the statement that writes the process's server_processes row, and deregister and prune
 // delete each in the statement that deletes it.
 package processes
@@ -203,7 +203,7 @@ const selectLive = `
 const LegionStateIntake = 1
 
 // VersionForms is the highest version form this build reads, which admit registers in
-// server_process_version_forms (migration 20261220135957_server_processes_version_forms): 2, a
+// server_process_version_forms (migration 20261221050726_server_processes_version_forms): 2, a
 // delta row (artifact_version_forms.text_form 2) as well as a whole row. A live process with no
 // row there is of a build before this one, which reads a delta row as a file version. Deregister
 // and prune delete a process's row there with its server_processes row; a row that an earlier

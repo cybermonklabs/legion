@@ -1,10 +1,10 @@
--- 20261220135956_artifact_version_text_functions.up.sql — SQL accessor functions and trigger
+-- 20261221050725_artifact_version_text_functions.up.sql — SQL accessor functions and trigger
 -- updates for stored document version forms.
 --
 -- Only create function and create or replace function statements, so no lock is taken on
 -- artifact_versions.
 --
--- Each function reads a version's form from artifact_version_forms (20261220135955) by the version
+-- Each function reads a version's form from artifact_version_forms (20261221050724) by the version
 -- row's id: a version row whose markdown is not null is a whole row whatever its form row holds, one
 -- whose markdown is null and whose form row holds text_form 2 is a delta row, and one whose markdown
 -- is null with no form row, or a form row whose text_form is null, is a file version.

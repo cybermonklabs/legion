@@ -60,7 +60,7 @@ func addVersionFormTable(t *testing.T, database *store.Store) {
 		  text_length integer,
 		  schema_version integer
 		)`); err != nil {
-		t.Fatalf("make the table of migration 20261220135955_artifact_versions_text_form the database lacks: %v", err)
+		t.Fatalf("make the table of migration 20261221050724_artifact_versions_text_form the database lacks: %v", err)
 	}
 }
 
