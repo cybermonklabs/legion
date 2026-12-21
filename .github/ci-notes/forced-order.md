@@ -37,6 +37,7 @@ The target is external, so the shell test macro adds that URL of its test-x86_64
 It is a run of its own, so `internal/testnats` keeps the daemon run's 10-minute package deadline to itself.
 
 Each of the five targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
+Under the target's 900 s deadline, forced-order.sh holds that timeout to what the deadline leaves once the build is done, less 60 s for the test binary's link and a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 `internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
@@ -65,6 +66,7 @@ Service initialization, tool and cache setup, the service checks and Bazel analy
 `lastseqfault_test` and `lastseqfault_listener_test` run `forced-order.sh -norace -tests TestLastSeqFault` on `./internal/lastseqfault/` and `./cmd/listener/`: Envoy's writes that expect an empty subject, through nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072).
 Their `long` timeout, and the `external` tag that `requires-network` and `no-sandbox` give them (`test_tags` in `bazel/sh/defs.bzl`), keep them off a pull request's run ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)); Bazel takes no external test's result from its cache, so every merge group runs them, one target per package so the group runs them side by side.
 They also carry `merge-group-placement`, which no route's selection reads.
+A case's vocabulary, its expectations and the judge build without the `odatrace` tag, so their unit tests run in `internal/lastseqfault`'s own `go_test` on each pull request that reaches it; only the cases need the hooked server.
 They build without the race detector: each fault lands at a point of the trial's sequence, a hold at the second writer's publish or a one-time failure at a hook point, and the record is read at two fixed points, so no outcome rests on timing, and the detector only slows the run.
 Each trial is judged against the outcome declared for it, a control's in its case (`lastseqfault.Case.Expect`) and harm of Envoy's code in `internal/lastseqfault/asks`, so a target is red where an outcome moves, either way, where a declared harm rests on no answered ask or, in a row a service writes, on a hub rule that does not hold that service on a listed patched build, and where any harm is declared once the run's own nats-server is a listed patched build or at or above a release with the fix.
 The cases make a block unreadable by its mode, which root ignores; the legs run their steps as the runner's own user, not root, and `LASTSEQFAULT_REQUIRE=1` makes a skip fail, so a run as root fails rather than passing with nothing run.

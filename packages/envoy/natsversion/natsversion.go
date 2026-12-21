@@ -169,12 +169,14 @@ const reconnectPoll = 20 * time.Millisecond
 // is connected and reports no version is answered as not connected at the deadline, which is all
 // that can be said of it. Every decision this module makes on a connection's server version is
 // made on this read, ConnectedRefusal's and the Envoy stream's consumer cap (internal/bus
-// connectedDefaultsAnUnsetCap), except two that internal/bus makes on a read of its own, each
-// waiting for nothing. The subject of a consumer's create (consumerCreateSubject) reads
+// connectedDefaultsAnUnsetCap), except three that internal/bus makes on a read of its own. Two
+// wait for nothing. The subject of a consumer's create (consumerCreateSubject) reads
 // ConnectedServerVersion as nats.go does, an empty answer included, since it must pick what
 // nats.go picks. The checks and the discard policy of a bucket's create (addBucketStream) read it
 // through bus.ServerVersion, which answers an empty version with bus.ErrNoServerVersion and sends
-// nothing more, where nats.go reads it as a server too old for a bucket.
+// nothing more, where nats.go reads it as a server too old for a bucket. The hub check
+// (bus.HubGate) reads the version and git_commit of the INFO the bus's dialer kept for the server
+// the connection reports, since nats.go keeps no git_commit.
 func ConnectedVersion(ctx context.Context, conn *nats.Conn) (string, error) {
 	return connectedVersion(ctx, conn)
 }

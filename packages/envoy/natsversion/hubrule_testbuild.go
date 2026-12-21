@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 )
@@ -16,9 +17,9 @@ import (
 // built binary of a service on the hub. A build without the tag has no such variable.
 const TestHubRuleEnv = "ENVOY_TEST_HUB_RULE"
 
-// A value that is no HubRule, that names a field HubRule does not have, or that is a rule no
-// release may carry (HubRule.Invalid) stops the binary at its start, so a test cannot run under a
-// rule it did not mean.
+// A value that is no HubRule, that names a field HubRule does not have, that holds anything after
+// the rule, or that is a rule no release may carry (HubRule.Invalid) stops the binary at its
+// start, so a test cannot run under a rule it did not mean.
 func init() {
 	text, ok := os.LookupEnv(TestHubRuleEnv)
 	if !ok {
@@ -29,6 +30,9 @@ func init() {
 	var rule HubRule
 	if err := decoder.Decode(&rule); err != nil {
 		panic(fmt.Sprintf("natsversion: %s holds no hub rule: %v", TestHubRuleEnv, err))
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		panic(fmt.Sprintf("natsversion: %s holds no hub rule: text follows the rule", TestHubRuleEnv))
 	}
 	if err := rule.Invalid(); err != nil {
 		panic(fmt.Sprintf("natsversion: %s holds no hub rule: %v", TestHubRuleEnv, err))

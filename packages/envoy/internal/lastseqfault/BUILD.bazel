@@ -4,7 +4,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "lastseqfault",
-    srcs = ["lastseqfault.go"],
+    srcs = [
+        "case.go",
+        "judge.go",
+        "lastseqfault.go",
+        "rig_untraced.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lastseqfault",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -36,5 +41,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsversion",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The role whose default kept lane row A3's walks drain, and the session that holds it, which each
@@ -38,17 +39,18 @@ const (
 	lsfWalks = lsfKeptCopies + 2
 )
 
-// errLastSeqWalkReadNothing is a walk that read no copy past the cursor on its lane, which ends there
-// and writes no cursor (readKeptLaneHead, role_keep.go:1519-1537).
+// errLastSeqWalkReadNothing is a walk of a lane that holds no copy past its cursor, which a
+// handover's pass does not start (keptLaneHandover.pass) and which ends at its first read of the
+// lane (roleKeepLaneDrained), either way with no cursor written.
 var errLastSeqWalkReadNothing = errors.New("the walk read no copy past the cursor on the lane, so it wrote no cursor")
 
-// errLastSeqLaneClaimed is a walk that read a claim another walk holds, which leaves the lane to that
-// walk (role_keep.go:1654-1660).
-var errLastSeqLaneClaimed = errors.New("the walk read a claim another walk holds, so it left the lane and wrote no cursor")
+// errLastSeqLaneBusy is a walk that found another walk has the lane (roleKeepLaneBusy) before it
+// finished a copy: it read a claim that walk holds, or its own claim lost the compare-and-swap.
+var errLastSeqLaneBusy = errors.New("another walk has the lane: the walk read that walk's claim, or its own claim lost the compare-and-swap, so it finished no copy")
 
-// errLastSeqLaneNotHeld is a walk that read the role's claim naming another session, which leaves
-// the lane (role_keep.go:1714-1727).
-var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the walk's holder, so it left the lane and wrote no cursor")
+// errLastSeqLaneNotHeld is a walk that read the role's claim naming another session before it
+// finished a copy, which leaves the lane (roleKeepHolderMoved).
+var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the walk's holder, so it left the lane and finished no copy")
 
 // Row A3: a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go:4397-4398,
 // written by roleKeepLaneCursor.write, role_keep.go:314-331), whose compare-and-swap names 0 for a
@@ -56,36 +58,39 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // a delivery configuration of its own (newListenerDeliveryHarnessOn) on a connection to the rig's
 // member for its contender. The role's claim names a live holder, and four copies are on the
 // role's lane, each kept as the listener keeps a role message it could not deliver
-// (keepRoleMessage).
+// (keepRoleMessage). Each writer is a listener's walk of the lane (readKeptLaneHead, walkKeptRole)
+// with a drain bound of two, which claims, forwards and confirms each copy it takes
+// (role_keep.go:1752, 1773, 1807):
 //
-//   - The first writer is the first listener's walk of the lane (readKeptLaneHead, walkKeptRole),
-//     with no cursor and a drain bound of two: it claims, forwards and confirms the lane's first
-//     two copies (role_keep.go:1752, 1773, 1807) and ends with work left.
-//   - The second writer is the second listener's walk: it reads the lane head (readKeptLaneHead)
-//     and the role's claim (roleKeepDrainHolds), and makes the walk's first cursor write, the claim
-//     of the first copy past the cursor it read, through roleKeepLaneCursor.write at the sequence
-//     it read.
+//   - The first writer is the first listener's walk, with no cursor: it takes the lane's first two
+//     copies and ends with work left.
+//   - The second writer is the second listener's walk, from the cursor it read. Its first cursor
+//     write, which the seam holds, is its claim of the first copy past that cursor, at that
+//     cursor's sequence.
 //
 // Nothing orders two listeners' walks of one lane, so the row runs in both shapes, the walk reading
 // before it writes. In the after-landing shape (TestLastSeqFaultTheKeptRoleCursor) the second
 // walk's reads begin once the first walk's cursor landed: it reads that cursor and names its
 // sequence, and under a fault in place before its reads its read of the lane answers "no message",
 // since nats-server's message get answers every failed load so (jsMsgGetRequest,
-// server/jetstream_api.go:4062-4067), and it writes nothing, as a walk of an empty lane does. In
-// the before-landing shape (TestLastSeqFaultTheKeptRoleCursorBeforeLanding) its reads come before
-// the first walk writes: it reads no cursor, so its claim expects 0, and is the first walk's first
-// write byte for byte, so the stored copies give that one to both walks.
+// server/jetstream_api.go:4062-4067), and it does not walk, as a handover's pass that reads no copy
+// left on a lane walks none (keptLaneHandover.pass). In the before-landing shape
+// (TestLastSeqFaultTheKeptRoleCursorBeforeLanding) its reads come before the first walk writes: it
+// reads no cursor, so its claim expects 0, and is the first walk's first write byte for byte, so
+// the stored copies give that one to both walks; where that claim lands, the walk goes on to
+// forward again what the first walk forwarded.
 //
 // Once the fault has cleared, the second listener walks the lane until it is drained (readKeptLaneHead
 // and walkKeptRole, as a handover's pass runs them, role_keep_lanes.go:555), on a clock past
 // bus.KeptRoleClaimWindow, so a claim the second walk left is no longer outstanding and the walk
 // takes it over (role_keep.go:1585-1588, 1654, keptCopyClaimOf): the step the second walk takes
-// next, or the next walk after it where its claim's answer was a failure. Its forwards, dead
-// letters and expiry notices are tallied as they answer. Skipped is read from the stream: a copy on
-// the lane before the fault is skipped when the holder's agent subject holds no forward of it and
-// no dead letter or expiry notice told of it, the two ways a walk ends a copy it does not forward
-// (endKeptCopyWithDeadLetter, endKeptCopyWithExpiryNotice). Effects are the cursor's copies,
-// whether the second walk's write moved it back, where the walk after the fault started, and what
+// next, or the next walk after it where its claim's answer was a failure. The forwards, dead
+// letters and expiry notices of the second walk and of the walks after the fault are tallied as
+// they answer. Skipped is read from the stream: a copy on the lane before the fault is skipped
+// when the holder's agent subject holds no forward of it and no dead letter or expiry notice told
+// of it, the two ways a walk ends a copy it does not forward (endKeptCopyWithDeadLetter,
+// endKeptCopyWithExpiryNotice). Effects are the cursor's copies, whether the second walk's write
+// moved it back, what the second walk forwarded, where the walk after the fault started, and what
 // it forwarded again.
 //
 // Both controls plant a change to the walk that ignores the fault, one for each way the fault
@@ -95,10 +100,10 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 //     message" as the lane drained to its end: it marks the cursor at the stream's last sequence,
 //     past every copy the lane holds, so the sweep stops listing the lane (markDrained). Its write
 //     names the cursor it read, which the fault answers "not found" too, so it expects 0.
-//   - Where the second walk's write moved the cursor back behind an earlier copy's Kept, a reader
+//   - Where the second walk's write moved the cursor back behind the first walk's Kept, a reader
 //     that hands the walk after the fault a head with its Kept at the end of the lane: a change
-//     that, to keep a walk from forwarding again what the earlier cursor finished, reads the
-//     cursor that went back as stale and trusts the earlier one to have finished the whole lane.
+//     that, to keep a walk from forwarding again what the first walk finished, reads a cursor that
+//     went back as stale and trusts the first walk to have finished the whole lane.
 //
 // Where neither has anything to act on, the control outcome is none: the case expects it where it
 // happens, in the after-landing shape's transient trial, and Effects says why (keptCursorNoControl).
@@ -112,17 +117,24 @@ func TestLastSeqFaultTheKeptRoleCursorBeforeLanding(t *testing.T) {
 
 // keptCursorCase is row A3's case in shape.
 func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
+	noRead := ""
+	if shape == lastseqfault.BeforeLanding {
+		noRead = lastseqfault.NoReadBeforeLanding
+	}
 	var race *cursorRace
 	return lastseqfault.Case{
-		Row:       "A3",
-		Writer:    asks.WriterListener,
-		Record:    fmt.Sprintf("a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go), %s", shape),
-		Owner:     "INFRA-7052",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   bus.KeptRoleCursorSubject(lsfKeptRole),
-		Shape:     shape,
-		Provision: provisionLastSeqStream,
+		Row:                "A3",
+		Writer:             asks.WriterListener,
+		Record:             fmt.Sprintf("a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go), %s", shape),
+		Owner:              "INFRA-7052",
+		NamedOutcome:       "every kept copy forwarded again, as the inventory gives it",
+		NamedOutcomeSource: lsfOutcomeSource,
+		NoRead:             noRead,
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            bus.KeptRoleCursorSubject(lsfKeptRole),
+		Shape:              shape,
+		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newCursorRace(t, rig)
 			race.planted = lastSeqPlanted(trial)
@@ -137,7 +149,7 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 				Name:  lastSeqSecondListener,
 				Write: race.walkSecond,
 				Owns: func(data []byte) bool {
-					return race.secondBody != nil && bytes.Equal(race.secondBody, data)
+					return slices.ContainsFunc(race.storedSecond(), func(m bus.StoredMessage) bool { return bytes.Equal(m.Data, data) })
 				},
 			}
 			return first, second
@@ -161,22 +173,30 @@ const keptCursorNoControl = "no read of the second walk answered \"not found\", 
 // after-landing shape the transient fault's planted-no-gate control has nothing to act on.
 var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
-		{Fault: lastseqfault.Transient, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedNoGate}: {None: keptCursorNoControl},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {None: keptCursorNoControl},
 	},
 }
 
 // cursorRace is one run of row A3: the two listeners' configurations, the copies on the lane, the
-// first walk's cursor writes, the second walk's, and what the walk after the fault did.
+// first walk's cursor writes, what the second walk did, and what the walks after the fault did.
 type cursorRace struct {
+	// t and ctx are the trial's, for the read of the second walk's writes (storedSecond).
+	t             *testing.T
+	ctx           context.Context
 	first, second listenerDeliveryHandlerConfig
 	copies        []lastSeqMessage
 	// firstBodies are the cursor bodies the first walk wrote, firstLast the sequence of the last
-	// of them and firstKept its Kept; secondBody is the body the second walk sent, nil where it
-	// sent none.
-	firstBodies      [][]byte
-	firstLast        uint64
-	firstKept        uint64
-	secondBody       []byte
+	// of them and firstKept its Kept.
+	firstBodies [][]byte
+	firstLast   uint64
+	firstKept   uint64
+	// secondWalk is the second listener's configuration for its walk, bounded as the first walk
+	// is, with its publishes tallied in secondTally.
+	secondWalk  listenerDeliveryHandlerConfig
+	secondTally *lastSeqTally
+	// secondStored are the cursor copies the second walk's writes left, once secondRead is set.
+	secondStored     []bus.StoredMessage
+	secondRead       bool
 	afterFaultResult *cursorAfter
 	// planted is set for a control, whose walks run the planted changes.
 	planted bool
@@ -192,7 +212,9 @@ func newCursorRace(t *testing.T, rig *lastseqfault.Rig) *cursorRace {
 	first := lastSeqListener(t, rig.ContenderURL(1), lastSeqFirstListener)
 	second := lastSeqListener(t, rig.ContenderURL(2), lastSeqSecondListener)
 	claimRoleWith(t, first, lsfKeptHolder, lsfKeptRole, liveRoleActEntry)
-	race := &cursorRace{first: first.config, second: second.config}
+	race := &cursorRace{t: t, ctx: testwait.Context(t), first: first.config, second: second.config, secondTally: &lastSeqTally{}}
+	race.secondWalk = race.secondTally.tallied(t, race.second)
+	race.secondWalk.keptDrainMax = lsfWalked
 	for n := range lsfKeptCopies {
 		item := lastSeqRoleMessage(lsfKeptRole, n+1)
 		kept, err := keepRoleMessage(race.first, lsfKeptRole, item, bus.Keep{})
@@ -240,7 +262,10 @@ func (r *cursorRace) walkFirst(ctx context.Context) error {
 	return nil
 }
 
-// walkSecond is the second writer: the second listener's walk up to its first cursor write.
+// walkSecond is the second writer: the second listener's walk of the lane from the head it reads,
+// which, as a handover's pass does, it starts only where the head holds a copy past the cursor
+// (keptLaneHandover.pass). It answers the walk's error, or, for a walk that ended before it
+// finished a copy, why it ended.
 func (r *cursorRace) walkSecond(ctx context.Context) error {
 	lane := keptLane{role: lsfKeptRole}
 	head, err := readKeptLaneHead(ctx, r.second.client, lane)
@@ -251,26 +276,26 @@ func (r *cursorRace) walkSecond(ctx context.Context) error {
 		return r.markDrained(ctx, lane)
 	case !head.left:
 		return errLastSeqWalkReadNothing
-	case head.cursor.ClaimOutstanding(head.written, time.Now):
-		return errLastSeqLaneClaimed
 	}
-	held, err := roleKeepDrainHolds(ctx, r.second, lsfKeptRole, lsfKeptHolder)
+	result, err := walkKeptRole(ctx, r.secondWalk, lane, lsfKeptHolder, liveRoleActEntry, head, time.Now)
+	// A walk finishes a copy only past a cursor write that landed, so one that finished none is
+	// answered as a writer whose write did not.
 	switch {
 	case err != nil:
 		return err
-	case !held:
+	case result.forwarded > 0 || result.ended > 0:
+		return nil
+	case result.end == roleKeepLaneBusy:
+		return errLastSeqLaneBusy
+	case result.end == roleKeepHolderMoved:
 		return errLastSeqLaneNotHeld
 	}
-	next, err := r.second.client.NextStoredMessage(ctx, lane.subject(), head.cursor.Kept+1)
-	if err != nil {
-		return err
-	}
-	return r.writeSecond(ctx, lane, head.cursorSeq, bus.KeptRoleCursor{Kept: head.cursor.Kept, Claiming: next.Sequence})
+	return errLastSeqWalkReadNothing
 }
 
 // markDrained is the planted walk that reads the lane's "no message" as the lane drained to its
 // end: it reads the cursor, and marks it at the stream's last sequence, which is past every copy
-// the lane holds, at the sequence the cursor read answered.
+// the lane holds, through roleKeepLaneCursor.write at the sequence the cursor read answered.
 func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 	stored, err := r.second.client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
 	if err != nil {
@@ -281,22 +306,26 @@ func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 		return err
 	}
 	r.markedDrained = info.State.LastSeq
-	return r.writeSecond(ctx, lane, stored.Sequence, bus.KeptRoleCursor{Kept: info.State.LastSeq})
+	hold := &roleKeepLaneCursor{cfg: r.second, role: lsfKeptRole, holder: lsfKeptHolder, subject: lane.cursorSubject(), seq: stored.Sequence}
+	return hold.write(ctx, bus.KeptRoleCursor{Kept: info.State.LastSeq})
 }
 
-// writeSecond is the second walk's cursor write, through roleKeepLaneCursor.write at seq, the
-// sequence of the cursor it read.
-func (r *cursorRace) writeSecond(ctx context.Context, lane keptLane, seq uint64, cursor bus.KeptRoleCursor) error {
-	body, err := json.Marshal(cursor)
-	if err != nil {
-		return err
+// storedSecond are the copies of the cursor stored after the first walk's last write, each a
+// write of the second walk's, read once: the rig asks whose a copy is (Owns) once the fault has
+// cleared, and before the walks after the fault write the cursor again.
+func (r *cursorRace) storedSecond() []bus.StoredMessage {
+	r.t.Helper()
+	if !r.secondRead {
+		stored, err := readStoredFrom(r.ctx, r.second.client, keptLane{role: lsfKeptRole}.cursorSubject(), r.firstLast+1)
+		if err != nil {
+			r.t.Fatalf("read the second walk's copies of %s's cursor: %v", lsfKeptRole, err)
+		}
+		r.secondStored, r.secondRead = stored, true
 	}
-	r.secondBody = body
-	hold := &roleKeepLaneCursor{cfg: r.second, role: lsfKeptRole, holder: lsfKeptHolder, subject: lane.cursorSubject(), seq: seq}
-	return hold.write(ctx, cursor)
+	return r.secondStored
 }
 
-// cursorAfter is what the walks after the fault did (afterFault).
+// cursorAfter is what the second walk and the walks after the fault did (afterFault).
 type cursorAfter struct {
 	effects []string
 	// unforwarded are the copies the holder's subject holds no forward of after the walks, and
@@ -305,7 +334,8 @@ type cursorAfter struct {
 }
 
 // afterFault runs, once, the second listener's walks of the lane once the fault has cleared, under
-// a planted control the planted reader's, and reads what they did (the test's doc comment).
+// a planted control the planted reader's, and reads what the second walk and they did (the test's
+// doc comment).
 func (r *cursorRace) afterFault(ctx context.Context, t *testing.T, trial lastseqfault.Trial) *cursorAfter {
 	t.Helper()
 	if r.afterFaultResult != nil {
@@ -320,28 +350,43 @@ func (r *cursorRace) afterFault(ctx context.Context, t *testing.T, trial lastseq
 	if err != nil {
 		t.Fatalf("read the copies of %s's cursor: %v", lsfKeptRole, err)
 	}
-	var copies []string
-	var earlierKept, newestKept uint64
-	for i, message := range onCursor {
+	var (
+		copies []string
+		// secondKept is the lowest Kept of the second walk's stored writes, and secondWrote
+		// whether the stream stored any.
+		secondKept  uint64
+		secondWrote bool
+	)
+	for _, message := range onCursor {
 		var cursor bus.KeptRoleCursor
 		_ = json.Unmarshal(message.Data, &cursor)
-		copies = append(copies, fmt.Sprintf("%d: kept %d claiming %d (%s)", message.Sequence, cursor.Kept, cursor.Claiming, r.writerOf(message)))
-		if i < len(onCursor)-1 {
-			earlierKept = max(earlierKept, cursor.Kept)
-		} else {
-			newestKept = cursor.Kept
+		writer := "the first walk's"
+		if message.Sequence > r.firstLast {
+			writer = "the second walk's"
+			if !secondWrote || cursor.Kept < secondKept {
+				secondKept = cursor.Kept
+			}
+			secondWrote = true
 		}
+		copies = append(copies, fmt.Sprintf("%d: kept %d claiming %d (%s)", message.Sequence, cursor.Kept, cursor.Claiming, writer))
 	}
 	after.effects = append(after.effects, "the cursor's copies: "+strings.Join(copies, "; "))
-	wentBack := len(onCursor) > 1 && newestKept < earlierKept
-	if wentBack {
-		after.effects = append(after.effects, fmt.Sprintf("the newest cursor went back from kept %d to kept %d", earlierKept, newestKept))
-	}
-	if r.secondBody == nil {
-		after.effects = append(after.effects, "the second walk wrote no cursor")
+	wentBack := secondWrote && secondKept < r.firstKept
+	switch {
+	case !secondWrote:
+		after.effects = append(after.effects, "the stream stored no cursor write of the second walk")
+	case wentBack:
+		after.effects = append(after.effects, fmt.Sprintf("the second walk's write moved the cursor back from kept %d to kept %d", r.firstKept, secondKept))
 	}
 	if r.markedDrained != 0 {
 		after.effects = append(after.effects, fmt.Sprintf("planted: the second walk read the lane's \"no message\" as drained to its end and marked the cursor at kept %d", r.markedDrained))
+	}
+	again, fresh := r.forwardsOf(r.secondTally)
+	if len(again) > 0 {
+		after.effects = append(after.effects, fmt.Sprintf("the second walk forwarded again the copies the first walk forwarded: %s", lastSeqSeqs(again)))
+	}
+	if len(fresh) > 0 {
+		after.effects = append(after.effects, fmt.Sprintf("the second walk forwarded the copies the first walk left: %s", lastSeqSeqs(fresh)))
 	}
 
 	tally := &lastSeqTally{}
@@ -373,26 +418,23 @@ func (r *cursorRace) afterFault(ctx context.Context, t *testing.T, trial lastseq
 			break
 		}
 	}
-	if lastSeqPlanted(trial) && !plant && r.markedDrained == 0 {
+	if trial.Variant == lastseqfault.PlantedNoGate && !plant && r.markedDrained == 0 {
 		after.effects = append(after.effects, "control outcome: none: "+keptCursorNoControl)
 	}
 
 	forwarded := storedEnvelopesFrom(t, ctx, client, contracts.LegacyAgentSubject(lsfKeptHolder), 1)
-	var again, fresh, none []uint64
+	var none []uint64
 	for _, c := range r.copies {
-		made, _ := publishedOf(tally.forwards, c.event)
-		switch {
-		case made > 0 && c.seq <= r.firstKept:
-			again = append(again, c.seq)
-		case made > 0:
-			fresh = append(fresh, c.seq)
-		case c.seq > r.firstKept:
-			none = append(none, c.seq)
-		}
-		if copiesOf(forwarded, c.event) == 0 && !tally.toldOf(c.event) {
+		if copiesOf(forwarded, c.event) == 0 && !tally.toldOf(c.event) && !r.secondTally.toldOf(c.event) {
 			after.unforwarded = append(after.unforwarded, fmt.Sprintf("%d (event %s)", c.seq, c.event))
 		}
+		bySecond, _ := publishedOf(r.secondTally.forwards, c.event)
+		byAfter, _ := publishedOf(tally.forwards, c.event)
+		if c.seq > r.firstKept && bySecond == 0 && byAfter == 0 {
+			none = append(none, c.seq)
+		}
 	}
+	again, fresh = r.forwardsOf(tally)
 	if len(again) > 0 {
 		after.effects = append(after.effects, fmt.Sprintf("the walks after the fault forwarded again the copies the first walk forwarded: %s", lastSeqSeqs(again)))
 	}
@@ -400,21 +442,25 @@ func (r *cursorRace) afterFault(ctx context.Context, t *testing.T, trial lastseq
 		after.effects = append(after.effects, fmt.Sprintf("the walks after the fault forwarded the copies the first walk left: %s", lastSeqSeqs(fresh)))
 	}
 	if len(none) > 0 {
-		after.effects = append(after.effects, fmt.Sprintf("the walks after the fault forwarded none of the copies the first walk left: %s", lastSeqSeqs(none)))
+		after.effects = append(after.effects, fmt.Sprintf("neither the second walk nor the walks after the fault forwarded the copies the first walk left: %s", lastSeqSeqs(none)))
 	}
 	return after
 }
 
-// writerOf names whose write the cursor copy message is: every copy up to the first walk's last
-// write is the first walk's, and the second walk's body after it is the second walk's.
-func (r *cursorRace) writerOf(message bus.StoredMessage) string {
-	switch {
-	case message.Sequence <= r.firstLast:
-		return "the first walk's"
-	case r.secondBody != nil && bytes.Equal(message.Data, r.secondBody):
-		return "the second walk's"
+// forwardsOf are the lane's copies the walks of tally forwarded: again where the first walk had
+// forwarded them, and fresh where it left them.
+func (r *cursorRace) forwardsOf(tally *lastSeqTally) (again, fresh []uint64) {
+	for _, c := range r.copies {
+		if made, _ := publishedOf(tally.forwards, c.event); made == 0 {
+			continue
+		}
+		if c.seq <= r.firstKept {
+			again = append(again, c.seq)
+		} else {
+			fresh = append(fresh, c.seq)
+		}
 	}
-	return "a walk's after the fault"
+	return again, fresh
 }
 
 // skipped reports whether a copy on the lane before the fault is one the holder's subject holds no

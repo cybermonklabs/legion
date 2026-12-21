@@ -107,15 +107,18 @@ func TestLastSeqFaultTheNonceKeyCreateBeforeLanding(t *testing.T) {
 func nonceKeyCase(shape lastseqfault.Shape) lastseqfault.Case {
 	var first, second *lastSeqNonceOwner
 	return lastseqfault.Case{
-		Row:       "C2",
-		Writer:    asks.WriterFanOut,
-		Record:    fmt.Sprintf("a nonce key of a copy's re-store, created in a batch conditional on the owner-key revision (store.Owner.recordNonce, internal/fanout/store/nonce.go), %s", shape),
-		Owner:     "INFRA-8633",
-		Account:   "$G",
-		Stream:    lastSeqStateStream,
-		Subject:   lastSeqNonceSubject,
-		Shape:     shape,
-		Provision: provisionLastSeqStores,
+		Row:                "C2",
+		Writer:             asks.WriterFanOut,
+		Record:             fmt.Sprintf("a nonce key of a copy's re-store, created in a batch conditional on the owner-key revision (store.Owner.recordNonce, internal/fanout/store/nonce.go), %s", shape),
+		Owner:              "INFRA-8633",
+		NamedOutcome:       "an outage, and over a key read as not found a copy can land twice (inferred), as the inventory gives row C2",
+		NamedOutcomeSource: lastSeqOutcomeSource,
+		NoRead:             lastSeqNoRead(shape),
+		Account:            "$G",
+		Stream:             lastSeqStateStream,
+		Subject:            lastSeqNonceSubject,
+		Shape:              shape,
+		Provision:          provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			second = newLastSeqNonceOwner(t, rig, 2, lastSeqSecond, lastSeqSecondHolder)
 			first = newLastSeqNonceOwner(t, rig, 1, lastSeqFirst, lastSeqFirstHolder)

@@ -97,7 +97,7 @@ func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
 		}
 	}
 
-	d := Declaration{Row: "C1", Owner: "EXAMPLE-1", Writer: WriterFanOut, Shape: "before-landing", Fault: "transient", Placement: "after-reads", Varies: []string{"two_holders"}, SeenIn: "c1.jsonl", Ask: "dispatch://EXAMPLE-1/ask/a"}
+	d := Declaration{Row: "C1", Owner: "EXAMPLE-1", Writer: WriterFanOut, Shape: "before-landing", Fault: "transient", Placement: "", Varies: []string{"two_holders"}, SeenIn: "c1.jsonl", Ask: "dispatch://EXAMPLE-1/ask/a"}
 	line := func(head string, twoHolders bool, edit func(*seenLine)) string {
 		l := seenLine{Row: d.Row, Writer: d.Writer, Owner: d.Owner, Shape: d.Shape, Fault: d.Fault, Placement: d.Placement, Variant: "envoy", Head: head, TwoHolders: twoHolders}
 		if edit != nil {

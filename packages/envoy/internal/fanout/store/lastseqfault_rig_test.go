@@ -50,6 +50,27 @@ const lastSeqGuardWriter = "fanout"
 // lastSeqStateSubject is key's subject in envoy_fanout.
 func lastSeqStateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
 
+// lastSeqOutcomeSource is where the named outcome of each of fan-out's rows is given: the inventory
+// of writes that expect an empty subject, rows C1 to C5, and B9 for the validation record.
+const lastSeqOutcomeSource = "dispatch://INFRA-7055/artifact/expect-zero-inventory-2026-12-20-md@v10"
+
+// lastSeqFenceOutcome is the named outcome of rows C3 to C5, a fence's first install.
+const lastSeqFenceOutcome = "a second fence version: the term can go back and the active owner stops, an outage and not two " +
+	"owners (inferred), as the inventory gives rows C3 to C5"
+
+// lastSeqNoRead is the NoRead of a fan-out case in shape. Each second writer reads its subject at
+// the leader before its write: the owner key through the guard (takeOwnerKey, contender.go), the
+// nonce key through the guard (bus.CreateIfAbsent in recordNonce, nonce.go), a fence's current
+// version (currentVersion, fence.go) and a key's tip (validateFrom's readLast, authority.go). So
+// only a before-landing case, whose reads come before any block holds the subject, has no read
+// the faulted read can meet.
+func lastSeqNoRead(shape lastseqfault.Shape) string {
+	if shape == lastseqfault.BeforeLanding {
+		return lastseqfault.NoReadBeforeLanding
+	}
+	return ""
+}
+
 // provisionLastSeqStores makes the stores an acquisition and an owner write on the rig, at three
 // copies, through the applier production's provisioning makes every store with (internal/topology's
 // Apply): ENVOY_NOTIFICATIONS as fanouttest's rig declares it, with the subjects of the provisioning

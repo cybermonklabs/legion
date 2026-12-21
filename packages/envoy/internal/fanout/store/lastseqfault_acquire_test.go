@@ -99,15 +99,19 @@ func TestLastSeqFaultTheOwnerKeyCreateBeforeLanding(t *testing.T) {
 // ownerKeyCase is row C1's case in shape.
 func ownerKeyCase(shape lastseqfault.Shape) lastseqfault.Case {
 	return lastseqfault.Case{
-		Row:       "C1",
-		Writer:    asks.WriterFanOut,
-		Record:    fmt.Sprintf("a partition's owner key, created with its checkpoint (store.Contender.TakeOwnerKey, createKey in internal/fanout/store/contender.go), %s", shape),
-		Owner:     "INFRA-8633",
-		Account:   "$G",
-		Stream:    lastSeqStateStream,
-		Subject:   lastSeqStateSubject(store.OwnerKey(lastSeqPartition)),
-		Shape:     shape,
-		Provision: provisionLastSeqStores,
+		Row:    "C1",
+		Writer: asks.WriterFanOut,
+		Record: fmt.Sprintf("a partition's owner key, created with its checkpoint (store.Contender.TakeOwnerKey, createKey in internal/fanout/store/contender.go), %s", shape),
+		Owner:  "INFRA-8633",
+		NamedOutcome: "an outage: every partition stops, and over a key read as not found the next contender takes ownership " +
+			"at the highest fence term + 1, as the inventory gives row C1",
+		NamedOutcomeSource: lastSeqOutcomeSource,
+		NoRead:             lastSeqNoRead(shape),
+		Account:            "$G",
+		Stream:             lastSeqStateStream,
+		Subject:            lastSeqStateSubject(store.OwnerKey(lastSeqPartition)),
+		Shape:              shape,
+		Provision:          provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			r := newLastSeqAcquisition(t, rig, lastSeqPartition)
 			gate := func(c *store.Contender) func(context.Context) (bool, string) {
@@ -194,15 +198,18 @@ func copyFenceCase(shape lastseqfault.Shape) lastseqfault.Case {
 	subject := native.CopyFenceSubject(uint64(lastSeqPartition))
 	var r *lastSeqAcquisition
 	return lastseqfault.Case{
-		Row:       "C3",
-		Writer:    asks.WriterFanOut,
-		Record:    fmt.Sprintf("a partition's copy fence, at its first install (store.Contender.InstallCopyFence, install in internal/fanout/store/fence.go), %s", shape),
-		Owner:     "INFRA-8633",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   subject,
-		Shape:     shape,
-		Provision: provisionLastSeqStores,
+		Row:                "C3",
+		Writer:             asks.WriterFanOut,
+		Record:             fmt.Sprintf("a partition's copy fence, at its first install (store.Contender.InstallCopyFence, install in internal/fanout/store/fence.go), %s", shape),
+		Owner:              "INFRA-8633",
+		NamedOutcome:       lastSeqFenceOutcome,
+		NamedOutcomeSource: lastSeqOutcomeSource,
+		NoRead:             lastSeqNoRead(shape),
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            subject,
+		Shape:              shape,
+		Provision:          provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			r = newLastSeqAcquisition(t, rig, lastSeqPartition)
 			r.takeKeys(t)
@@ -248,15 +255,18 @@ func mailboxFenceCase(shape lastseqfault.Shape) lastseqfault.Case {
 	subject := native.MailboxFenceSubject(uint64(lastSeqPartition))
 	var r *lastSeqAcquisition
 	return lastseqfault.Case{
-		Row:       "C4",
-		Writer:    asks.WriterFanOut,
-		Record:    fmt.Sprintf("a partition's mailbox fence, at its first install (store.Contender.InstallMailboxFence, install in internal/fanout/store/fence.go), %s", shape),
-		Owner:     "INFRA-8633",
-		Account:   "$G",
-		Stream:    native.MailboxStream,
-		Subject:   subject,
-		Shape:     shape,
-		Provision: provisionLastSeqStores,
+		Row:                "C4",
+		Writer:             asks.WriterFanOut,
+		Record:             fmt.Sprintf("a partition's mailbox fence, at its first install (store.Contender.InstallMailboxFence, install in internal/fanout/store/fence.go), %s", shape),
+		Owner:              "INFRA-8633",
+		NamedOutcome:       lastSeqFenceOutcome,
+		NamedOutcomeSource: lastSeqOutcomeSource,
+		NoRead:             lastSeqNoRead(shape),
+		Account:            "$G",
+		Stream:             native.MailboxStream,
+		Subject:            subject,
+		Shape:              shape,
+		Provision:          provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			r = newLastSeqAcquisition(t, rig, lastSeqPartition)
 			r.takeKeys(t)
@@ -307,15 +317,18 @@ func TestLastSeqFaultTheControlFenceFirstInstallBeforeLanding(t *testing.T) {
 func controlFenceCase(shape lastseqfault.Shape) lastseqfault.Case {
 	var r *lastSeqAcquisition
 	return lastseqfault.Case{
-		Row:       "C5",
-		Writer:    asks.WriterFanOut,
-		Record:    fmt.Sprintf("partition 0's control fence, at its first install (store.Contender.InstallControlFence, install in internal/fanout/store/fence.go), %s", shape),
-		Owner:     "INFRA-8633",
-		Account:   "$G",
-		Stream:    topology.ControlStream,
-		Subject:   store.ControlFenceSubject,
-		Shape:     shape,
-		Provision: provisionLastSeqStores,
+		Row:                "C5",
+		Writer:             asks.WriterFanOut,
+		Record:             fmt.Sprintf("partition 0's control fence, at its first install (store.Contender.InstallControlFence, install in internal/fanout/store/fence.go), %s", shape),
+		Owner:              "INFRA-8633",
+		NamedOutcome:       lastSeqFenceOutcome,
+		NamedOutcomeSource: lastSeqOutcomeSource,
+		NoRead:             lastSeqNoRead(shape),
+		Account:            "$G",
+		Stream:             topology.ControlStream,
+		Subject:            store.ControlFenceSubject,
+		Shape:              shape,
+		Provision:          provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			r = newLastSeqAcquisition(t, rig, 0)
 			r.takeKeys(t)

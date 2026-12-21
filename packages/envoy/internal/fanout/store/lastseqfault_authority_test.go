@@ -182,15 +182,19 @@ func authorityValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfaul
 	}
 	var first *lastSeqAuthorityOwner
 	return lastseqfault.Case{
-		Row:       "B9a",
-		Writer:    asks.WriterFanOut,
-		Record:    fmt.Sprintf("a validation record on a repository key's authority subject (store.AuthorityWriter's validate, internal/fanout/store/authority.go), %s", shape),
-		Owner:     "INFRA-8633",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   subject,
-		Shape:     shape,
-		Provision: provisionLastSeqStores,
+		Row:    "B9a",
+		Writer: asks.WriterFanOut,
+		Record: fmt.Sprintf("a validation record on a repository key's authority subject (store.AuthorityWriter's validate, internal/fanout/store/authority.go), %s", shape),
+		Owner:  "INFRA-8633",
+		NamedOutcome: "a validation record over the record the newest index names, which restarts the key's chain so that a walk " +
+			"taking its claim as true passes over that record with no gap told, as the inventory gives row B9",
+		NamedOutcomeSource: lastSeqOutcomeSource,
+		NoRead:             lastSeqNoRead(shape),
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            subject,
+		Shape:              shape,
+		Provision:          provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			cipher := lastSeqCipher(t)
 			second := newLastSeqAuthorityOwner(t, rig, 2, lastSeqSecond, lastSeqSecondHolder, cipher)
