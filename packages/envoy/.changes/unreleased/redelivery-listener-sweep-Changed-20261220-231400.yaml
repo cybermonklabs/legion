@@ -64,8 +64,15 @@ body: |-
   bounds the first listing after a gap in which every delivery failed, the listener down: at 4,500
   deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep.
 
+  GitHub sends a redelivery under the delivery's own GUID, and the listing of failed attempts asks
+  once more for a delivery a person redelivered before any sweep decided its failure. The webhook
+  listener's merge state now owes no second GitHub `mergeable` read for such a repeat: each
+  merge-state record keeps the GUIDs of the last 64 deliveries that owed it a read (`triggers`), and
+  a delivery whose GUID it holds owes none.
+
   An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting`, `hold` and
-  `answers`.
+  `answers`. An older Dispatch's merge-state reader drops a record's `triggers` when it writes the
+  record, so until Dispatch takes this release a repeat after a read owes one read, as before.
 time: 2026-12-20T23:14:00Z
 custom:
   Issue: INFRA-3663
