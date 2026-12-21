@@ -59,7 +59,8 @@ oci.pull(
 )
 
 # The busybox row: the container the requires-docker canary runs
-# (//packages/envoy/internal/dockercanary).
+# (//packages/envoy/internal/dockercanary), and the owned containers
+# //tools/quality/internal/tools:tools_docker_test starts.
 oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",

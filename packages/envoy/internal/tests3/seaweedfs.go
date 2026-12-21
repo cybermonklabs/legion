@@ -41,9 +41,9 @@ import (
 )
 
 // Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The test-arm64 legs of ci.yaml read this
-// declaration (the pull-test-images step) and pull the image before Bazel runs a test, so no test
-// reaches the registry mid-run; keep it a single-line string constant.
+// the copy of seaweedfs:3.97 (.github/ci-images.yaml). Under Bazel, tests3_containers_test starts
+// its loaded tag instead (imageFor). Rule 12 of .github/scripts/check-ci-images.sh reads this
+// declaration, so keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 // imageEnv names the tag a requires-docker target's Docker holds Image under (bazel/images/tags.bzl,

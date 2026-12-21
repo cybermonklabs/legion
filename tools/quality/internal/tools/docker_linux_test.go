@@ -114,7 +114,11 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	var last output
 	for ctx.Err() == nil {
 		out, err := command(ctx, root, nil, "docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", name)
-		last = out
+		// An inspect the bound cut off says nothing of the container, so the failure below names
+		// the last one that finished.
+		if ctx.Err() == nil {
+			last = out
+		}
 		if err == nil && out.Exit == 0 {
 			fields := strings.Fields(string(out.Stdout))
 			if len(fields) == 2 && len(fields[0]) == 64 && fields[1] == "true" {

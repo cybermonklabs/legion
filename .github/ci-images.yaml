@@ -166,8 +166,8 @@ images:
     tag: connect-4.123.0-ab320197
     digest: sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
 
-  # The S3-compatible server ci.yaml's test-arm64 legs pull for their tests: tests3.Image, which
-  # //packages/envoy/internal/tests3:tests3_containers_test loads instead. No dispatch job starts it:
+  # The S3-compatible server tests3.Image, which
+  # //packages/envoy/internal/tests3:tests3_containers_test loads. No dispatch job starts it:
   # a job inside a container cannot start a container it could reach, so
   # the `.github/docker/browser.Dockerfile#weed` stage copies /usr/bin/weed out of this image and
   # the shard job of .github/workflows/dispatch-browser.yaml starts that baked binary instead.
