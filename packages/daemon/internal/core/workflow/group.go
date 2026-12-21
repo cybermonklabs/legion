@@ -453,7 +453,9 @@ func groupHead(s State, t Task) string {
 // reviewer's report is its round, read again now (reviewRound): the head its decision read,
 // approved or not; an approval that stands and waits only on GitHub's merge state passes (waiting),
 // and a round that no longer ends needs the reviewer again (invalidated), unless a push is on its
-// way from the approved head (onItsWay).
+// way from the approved head (onItsWay). Where the task's own work is on main (onMain), no review
+// on GitHub decides the review step: a reviewer that completed is read by its report alone, as a
+// member that is no reviewer is, at the head its completion reported (spec, "A review round").
 func (st *stepping) readMember(t Task, p int64) memberReport {
 	step := t.Line[p-1]
 	view := memberView(t, p)
@@ -466,6 +468,10 @@ func (st *stepping) readMember(t Task, p int64) memberReport {
 		return m
 	}
 	m.reviewer = true
+	if onMain(view) && row.Completed != 0 {
+		m.passed = rowPasses(row)
+		return m
+	}
 	r := reviewRound(st.s, view, row, st.at)
 	m.waiting, m.onItsWay = approvalWaits(st.s, view, row)
 	m.passed = r.outcome == roundApproved || m.waiting

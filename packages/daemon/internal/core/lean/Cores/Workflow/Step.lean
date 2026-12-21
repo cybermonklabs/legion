@@ -783,7 +783,9 @@ def rowPasses (row : Row) : Bool :=
 /-- Go's `readMember`: the member of `t` at `p` as `settleGroup` reads it. A report that names no commit is of the head
 its run started on, and where the record holds no start head of its run, of the commit the step whose work the group
 reads reported (`workFromHandoff`). A member that is no reviewer passed where its row completed with no fail
-(`rowPasses`). The reviewer's report is its round, read again now (`reviewRound`). -/
+(`rowPasses`). The reviewer's report is its round, read again now (`reviewRound`); but where the task's own work is on
+main (`onMain`), no review on GitHub decides the review step, and a reviewer that completed is read by its report
+alone, as a member that is no reviewer is. -/
 def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
   let step := (stepAt t p).1
   let view := memberView t p
@@ -793,6 +795,7 @@ def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
     else (workFromHandoff st.s t).head
   let m : MemberReport := { place := p, step, row, entry, head }
   if step.phase != Reviewing then { m with passed := rowPasses row }
+  else if onMain view && row.completed != 0 then { m with reviewer := true, passed := rowPasses row }
   else
     let r := reviewRound st.s view row st.«at»
     let (waiting, onItsWay) := approvalWaits st.s view row
