@@ -34,6 +34,7 @@ export interface BarScope {
   /** What each offer acts on at the level the chip is at now, so a row acts on what the chip
    *  above it names rather than on the page the bar was opened over. */
   readonly targets: BarTargets;
+  readonly context: { path: string; project: string; issue: string; block: string };
 }
 
 /**
@@ -92,7 +93,14 @@ export function useBarScope(
   // other field.
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";
   const canWiden = projectScope !== undefined && scopeLevel !== "project" && scope !== projectScope;
+  const targets = barTargets(scopeLevel, { block: blockScope, issue: pageIssue, project: pageProject });
   return {
+    context: {
+      block: "",
+      issue: targets.issue ?? "",
+      path: address.pathname,
+      project: targets.project ?? "",
+    },
     handleKey: (event) => {
       if (event.key === "Tab" && !event.shiftKey && canNarrow) {
         setScopeLevel("block");
@@ -132,10 +140,6 @@ export function useBarScope(
           ) : null}
         </div>
       ),
-    targets: barTargets(scopeLevel, {
-      block: blockScope,
-      issue: pageIssue,
-      project: pageProject,
-    }),
+    targets,
   };
 }

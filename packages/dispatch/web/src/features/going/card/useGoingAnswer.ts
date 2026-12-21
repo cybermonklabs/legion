@@ -61,6 +61,7 @@ export interface GoingAnswer {
   readonly error: string | undefined;
   /** Why the page could not ask or read the answer: a request that failed short of the stream. */
   readonly unreachable: string | undefined;
+  readonly stopFailed?: boolean;
   readonly block: GoingBlockData | undefined;
   /** The moment the answer's wait on a 429 the model service answered ends, as its newest `wait`
    *  frame says it (RFC 3339, UTC), while its model call waits it out; undefined for an answer

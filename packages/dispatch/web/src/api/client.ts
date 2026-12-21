@@ -1889,6 +1889,27 @@ export class DispatchApiClient {
     return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
+  getGoingCapability() {
+    return this.read("/api/v1/going/capability", {});
+  }
+
+  createGoingRequest(
+    input: Body<"/api/v2/going-requests", "post"> & {
+      context: { path: string; project: string; issue: string; block: string };
+    },
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v2/going-requests", {}, input, bounds);
+  }
+
+  cancelGoingRequest(id: string, reason: "stopped" | "superseded", bounds: WriteBounds) {
+    return this.send({
+      body: { reason },
+      method: "POST",
+      path: `/api/v2/going-requests/${encodeURIComponent(id)}/cancel`,
+    }, bounds);
+  }
+
   /**
    * `GET /api/v1/projects/{key}/related`: the related-item check over a title, recording nothing.
    * The create dialog asks while a person types, so a caller passes the `signal` of the check it

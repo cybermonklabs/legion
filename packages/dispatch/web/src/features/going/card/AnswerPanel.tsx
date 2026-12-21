@@ -369,7 +369,7 @@ function AnswerBody({
           ) : null}
           {answer.state === "stopped" ? (
             <p className={noteClassName} data-testid="going-answer-stopped" role="status">
-              {STOPPED_WORDS}
+              {answer.stopFailed ? "Your stop did not reach Dispatch." : STOPPED_WORDS}
             </p>
           ) : null}
           {answer.error === undefined ? null : (

@@ -32,6 +32,8 @@ for (const [name, text] of [
         body: `id: 1\nevent: text\ndata: ${JSON.stringify({ text })}\n\nid: 2\nevent: end\ndata: {"items":0}\n\n`,
       }));
       await page.goto("/projects/CORE/issues");
+      await expect(page.getByRole("link", { name: /Quasar log/u })).toBeVisible();
+      await page.locator("body").focus();
       await page.keyboard.press(`${await modKey(page)}+k`);
       const bar = page.getByRole("dialog", { name: "Search" });
       const box = bar.getByRole("combobox", { name: "Search" });

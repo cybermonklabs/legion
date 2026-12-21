@@ -49,6 +49,8 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
+import { AnswerPanel } from "../going/card/AnswerPanel";
+import { NO_MODEL_WORDS } from "../going/run-states";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -86,6 +88,7 @@ import {
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
+import { useGoingBar } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
 
 const emptyResults: SearchResult[] = [];
@@ -684,6 +687,16 @@ function PaletteDialog({
   const operators = searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
+  const keyOrTitle =
+    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
+    results.some((result) => (result.title ?? "").toLowerCase() === needle);
+  const answerCard = useGoingBar({
+    context: scope.context,
+    enabled: queryEnabled && !keyOrTitle,
+    login: whoAmI.data?.login,
+    project: filters.project ?? "",
+    words: searchText,
+  });
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
   // `Close issue`, `status` in `Move card to the next status`) is a coincidence of words: it is
@@ -935,6 +948,12 @@ function PaletteDialog({
     if (inputMethodKey(event)) {
       return;
     }
+    if (event.key === "Escape" && answerCard.stoppable) {
+      event.preventDefault();
+      event.stopPropagation();
+      answerCard.stopAnswer();
+      return;
+    }
     if (scope.handleKey(event)) {
       // The browser's own move is what this cancels: the box is the dialog's first focusable,
       // so the dialog's Tab trap, which acts at either end, leaves this key alone.
@@ -1017,6 +1036,22 @@ function PaletteDialog({
           <div className={`shrink-0 border-b ${borderDefault}`}>
             <SearchOperators inUse={operators} />
           </div>
+          {answerCard.answersOff ? (
+            <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
+              {NO_MODEL_WORDS}
+            </p>
+          ) : null}
+          {answerCard.answer !== undefined ? (
+            <AnswerPanel
+              answer={answerCard.answer}
+              onOpenInPanel={undefined}
+              onStop={answerCard.stoppable ? () => {
+                answerCard.stopAnswer();
+                inputRef.current?.focus();
+              } : undefined}
+              stale={false}
+            />
+          ) : null}
           {rows.length === 0 ? null : (
             // Its options are out of the tab order (the arrows in the search box move through
             // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is

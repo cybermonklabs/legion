@@ -65,8 +65,16 @@ type Answerer interface {
 // createGoingRequestInput is one question as a caller asks it: the words, and the project they
 // are asked of. An empty project asks of every project, as search reads its own filter.
 type createGoingRequestInput struct {
-	Words   string `json:"words" required:"true"`
-	Project string `json:"project"`
+	Words   string             `json:"words" required:"true"`
+	Project string             `json:"project"`
+	Context *goingContextInput `json:"context,omitempty"`
+}
+
+type goingContextInput struct {
+	Path    string `json:"path,omitempty"`
+	Project string `json:"project,omitempty"`
+	Issue   string `json:"issue,omitempty"`
+	Block   string `json:"block,omitempty"`
 }
 
 // goingCapability is what GET /api/v1/going/capability answers, and all it answers: whether a
@@ -192,6 +200,10 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	var page string
+	if input.Context != nil {
+		page = strings.TrimSpace(input.Context.Issue)
+	}
 	// Detached from the request, as a broadcast's deliveries are (broadcasts.go): SIGTERM
 	// cancels the server's lifetime before the HTTP drain begins, so a run bound to either the
 	// request or the lifetime would be cut off with frames it had not stored, and a reader would
@@ -225,7 +237,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.detached.Go(func() { s.startGoingRun(answering, origin, request, caller) })
+	s.detached.Go(func() { s.startGoingRun(answering, origin, request, caller, page) })
 	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
 	// where they stand, as a write's own answer does, before the write stores their tree behind its
 	// commit, so for a caller that asked for the tree the store finds that reading in the process's
@@ -247,7 +259,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // frame was stored, else failed, with when its first words and its end frame were stored on the
 // server's clock and the tokens its model calls used (going.Request.OnUsage), whatever the run
 // ended by. A server with no model configured runs no model, so its runs log none.
-func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor) {
+func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
@@ -258,6 +270,13 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	}
 	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
 	defer endAnswering()
+	answering, cancel := context.WithCancelCause(answering)
+	s.goingCancels.Store(request.ID, cancel)
+	defer s.goingCancels.Delete(request.ID)
+	defer cancel(nil)
+	if _, err := readGoingTerminalEvent(storing, s.deps.Store.Pool, request.ID); err == nil {
+		return
+	}
 	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.deps.BuildCommit, Started: s.clock().Now()}
 	emit := func(event going.Event) error {
 		if event.Terminal() {
@@ -279,6 +298,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
+		Page:   page,
 		Search: search,
 		Bodies: s.goingBodies(request.ID),
 		Named:  s.goingNamed(request.Project, caller),
@@ -400,36 +420,39 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 // POST is gone: nothing else stores that run's ending until the sweep reaches it
 // (sweepGoingRequests, once a maintenance pass). A run given a post that has since been deleted is
 // written goingWithdrawal's frame and nothing else.
-func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	// Resolved once rather than through requireAuthenticated and a second resolution: the actor
-	// is what this route compares the run's author with, and a credential resolves at a cost -
-	// a token row, the sign-in issuer's confirmation - worth paying once.
+func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return
+		return goingRequest{}, false
 	}
-	id := r.PathValue("id")
-	// Decided before the read, not after: readGoingRequest casts $1::uuid, so an id that is not
-	// a uuid comes back as a Postgres error rather than pgx.ErrNoRows, and this route answers an
-	// id nobody could hold exactly as it answers one nobody does.
-	if _, err := uuid.Parse(id); err != nil {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
 		writeGoingRequestNotFound(w, r)
-		return
+		return goingRequest{}, false
 	}
-	request, err := s.readGoingRequest(r.Context(), id)
+	request, err := s.readGoingRequest(r.Context(), id.String())
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeGoingRequestNotFound(w, r)
-		return
+		return goingRequest{}, false
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return goingRequest{}, false
 	}
 	if !goingRunIsTheCallers(request.Author, actor) {
 		writeGoingRequestNotFound(w, r)
+		return goingRequest{}, false
+	}
+	return request, true
+}
+
+func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
+	request, ok := s.readCallersGoingRequest(w, r)
+	if !ok {
 		return
 	}
+	id := request.ID
 	after := goingResumeFrom(r)
 
 	// Past this point the answer is a stream: its status and headers are written before the

@@ -14,6 +14,7 @@ go_library(
         "events.go",
         "filter.go",
         "search.go",
+        "stop.go",
         "token.go",
     ],
     importpath = "github.com/sjawhar/envoy/going",

@@ -47,6 +47,13 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+export const goingCapabilityQuery = () =>
+  queryOptions({
+    queryKey: ["going-capability"],
+    queryFn: () => api.getGoingCapability(),
+    staleTime: 60_000,
+  });
+
 /** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
  *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
 export const inboxQuery = () =>

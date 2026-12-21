@@ -95,6 +95,8 @@ export const GOING_ERROR_AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
  *  model service's own text is not shown to a reader. Generated into Go as
  *  `contracts.GoingErrorAnswerFailed`. */
 export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
+export const GOING_ERROR_ANSWER_STOPPED = "ANSWER_STOPPED";
+export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
 
 /** The error code of a run that was given a comment or an issue message its author has since
  *  deleted. The answer may quote that post, so after the delete every read of the run's stream

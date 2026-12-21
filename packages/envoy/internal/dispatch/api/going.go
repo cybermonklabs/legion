@@ -279,7 +279,12 @@ const goingFrameRow = `
 // step a keyed request's context carries (store.WithoutBeforeCommit): the answer's context is
 // derived from its POST's, and a frame that committed while that POST was still answering would
 // otherwise mark the POST's key, or be rolled back with a key a repeat had taken over.
-func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (int, error) {
+type goingFrameStore interface {
+	Begin(context.Context) (pgx.Tx, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
 		return 0, err
@@ -332,7 +337,7 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 // beginGoingFrame begins one frame's transaction and takes the run's node in it (lockGoingRun),
 // and answers that transaction. A transaction it could not lock the node in is rolled back before
 // it answers the error.
-func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string) (pgx.Tx, error) {
+func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string) (pgx.Tx, error) {
 	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
@@ -401,7 +406,7 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 // run. event must be terminal (going.Event.Terminal); anything else would end no run and is
 // refused here rather than stored as a frame no reader stops on. A run the record no longer
 // holds is errGoingRunGone.
-func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (goingEvent, error) {
+func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (goingEvent, error) {
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
@@ -428,7 +433,7 @@ func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event 
 
 // readGoingTerminalEvent is the one terminal frame a run stored, pgx.ErrNoRows while it has
 // stored none. The going_events_terminal index holds that there is at most one.
-func readGoingTerminalEvent(ctx context.Context, pool *store.Pool, requestID string) (goingEvent, error) {
+func readGoingTerminalEvent(ctx context.Context, pool goingFrameStore, requestID string) (goingEvent, error) {
 	return scanGoingEvent(pool.QueryRow(ctx, `
 		select `+goingEventColumns+`
 		from going_events

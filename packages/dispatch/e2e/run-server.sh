@@ -385,6 +385,35 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
   )
 fi
 
+case "${DISPATCH_E2E_MODELS:-}" in
+  "") ;;
+  fake)
+    : "${FAKE_MODEL_PORT:?fake command bar needs the stand-in model}"
+    model_env+=(
+      DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
+      DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic
+      DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=stand-in-command-bar
+      DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=1000000
+    )
+    ;;
+  real)
+    : "${DISPATCH_COMMAND_BAR_MODEL_KIND:?real command bar needs a model kind}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_ENDPOINT:?real command bar needs a model endpoint}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT:?real command bar needs a model deployment}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_KEY_FILE:?real command bar needs a model key file}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE:?real command bar needs a token quota}"
+    mapfile -t model_names < <(compgen -e DISPATCH_COMMAND_BAR_MODEL_)
+    for name in "${model_names[@]}"; do
+      value="${!name}"
+      if [ "$name" = DISPATCH_COMMAND_BAR_MODEL_KEY_FILE ] && [[ "$value" != /* ]]; then
+        value="$PWD/$value"
+      fi
+      model_env+=("$name=$value")
+    done
+    ;;
+  *) printf 'DISPATCH_E2E_MODELS must be fake, real, or unset\n' >&2; exit 2 ;;
+esac
+
 # The server binary, read before the sweep below: DISPATCH_E2E_SERVER_BIN names a prebuilt
 # envoy-dispatch this run executes instead of building one from this checkout
 # (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
