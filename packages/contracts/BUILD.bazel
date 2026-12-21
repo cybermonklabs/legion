@@ -193,6 +193,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/github-ci-follow.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
@@ -455,6 +456,17 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/github-ci-follow.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/store:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/whole-plan-refusals.json",
     ],
     visibility = [
@@ -561,6 +573,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
 )
 

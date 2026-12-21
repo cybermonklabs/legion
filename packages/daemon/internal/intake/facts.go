@@ -1886,7 +1886,9 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // records what GitHub shows, save two. A read of a link marked read with nothing recorded
 // (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
 // too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it: MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
+// nothing of it unless the record holds it open as the own pull request of a task standing at its
+// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
+// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
 // which no merge or close is later than, says it only where it is before the run began. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
@@ -3985,7 +3987,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		}
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the fact lock and before anything the fact reads (kept.go).
-		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
+		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution, unserialized: !serial}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
 			return err
@@ -4208,11 +4210,8 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 	stored := storetext.Strings(eventIDs)
 	var ids []string
 	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, storetext.Text(source), stored)
-		if err != nil {
-			return err
-		}
-		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		var err error
+		ids, err = record.NewStore().ProcessedOf(ctx, tx, storetext.Text(source), stored)
 		return err
 	})
 	if err != nil {
@@ -4498,6 +4497,14 @@ const ownWriteSettleWait = time.Second
 // whole heard set reads the records in a transaction of its own and calls JetStream after it, and a
 // recording's own update runs in the commit hook, after the transaction returned its connection and
 // Postgres released this lock (internal/daemon's hearRecorded).
+//
+// A fact under TestHooks.Unserialized also skips the lock in its handlers. Taking it there would
+// put the identity locks before the fact lock, the reverse of a normal fact's order.
+//
+// Every caller outside that fact's transaction still takes the lock.
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
+	if rec, ok := ctx.Value(recordingKey{}).(*recording); ok && rec.unserialized {
+		return nil
+	}
 	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
 }

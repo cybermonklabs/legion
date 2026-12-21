@@ -157,6 +157,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -178,6 +179,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -300,6 +302,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -321,6 +324,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -386,6 +390,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -407,6 +412,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -482,6 +488,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -493,6 +500,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -544,6 +552,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -565,6 +574,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -635,6 +645,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -656,6 +667,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -733,6 +745,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -771,6 +784,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -853,6 +867,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -929,6 +944,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -956,6 +972,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -1039,6 +1056,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1074,6 +1092,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -1151,6 +1170,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1172,6 +1192,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -1249,6 +1270,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1260,6 +1282,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -1372,6 +1395,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1410,6 +1434,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -1578,6 +1603,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - github.com/sjawhar/envoy/going$
+            - github.com/sjawhar/envoy/going/agentwire$
             - github.com/sjawhar/envoy/going/chips$
             - github.com/sjawhar/envoy/going/goingtest$
             - github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1635,6 +1661,7 @@ linters:
             - github.com/sjawhar/envoy/loadtest/listenerclient$
             - github.com/sjawhar/envoy/loadtest/natsmem$
             - github.com/sjawhar/envoy/internal/dispatch/model$
+            - github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -1767,6 +1794,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1823,6 +1851,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -1935,6 +1964,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1950,6 +1980,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/steprecord$
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -2034,6 +2065,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -2240,6 +2272,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -2278,6 +2311,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -2344,6 +2378,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -2365,6 +2400,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -2444,6 +2480,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -2482,6 +2519,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
@@ -2552,6 +2590,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/runner$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
             - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/agentwire$
             - pkg: github.com/sjawhar/envoy/going/chips$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -2573,6 +2612,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model/answercases$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$

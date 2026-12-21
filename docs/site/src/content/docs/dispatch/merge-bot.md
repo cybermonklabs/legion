@@ -165,6 +165,9 @@ request with no Dispatch issue, has no acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
+If a standalone `Dispatch: KEY` line names an issue Dispatch confirms does not exist, the bot leaves only that pull request out.
+The verdict is `dispatch_claim_unknown_issue`. Fix the issue key in the pull request body.
+A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
@@ -209,10 +212,11 @@ a head commit that also heads a pull request of the issue in another repository,
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
 `issue_results_not_passed`, unless the ordinary read below decides the check.
 
-Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
-pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
-not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+The gate uses the bot's issue assignment for both reads in the judged repository, even when no check names branches.
+Where a check names branches, the bot also reads without naming a commit and reads check runs from GitHub.
+If that read places the pull request on a check that CI proves, its GitHub answer decides the check, not the snapshot.
+An unread claim does not remove a possible open part from check placement, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
+A fork's claim decides the fork's own issue, rank and readiness. A fork's branch never matches a branch of the repository it targets, and an unlinked fork is no pull request of another pull request's checks.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
@@ -336,10 +340,26 @@ sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error
 adds later. A member's own compile
 error still names that member, and the comment on its issue prints the failing action's log line.
 One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
-leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result, or a target of the
-leg's verdict failed to build with an infrastructure class, no class or no log line. The writer
-reads every target of the verdict for it, before it leaves out a target whose inputs did not read
-whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
+leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result; a target of the
+leg's verdict failed to build, and the kernel's out-of-memory killer ended a process while the
+leg's Bazel run lasted, by the machine's count (`/proc/vmstat` `oom_kill`) or the job cgroup's
+(`memory.events` `oom_kill`), or neither count read; or a target of the leg's verdict failed to
+build with an infrastructure class, a spawn a signal ended (exit 128 or more), no class or no log
+line. The out-of-memory killer can end the compiler or linker that rules_go's builder runs, and
+the builder then exits 1, as it does for a compile error, so only the kernel's count tells the two
+apart. `ci-leg.sh` reads both counts before and after the run. Before the first reading it plants
+one kill, `tail /dev/zero` in a 32 MiB systemd scope. Where the kill ran, a count it does not raise
+by 1 reads as unread. Where it cannot run, as in test-browser's job container, which has no
+systemd, the counts are used as read, and the file records `oom_control: not_run (exit N)` beside
+them: that count is the same kernel counter that the other legs prove each run. The scope lies
+outside the job cgroup, so on a hosted runner the job cgroup's count reads as unread, and the
+machine's count is the one that decides. The step logs whether
+systemd-oomd or earlyoom runs, since their kills raise neither count. The out-of-memory counts
+mark no file whose failures are all failed tests: R5 names the member a failed test reaches. A
+test that the out-of-memory killer ends directly still names the member whose change reaches it.
+The file records each count's rise as `oom_kills`, null where it could not be read. The writer
+reads every target of the verdict for the rule, before it leaves out a target whose inputs did not
+read whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
 merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
 ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
 that did not test it.
@@ -723,15 +743,17 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
-  `pr-title`, `private-names` and `merge-bot`, with `Legion verification` once it is required),
-  each check pinned to the App that posts it, a bypass list that lets only the repository Admin
-  role bypass, through a pull request, that the ruleset has no merge queue, no strict
-  up-to-date policy, a linear-history rule, squash as its one merge method and an approving
-  review until `Legion verification` is required, that no `merge_queue` or `workflows` rule or
-  classic branch protection applies to `main` beside it, and
-  that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
-  rollback needs.
+- `required-set` checks that ruleset 12331919 requires `ci-ok` and `pr-title`
+  from App 15368 and `merge-bot` from App 5341240. It accepts `Dispatch verification`
+  from App 5341305. The ruleset must require one approving review with or without
+  `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
+  With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
+  must require the check from App 5341305.
+  The check also requires that only the repository Admin role can bypass the ruleset, through a
+  pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
+  no `merge_queue` or `workflows` rule, and no required status checks from classic branch
+  protection. It verifies `ci.yaml` on `main` by its git blob hash and checks that it still has
+  the `merge_group` trigger for rollback.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `writer` checks that every commit that landed on `main` on a UTC day (by its pull request's
   `merged_at`, not its committer date) is the squash commit of a layer of a journal row the bot

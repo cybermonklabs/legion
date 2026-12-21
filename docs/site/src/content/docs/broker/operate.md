@@ -1192,12 +1192,10 @@ another person:
   next use, whatever the items below say; while Dispatch cannot say what kind of member that
   person is, each secret request, release and new airlock call of the pod is refused
   `503 MEMBER_KIND_UNCHECKABLE`;
-- the pod's requests are its own enrollment's alone. The pod no longer reads or cancels a request
-  of the person's box or of another session of the person, and those sessions no longer read or
-  cancel the pod's requests: each is refused `403 NOT_YOURS`, or `404 NOT_FOUND` for a request of
-  a private project the reading session's credential does not name, and the request stays pending. The
-  pod still reads and cancels its own requests. Putting the entry back gives the pod the person's
-  requests again;
+- the pod and the person's other sessions can no longer read or cancel each other's requests.
+  The broker answers `403 NOT_YOURS`, or `404 NOT_FOUND` if the caller cannot see the request's
+  private project. The pod can still read and cancel its own requests. Restoring the entry
+  restores their shared ownership of requests;
 - a request for a shared secret keeps the Inbox it was listed in when it was made, since the broker
   records the person responsible for a request once, as it makes the request. So a request the pod
   made before the change still waits in the first person's Inbox alone, also after a move, until
@@ -3163,6 +3161,20 @@ file unchanged at generation 0, on every pod; only once no older image runs, a p
 generation 1. A new pod checks its generation and its first complete load against the head before
 it serves, and an equal generation with other bytes fails its start; recover by deploying the
 corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
+
+When a broker answers `503 POLICY_STALE` to a grant request or release, `agent-secrets` and
+Dispatch retry that operation. Dispatch's Go GitHub client also retries a replayable HTTPS
+request if the airlock proxy says it did not forward the request. The clients log each retry
+and increase the delay between attempts with random variation. They wait at least as long as
+`Retry-After` asks.
+
+The retry budget is `5m` per operation. Set `CIPHER_POLICY_STALE_RETRY_BUDGET` in the client
+process's environment to a Go duration from `3m` to `1h`. An unset or invalid value uses `5m`.
+A shorter caller deadline still applies. This budget is separate from `agent-secrets --wait`,
+which is the wait for approval. A tool that `agent-secrets` launches owns its own HTTP requests,
+and so does the `git` that Dispatch's merge bot runs to fetch and push through the airlock proxy.
+Neither is retried: each can still receive `503 POLICY_STALE` when the airlock proxy has not
+cached the grant's value.
 
 ## Changing the proxy's hosts
 

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -162,6 +163,14 @@ func TestMain(m *testing.M) {
 	// No record of a TLS handshake timeout runs the system's curl or keeps a stamp either
 	// (testTLSStampsEnv); a run as `legion` whose test names them takes them below.
 	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, tlsTimeoutStamps
+	if filepath.Base(os.Args[0]) == leakguardtest.PrepushFixtureName {
+		if err := configurePrepushFixture(os.Args[0]); err != nil {
+			fmt.Fprintln(os.Stderr, "configure pre-push fixture:", err)
+			os.Exit(2)
+		}
+		main()
+		return
+	}
 	if os.Getenv(testMainEnv) == "1" {
 		// A test's stand-in shared check is no copy of the pinned one, so the test names the
 		// public_leak_check.py its stand-in carries as the one the read rule was proven against
@@ -286,6 +295,35 @@ func TestMain(m *testing.M) {
 	// cloned once the run ends; a run that clones nothing, as every other test here, costs nothing,
 	// and with no LEGION_TEST_PG_DSN the cloning test is skipped (testpg.Clone).
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
+}
+
+// configurePrepushFixture uses the path of the kit's symlink, not the shared binary's path,
+// so each process uses the kit's state without adding a setting to the push's environment.
+func configurePrepushFixture(invoked string) error {
+	raw, err := os.ReadFile(invoked + ".json")
+	if err != nil {
+		return err
+	}
+	var config leakguardtest.PrepushFixture
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(config.TrustedList) {
+		return fmt.Errorf("the trusted list is not an absolute path: %q", config.TrustedList)
+	}
+	if config.Deadline != "" {
+		deadline, err := time.Parse(time.RFC3339Nano, config.Deadline)
+		if err != nil {
+			return err
+		}
+		programbound.SetDeadline(deadline)
+	}
+	dir := filepath.Dir(invoked)
+	ghRoleStateBase = filepath.Join(dir, "role-state")
+	tlsTimeoutStampDir = filepath.Join(dir, "tls-stamps")
+	prepushRepositoriesFile = config.TrustedList
+	prepushCheckPath = filepath.Join(dir, "hooks", "prepush-check")
+	return nil
 }
 
 // copyGORACE is the GORACE of every run of this binary as `legion` (or as one of its stand-ins) that
@@ -4325,23 +4363,28 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			// The two holds of an owner's plan stand after accepted_ancestor and before at_work and
-			// unclassified in the ladder, so they are counted there, whatever order the rows come in.
-			// LEGION-218 stands under LEGION-215, whose stopped task holds it from retro: that counts
-			// as accepted, and LEGION-216's hold before its retro does not (record.Accepted).
-			// LEGION-217, at work beneath LEGION-216, holds a slot. LEGION-214 is a root at
-			// implementing that holds no slot row, as in the case above.
 			name:   "the two holds of a plan, in the ladder's order",
 			active: `["LEGION-217"]`,
 			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
 				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]},` +
-				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]}]`,
+				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
 			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress"),
-				issue("LEGION-218", "LEGION-215", "admitted", "todo")),
-			want: "admission.held: 4 issues — accepted_ancestor 1, children_before_retro 1, task_stopped 1, unclassified 1\n",
+				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
+			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
+		},
+		{
+			name:   "other reasons follow the current ladder in lexical order",
+			active: `[]`,
+			trees:  `["LEGION-214","LEGION-215","LEGION-219"]`,
+			held: `[{"issue":"LEGION-219","reason":"future_hold"},` +
+				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]},` +
+				`{"issue":"LEGION-214","reason":"unclassified"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"),
+				issue("LEGION-215", "LEGION-215", "merging", "retro"),
+				issue("LEGION-218", "LEGION-215", "admitted", "todo"),
+				issue("LEGION-219", "LEGION-219", "admitted", "todo")),
+			want: "admission.held: 3 issues — unclassified 1, accepted_ancestor 1, future_hold 1\n",
 		},
 		{name: "none", active: `[]`, trees: `[]`, held: `[]`, issues: `{}`, want: "admission.held: none\n"},
 	} {

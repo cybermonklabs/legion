@@ -218,8 +218,9 @@ bucket again, and that its two list routes refuse, with no active-sessions sampl
 stand behind that copy (INFRA-261). `internal/testnats/cmd/refillrig` does the work a shell cannot
 do quickly: it seeds the session and interest buckets, through the listener's
 `POST /v1/interests/subscribe` and straight into the buckets, deletes and recreates a bucket,
-polls `GET /v1/sessions`, `GET /v1/interests/` and `/metrics` as fast as they answer, and judges
-each scenario from those polls beside the listener's own log lines.
+polls `GET /v1/sessions`, `GET /v1/interests/` and `/metrics` as fast as they answer, relays the
+listener's NATS connection in `reread` (`refillrig readhold`), and judges each scenario from those
+polls beside the listener's own log lines.
 
 ```bash
 packages/envoy/scripts/e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
@@ -240,10 +241,24 @@ post-settle answer cannot pass.
 - `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
   holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed
   directories, and the session bucket again with the very records it holds (only its creation time
-  changes). Each new bucket carries 100,000 delete markers among its records, so the read outlasts
-  many list answers. Every `old` and `both` row must be listed until the read's completed
-  `cache warm-up` line, a delivered row never goes back, and the list is exactly the bucket after
-  it.
+  changes). Each new bucket carries 100,000 delete markers among its records, which the read
+  streams past and no list answer carries. Every `old` and `both` row must be listed until the
+  read's completed `cache warm-up` line, a delivered row never goes back, and the list is exactly
+  the bucket after it. The listener reaches NATS through `refillrig readhold`, a relay that passes
+  every byte on unchanged but the frames it holds. Each phase arms the relay for the recreated
+  bucket before it continues the listener, and the relay holds the read's own watch (the consumer
+  that delivers the last value of each key) from the record at half the scan's first pending count
+  on, so the read cannot complete. The phase starts the recreated list's poll only once the
+  listener has continued, so none of its requests waits across the stop, and `refillrig release`
+  ends the hold once that poll holds a `200` that began at least 1 ms after the install line and
+  has ended: the read waits for that observation, never for a set time. A hold that reaches its
+  limit, 5 s (half the listener's 10 s scan idle bound), ends by itself and the phase is `INVALID`.
+  The judge also requires one hold of the read's own watch before its last record, a release after
+  the end of an answer it counts inside the read and before the completed line, no consumer of
+  that watch made again, and no lost NATS connection, second install line or timed-out scan
+  between the install line and the completed line; a phase that misses any of these is `INVALID`.
+  It prints how long after that answer's end (or the hold, when later) the release came. A phase
+  whose rig could not recreate its bucket or arm the relay ends the scenario.
 - `interrupt`: on a 21,000-record session bucket, stops NATS the moment the read of the new bucket
   begins (its `bucket was recreated; its cache is re-read` line), either with `SIGSTOP` until the
   scan times out (or the watcher ends) and then `SIGCONT`, or with `SIGKILL` and a restart
@@ -297,8 +312,9 @@ post-settle answer cannot pass.
 
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
-a scan that finished before the interruption, a read that began before the bucket was filled, a
-self-health tick inside the read of `recreate-live`), which is never a pass.
+a hold of a `reread` read that reached its limit, a scan that finished before the interruption, a
+read that began before the bucket was filled, a self-health tick inside the read of
+`recreate-live`), which is never a pass.
 `recreate-live` runs an `INVALID` shape again, up to three attempts (above).
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
 
@@ -2215,10 +2231,13 @@ test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs i
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and builds each part as that commit's own image build does:
-`bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun run build:web`, the
-commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
+explicit `gen:go` and `build`, `bun run build:web`, the commit's own
+`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
+the web app take the steps of that commit's own image build. The server does not: the image builds
+it untagged, as production runs it, and a two-build test starts the testhooks build, as every
+launcher of a server for a test does.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
