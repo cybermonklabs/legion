@@ -175,6 +175,7 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 			identifierMemCase(t)
 			start := time.Now()
 			tc.Run(t, h)
+			r4NativeCompareHelperAnswers(t, h)
 			h.Coverage.recordR4Case(tc.Name)
 			t.Logf("r4/%s p_row=%s d_rows=%s elapsed=%s",
 				tc.Name, tc.PRow, strings.Join(tc.DRows, ","), time.Since(start).Round(time.Millisecond))
@@ -862,6 +863,40 @@ func TestIdentifierR4ListCase(t *testing.T) {
 	}
 }
 
+// TestIdentifierR4SetupAnswersPairByIdentity holds the comparison of shared setup answers to what
+// each answer is: steps two callers, or one caller, ran in swapped order on two sides still pair
+// each side's answer with the other's of the same step, a subtest that names a side pairs with its
+// counterpart, and an answer of another case is not paired at all.
+func TestIdentifierR4SetupAnswersPairByIdentity(t *testing.T) {
+	t.Parallel()
+	const test = "TestIdentifierRefusalsLive/r4/case"
+	answer := func(title string) identifierObservedAnswer {
+		return identifierObservedAnswer{Status: http.StatusCreated, Body: []byte(`{"title":"` + title + `"}`)}
+	}
+	entries := []r4NativeHelperAnswer{
+		{test: test + "/first", step: "create issue one", side: "B", answer: answer("first one")},
+		{test: test + "/second", step: "create issue one", side: "B", answer: answer("second one")},
+		{test: test + "/second", step: "create issue two", side: "B", answer: answer("second two")},
+		{test: test + "/second", step: "create issue two", side: "H", answer: answer("second two")},
+		{test: test + "/second", step: "create issue one", side: "H", answer: answer("second one")},
+		{test: test + "/H/first", step: "create issue one", side: "H", answer: answer("first one")},
+		{test: "TestIdentifierRefusalsLive/r4/case-other", step: "create issue one", side: "H", answer: answer("other")},
+	}
+	pairs := r4NativeHelperPairs(test, entries)
+	if len(pairs) != 3 {
+		t.Fatalf("got %d identities, want 3: %v", len(pairs), slices.Sorted(maps.Keys(pairs)))
+	}
+	for _, id := range slices.Sorted(maps.Keys(pairs)) {
+		sides := pairs[id]
+		if len(sides) != 2 || string(sides["B"].Body) != string(sides["H"].Body) {
+			t.Errorf("%s paired B's %s with H's %s", id, sides["B"].Body, sides["H"].Body)
+		}
+	}
+}
+
+// r4NativeRegisterSession registers sid through stack's listener, failing t by the step's name
+// where the listener answers other than 200, and records the answer whole for its case's comparison
+// of setup answers (r4NativeRecordHelper).
 func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
 	t.Helper()
 	body := map[string]any{
@@ -876,7 +911,110 @@ func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid strin
 	for k, v := range overrides {
 		body[k] = v
 	}
-	return r4NativeListenerCall(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/interests/subscribe"), idRefListenerAPIToken, body)
+	start := time.Now().UTC()
+	ans := r4NativeListenerCall(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/interests/subscribe"), idRefListenerAPIToken, body)
+	step := "register session " + sid
+	r4NativeRecordHelper(t, stack, step, r4NativeObservedFromAnswer(http.MethodPost, ans, nil, identifierTimeWindow{Start: start, End: time.Now().UTC()}, ""))
+	if err := r4NativeSetupStatus(stack.Role, step, ans.status, http.StatusOK); err != nil {
+		t.Fatal(err)
+	}
+	return ans
+}
+
+// r4NativeHelperAnswer is one answer a shared setup helper got (r4NativeRecordHelper): the test it
+// ran in, the step it took there, which names its stack's role past its side and what it made, and
+// the side whose stack answered.
+type r4NativeHelperAnswer struct {
+	test, step, side string
+	answer           identifierObservedAnswer
+}
+
+var (
+	r4NativeHelperMu      sync.Mutex
+	r4NativeHelperAnswers []r4NativeHelperAnswer
+)
+
+// r4NativeRecordHelper records answer, of step taken on stack in t, for the comparison of its case's
+// setup answers when the case ends (r4NativeCompareHelperAnswers).
+func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string, answer identifierObservedAnswer) {
+	side, role, _ := strings.Cut(stack.Role, "-")
+	r4NativeHelperMu.Lock()
+	defer r4NativeHelperMu.Unlock()
+	r4NativeHelperAnswers = append(r4NativeHelperAnswers, r4NativeHelperAnswer{
+		test: t.Name(), step: strings.TrimSpace(role + " " + step), side: side, answer: answer,
+	})
+}
+
+// r4NativeHelperPairs is, by identity, each side's answer among entries recorded in test or a test
+// below it. An identity is the path below test with each segment that names a side left out, the
+// step, and the step's ordinal among that side's answers of one path and step: two callers pair by
+// what they are, whatever order each side ran them in.
+func r4NativeHelperPairs(test string, entries []r4NativeHelperAnswer) map[string]map[string]identifierObservedAnswer {
+	out := map[string]map[string]identifierObservedAnswer{}
+	ordinals := map[string]int{}
+	for _, entry := range entries {
+		below, ok := strings.CutPrefix(entry.test, test)
+		if !ok || below != "" && !strings.HasPrefix(below, "/") {
+			continue
+		}
+		var path []string
+		for _, segment := range strings.Split(strings.TrimPrefix(below, "/"), "/") {
+			if segment != "" && segment != "W" && segment != "B" && segment != "H" {
+				path = append(path, segment)
+			}
+		}
+		id := strings.Join(path, "/") + " | " + entry.step
+		ordinals[entry.side+"\x00"+id]++
+		id = fmt.Sprintf("%s #%d", id, ordinals[entry.side+"\x00"+id])
+		if out[id] == nil {
+			out[id] = map[string]identifierObservedAnswer{}
+		}
+		out[id][entry.side] = entry.answer
+	}
+	return out
+}
+
+// r4NativeCompareHelperAnswers compares, as t, a case or a family, ends, each answer a shared setup
+// helper got in it with the other sides' answers of the same identity (r4NativeHelperPairs), as
+// the case's own answers compare under h's mode, each value an answer's own window or clock gives it
+// bound (r4NativeBindAnswerValues), and forgets those answers.
+func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
+	t.Helper()
+	r4NativeHelperMu.Lock()
+	var mine, rest []r4NativeHelperAnswer
+	for _, entry := range r4NativeHelperAnswers {
+		if entry.test == t.Name() || strings.HasPrefix(entry.test, t.Name()+"/") {
+			mine = append(mine, entry)
+		} else {
+			rest = append(rest, entry)
+		}
+	}
+	r4NativeHelperAnswers = rest
+	r4NativeHelperMu.Unlock()
+	pairs := r4NativeHelperPairs(t.Name(), mine)
+	for _, id := range slices.Sorted(maps.Keys(pairs)) {
+		sides := pairs[id]
+		observed := func(side string) *r4Observation {
+			answer, ok := sides[side]
+			if !ok {
+				return nil
+			}
+			return &r4Observation{Role: side, Answers: map[string]identifierObservedAnswer{"setup": answer}}
+		}
+		w, b, head := observed("W"), observed("B"), observed("H")
+		left := cmp.Or(b, w)
+		caseID := "r4/setup/" + strings.TrimPrefix(t.Name(), "TestIdentifierRefusalsLive/") + "/" + id
+		if head == nil || left == nil || identifierRunsBase(h) && b == nil {
+			r4NativeHeadUncompared(t, caseID, "the step ran on no pair of sides the run compares")
+			continue
+		}
+		var wToB, bToH r4ComparisonConfig
+		if w != nil && b != nil {
+			r4NativeBindAnswerValues(&wToB, *w, *b)
+		}
+		r4NativeBindAnswerValues(&bToH, *left, *head)
+		r4NativeAssertHead(t, r4ExpectsRaw(h), caseID, w, b, *head, wToB, bToH)
+	}
 }
 
 func r4NativeOpenKV(t *testing.T, js natsgo.JetStreamContext, bucket string) natsgo.KeyValue {
@@ -927,6 +1065,9 @@ func r4NativeSeedLiveSessionKV(t *testing.T, js natsgo.JetStreamContext, sid, ti
 	})
 }
 
+// r4NativeCreateIssue creates an issue titled title on stack, inside an R4 window of its own, failing
+// t by the step's name where Dispatch answers other than 201, and records the answer whole for its
+// case's comparison of setup answers (r4NativeRecordHelper).
 func r4NativeCreateIssue(t *testing.T, stack *identifierRoleStack, title string) string {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
@@ -934,16 +1075,15 @@ func r4NativeCreateIssue(t *testing.T, stack *identifierRoleStack, title string)
 		"title":   title,
 		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	})
-	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+	step := "create issue " + title
+	ans, observed := r4NativeSetupSend(t, stack, step, http.StatusCreated, identifierBuiltRequest{
 		Method:     http.MethodPost,
 		Path:       "/api/v1/issues",
 		Body:       string(body),
 		Credential: credPersonalPerson,
 		UserAgent:  stack.nextUserAgent("r4-create-issue-" + stack.Role),
 	})
-	if ans.status != http.StatusCreated {
-		t.Fatalf("%s create issue: status=%d body_sha256=%s", stack.Role, ans.status, sha256HexString(string(ans.body))[:12])
-	}
+	r4NativeRecordHelper(t, stack, step, observed)
 	var out struct {
 		Key string `json:"key"`
 	}
