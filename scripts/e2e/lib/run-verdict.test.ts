@@ -48,7 +48,22 @@ run_end`,
   };
 }
 
+const signals = [
+  { name: "TERM", status: 143 },
+  { name: "INT", status: 130 },
+  { name: "HUP", status: 129 },
+] as const;
+
 describe("run_verdict over a fixture proof", () => {
+  for (const { name, status } of signals) {
+    test(`reads FAIL, keeping the shell's status, for a run a SIG${name} ended between its checks`, () => {
+      const run = fixtureProof({ at: "checks", with: `kill -s ${name} $$` });
+      expect(run.out).toBe("ok first\n");
+      expect(run.err).toBe(`${stopped}\nfixture e2e: FAIL at first\n`);
+      expect(run.code === status || run.signal === `SIG${name}`).toBe(true);
+    });
+  }
+
   test("reads FAIL for a run a SIGTERM ended in its setup, before its first check", () => {
     const run = fixtureProof({ at: "setup", with: "kill -s TERM $$" });
     expect(run.out).toBe("");
