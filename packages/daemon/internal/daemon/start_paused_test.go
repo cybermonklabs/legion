@@ -3,7 +3,6 @@ package daemon
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -13,8 +12,10 @@ import (
 // A daemon booted with start_paused on an empty database starts nothing until the operator's
 // resume. An issue stands in todo with a slot free while three of the rig's admission passes run,
 // each of which would admit it were the project running, and the daemon admits it not and launches
-// no role of it. A paused pass reads nothing of the project, so the state shows no line to wait in.
-// The resume admits it and launches its architect.
+// no role of it. The three passes are the controller ticks' own (intake.ControllerTick), each
+// logged `admission: pass` with paused true after the issue stood in todo, so the check reads
+// passes that ran rather than a span of time. A paused pass reads nothing of the project, so the
+// state shows no line to wait in. The resume admits it and launches its architect.
 func TestADaemonBootedPausedAdmitsAndLaunchesNothingUntilTheResume(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -34,7 +35,16 @@ func TestADaemonBootedPausedAdmitsAndLaunchesNothingUntilTheResume(t *testing.T)
 	r.eventually("the issue to stand in todo", func() bool {
 		return r.count(`select count(*) from issues where key = $1 and status = 'todo'`, queued) == 1
 	})
-	time.Sleep(3 * r.cfg.ControllerWakeInterval)
+	since := r.mark()
+	r.eventually("three paused admission passes of the controller tick after the issue stood in todo", func() bool {
+		passes := 0
+		for _, line := range r.linesAfter(since, "admission: pass") {
+			if line["fact"] == "intake.ControllerTick" && line["paused"] == true {
+				passes++
+			}
+		}
+		return passes >= 3
+	})
 	if state := r.state(); slices.Contains(state.Admission.Active, queued) || r.count(`select count(*) from slots where issue = $1`, queued) != 0 {
 		t.Fatalf("the daemon booted paused admitted %s: the admission slots are %v", queued, state.Admission.Active)
 	}

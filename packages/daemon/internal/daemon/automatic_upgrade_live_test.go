@@ -711,7 +711,9 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 // asks a fresh session of the implementer, which leaves its session behind, in that pod.
 func (r *upgradeRun) stands(s *upgradeStep) {
 	began := time.Now()
-	for time.Since(began) < upgradeStand {
+	// Each read is one of the daemon's ticks apart, and the stand ends once upgradeStand has passed
+	// with every read holding; a read that does not hold fails the step at once.
+	if !testwait.Holds(upgradeStand+upgradeTick, upgradeTick, func() bool {
 		r.noRound(s)
 		pods := r.livePods(s)
 		if len(pods) != 1 || pods[0].UID != r.pod1.UID || !slices.Contains(pods[0].Images, r.images[0]) {
@@ -723,7 +725,9 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 			s.fail("%s after the upgrade the daemon lists the implementer %s, where it stays in its pod",
 				time.Since(began).Round(time.Second), upgradeClaimLine(listed))
 		}
-		time.Sleep(upgradeTick)
+		return time.Since(began) >= upgradeStand
+	}) {
+		s.fail("the stand of %s after the upgrade did not end within %s", upgradeStand, upgradeStand+upgradeTick)
 	}
 	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
 		s.fail("the daemon lists the implementer's session %q after the upgrade, where it was %q", session, r.session)

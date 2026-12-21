@@ -340,12 +340,8 @@ func TestTheQuietLoopReplacesAPodAtTheEventThatMakesItQuiet(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-done; rig.s.wg.Wait() })
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
-	deadline := time.Now().Add(30 * time.Second)
-	for len(rig.rt.CallsOf("ReplacePod")) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the loop replaced nothing within 30 s of the report that made the pod quiet; the runtime was called %v", rig.methodsOf(quietCalls...))
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !testwait.Holds(30*time.Second, 20*time.Millisecond, func() bool { return len(rig.rt.CallsOf("ReplacePod")) > 0 }) {
+		t.Fatalf("the loop replaced nothing within 30 s of the report that made the pod quiet; the runtime was called %v", rig.methodsOf(quietCalls...))
 	}
 }
 

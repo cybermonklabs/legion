@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A real issue Sandbox has only one current pod. As the existing in-flight split fixtures do,
@@ -130,11 +131,16 @@ func (r *schedulingRig) splitCase(issue, round string, bound time.Time, row map[
 	}
 	start := time.Now().UTC()
 	r.require("watch-before-bound/split", start.Before(bound), "split observation must start before the bound")
-	for time.Now().Before(bound.Add(schedulingLimit + time.Second)) {
+	// The watch reads the log and the runtime's calls once a second until the bound and the
+	// scheduling limit have passed, and fails the moment either shows a decision or a replacement.
+	watchEnd := bound.Add(schedulingLimit + time.Second)
+	if !testwait.Holds(time.Until(watchEnd)+time.Second, time.Second, func() bool {
 		if len(r.logLines(schedulingDecisionLog, round)) > 0 || len(r.calls(issue)) > 0 {
 			r.failOnce("hold-crossed/split", "decision or replacement crossed two valid real pod records")
 		}
-		time.Sleep(time.Second)
+		return !time.Now().Before(watchEnd)
+	}) {
+		r.t.Fatalf("the split watch did not reach its end %s", watchEnd.Format(time.RFC3339Nano))
 	}
 	// Settle the same claim identity back to its real original process, as the in-flight
 	// replacement's claim writes would settle it. Startup scheduling, not a manual walk, decides.

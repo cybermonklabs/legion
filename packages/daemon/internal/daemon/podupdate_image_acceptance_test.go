@@ -556,13 +556,22 @@ func (p *idleRigRoleProcess) imageDriftTurn(prompt shimwire.Prompt, work idleRig
 func (p *idleRigRoleProcess) finishImageDriftTurn(prompt shimwire.Prompt, work idleRigImageDrift) error {
 	// Leave the frame loop responsive while the scheduler judges the open turn. Wait for the
 	// test's commit gate before making any unpushed work, so that work cannot mask the early cut.
-	for {
-		if _, err := os.Stat(work.CommitGate); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
+	// The wait asks at the rig's pace and, as before, has no end of its own: this goroutine has no
+	// t to fail, and the test's own waits fail by name where the gate never opens.
+	var statErr error
+	gate := func() bool {
+		_, err := os.Stat(work.CommitGate)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			statErr = err
+			return true
 		}
-		time.Sleep(idleRigPoll)
+		return err == nil
+	}
+	for opened := false; !opened; {
+		opened = testwait.Holds(time.Minute, idleRigPoll, gate)
+	}
+	if statErr != nil {
+		return statErr
 	}
 	commit, err := work.commit(p.pod)
 	if err != nil {
