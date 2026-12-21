@@ -334,10 +334,9 @@ func reviewRerun(t Task) bool {
 	return standing(t) == Merging && len(t.Reruns) > 0 && t.Reruns[0] == rolePlace(t, Reviewer)
 }
 
-// roundStands says whether the round of t stands: at its review step, or since S3 at its review
-// step's rerun at its merge.
+// Verification holds both an ordinary review round and a review rerun at the merge.
 func roundStands(t Task) bool {
-	return standing(t) == Reviewing || reviewRerun(t)
+	return t.Wait != WaitVerifying && (standing(t) == Reviewing || reviewRerun(t))
 }
 
 // roundHeld says whether t is held from its round's place: TaskHeld where, running there, its round

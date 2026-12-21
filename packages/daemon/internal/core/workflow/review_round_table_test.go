@@ -148,3 +148,29 @@ func TestRoundHeadGap(t *testing.T) {
 		t.Errorf("the round opens %+v; want d's episode owed by the architect with the start limit", o)
 	}
 }
+
+func TestAMergeStateReadDoesNotSettleAReviewHeldForVerification(t *testing.T) {
+	t.Parallel()
+	start := verifyingRunningState(TaskVerifying)
+	start.PullRequest = PullRequest{Task: "r", Repo: "o/r", Number: 31, State: PullRequestOpen, Head: "r1"}
+	held, _ := Step(start, NewSettle(400))
+	if held.Tasks[1].Wait != WaitVerifying {
+		t.Fatalf("setup did not hold the reviewer for verification: %+v", held.Tasks[1])
+	}
+	pull := PullRequest{Task: "r", Repo: "o/r", Number: 31, State: PullRequestOpen, Head: "r1",
+		Mergeability: MergeabilityMergeable, MergeState: MergeStateClean}
+	read := NewPullRequest(500, PullRequestEvent{Task: "r", Cause: CauseMergeState, PullRequest: pull})
+	told := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectNotice && e.Notice.Kind == NoticeReviewStuck && e.Notice.Task == "r"
+		})
+	}
+	_, effects := Step(start, read)
+	if !told(effects) {
+		t.Fatalf("the same read before the hold did not tell the owner about the undecided review: %+v", effects)
+	}
+	got, effects := Step(held, read)
+	if told(effects) || got.Tasks[1].Wait != WaitVerifying {
+		t.Errorf("the merge-state read settled a held review: task %+v, effects %+v", got.Tasks[1], effects)
+	}
+}

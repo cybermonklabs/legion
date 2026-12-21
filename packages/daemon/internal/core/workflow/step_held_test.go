@@ -110,7 +110,7 @@ func TestAnIntoIssueMergeEndsThenANewPullRequestApplies(t *testing.T) {
 	t.Parallel()
 	intoIssue := heldPullRequest("h1")
 	intoIssue.State, intoIssue.MergedIntoIssueBase = PullRequestMerged, true
-	ended, _ := Step(held(), pullRequestAt(300, intoIssue, true, true))
+	ended, _ := Step(held(), pullRequestAt(300, intoIssue, true))
 	if ended.Tasks[0].At != 2 {
 		t.Fatalf("the into-issue merge left task a at %d, want 2: the hold ended and the implementer is owed again", ended.Tasks[0].At)
 	}
@@ -122,7 +122,8 @@ func TestAnIntoIssueMergeEndsThenANewPullRequestApplies(t *testing.T) {
 	}
 	newPR := PullRequest{State: PullRequestOpen, Head: "h2", Repo: "acme/widgets", Number: 43, Branch: "legion/LEG-7",
 		WorkingCopy: `"$LEGION_WORKSPACE"`, Task: "a", MergeState: MergeStateClean}
-	ended, _ = Step(ended, pullRequestAt(310, newPR, true, true))
+	// The loader selects the replacement pull request before the next completion reaches the core.
+	ended.PullRequest = newPR
 	ended.Tasks[0].PullState, ended.Tasks[0].PullHead = PullRequestOpen, "h2"
 	report := implementerReport()
 	report.Entry = 2
