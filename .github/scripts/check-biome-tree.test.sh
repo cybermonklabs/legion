@@ -19,8 +19,8 @@
 # the stand-in ones also links in
 # this repository's node_modules, so it runs the Biome that bun.lock pins. No case runs the check
 # over this repository's own tree: the test target //.github/scripts:check_biome_tree does, in a
-# leg of a test job of ci.yaml, on every pull request whose change reaches it (its data is //:tree,
-# the whole tree), every merge group and the daily run.
+# leg of a test job of ci.yaml (its data is //:tree, the whole tree), in every merge group, train
+# and daily run.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
 # CI runs it as the test target //.github/scripts:check_biome_tree_test, in a leg of a test job of

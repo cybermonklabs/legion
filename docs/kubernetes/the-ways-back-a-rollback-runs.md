@@ -28,19 +28,6 @@ A version does not say which release added a migration: one that landed late can
 **In what order.**
 The ways back run newest first, whatever the version: in the reverse of the order the store applied the migrations, `order by applied_at desc, version desc` on `schema_version`.
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
-When a rollback removes both, the way back of `20261211171401_saved_start_pull` drops its nine saved-selection columns and first-start marker (ten columns total) before `20261207052831_step_runs` folds the runs.
-The [saved-start rollback page](../rollbacks/20261211171401_saved_start_pull.md) describes the selection and first-start metadata the rollback loses; it leaves all saved text unchanged.
-When a rollback removes `20261213032308_outbox_lifecycle_pause_indexes`, the way back in its header restores the earlier predicates of the partial indexes `outbox_project_kind_due` and `outbox_pause_due` and changes no queued row.
-It runs before the way back of `20261211095539_outbox_project`, which drops the `outbox.project` column both indexes read, since the store applied it after that migration.
-When a rollback removes `20261213172834_claim_pod_replacement_hold`, first resolve every preparation while a daemon that understands it still runs, as the [replacement-preparation rollback procedure](../rollbacks/20261213172834_claim_pod_replacement_hold.md) requires.
-An older daemon does not honor the preparation.
-If the runtime's actual act cannot be resolved, retain the schema and current daemon and report the unresolved preparation rather than clear it to downgrade.
-Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
-When a rollback removes `20261217084902_phase_handoff_report`, the way back in its header adds `phases.last_handoff` again, empty on every row, and drops `handoff_report` and `handoff_session` with the reports they hold.
-The release before reads an empty `last_handoff` as a role that has named no record, so no completion of it is refused `HANDOFF_NOT_NEW`; the reports themselves are lost, and the handoff records stay on their Dispatch issues, where that release's workers write them again with `dispatch handoff-write`.
-Move the projects to this release while they are paused, as that way back's header says: a worker mid-step at the rollback completed through a daemon that writes the record for it.
-When a rollback removes `20261217084901_submitted_reviews`, the way back drops the table of the reviews the daemon submitted.
-The release before reads a review App's review by the footer in its body instead, and sets aside one whose footer names no head; a review this release submitted carries no footer, so a round decided by such a submission is undecided after the rollback, and its reviewer reviews again.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it:

@@ -500,10 +500,14 @@ theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {
   ok_unfold [Workflow.moveOn]
   repeat' adds_step
 
-/-- The attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+/-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' adds_step
+
+/-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
+  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by

@@ -1,7 +1,7 @@
 # A workflow file holds the structure of its jobs, and nothing else
 
 A file of `.github/workflows/` names its jobs, their triggers, their conditions, their runners and what they call.
-No workflow consults path filters for CI selection: the `.github/workflows/ci.yaml#targets` job selects tests from the Bazel graph after bazel-diff over the change's base and head, and each test leg runs its part with `bazel test`.
+No workflow consults path filters for CI selection: the `.github/workflows/ci.yaml#targets` job selects tests from the Bazel graph, after bazel-diff over the change's base and head on a pull request, Bazel's test cache answers each test the change did not touch, and each test leg runs its part with `bazel test`.
 The [targets notes](ci-job-targets.md#graph-selection-and-partitioning) explain selection; the [test-leg notes](ci-job-test-arm64.md) explain execution.
 A `run:` body of more than 10 lines is a script under `.github/scripts/`, run by its path, with each budget comment on the line it sizes, but for two kinds of job.
 A body stays inline where its job makes no checkout, and where its job holds a credential of a release workflow, as `release.yaml`'s publish job does, because `.github/scripts/check-release-credentials.sh` refuses a credentialed job that runs any script under a `scripts/` directory but `.github/scripts/release-push.sh` and `.github/scripts/check-private-names.sh`, each run by its path behind `$GITHUB_WORKSPACE/`.

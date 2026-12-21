@@ -619,10 +619,9 @@ const (
 
 // ProcessEnds is every value of ProcessEnd, in the order they are declared. A value added to the
 // type is added here: TestProcessEndsListsEveryEndDeclared reads this package's own source and
-// fails until it is, and the walks that keep the owner's notice total over the type read this
-// list (TestEveryProcessEndTellsItsOwnerExactlyOnce, the daemon's
-// TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned so that no
-// caller can edit the one the next reads.
+// fails until it is, and the walk that keeps the owner's notice total over the type reads this
+// list (the daemon's TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned
+// so that no caller can edit the one the next reads.
 func ProcessEnds() []ProcessEnd {
 	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndSuspended, EndFailed}
 }
