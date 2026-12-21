@@ -12,7 +12,7 @@ export interface SidebarLabels {
 
 /** The sidebar's Labels group (the design's Part 2, 11.2): the issue's labels and the control
  *  that edits them, with no row label of its own, since the group's name says it. */
-export function LabelsGroup({
+export function SidebarLabelsGroup({
   isClosed,
   issue,
   labels,

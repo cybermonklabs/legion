@@ -23,9 +23,9 @@ import type { SidebarBlockedBy } from "../useIssueBlockedBy";
 import type { IssueDrafts } from "../useIssueDrafts";
 import { AboutGroup } from "./AboutGroup";
 import { CodeGroup } from "./CodeGroup";
-import { LabelsGroup, type SidebarLabels } from "./LabelsGroup";
 import { PeopleGroup, type SidebarClaim } from "./PeopleGroup";
 import { ReviewGroup } from "./ReviewGroup";
+import { type SidebarLabels, SidebarLabelsGroup } from "./SidebarLabelsGroup";
 import { WhereItSitsGroup } from "./WhereItSitsGroup";
 
 /** What the sidebar reads of the page's one write of the issue's fields (`useIssueHeaderWrites`)
@@ -73,7 +73,7 @@ function rowControl(label: string): () => HTMLElement | null {
 /**
  * The issue page's sidebar, in the design's groups (Part 2, 11.2): every property that stood in
  * a Details panel, in named groups that always show, People first and About last
- * (`PeopleGroup`, `LabelsGroup`, `WhereItSitsGroup`, `ReviewGroup`, `CodeGroup`, `AboutGroup`).
+ * (`PeopleGroup`, `SidebarLabelsGroup`, `WhereItSitsGroup`, `ReviewGroup`, `CodeGroup`, `AboutGroup`).
  * Both issue pages draw this one sidebar - today's from its header (`IssueHeader.tsx`), the new
  * page from its own slot - so neither draws a second copy of a property or of the control that
  * writes it.
@@ -261,7 +261,7 @@ export function IssueSidebarGroups({
         routeMarkers={routeMarkers}
         saving={saving}
       />
-      <LabelsGroup isClosed={isClosed} issue={issue} labels={labels} />
+      <SidebarLabelsGroup isClosed={isClosed} issue={issue} labels={labels} />
       <WhereItSitsGroup
         blockedBy={blockedBy}
         drafts={drafts}

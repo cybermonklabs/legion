@@ -118,11 +118,13 @@ const legion: ShotSet<LegionJourney> = {
       prepare: admit,
       ready: async (page, journey) => {
         await expect(statusOf(page)).toHaveAttribute("data-issue-status", "in_progress");
+        await expect(statusOf(page)).toBeInViewport();
         const claim = claimOf(page).getByText(`${journey.key} architect`, { exact: true });
         await expect(claim).toBeInViewport();
-        await expect(page.getByRole("list", { name: "Issue activity" })).toContainText(
-          "claimed the issue"
-        );
+        const event = page
+          .getByRole("list", { name: "Issue activity" })
+          .getByText("claimed the issue");
+        await expect(event).toBeInViewport();
       },
     },
     {

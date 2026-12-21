@@ -516,20 +516,20 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
 const repositoryTrigger = (details: HTMLElement) => () =>
   within(details).getByRole("button", { name: pickNamed(`Repository of ${issue.key}`) });
 
-/** Give the target a box below the viewport. happy-dom otherwise lays out no scroll target. */
-function watchWindowScrollTo(selector: string) {
+/** Give the target a box. happy-dom otherwise lays out no scroll target. */
+function watchWindowScrollTo(selector: string, top = 300) {
   const root = document.documentElement;
   const oldHeight = Object.getOwnPropertyDescriptor(root, "clientHeight");
   Object.defineProperty(root, "clientHeight", { configurable: true, value: 200 });
-  const box = new DOMRect(0, 300, 120, 40);
+  const box = new DOMRect(0, top, 120, 40);
   const boxes = Object.assign([box], { item: (index: number) => (index === 0 ? box : null) });
   const rect = HTMLElement.prototype.getBoundingClientRect;
   const rects = HTMLElement.prototype.getClientRects;
-  const bounds = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: HTMLElement) {
-      return this.matches(selector) ? box : rect.call(this);
-    }
-  );
+  const bounds = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches(selector) ? box : rect.call(this);
+  });
   const visible = spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (
     this: HTMLElement
   ) {
@@ -550,7 +550,7 @@ function watchWindowScrollTo(selector: string) {
   };
 }
 
-test("IssuePage opens the sidebar and scrolls to Code when +N more is pressed", async () => {
+test.each([300, 70])("IssuePage scrolls to Code only if it is out of view (top %d)", async (top) => {
   const user = userEvent.setup();
   const restore = stubIssuePage({
     ...issue,
@@ -575,11 +575,11 @@ test("IssuePage opens the sidebar and scrolls to Code when +N more is pressed", 
     if (code === null) throw new Error("the Code group was not mounted");
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(code).not.toBeVisible();
-    const { scroll, restore: restoreScroll } = watchWindowScrollTo("#issue-sidebar-code");
+    const { scroll, restore: restoreScroll } = watchWindowScrollTo("#issue-sidebar-code", top);
     try {
       await user.click(more);
       await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
-      await waitFor(() => expect(scroll.mock.calls).toEqual([[0, 140]]));
+      expect(scroll.mock.calls).toEqual(top === 300 ? [[0, 140]] : []);
     } finally {
       restoreScroll();
     }
@@ -743,7 +743,9 @@ test("IssuePage opens the folded sidebar to the row whose write Dispatch refused
     expect(details).not.toBeVisible();
 
     const row = sidebarRow(details, "Repository");
-    const { scroll, restore: restoreScroll } = watchWindowScrollTo('[data-sidebar-row="Repository"]');
+    const { scroll, restore: restoreScroll } = watchWindowScrollTo(
+      '[data-sidebar-row="Repository"]'
+    );
     // Let a frame be due before React's next commit, to check that scrolling waits for the
     // fold's DOM to open rather than depending on the timing of a frame callback.
     const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -3778,7 +3780,12 @@ test("IssuePage's Waiting on you opens the Dashboard at the list it counts", asy
   const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
   // And the targets of the references its list draws, which this row does not read.
   const targets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const { scroll, restore: restoreScroll } = watchWindowScrollTo('section[aria-label="Waiting on you"]');
+  const { scroll, restore: restoreScroll } = watchWindowScrollTo(
+    'section[aria-label="Waiting on you"]'
+  );
+  scroll.mockImplementation(() => {
+    expect(screen.getByTestId("dashboard-waiting-count")).toHaveTextContent("1");
+  });
   const view = renderIssuePage("/issues/CORE-1");
 
   try {

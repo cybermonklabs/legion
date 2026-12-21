@@ -119,6 +119,9 @@ test("a root issue of a project gating both steps reads each step's own document
     await expect(
       reviewGroup(page).getByRole("button", { exact: true, name: "Approve" })
     ).toHaveCount(1);
+    await expect(
+      reviewGroup(page).getByRole("button", { exact: true, name: "Request changes" })
+    ).toHaveCount(1);
   } finally {
     await alice.close();
   }
