@@ -102,7 +102,7 @@ func newRig(t *testing.T) *rig {
 
 // shortTempDir is a temporary directory of its own for a test that binds a unix socket under it:
 // such a path has barely a hundred bytes, where t.TempDir()'s carries the whole of the test's
-// name (docs/testing.md). TMPDIR places it, as it places every other temporary directory, and
+// name (docs/testing/unix-sockets-in-go-tests.md). TMPDIR places it, as it places every other temporary directory, and
 // the helper falls back to /tmp for the socket path's length alone, when the longest path below
 // the directory would not fit under TMPDIR. The budget is the session socket of a generation,
 // the longest path the launcher itself builds under this directory (launcher.go's
@@ -613,6 +613,23 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 	}
 	g.stop(generation)
 	return said
+}
+
+func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "include.path")
+	include := filepath.Join(t.TempDir(), "route")
+	t.Setenv("GIT_CONFIG_VALUE_0", include)
+	if err := os.WriteFile(include, []byte("[fixture]\n\tsetting = pod\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t)
+	got := g.told(1, `$(git config --get-all fixture.setting)`, []string{
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=fixture.setting", "GIT_CONFIG_VALUE_0=role",
+	}, "")
+	if got != "pod\nrole" {
+		t.Fatalf("role's git reads %q, want pod configuration followed by launch configuration", got)
+	}
 }
 
 // toldRecreated starts generation with env (resuming resume, "" for none), returns the

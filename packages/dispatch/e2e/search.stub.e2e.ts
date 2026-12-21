@@ -52,7 +52,7 @@ const groupTest = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("the rail Search control opens the palette and Escape returns focus to it @pr", async ({
+test("the rail Search control opens the palette and Escape returns focus to it", async ({
   page,
   scene,
 }, testInfo) => {
@@ -75,7 +75,7 @@ test("the rail Search control opens the palette and Escape returns focus to it @
 });
 
 phoneTest(
-  "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only @pr",
+  "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   async ({ page, scene }) => {
     await openSearchFromRail(page, true);
     await page.getByRole("combobox", { name: "Search" }).fill(searchTerm);
@@ -124,7 +124,7 @@ phoneTest(
   }
 );
 
-test("no results and short queries are stated, not silent @pr", async ({ page, scene }) => {
+test("no results and short queries are stated, not silent", async ({ page, scene }) => {
   await openSearchFromRail(page, false);
   const search = page.getByRole("combobox", { name: "Search" });
 
@@ -136,7 +136,7 @@ test("no results and short queries are stated, not silent @pr", async ({ page, s
 
 // The hits of one owner are a group named by the row above them, so a reader who cannot see
 // that row still hears which issue a hit belongs to.
-groupTest("each palette group is named by its owner row @pr", async ({ page, scene }) => {
+groupTest("each palette group is named by its owner row", async ({ page, scene }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
