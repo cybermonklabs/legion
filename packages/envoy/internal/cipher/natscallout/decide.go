@@ -234,7 +234,9 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSDispatch:
 		return natsgrant.Dispatch(entry.MachineID)
 	case config.NATSListener:
-		return natsgrant.Listener(entry.MachineID)
+		grant := natsgrant.Listener(entry.MachineID)
+		grant.PublishDeny = grant.PublishDeny[1:]
+		return grant
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListener(entry.MachineID)
 	case config.NATSIntakeReceiver:
