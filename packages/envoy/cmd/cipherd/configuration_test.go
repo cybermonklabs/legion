@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -195,7 +196,7 @@ func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
 func mintOutcome(t *testing.T, b configurationBoot) string {
 	var answers []string
 	for _, secretType := range []string{policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation} {
-		_, err := b.machine.Minters[secretType](t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, HumanTier: true, Value: policytest.TypeValue(secretType)})
+		_, err := b.machine.Minters[secretType].Mint(t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, HumanTier: true, Value: policytest.TypeValue(secretType)})
 		switch {
 		case errors.Is(err, secrets.ErrMintNotBound) && strings.Contains(err.Error(), "binds no Google service account"):
 			answers = append(answers, secretType+" unbound")
@@ -214,7 +215,7 @@ func mintOutcome(t *testing.T, b configurationBoot) string {
 // release gets, and "its own ServiceAccount" where it names none, so the minter asks for that
 // ServiceAccount's token and, with no BROKER_AZURE_ISSUER, refuses.
 func azureLoginOutcome(t *testing.T, b configurationBoot) string {
-	_, err := b.machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin)})
+	_, err := b.machine.Minters[policy.TypeAzureLogin].Mint(t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin)})
 	switch {
 	case errors.Is(err, secrets.ErrMintRefused) && strings.Contains(err.Error(), "requires the configured human-tier secret"):
 		return "the projected token's secret"
@@ -251,7 +252,7 @@ func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := b.machine.CreateNarrowed(t.Context(), enrollment, compact, "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+	req, err := b.machine.CreateNarrowed(t.Context(), ciphertest.Principal(t, b.machine, enrollment), compact, "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 	switch {
 	case err == nil && req.State == "granted":
 		return "granted"

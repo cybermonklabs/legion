@@ -71,7 +71,7 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			req, err := m.Create(t.Context(), enr, signed, "")
+			req, err := m.Create(t.Context(), ciphertest.Principal(t, m, enr), signed, "")
 			if err != nil || req.RecordID == nil || p.RecordID == "" {
 				t.Fatalf("Create = %+v, %v; want judge-held request", req, err)
 			}
@@ -175,7 +175,7 @@ func TestAJudgeDenialWhoseRequestersTagChangedAfterItsChecksWritesNothing(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := m.Create(t.Context(), enr, signed, "")
+	req, err := m.Create(t.Context(), ciphertest.Principal(t, m, enr), signed, "")
 	if err != nil || req.RecordID == nil || p.RecordID == "" {
 		t.Fatalf("Create = %+v, %v; want judge-held request", req, err)
 	}
