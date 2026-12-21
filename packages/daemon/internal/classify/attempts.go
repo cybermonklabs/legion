@@ -54,6 +54,8 @@ func CompareAttemptSets(stored, incoming []record.AttemptRun) AttemptSetOrder {
 // ever had. Nothing is pruned, so a check a settlement leaves out keeps its run, and an older
 // view of that check stays older. An equal id is the same run reported again and the later report
 // is taken, which is how a run stored before it carried a head and a conclusion gains them.
+// An ungrouped run can change its conclusion without changing its ID. Its own generation
+// prevents a delayed mixed settlement from replacing a newer conclusion.
 //
 // The one fact a kept run takes from other runs is its Verdict, and only where GitHub concluded
 // the run skipped (record.AttemptRun.RanNothing): the newest run of its name over both sets, below it, that was not
@@ -70,7 +72,8 @@ func mergeAttemptSets(stored, incoming []record.AttemptRun) []record.AttemptRun 
 			if verdict := verdictOf(run); verdict.ID != 0 && verdict.ID >= verdicts[run.Name].ID {
 				verdicts[run.Name] = verdict
 			}
-			if known, found := merged[run.Name]; !found || run.ID >= known.ID {
+			known, found := merged[run.Name]
+			if !found || run.ID > known.ID || (run.ID == known.ID && sameRunTakesIncoming(known, run)) {
 				merged[run.Name] = run
 			}
 		}
@@ -78,7 +81,7 @@ func mergeAttemptSets(stored, incoming []record.AttemptRun) []record.AttemptRun 
 	fence := make([]record.AttemptRun, 0, len(merged))
 	for _, run := range merged {
 		run.Verdict = record.RunVerdict{}
-		if verdict := verdicts[run.Name]; run.RanNothing() && verdict.ID < run.ID {
+		if verdict := verdicts[run.Name]; !run.InNoGroup && run.RanNothing() && verdict.ID < run.ID {
 			run.Verdict = verdict
 		}
 		fence = append(fence, run)
@@ -87,9 +90,16 @@ func mergeAttemptSets(stored, incoming []record.AttemptRun) []record.AttemptRun 
 	return fence
 }
 
+func sameRunTakesIncoming(known, incoming record.AttemptRun) bool {
+	return !known.InNoGroup || !incoming.InNoGroup || incoming.ConclusionGeneration > known.ConclusionGeneration
+}
+
 // verdictOf is what run says of its name for the failing and cancelled lists: itself, where it was
 // not skipped and carries a conclusion, and otherwise the verdict it carries (zero for none).
 func verdictOf(run record.AttemptRun) record.RunVerdict {
+	if run.InNoGroup {
+		return record.RunVerdict{}
+	}
 	if run.RanNothing() || run.Conclusion == "" {
 		return run.Verdict
 	}

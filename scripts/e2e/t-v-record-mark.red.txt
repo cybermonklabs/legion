@@ -23,3 +23,9 @@ go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationAppIds$ packages/
 go packages/envoy/infra/gcp ^TestDispatchRefusesMalformedVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
 go packages/envoy/infra/gcp ^TestDispatchRefusesAnNKeySeedInAPlainInput$/^a_seed_in_a_verification_App_ID$ packages/envoy/infra/gcp/dispatch_test.go
 go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$/^verificationAppIds$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go
+go packages/daemon/internal/classify ^TestAMarkedRunInNoGroupKeepsItsOwnConclusion$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/classify ^TestGreenContextsReadsAFailedOrRunningMarkedRunAsNotGreen$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/classify ^TestAMarkedRunsNewConclusionAtTheSameIDReplacesTheOld$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/classify ^TestAMarkedFailedRunIsInTheFenceAndInNoCIList$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/intake ^TestTheDecoderReadsARunInNoGroupByItsOwnWord$ packages/daemon/internal/intake/checks_skipped_test.go packages/contracts/fixtures/checks-settlement/dispatch-verification-marked.json
+go packages/daemon/internal/workflow ^TestAMarkedRunsConclusionChangeWakesTheMerger$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go

@@ -206,18 +206,10 @@ func EffectiveOutcome(pr record.PullRequest, in SettlementCandidate) CiOutcome {
 	return CiOutcome{Failing: kept(in.Failing, pr.Failing), Cancelled: kept(in.Cancelled, pr.Cancelled)}
 }
 
-// stampedRuns is in's check runs with the two facts the listener's report leaves implicit: the
-// head GitHub reported each run on, which is the head the settlement is of, and what the run
-// concluded, which the settlement's own lists give - a name in Failing failed, one in Cancelled
-// was cancelled, and one in neither concluded without either, since the listener settles a
-// commit only once every check it has seen there is terminal. A run in neither list that the
-// decoder already took as skipped (intake's decodeChecks, from the settlement's skipped group)
-// stays skipped, and every other such run succeeded; the lists come first, so a skipped run whose
-// name a list gives is failed or cancelled as the list says. The word GitHub gave the run
-// (record.AttemptRun.GitHubConclusion) travels with it unchanged. They travel with the run into
-// the fence, which needs the head to say the run is one of the current head's own
-// (ChecksConcludedOnHead) and the conclusion to say what the name's newest run came to
-// (mergeAttemptSets, concludedBy).
+// stampedRuns stamps each run with the settlement's head. CI runs take their conclusion
+// from the failed and cancelled lists, which override the decoder's skipped group. A CI run
+// in none of those groups succeeded. An ungrouped run keeps its own conclusion and the
+// generation that reported it, so the merge fence can order updates to that run.
 //
 // A run GitHub concluded skipped (AttemptRun.RanNothing) also takes, as its Verdict, the run in.Concluded
 // names for its name below it: the newest run of the name the listener's record kept that was not
@@ -241,13 +233,15 @@ func stampedRuns(in SettlementCandidate) []record.AttemptRun {
 	runs := make([]record.AttemptRun, 0, len(in.CheckRuns))
 	for _, run := range in.CheckRuns {
 		run.Head = in.Head
-		if conclusion, listed := concluded[run.Name]; listed {
+		if run.InNoGroup {
+			run.ConclusionGeneration = in.Generation
+		} else if conclusion, listed := concluded[run.Name]; listed {
 			run.Conclusion = conclusion
 		} else if run.Conclusion != record.RunSkipped {
 			run.Conclusion = record.RunSucceeded
 		}
 		run.Verdict = record.RunVerdict{}
-		if below, kept := older[run.Name]; kept && run.RanNothing() && below.ID < run.ID && below.Conclusion != "" {
+		if below, kept := older[run.Name]; kept && !run.InNoGroup && run.RanNothing() && below.ID < run.ID && below.Conclusion != "" {
 			run.Verdict = record.RunVerdict{ID: below.ID, Conclusion: below.Conclusion, GitHubConclusion: below.GitHubConclusion}
 		}
 		runs = append(runs, run)
@@ -298,6 +292,7 @@ func mergedStatuses(pr record.PullRequest, in SettlementCandidate, classified Se
 // failing and report no run of it (EffectiveOutcome), and there is no conclusion to read for
 // such a name. So does a name whose newest run is a row stored before runs carried a conclusion,
 // which says nothing and so decides nothing (record.AttemptRun).
+// An ungrouped run keeps its own result for merge readiness but not in either CI list.
 //
 // A name whose newest run GitHub concluded skipped (AttemptRun.RanNothing) is decided by that run's Verdict:
 // the newest run of the name the settlements reported that was not skipped (mergeAttemptSets).
@@ -311,6 +306,8 @@ func concludedBy(fence []record.AttemptRun, outcome CiOutcome) CiOutcome {
 	decided := make(map[string]record.RunConclusion, len(fence))
 	for _, run := range fence {
 		switch {
+		case run.InNoGroup:
+			decided[run.Name] = ""
 		case run.RanNothing():
 			if run.Verdict.ID != 0 {
 				decided[run.Name] = run.Verdict.Conclusion

@@ -85,3 +85,33 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 		})
 	}
 }
+
+func TestAMarkedRunsConclusionChangeWakesTheMerger(t *testing.T) {
+	t.Parallel()
+	const name = "Dispatch verification"
+	rig := newWakeRigForPR(t, nil, 70)
+	setWakeIssuePhase(t, rig.pool, phase.Merging)
+	fact := laterSettlement("head1", 1)
+	fact.Number = 70
+	fact.CheckRuns = append(fact.CheckRuns, record.AttemptRun{
+		Name: name, ID: 10, InNoGroup: true,
+	})
+	rig.apply("first-verification-settlement", fact)
+	seedReleasedClaim(t, rig.pool, claim.RoleMerger, "session-merger")
+
+	fact.Generation++
+	fact.CheckRuns[1].Conclusion, fact.CheckRuns[1].GitHubConclusion = record.RunFailed, "failure"
+	// A newly seen skipped job alone would not wake the merger. The new conclusion of the
+	// existing verification run is what makes this settlement worth waking for.
+	fact.CheckRuns = append(fact.CheckRuns, record.AttemptRun{
+		Name: "skipped-job", ID: 11, Conclusion: record.RunSkipped, GitHubConclusion: "skipped",
+	})
+	rig.apply("updated-verification-settlement", fact)
+	oneWake(t, rig.pool, claim.RoleMerger, pods.WakeChecks, "head1")
+	assertPhase(t, rig.pool, phase.Merging)
+	pr := recordedPR(t, rig.pool, "LEGION-208")
+	marked := slices.IndexFunc(pr.CheckRuns, func(run record.AttemptRun) bool { return run.Name == name })
+	if pr.Number != 70 || marked < 0 || pr.CheckRuns[marked].ID != 10 || pr.CheckRuns[marked].Conclusion != record.RunFailed || len(pr.Failing)+len(pr.Cancelled) != 0 {
+		t.Fatalf("the merger was woken without the newer conclusion on the same verification run: %+v", pr)
+	}
+}

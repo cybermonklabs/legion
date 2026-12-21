@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1683,6 +1684,9 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 				runs[i].Conclusion = record.RunSkipped
 			}
 		}
+		if unreadable == "" {
+			readUngroupedRuns(runs, raw, failed, cancelled, skipped)
+		}
 	}
 	concluded, unreadConcluded := rawConcludedRuns(raw["concluded_runs"])
 	unread = append(unread, unreadConcluded...)
@@ -1695,6 +1699,46 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	}
 	checks.Statuses = statuses
 	return checks, unread, ""
+}
+
+// A run is ungrouped only when we can read all six groups. Older or incomplete
+// settlements do not prove that a run missing from the named groups is outside CI.
+func readUngroupedRuns(runs []record.AttemptRun, raw map[string]json.RawMessage, failed, cancelled, skipped []string) {
+	passed, passedDefect := rawStatusGroup(raw["passed"])
+	running, runningDefect := rawStatusGroup(raw["running"])
+	queued, queuedDefect := rawStatusGroup(raw["queued"])
+	if passedDefect != "" || runningDefect != "" || queuedDefect != "" {
+		return
+	}
+	groups := make(map[string]record.RunConclusion, len(passed)+len(failed)+len(cancelled)+len(skipped)+len(running)+len(queued))
+	for _, name := range passed {
+		groups[name] = record.RunSucceeded
+	}
+	for _, names := range [][]string{failed, cancelled, skipped, running, queued} {
+		for _, name := range names {
+			groups[name] = ""
+		}
+	}
+	for i := range runs {
+		run := &runs[i]
+		if conclusion, grouped := groups[run.Name]; grouped {
+			if conclusion == record.RunSucceeded {
+				run.Conclusion = conclusion
+			}
+			continue
+		}
+		run.InNoGroup = true
+		switch cievidence.Conclusion(run.GitHubConclusion).Class() {
+		case cievidence.ClassPass:
+			run.Conclusion = record.RunSucceeded
+		case cievidence.ClassFail:
+			run.Conclusion = record.RunFailed
+		case cievidence.ClassCancelled:
+			run.Conclusion = record.RunCancelled
+		case cievidence.ClassNoResult:
+			run.Conclusion = record.RunSkipped
+		}
+	}
 }
 
 // concludedGroups is the conclusion each group a concluded run can be in comes to, as the

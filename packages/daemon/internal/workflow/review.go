@@ -515,7 +515,11 @@ func settledViewOf(pr record.PullRequest) settledView {
 	// The fence holds one run per name (classify's mergeAttemptSets), the run that decided it.
 	runs := make(map[string]int64, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
-		shown[run.Name] = shownAs(run, conclusions[run.Name])
+		conclusion := conclusions[run.Name]
+		if run.InNoGroup {
+			conclusion = run.Conclusion
+		}
+		shown[run.Name] = shownAs(run, conclusion)
 		runs[run.Name] = run.ID
 	}
 	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead))}
@@ -650,6 +654,9 @@ func headChecks(pr record.PullRequest) string {
 func shownAs(run record.AttemptRun, conclusion record.RunConclusion) string {
 	if run.GitHubConclusion != "" && run.Conclusion == conclusion {
 		return run.GitHubConclusion
+	}
+	if run.InNoGroup && conclusion == "" {
+		return "not concluded"
 	}
 	return string(conclusion)
 }

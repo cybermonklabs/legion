@@ -31,6 +31,9 @@ It cannot hold or fail CI settlement.
 A new completed run or a changed conclusion causes the listener to publish another settlement.
 If the CI snapshot was already verified and did not change, this does not require another verification request.
 
+The Legion daemon reads the marked run's own conclusion for merge readiness, not as a CI failure or cancellation.
+A new conclusion can wake the merger even when GitHub keeps the same run ID.
+
 ## Verification documents
 
 A Verification check cannot use `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot` as its `ci_check`.

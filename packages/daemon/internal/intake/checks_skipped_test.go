@@ -74,12 +74,57 @@ func runNamed(t *testing.T, runs []record.AttemptRun, name string) record.Attemp
 	return runs[i]
 }
 
+func TestTheDecoderReadsARunInNoGroupByItsOwnWord(t *testing.T) {
+	t.Parallel()
+	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "dispatch-verification-marked.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Payload map[string]any `json:"payload"`
+	}
+	if err := json.Unmarshal(encoded, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	payload := fixture.Payload
+	// Only the addressing fields change to use the existing test's subject and links.
+	payload["repo"], payload["number"] = "sjawhar/legion", "42"
+	decoded := decodeSettlement(t, payload)
+	checks := settledChecks(t, decoded)
+	if len(decoded.Unread) != 0 || len(checks.Failing) != 0 || len(checks.Cancelled) != 0 {
+		t.Fatalf("marked failure changed CI groups: failing %v, cancelled %v, unread %v", checks.Failing, checks.Cancelled, decoded.Unread)
+	}
+	if run := runNamed(t, checks.CheckRuns, "Dispatch verification"); !run.InNoGroup || run.Conclusion != record.RunFailed || run.GitHubConclusion != "failure" {
+		t.Errorf("marked run = %+v, want an ungrouped failure", run)
+	}
+	if run := runNamed(t, checks.CheckRuns, "ci-ok"); run.InNoGroup || run.Conclusion != record.RunSucceeded {
+		t.Errorf("ordinary run = %+v, want grouped success", run)
+	}
+
+	for _, entry := range payload["check_runs"].([]any) {
+		run := entry.(map[string]any)
+		if run["name"] == "Dispatch verification" {
+			delete(run, "conclusion")
+		}
+	}
+	checks = settledChecks(t, decodeSettlement(t, payload))
+	if run := runNamed(t, checks.CheckRuns, "Dispatch verification"); !run.InNoGroup || run.Conclusion != "" || run.GitHubConclusion != "" {
+		t.Errorf("marked run with no word = %+v, want no conclusion", run)
+	}
+
+	// Missing group fields in an older payload are not evidence that the run was ungrouped.
+	delete(payload, "passed")
+	checks = settledChecks(t, decodeSettlement(t, payload))
+	if run := runNamed(t, checks.CheckRuns, "ci-ok"); run.InNoGroup {
+		t.Fatalf("older payload makes an ordinary check ungrouped: %+v", run)
+	}
+}
+
 // The listener names each check run's word as GitHub gave it (check_runs[].conclusion) and the
-// checks GitHub concluded skipped in a group of their own (skipped, {count, checks}). The daemon
-// keeps each word on its run, display only, and makes each run the skipped group names skipped
-// (record.RunSkipped), the one conclusion it puts on a run at decode; every other run is left to
-// the lists, as before. On both shared fixtures, as the listener's own tests publish them: on the
-// head of this repository whose held-back suites skipped, the 28 runs GitHub concluded skipped are
+// checks GitHub concluded skipped in a group of their own (skipped, {count, checks}). These
+// fixtures are decoded without the complete group set, so the daemon keeps each raw word and
+// sets the typed conclusion only for runs named in the skipped group.
+// On the head whose held-back suites skipped, the 28 runs GitHub concluded skipped are
 // skipped with their word and every other run carries its word, success, with no conclusion; on
 // the fixture of the listener's rules, docs is skipped, advice is skipped with its word neutral,
 // since the listener groups a neutral run skipped, and future carries a word GitHub may add later,
