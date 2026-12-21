@@ -75,6 +75,18 @@ func TestCompatibilityOutboxLeavesGoalRowsPending(t *testing.T) {
 
 	sink := &recordingPublisher{}
 	worker := holding(t, Deps{Store: db, Publisher: sink, Broker: broker})
+	// The owner scan can discard a parked row that already took a candidate slot.
+	batch, stopped, err := readRows(ctx, worker.deps, []string{})
+	if err != nil || stopped {
+		t.Fatalf("read the compatibility batch: stopped=%v, err=%v", stopped, err)
+	}
+	wantCandidates := []int64{written[0].ID, written[len(written)-1].ID}
+	if len(batch) != len(wantCandidates) {
+		t.Fatalf("read %d rows, want %d", len(batch), len(wantCandidates))
+	}
+	if got := batch[0].candidates; !slices.Equal(got, wantCandidates) {
+		t.Fatalf("claimed candidate IDs %v, want %v", got, wantCandidates)
+	}
 	if retryAt, ok := worker.nextRetry(ctx, false); ok {
 		t.Errorf("the compatibility outbox armed a retry for a goal: %v", retryAt)
 	}

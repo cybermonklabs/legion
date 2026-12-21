@@ -3916,10 +3916,10 @@ const OutboxReservedGoalPattern = `'goal.%'`
 // failed - and no row while the copy waits for nothing. The copy is of the comment whose
 // comment.created event's id is $1, and $2 is that session's key (the subject OwedTopicFamily's
 // doc names). It waits while an earlier event of the same owner - an issue, a document or a
-// project, spelled as the outbox orders an owner's events - is unpublished, is no pending
-// subscription command, and still owes a send that session may take before the copy: one to the
-// owner's topic family, which any session may follow and the outbox cannot know which do, one to
-// that very key, or one to a session its failed recipient read did not name (OwedAnySession). The
+// project, spelled as the outbox orders an owner's events - is unpublished, is readable by the
+// outbox, and still owes a send that session may take before the copy: one to the owner's topic
+// family, which any session may follow and the outbox cannot know which do, one to that very key,
+// or one to a session its failed recipient read did not name (OwedAnySession). The
 // earliest such event is the one read. A role route an earlier event still owes holds the copy
 // only when the role's holder is that session, which this statement cannot read:
 // MentionCopyRuleSQL reads MentionCopyRolesSQL's rows for those routes beside it, in the same
@@ -3937,10 +3937,9 @@ const OutboxReservedGoalPattern = `'goal.%'`
 // that read that event writes it again, whatever that write was and whether its own event is
 // published yet: the comment's own event moves last_seq too, so a copy waits for a record made
 // after its comment of each earlier event still unpublished. The newest event is read as the
-// owner's newest that is no pending subscription command (api/subscribers.go): such a command
-// moves last_seq too, but makes no session a destination and no batch reads it, so counting it
-// would hold a copy until the earlier event's own back-off ended
-// (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The record that writes owed_keys
+// owner's newest that is neither a pending subscription command (api/subscribers.go) nor a
+// parked goal. No batch reads either, so counting them could hold a copy until the earlier
+// event's own back-off ended. The record that writes owed_keys
 // writes owed_seq beside it, under the same hold; a record that writes neither - one made after
 // its process lost the publisher hold, or one of the release before this one - leaves both as
 // they were, and the copy waits on them.

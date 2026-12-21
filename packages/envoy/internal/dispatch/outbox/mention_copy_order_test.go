@@ -190,20 +190,18 @@ func seedProject(t *testing.T, database *store.Store) {
 	}
 }
 
-// A pending subscription command (subscription.remove_requested, which api/subscribers.go writes
-// pending) moves its owner's last_seq, but no batch reads it and it makes no session a
-// destination, so it leaves an earlier event's record current: s1's copy waits behind nothing for
-// it. The control is the same event appended not pending, a write the record did not see, which
-// holds the copy behind the earlier event.
-func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testing.T) {
+// An event the outbox never reads must not make an earlier delivery record stale.
+func TestAnEventTheOutboxSkipsLeavesAnEarlierEventsRecordCurrent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
+		kind    string
 		pending bool
 		holds   bool
 	}{
-		{name: "a pending subscription command", pending: true},
-		{name: "control: the same event, not pending", holds: true},
+		{name: "a pending subscription command", kind: "subscription.remove_requested", pending: true},
+		{name: "a parked goal", kind: "goal.started"},
+		{name: "control: the subscription command, not pending", kind: "subscription.remove_requested", holds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -216,12 +214,16 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 			`, earlier.ID); err != nil {
 				t.Fatalf("record the earlier event as of the comment: %v", err)
 			}
-			payload := map[string]any{"session_id": "s9", "topics": []string{"notifications.dispatch.issue.T-1.>"}}
-			if tc.pending {
-				payload["pending"] = true
+			payload := map[string]any{}
+			if tc.kind == "subscription.remove_requested" {
+				payload["session_id"] = "s9"
+				payload["topics"] = []string{"notifications.dispatch.issue.T-1.>"}
+				if tc.pending {
+					payload["pending"] = true
+				}
 			}
 			appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: "s9"}, Payload: payload,
+				IssueKey: new("T-1"), Type: tc.kind, Actor: model.Actor{Kind: "session", ID: "s9"}, Payload: payload,
 			})
 			by, err := copyHolder(ctx, Deps{Store: database}, comment.ID, contracts.LegacyAgentSubject("s1"), "s1")
 			if err != nil {
