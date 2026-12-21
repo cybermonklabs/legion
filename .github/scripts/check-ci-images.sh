@@ -446,11 +446,12 @@ PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
-# The stage of WORKER_DOCKERFILE that production's worker image copies /usr/bin/tar from, and the
-# Dockerfile whose row alone may feed it. Rule 6 accepts a FROM on any row's digest, so the
-# package mode holds this stage's FROM to that row's digest: a change that added a row could
-# otherwise point the stage at it, past the tar-build row's main-only attestation.
+# The compile stage that supplies the worker's tar binary through TAR_CHECKED_STAGE.
+# Rule 6 accepts any registered image digest; package mode requires the main-only tar-build
+# digest and holds both links from that stage to the installed binary.
 TAR_STAGE = "tar"
+TAR_CHECKED_STAGE = "tar-checked"
+WORKER_TAR_PATH = "/usr/bin/tar"
 TAR_BUILD = ".github/tar-build/tar-build.Dockerfile"
 # The change base's state file of @ci_images_base (bazel/change_base.bzl), as a runfiles path
 # below TEST_SRCDIR, which //.github/scripts:check_ci_images_package names: rule 10 reads the rows
@@ -1439,9 +1440,10 @@ def expand(text: str, defaults: dict[str, str]) -> str:
     return text
 
 
-# Each stage of WORKER_DOCKERFILE and the FROM it builds on, ARG defaults substituted, at each
-# line that names it: the package mode holds TAR_STAGE's to the tar-build row.
+# The worker's named stages and the bases they use, with ARG defaults substituted.
 worker_stages: dict[str, list[tuple[int, str]]] = {}
+# Each runtime copy to the installed tar path, with its --from value or no stage.
+worker_tar_copies: list[tuple[int, str]] = []
 
 
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
@@ -1452,6 +1454,7 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
     defaults: dict[str, str] = {}
     declared: set[str] = set()
     stages: set[str] = set()
+    stage = ""
     for line, command in shell_lines("\n".join(lines), 1):
         words = command.split()
         if not words:
@@ -1465,6 +1468,10 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
             if equals:
                 defaults[name] = unquote(value)
             continue
+        if (path == WORKER_DOCKERFILE and stage == "runtime" and verb == "COPY"
+                and unquote(words[-1]) == WORKER_TAR_PATH):
+            sources = [unquote(word.split("=", 1)[1]).lower() for word in words[1:-1] if word.startswith("--from=")]
+            worker_tar_copies.append((line, sources[0] if len(sources) == 1 else ""))
         if verb != "FROM":
             continue
         rest = [word for word in words[1:] if not word.startswith("--")]
@@ -1475,10 +1482,11 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
             )
             continue
         image = rest[0]
-        if len(rest) > 2 and rest[1].upper() == "AS":
-            stages.add(rest[2].lower())
+        stage = rest[2].lower() if len(rest) > 2 and rest[1].upper() == "AS" else ""
+        if stage:
+            stages.add(stage)
             if path == WORKER_DOCKERFILE:
-                worker_stages.setdefault(rest[2].lower(), []).append((line, expand(image, defaults)))
+                worker_stages.setdefault(stage, []).append((line, expand(image, defaults)))
         if image.lower() in stages or image.lower() == "scratch":
             continue
         if VARIABLE.search(image):
@@ -1905,9 +1913,8 @@ if MODE == PACKAGE:
                     f"runs, in this change's run, after the merge, on a schedule or by hand. Name a "
                     f"digest the package holds, such as a row's of {CI_IMAGES}."
                 )
-    # The production tar stage builds on the tar-build row's digest alone, and while that row
-    # exists, the worker Dockerfile holds such a stage: a stage renamed past this rule could carry
-    # the copy from any row's image.
+    # Hold the entire path from the main-only tar builder to the installed binary, including
+    # the intermediate stage that checks it on this runner's kernel.
     tar_digests = {
         row.digest for row in readable
         if row.kind == BUILT and Path(row.source).as_posix() == TAR_BUILD
@@ -1923,8 +1930,8 @@ if MODE == PACKAGE:
             else f"and {CI_IMAGES} holds no such row"
         )
         problems.append(
-            f"{WORKER_DOCKERFILE}:{line}: the {TAR_STAGE} stage, whose /usr/bin/tar production's "
-            f"worker image copies, builds FROM {one_line(text)}, and only the digest of the row "
+            f"{WORKER_DOCKERFILE}:{line}: the {TAR_STAGE} compile stage builds FROM "
+            f"{one_line(text)}, and only the digest of the row "
             f"built from {TAR_BUILD} may feed it ({tar_row}), because only that row's image is "
             f"built and attested on main alone. Name {REGISTRY}@<that row's digest>."
         )
@@ -1937,6 +1944,30 @@ if MODE == PACKAGE:
             f"{TAR_STAGE}, FROM {REGISTRY}@<that row's digest>, so this rule holds the stage to the "
             f"row."
         )
+    if tar_digests:
+        checked_stages = worker_stages.get(TAR_CHECKED_STAGE, [])
+        if not checked_stages:
+            problems.append(
+                f"{WORKER_DOCKERFILE}:1: this Dockerfile names no stage {TAR_CHECKED_STAGE}; "
+                f"add FROM {TAR_STAGE} AS {TAR_CHECKED_STAGE} before installing the worker's tar."
+            )
+        for line, text in checked_stages:
+            if text.lower() != TAR_STAGE:
+                problems.append(
+                    f"{WORKER_DOCKERFILE}:{line}: the {TAR_CHECKED_STAGE} stage builds FROM "
+                    f"{one_line(text)}; it must build FROM {TAR_STAGE}, the pinned compile stage."
+                )
+        if not worker_tar_copies:
+            problems.append(
+                f"{WORKER_DOCKERFILE}:1: runtime must COPY {WORKER_TAR_PATH} from {TAR_CHECKED_STAGE}; "
+                "no such destination was found."
+            )
+        for line, stage in worker_tar_copies:
+            if stage != TAR_CHECKED_STAGE:
+                problems.append(
+                    f"{WORKER_DOCKERFILE}:{line}: runtime must COPY {WORKER_TAR_PATH} from "
+                    f"{TAR_CHECKED_STAGE}, not {one_line(stage) or 'the build context'}."
+                )
     verdict(
         f"between {CI_IMAGES}, CI's reach and the package",
         f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
