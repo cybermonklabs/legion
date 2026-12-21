@@ -288,7 +288,7 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 // heldTaskOfClaim without its test of the task's role, `task.Role != role`), under which the
 // retry of the implementer's claim names task b, the plan's one held task, though b's step is the
 // reviewer's.
-func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
+func TestARetryOfAClaimWithNoHeldTaskOfItsRoleDoesNotRetryAnotherTask(t *testing.T) {
 	h, facts, token := heldTasks(t, heldTaskSeed{
 		phase: phase.Held, hold: &record.Hold{From: phase.Reviewing},
 		steps: []record.PlanStep{
@@ -303,17 +303,14 @@ func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
 	})
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("the operator's retry = %d, want %d; body %s", recorder.Code, http.StatusConflict, recorder.Body)
+	if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+		t.Fatalf("the operator's retry = %d, want 200 or 202 for a claim retry without a workflow start; body %s", recorder.Code, recorder.Body)
 	}
-	var retries []intake.RetryOrEscalate
 	for _, fact := range facts.recorded() {
-		if retry, ok := fact.(intake.RetryOrEscalate); ok {
-			retries = append(retries, retry)
+		switch fact.(type) {
+		case intake.RetryOrEscalate, intake.RestartPhase:
+			t.Errorf("the operator's retry of the implementer's claim applied %+v, want no workflow retry or phase restart", fact)
 		}
-	}
-	if len(retries) != 1 || retries[0].Issue != "LEGION-209" || retries[0].Decision != intake.RetryDecision || retries[0].Task != "" || retries[0].Claim != token {
-		t.Fatalf("the operator's retry of the implementer's claim applied the retries %+v, want one retry of LEGION-209 naming no task and claim %s", retries, token)
 	}
 	tasks := taskStates(t, h)
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {

@@ -14,17 +14,15 @@ import (
 // the project's default steps: the group the refusals below name.
 var inPlanningB = record.Assignment{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", Plan: "default"}
 
-// The refusals of register_plan that the workflow answers, each with its exact words: the route
-// and the workflow name them through these constructors, so an owner reads the same text whichever
-// of the two refused, and a change of a word is a change of this test.
+// The workflow's register_plan refusals and related owner refusals, with their exact wording.
 func TestThePlanRefusalsSayWhy(t *testing.T) {
 	t.Parallel()
 	accepting := func(starts int64) record.StepEntry {
 		return record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}, Starts: starts}
 	}
 	running := plan.RunningTaskChanged("a")
-	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
-		"Stop it with stop_task before you change any other part of it or remove it."}); running != want {
+	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text, its steps that have not started, " +
+		"and who runs its running step's next attempt in the same phase."}); running != want {
 		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
 	}
 	reasons := []plan.Refusal{
@@ -38,8 +36,8 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	}{
 		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
-				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text. " +
-				"Stop it with stop_task before you change any other part of it or remove it.",
+				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text, its steps that have not started, " +
+				"and who runs its running step's next attempt in the same phase.",
 			Reasons: reasons}},
 		{"a version at or below the one in force", PlanVersionOld("LEGION-208", 3, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_VERSION_OLD",
 			Message: "the plan in force of LEGION-208 is version 3, and Legion takes only a later version: version 2 changed nothing."}},

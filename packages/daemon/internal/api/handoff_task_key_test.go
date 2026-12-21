@@ -13,11 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// taskStanding is where one task of a seeded plan stands: its state, its place (a step's place
-// from 1, 0 for none) and its pass.
+// taskStanding seeds a running task at place (from 1), or a waiting task at 0, and its pass.
 type taskStanding struct {
 	task  string
-	state record.TaskState
 	place int
 	pass  int
 }
@@ -83,10 +81,20 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				// first where it stands with no plan rows, admitted (recordtest.SeedAt).
 				seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 				seedImplementerPass(t, h, "LEGION-208", 5)
-				seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
+				seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a", place: 2, pass: 2})
 				seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			},
 			want: func(record string) string { return "handoff:LEGION-208:1:1:1:tester:testing:a:2:" + record + ":pass" },
+		},
+		{
+			name:  "the plan's one task, held after a failed claim",
+			issue: "LEGION-210",
+			seed: func(t *testing.T) {
+				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", place: 2, pass: 4})
+				seedIssueAt(t, h, "LEGION-210", phase.Testing)
+				holdFrom(t, h, "LEGION-210", phase.Testing)
+			},
+			want: func(record string) string { return "handoff:LEGION-210:1:1:1:tester:held:a:4:" + record + ":pass" },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

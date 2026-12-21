@@ -223,7 +223,7 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 		const key = "LEGION-214"
 		// The plan's rows first and the issue seeded over them (recordtest.SeedAt), which starts task
 		// a's implementer step: seeded first, the issue would run the default plan's task instead.
-		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskWaiting})
+		seedTaskPlan(t, h, key, taskStanding{task: "a"})
 		seedIssueAt(t, h, key, phase.Implementing)
 		github.opens("legion/LEGION-214", openPull{number: 9, base: "legion/LEGION-300"})
 

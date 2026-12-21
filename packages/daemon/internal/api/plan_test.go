@@ -212,14 +212,13 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 }
 
 // register_plan judges a plan against the deployment the server is given (Options.Deployment):
-// with checker in it, `implementer checker` is taken; without it, the plan is refused naming
-// checker; and `reviewer implementer` is taken whatever the deployment, since a step that fails
-// with no step of the type implementation before it runs again itself. A server given no
-// deployment judges against Legion's own roles alone, and answers as a server given them does:
-// checker refused, `reviewer implementer` and `implementer reviewer` taken. A role of the
-// deployment of the type implementation after the implementer is refused, since Legion's retro
-// is done by the implementer.
+// with checker in it, checker can run before or after the implementer, since it reports pass
+// or fail without reading a pull request. Without it, the plan is refused naming checker.
+// The built-in reviewer still needs the implementer's pull request. A role of type
+// implementation after the implementer is also refused, since Legion's retro is done by the
+// implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
+	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
 	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
@@ -229,10 +228,11 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 		refused    []PlanReason
 	}{
 		{"checker in the deployment", checker, "implementer checker", nil},
+		{"a checker before the implementer", checker, "checker implementer", nil},
 		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer", checker, "reviewer implementer", nil},
+		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
 		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", nil},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
 		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
 			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
@@ -980,7 +980,7 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 		name    string
 		refusal *intake.Refusal
 	}{
-		{"a version that changes the running task beyond its text", intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})},
+		{"a version that changes an already started step's phase", intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})},
 		{"a version at or below the one in force", intake.PlanVersionOld("LEGION-208", 4, 4)},
 		{"a version of another document", intake.PlanDocumentChanged("LEGION-208", childDoc)},
 	} {
@@ -991,8 +991,8 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 			statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 			recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
 			if tc.refusal.Reasons != nil {
-				assertPlanRefused(t, recorder, PlanReason{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
-					"Stop it with stop_task before you change any other part of it or remove it."})
+				assertPlanRefused(t, recorder, PlanReason{Task: "a", Reason: "task a is running, so a later version can change only its text, its steps that have not started, " +
+					"and who runs its running step's next attempt in the same phase."})
 				return
 			}
 			refusedSaying(t, recorder, tc.refusal.Status, tc.refusal.Code, tc.refusal.Message)
@@ -1141,36 +1141,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	}
 }
 
-// An older plugin's stop_task still posts its grant, an issue and a task to the stop route.
-// Legion stops no single task of a plan, so the route stays only to refuse the call: 410
-// ROUTE_REMOVED with what to do instead, which the older tool shows its agent. It reads no body,
-// so a call with no body or with one that does not decode gets the same answer; it records no
-// fact; and RemovedRoutes declares the route removed.
-func TestTheStopTaskRouteAnswersRouteRemoved(t *testing.T) {
-	const reason = "This route is removed: Legion stops no single task of a plan. " +
-		"To stop an issue's work, move the issue to backlog in Dispatch or take its Legion label off."
-	h, facts, _ := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	for _, tc := range []struct {
-		name string
-		body any
-	}{
-		{"an older plugin's stop", map[string]string{"grantId": architect.grant(t), "issue": "LEGION-208", "task": "a"}},
-		{"no body", nil},
-		{"a body that does not decode", "{"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			refusedSaying(t, h.request(http.MethodPost, "/legion/v1/tasks/stop", tc.body, nil), http.StatusGone, "ROUTE_REMOVED", reason)
-		})
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("the refused stops recorded %#v, want nothing", got)
-	}
-	if _, removed := RemovedRoutes()["POST /legion/v1/tasks/stop"]; !removed {
-		t.Error("RemovedRoutes holds no POST /legion/v1/tasks/stop")
-	}
-}
-
 // ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
 // not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
 // implementation role, so the key is the plan's cause.
@@ -1214,6 +1184,7 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
 		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
 		family{name: "no step implementer", steps: "tester"},
+		family{name: "a review step before any implementer", steps: "reviewer implementer"},
 		family{name: "an acceptance with no step before it", steps: "acceptance"},
 	)
 	for i, family := range families {
