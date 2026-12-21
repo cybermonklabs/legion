@@ -242,7 +242,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
-		} else {
+		} else if readWhole { // PLANTED FAULT: only a repository read whole joins the file step
 			files = append(files, full)
 		}
 	}
