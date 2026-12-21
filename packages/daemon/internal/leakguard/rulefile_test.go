@@ -78,10 +78,7 @@ func TestANamedRuleFileRefusesAFixtureName(t *testing.T) {
 	}
 }
 
-// A deployment that names no rule file runs no private-name rule: the same three writes pass. The
-// shared check runs for each of them, as it does today; the visibility seam is never asked, and the
-// push's commits are never read (the stand-in git on PATH, which would be asked for the commit the
-// push names, never runs). An empty pointer names no file either.
+// Without a rule file, the guard must leave visibility and content reads to the shared checker.
 func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -118,7 +115,7 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 				t.Errorf("the visibility of %q was read, want no read with no rule to run", asked)
 			}
 			if got := countLines(t, gitRan); got != 0 {
-				t.Errorf("git ran %d times, want none: a push with no rule to run reads no commit", got)
+				t.Errorf("the Go guard ran Git %d times without a rule file, want none", got)
 			}
 		})
 	}

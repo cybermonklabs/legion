@@ -36,27 +36,8 @@ func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 	return remotes
 }
 
-// prefetch fetches into a partial clone, with one git fetch from its promisor remotes, each blob
-// the read of a push's records asks git for (Guard.pushRecords) that the clone lacks. Without it,
-// git fetches each such blob alone as a read reaches it, one fetch from the promisor remote a
-// blob, and 25 such fetches from GitHub took 121.1 s in one measured push. Guard.Push runs it
-// before the shared check, whose reads of the push's files then find them too. read is what
-// Guard.readPush read of the push; Guard.relistPush corrects its commits after the shared check.
-//
-// The blobs are listed with the read's own walk of the push (Guard.walkPush): each blob an
-// update's tag chain ends at, the files of each tree one ends at, and the files of each commit the
-// read reads (Guard.fileBlobs). The ones the clone lacks are found with one cat-file
-// --batch-check that fetches nothing (Guard.lackedObjects), and fetched as git fetches an object a
-// read lacks, all of them on one fetch's standard input (Guard.fetchObjects).
-//
-// It decides nothing. The read that follows reads every object: it fetches a blob the prefetch
-// did not, as it reads it, and a blob fetched that it does not read costs that blob's bytes alone.
-// A partial clone that lacks none of the blobs fetches nothing. A listing that fails fetches
-// nothing and says nothing, and the read then fetches each blob it lacks; where the walk or a
-// merge's listing failed, the read fails the same way, as it runs them again. A fetch that fails
-// writes one line (Guard.noteLine), and the read then fetches each blob it lacks. Only full object
-// ids are fetched: a name a pre-push line hands the hook for a blob is the pushing session's own
-// text, which git fetch would read as a refspec.
+// The shared checker batches what it reads after choosing the push's scope. This pass
+// warms only the objects the Go rules read.
 func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string, read *pushRead) {
 	wanted := map[string]bool{}
 	var trees []string
