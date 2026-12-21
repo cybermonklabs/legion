@@ -435,9 +435,9 @@ export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode
     >
       <DoneActLine answered={answered} change={false} className="" />
       {thread === undefined || changeOn ? (
-        <DoneAskCard answered={answered} dismissInHead={false} />
+        <DoneAskCard answered={answered} dismissInHead />
       ) : (
-        <ThreadBody askHead={answeredHead(answered, false)} quote thread={thread} />
+        <ThreadBody askHead={answeredHead(answered, true)} quote thread={thread} />
       )}
       <DoneRecord answered={answered} />
       {thread === undefined ? (

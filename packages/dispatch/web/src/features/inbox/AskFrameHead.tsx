@@ -422,7 +422,7 @@ export function AskMoreMenu({
         {reference === undefined ? null : (
           <span className="flex items-center justify-between gap-2 px-2">
             Copy reference
-            <CopyRefButton route={reference} statusIn={open ? undefined : statusHost} />
+            <CopyRefButton route={reference} statusIn={undefined} />
           </span>
         )}
         {sessionAuthor === undefined ? null : (
