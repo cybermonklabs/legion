@@ -16,18 +16,9 @@ func (l *PG) WriteFramed(ctx context.Context, sid uuid.UUID, epoch int64, ev eve
 	}
 	var seq int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		seqs, _, err := appendEvents(ctx, tx, sid, &epoch, leaseDoor, event.Actor{}, nil, AppendOpts{}, []event.Event{ev})
+		seqs, _, err := appendEvents(ctx, tx, sid, &epoch, leaseDoor, event.Actor{}, nil, AppendOpts{}, []event.Event{ev}, len(frames))
 		if err != nil {
 			return err
-		}
-		body, err := event.Decode[struct {
-			Frames int `json:"frames"`
-		}](ev.Body)
-		if err != nil {
-			return fmt.Errorf("%w: decode checkpoint frame count: %w", ErrWriter, err)
-		}
-		if body.Frames != len(frames) {
-			return fmt.Errorf("%w: checkpoint names %d frames, got %d", ErrWriter, body.Frames, len(frames))
 		}
 		seq = seqs[0]
 		if len(frames) == 0 {

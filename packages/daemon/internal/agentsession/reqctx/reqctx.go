@@ -150,7 +150,7 @@ func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 }
 
 // Target is the model a request is for. A reply's opaque items (thinking signatures, encrypted
-// reasoning) go back only to the API kind and model that wrote them.
+// reasoning) go back only to the provider, API kind and model that wrote them.
 type Target struct {
 	Provider string
 	API      agentloop.Kind
@@ -233,8 +233,8 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 const noResult = "No result was recorded for this call: it did not run to its end."
 
 // Items is the window as Open Responses items: the checkpoint's window items, then each event's in
-// order. A failed attempt adds nothing. A reply's opaque items are kept only for target's API kind
-// and model. An input that committed after a reply's request was built (above its request_seq)
+// order. A failed attempt adds nothing. A reply's opaque items are kept only for the target
+// provider, API kind and model. An input that committed after a reply's request was built (above its request_seq)
 // follows that reply, which never saw it. Each call's output follows the reply that made it, before
 // any input that arrived while the reply's calls ran, since a provider reads a call's answer in the
 // message right after it.
@@ -291,7 +291,7 @@ func items(w Window, target Target, out []event.Item) ([]event.Item, error) {
 				continue
 			}
 			settle()
-			replay := reply.API == string(target.API) && reply.Model == target.Model
+			replay := reply.Provider == target.Provider && reply.API == string(target.API) && reply.Model == target.Model
 			for _, item := range reply.Items {
 				switch item.Type {
 				case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:

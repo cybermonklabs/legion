@@ -1731,12 +1731,11 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	r.start("driver", func(c *Config) {
 		c.CompactAt = CompactAtWindow
 		fake := c.Deployment.Providers["fake"]
-		// 85% of 400 tokens is 340: turn 1's request stays under it, and turn 2's input of about
-		// 360 tokens passes it while it still fits the window, so the model is called.
-		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 400}}
+		// The notes tool and the long input together pass 85% of the window, but still fit it.
+		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 490}}
 		c.Deployment.Providers["fake"] = fake
 	})
-	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
 	r.send(sid, "d2", strings.Repeat("a long input ", 110))
@@ -1759,6 +1758,60 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	}
 	if n := len(r.model.seen()); n != 2 {
 		t.Fatalf("the model was asked %d times, want 2: compaction by shake calls no model", n)
+	}
+}
+
+func TestRemoteCheckpointFitsWithoutCompactingAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.", "fake/m1")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return say("answered"), nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	ctx := testwait.Context(t)
+	epoch, err := r.log.Acquire(ctx, sid, "seed-checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method:      event.MethodRemote,
+		Provider:    &event.ProviderRef{Provider: "fake", API: string(agentloop.OpenAIResponses), ModelID: "m1"},
+		WindowItems: []event.Item{event.Text(event.RoleUser, strings.Repeat("fallback", 256))},
+		WindowHead:  &event.WindowHead{SystemPrompt: "You code."},
+		AfterItems:  []event.Item{event.Text(event.RoleUser, "copied tail")},
+	})
+	checkpoint.Raw = []byte(`{"type":"compaction","id":"cmp_1","encrypted_content":"opaque"}`)
+	if _, err := r.log.Write(ctx, sid, epoch, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.log.Release(ctx, sid, epoch); err != nil {
+		t.Fatal(err)
+	}
+	r.start("driver", func(c *Config) {
+		c.CompactAt = 200
+		fake := c.Deployment.Providers["fake"]
+		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 300}}
+		c.Deployment.Providers["fake"] = fake
+	})
+	r.send(sid, "wake", "continue")
+	ended := decode[event.TurnEnded](t, r.await(sid, "the resumed turn to end", turnEnded(1)))
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindCompactionFailed || (ev.Kind == event.KindCheckpoint && ev.Seq > 1) {
+			t.Errorf("the driver compacted again at seq %d: %s", ev.Seq, ev.Body)
+		}
+		if ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Fault != nil {
+			t.Errorf("the first route was not called successfully: %s", ev.Body)
+		}
+	}
+	asked := r.model.seen()
+	if ended.Code != event.CodeDone || len(asked) != 1 {
+		t.Fatalf("turn ended %s after %d model calls; want one call and a completed turn", ended.Code, len(asked))
+	}
+	req := asked[0]
+	if req.model != "m1" || len(req.msgs) != 3 || len(req.msgs[0].Blocks) != 1 ||
+		req.msgs[0].Blocks[0].Kind != agentloop.CompactionBlock || !strings.Contains(req.userText(), "copied tail") {
+		t.Fatalf("the resumed model did not get the native checkpoint and its copied tail: %+v", req)
 	}
 }
 

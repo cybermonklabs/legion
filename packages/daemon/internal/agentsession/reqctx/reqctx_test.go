@@ -87,7 +87,7 @@ var tools = []agentloop.ToolSpec{{Name: "bash", Description: "Runs a command.", 
 
 const model = "claude-test"
 
-var target = Target{API: agentloop.AnthropicMessages, Model: model}
+var target = Target{Provider: "anthropic", API: agentloop.AnthropicMessages, Model: model}
 
 // TestPrefixStable builds the request of each model call of a session through two turns, a wake
 // input during a tool, calls answered out of order, a failed attempt, two revisions of the notes
@@ -456,8 +456,9 @@ func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
 		thinking bool
 	}{
 		{target, true},
-		{Target{API: agentloop.AnthropicMessages, Model: "claude-other"}, false},
-		{Target{API: agentloop.OpenAIResponses, Model: model}, false},
+		{Target{Provider: "other-anthropic", API: agentloop.AnthropicMessages, Model: model}, false},
+		{Target{Provider: "anthropic", API: agentloop.AnthropicMessages, Model: "claude-other"}, false},
+		{Target{Provider: "anthropic", API: agentloop.OpenAIResponses, Model: model}, false},
 	} {
 		req, err := Build(WindowHead(head(), tools), Window{Events: s.events}, tc.target)
 		if err != nil {

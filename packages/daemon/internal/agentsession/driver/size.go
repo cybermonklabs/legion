@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 )
 
@@ -14,8 +15,11 @@ import (
 // by the API's own image rule, and no signature, encrypted payload or event a request does not
 // send. With no such reply in the window, the request is estimated whole the same way. The size
 // trigger and the routes' context windows both read this number.
-func (s *session) requestTokens() int {
-	kind := s.apiKind()
+func (s *session) requestTokens(buildFirst func() (modelcall.Request, error)) (int, error) {
+	if len(s.routes) == 0 {
+		return 0, nil
+	}
+	kind := s.routes[0].Model.Endpoint.Kind
 	evs := s.window.Events
 	n, from := -1, 0
 	for i := len(evs) - 1; i >= 0 && n < 0; i-- {
@@ -32,26 +36,16 @@ func (s *session) requestTokens() int {
 		}
 	}
 	if n < 0 {
-		n = 0
-		if cp := s.window.Checkpoint; cp != nil {
-			if cp.WindowHead != nil {
-				n += reqctx.TextTokens(cp.WindowHead.SystemPrompt)
-			}
-			n += itemTokens(cp.WindowItems, kind)
+		req, err := buildFirst()
+		if err != nil {
+			return 0, err
 		}
+		return reqctx.EstimateTokens(req, kind), nil
 	}
 	for _, ev := range evs[from:] {
 		n += eventTokens(ev, kind)
 	}
-	return n
-}
-
-// apiKind is the API the first route calls, whose image rule the estimate follows.
-func (s *session) apiKind() agentloop.Kind {
-	if len(s.routes) == 0 {
-		return ""
-	}
-	return s.routes[0].Model.Endpoint.Kind
+	return n, nil
 }
 
 // eventTokens is what a request carries of one event: the items of an input or an answered reply,
