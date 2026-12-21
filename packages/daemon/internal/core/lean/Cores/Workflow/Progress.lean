@@ -188,6 +188,15 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
       u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
       attesterCovered s u = false → Finished u = true → (u.wait = WaitVerifying ∨ u.state = TaskVerifying) →
       WaitsFor s t u
+  /-- Main's decision of 2026-12-21: an attester that reads an id `t`'s attestation reads has not covered it and is
+  finished, and a task `v` verifies. No rerun takes a done attester while a task verifies (`rerunsDone`'s guard,
+  `attest.go:1036`), so `t` waits for the verifying task, whose end is its move (M10, `heldByVerifying` through
+  `v.state = TaskVerifying`). When the verifying ends, the engine's next change moves `t` (Go's test
+  `TestTheEndOfAVerifyingMovesAPassedTaskWhoseDoneTesterIsStale`, origin/infra-6532/g1-se-attester-probe 0f7a0da8,
+  Job daemon-go-2rcmr). -/
+  | verifyingRerun {u v : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id →
+      u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
+      attesterCovered s u = false → Finished u = true → v ∈ s.tasks → v.state = TaskVerifying → WaitsFor s t v
 
 /-! ## M7 and M8 -/
 
@@ -676,8 +685,21 @@ def WriteKeeps : Prop :=
 theorem WaitsFor.mem {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.tasks := by
   cases h <;> assumption
 
+/-- Where `a`'s attestation reaches an id other than `a`, some covered attester reads `a` (the first step of the
+chain, `AttestReach.via`). -/
+theorem attestReach_cases {s : State} {a x : String} (h : AttestReach s a x) :
+    x = a ∨ ∃ v ∈ s.tasks, v.line.any (fun step => step.attests) = true ∧ attesterCovered s v = true ∧
+      a ∈ attesterInputs s v := by
+  induction h with
+  | self => exact Or.inl rfl
+  | via hv ha hc _ hy _ ih =>
+    rcases ih with rfl | h
+    · exact Or.inr ⟨_, hv, ha, hc, hy⟩
+    · exact Or.inr h
+
 /-- A decidable test that holds wherever `WaitsFor` does (`waitsFor_cases`): its cases over a task of the state, the
-attester's read of `t` left out. A refutation shows it false of every task. -/
+attester's read of `t` left out but, for `WaitsFor.verifyingRerun`, its first step (`attestReach_cases`). A refutation
+shows it false of every task. -/
 def WaitsForCases (s : State) (t u : Task) : Prop :=
   (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ (stepsPassed u = false ∨ u.passedHead = "") ∧
       Finished u = false) ∨
@@ -688,7 +710,11 @@ def WaitsForCases (s : State) (t u : Task) : Prop :=
     (∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧ attesterCovered s v = false ∧
       Finished v = true ∧ u.id ∈ attesterInputs s v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧ Finished u = false) ∨
     (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧
-      Finished u = true ∧ (u.wait = WaitVerifying ∨ u.state = TaskVerifying))
+      Finished u = true ∧ (u.wait = WaitVerifying ∨ u.state = TaskVerifying)) ∨
+    (u.state = TaskVerifying ∧ ∃ w ∈ s.tasks, w.id ≠ t.id ∧ w.line.any (fun step => step.attests) = true ∧
+      attesterCovered s w = false ∧ Finished w = true ∧
+      (t.id ∈ attesterInputs s w ∨ ∃ v ∈ s.tasks, v.line.any (fun step => step.attests) = true ∧
+        attesterCovered s v = true ∧ t.id ∈ attesterInputs s v))
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
 
@@ -702,7 +728,12 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩))))
   | verifyingAttester _ h1 h2 _ _ h5 h6 h7 =>
-    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨h1, h2, h5, h6, h7⟩))))
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨h1, h2, h5, h6, h7⟩)))))
+  | verifyingRerun hw h1 h2 hr hx h5 h6 _ h8 =>
+    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨h8, _, hw, h1, h2, h5, h6, ?_⟩)))))
+    rcases attestReach_cases hr with he | h
+    · exact Or.inl (he ▸ hx)
+    · exact Or.inr h
 
 /-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that waits
 for no other task (the decidable test `WaitsForCases` false of every task) and that no verifying holds: the form each
@@ -733,13 +764,15 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
 theorem finished_of_verifying {t : Task} (h : t.state = TaskVerifying) : Finished t = true := by
   simp [Finished, inputDone, isDone, h]
 
-/-- Only `WaitsFor.verifyingAttester` leads to a finished task: every other case needs its task open. -/
+/-- Only `WaitsFor.verifyingAttester` and `WaitsFor.verifyingRerun` lead to a finished task: every other case needs its
+task open. -/
 theorem waitsFor_finished {s : State} {t u : Task} (h : WaitsFor s t u) (hF : Finished u = true) :
     u.wait = WaitVerifying ∨ u.state = TaskVerifying := by
   rcases (waitsFor_cases h).2 with ⟨-, -, h3⟩ | ⟨-, h3⟩ | ⟨-, -, -, h3⟩ | ⟨-, -, -, h3⟩ |
-      ⟨_, -, -, -, -, -, -, -, -, h3⟩ | ⟨-, -, -, -, h5⟩
+      ⟨_, -, -, -, -, -, -, -, -, h3⟩ | ⟨-, -, -, -, h5⟩ | ⟨h6, -⟩
   all_goals first
     | exact h5
+    | exact Or.inr h6
     | (rw [hF] at h3; exact absurd h3 (by decide))
 
 /-- A wait (M6) on a task that verifies, or whose chain of waits reaches a finished task, reaches a finished task. -/
@@ -755,8 +788,8 @@ theorem waits_reach_finished {s : State} {t u : Task} (hw : WaitsFor s t u) (ht 
 /-- **Every next move waits, at some link, on a finished task**, where no task of `s` waits for nothing, for its agent,
 for a join or for a verifying, and none has its read due: the cases that read the task itself fail, M10
 (`heldByVerifying`) reads only a task that verifies, and M6 leads to a task that moves. Only
-`WaitsFor.verifyingAttester` leads to a finished task (`waitsFor_finished`), so without it no task of `s` that does not
-verify has a next move: the planted fault of that edge (LEGION's (B')). -/
+`WaitsFor.verifyingAttester` and `WaitsFor.verifyingRerun` lead to a finished task (`waitsFor_finished`), so without
+them no task of `s` that does not verify has a next move: the planted fault of those edges (LEGION's (B')). -/
 theorem moves_through_finished {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
       ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧ x.wait ≠ WaitVerifying) :

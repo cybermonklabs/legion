@@ -194,21 +194,27 @@ controls the copy moves, each with the planted fault the rule removes: `Stalls.s
 [Faults/ProgressLinkedRejection.lean](Faults/ProgressLinkedRejection.lean)'s plant at its first fact
 (`planted1_rejoins`), so on this copy that plant does not refute guarantee 1.
 
-While a task verifies, the rerun skips every done attester (`rerunsDone`'s guard). `Kept.verifyingMerges` (only a task
-that merges verifies; the core's take of a merge, `DoneKept.TaskPast`, and `EngineWrite.engineMove`, whose condition
-asks it since LEGION's ruling of 2026-12-21 00:27Z, `corerun/workflowcore/line.go:213-216`) closes the merge's gate
-call of `ProgressCloseSettle.rerun_back`: with `OneMerge`, no task verifies while the merge task runs at its gate
-(`noVerifying_of_runningMerge`). The close's reading still reads `Kept.verifyingGuardIdle` at the finished attester's
-call. [Witnesses/VerifyingRerunStall.lean](Witnesses/VerifyingRerunStall.lean) shows that the part cannot be dropped
-with the statements as they are: a close result that keeps `Inv`, `PassReadHead` and `VerifyingMerges`, meets
-`CloseOK` and `VerifyingStands`, and holds no stall of `Excluded` has an open task with no next move
-(`attester_refutes_merges`; the issue's merge task verifies). `gate_refutes` is the gate's case where a task that does
-not merge verifies, which `Inv` admits and `Kept` no longer does. `attester_control` and `gate_control` are the same
-states with the verifying task done: the close reruns the attester and every open task has a next move.
-`engineMove_old_admits` is the planted fault of `engineMove` before the ruling (it asked `isDone`, which a verifying
-task meets whatever its line). `reviewWrite` and `unlisted` admit any state (`write_breaks_verifyingMerges`: one fact
-of such a write from a state that keeps `Inv` and `Kept` to the gate's counterexample), so `Progress.write_kept`
-leaves them to the gap's `sorry`s.
+While a task verifies, the rerun skips every done attester (`rerunsDone`'s guard). The close's reading meets that guard
+at two calls of `ProgressCloseSettle.attestSettled_of_rel` and reads no `VerifyingGuardIdle` at either, so `Kept` has
+no such part. At the merge's gate, `Kept.verifyingMerges` closes the call. That part says only a task that merges
+verifies. The core's take of a merge keeps it (`DoneKept.TaskPast`), and so does `EngineWrite.engineMove`, whose
+condition asks it since LEGION's ruling of 2026-12-21 00:27Z (`corerun/workflowcore/line.go:213-216`). With
+`OneMerge`, no task verifies while the merge task runs at its gate (`noVerifying_of_runningMerge`). At the finished
+attester's call, an attesting task whose attestation reaches a finished attester that has not covered it waits for
+the task that verifies (`WaitsFor.verifyingRerun`, Main's decision of 2026-12-21; Go's test
+`TestTheEndOfAVerifyingMovesAPassedTaskWhoseDoneTesterIsStale`, origin/infra-6532/g1-se-attester-probe 0f7a0da8). Its
+move is the end of that verifying (M10). [Witnesses/VerifyingRerunStall.lean](Witnesses/VerifyingRerunStall.lean)
+holds the plants:
+
+- `attester_stalls`: under the old `WaitsFor`, the finished attester's state has an open task with no next move.
+- `attester_moves`: with the new edge, every open task of that state moves.
+- `gate_refutes`: `close_progress` with `PassReadHead` in place of `Kept` is false where a task that does not merge
+  verifies, which `Inv` admits and `Kept` does not.
+- `attester_control`, `gate_control`: the same states with the verifying task done.
+- `engineMove_old_admits`: the planted fault of `engineMove` before the ruling. It asked `isDone`, which a verifying
+  task meets whatever its line.
+- `write_breaks_verifyingMerges`: `reviewWrite` and `unlisted` admit any state, so `Progress.write_kept` leaves them to
+  the gap's `sorry`s.
 
 The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
 `treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082

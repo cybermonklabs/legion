@@ -11,22 +11,22 @@ every close and every fact, so a run that starts where it holds keeps it at ever
 
 - `passReadHead`: every pass in the evidence records a read head (`ProgressPassHead.lean`). With it, no attester's
   coverage fails on an empty read head alone (`not_noReadHead`, `coverBad_eq`).
-- `verifyingGuardIdle`: while a task verifies, every other task is done or passed, and the done-attester rerun, which
-  the verifying guard skips (`rerunsDone`), would take no task (`VerifyingGuardIdle`). The rejoin rules need no part:
-  while a task verifies the copy's rejoin holds a passed task waiting for that verifying (`waitVerifying`, LEGION's
-  (B') of 2026-12-20 00:57:40Z), which the next move M10 reads, and no other task runs.
 - `verifyingMerges`: every task that verifies merges (`VerifyingMerges`). The core makes a task verifying only in the
   take of a merge (`takeMerge`), at a step whose phase is the merge, so of a task that merges: the walk of 7a(3)
   carries it (`DoneKept.TaskPast`, `step_verifyingMerges`). The engine's take (`EngineWrite.engineMove`) moves to
   verifying only a task that merges (LEGION, 2026-12-21 00:27Z, `corerun/workflowcore/line.go:213-216`), and no other
   write the copy models writes a task's state to verifying or changes the line of a task that verifies
   (`write_kept`). With at most one task that merges (`OneMerge`), no task verifies while the merge task waits at its
-  gate (`ProgressCloseSettle.rerun_back`'s call there).
+  gate (`ProgressCloseSettle.noVerifying_of_runningMerge`).
+
+While a task verifies, the rerun's guard skips every done attester (`rerunsDone`). `Kept` needs no part for it: an
+attesting task whose attestation reaches a finished attester that has not covered it waits for the task that verifies
+(`WaitsFor.verifyingRerun`, Main's decision of 2026-12-21), and the rejoin holds a passed task waiting for that
+verifying (`waitVerifying`, LEGION's (B') of 2026-12-20 00:57:40Z); M10 reads both.
 
 A write of #10082's engine review handler (`EngineWrite.reviewWrite`) and a write no constructor models
 (`EngineWrite.unlisted`) admit any state: `write_kept`'s two cases for them are `sorry`s named by the stall row and the
-gap, so `factOf_kept` and `runFacts_kept` print `sorryAx`. `factOf_kept`'s `verifyingGuardIdle` is a `sorry` of its
-own: no fact-level proof of it exists yet, and `EngineWrite.unlisted` admits a state that breaks it.
+gap, so `factOf_kept` and `runFacts_kept` print `sorryAx`.
 
 A fact's core events keep `VerifyingMerges` where the state's task ids are distinct (`step_verifyingMerges`): the
 walk reads the task of each id. The contract on acts gives the loader's contract after each write and the core's
@@ -52,8 +52,9 @@ def RerunsUnguarded (s : State) (t : Task) : Prop :=
 instance (s : State) (t : Task) : Decidable (RerunsUnguarded s t) := by unfold RerunsUnguarded; infer_instance
 
 /-- While a task `v` verifies, every other task is done or passed, and the done-attester rerun's test, read without
-its guard that skips it while a task verifies, holds of no task (`RerunsUnguarded`): a done attester whose inputs went
-back is the stall the guard leaves (`VerifyingDoneInputs.pull_repass_breaks`). -/
+its guard that skips it while a task verifies, holds of no task (`RerunsUnguarded`). No part of `Kept`: no fact keeps
+it (`VerifyingDoneInputs.pull_repass_breaks`), and the close's proof reads it nowhere (`WaitsFor.verifyingRerun`); the
+witnesses state it of their states (`Close.Residue.w1_staleJoin`). -/
 def VerifyingGuardIdle (s : State) : Prop :=
   ∀ v ∈ s.tasks, v.state = TaskVerifying →
     (∀ u ∈ s.tasks, u.id ≠ v.id → u.state = TaskDone ∨ u.state = TaskPassed) ∧ ∀ t ∈ s.tasks, ¬ RerunsUnguarded s t
@@ -68,7 +69,6 @@ instance (s : State) : Decidable (VerifyingMerges s) := by unfold VerifyingMerge
 /-- The invariants of the evidence and the attesting tasks a fact keeps besides `Inv`. -/
 structure Kept (s : State) : Prop where
   passReadHead : PassReadHead s
-  verifyingGuardIdle : VerifyingGuardIdle s
   verifyingMerges : VerifyingMerges s
 
 /-- A state with no evidence where no task verifies keeps `Kept`. -/
@@ -79,8 +79,7 @@ theorem kept_empty {s : State} (h : s.evidence = [])
       List.any_eq_true.mpr ⟨v, hvm, by simp [hvs]⟩
     rw [hv] at hany
     exact absurd hany (by decide)
-  exact ⟨fun a ha => (by rw [h] at ha; cases ha), fun v hvm hvs => absurd hvs (hno v hvm),
-    fun v hvm hvs => absurd hvs (hno v hvm)⟩
+  exact ⟨fun a ha => (by rw [h] at ha; cases ha), fun v hvm hvs => absurd hvs (hno v hvm)⟩
 
 /-! ## `VerifyingMerges` over the core's events -/
 
@@ -260,11 +259,7 @@ theorem factOf_kept {s : State} {acts : List Act} {«at» : Core.Time} {mid post
     (hN : (s.tasks.map (·.id)).Nodup) (h : Kept s) (hF : FactActs step «at» mid post s [] acts) :
     Kept (factOf step s acts «at» mid post) :=
   have hA := factOf_keptActs ⟨h.passReadHead, h.verifyingMerges, hN⟩ hF
-  ⟨hA.1,
-    -- GAP: `VerifyingGuardIdle` over a fact. Closed by: G1SE.DoneInputsProof's fact-level preservation, over the
-    -- close (`closeFact`) with its premises `PassedHasRun` and `PassedAtRow`; a write `EngineWrite.unlisted` admits
-    -- any state, so the fact-level form also rests on that gap (R-1, PG-W0).
-    sorry, hA.2.1⟩
+  ⟨hA.1, hA.2.1⟩
 
 /-- Every run of facts keeps `KeptActs`. -/
 theorem runFacts_keptActs : ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), KeptActs s →
