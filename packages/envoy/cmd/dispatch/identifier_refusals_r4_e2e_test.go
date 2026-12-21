@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -898,7 +899,8 @@ func TestIdentifierR4SetupAnswersPairByIdentity(t *testing.T) {
 // where the listener answers other than 200, and records the answer whole for its case's comparison
 // of setup answers (r4NativeRecordHelper), with what the answer names of its own side: its
 // listener's machine id and its stream's identity and the starts that stream allowed
-// (r4NotRemovableRegistration).
+// (r4NotRemovableRegistration), from the session's first registration on stack on
+// (r4NativeRegistrationSpan).
 func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
 	t.Helper()
 	body := map[string]any{
@@ -919,14 +921,91 @@ func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid strin
 	answered := r4NativeObservedFromAnswer(http.MethodPost, ans, nil, identifierTimeWindow{Start: start, End: time.Now().UTC()}, "")
 	stream, after := r4NotRemovableStreamOf(t, stack)
 	step := "register session " + sid
-	r4NativeRecordHelper(t, stack, step, answered, &r4NotRemovableRegistration{
+	registration := r4NativeRegistrationSpan(stack, sid, r4NotRemovableRegistration{
 		obs: r4Observation{Window: answered.Window}, machine: "idref-" + strings.ToLower(stack.Role), stream: stream,
 		starts: [2]int64{int64(before) + 1, int64(after) + 1},
 	})
+	r4NativeRecordHelper(t, stack, step, answered, &registration)
 	if err := r4NativeSetupStatus(stack.Role, step, ans.status, http.StatusOK); err != nil {
 		t.Fatal(err)
 	}
 	return ans
+}
+
+// r4NativeRegisteredSession names one session's registrations on one stack.
+type r4NativeRegisteredSession struct {
+	stack *identifierRoleStack
+	sid   string
+}
+
+// r4NativeFirstRegistrations is, by stack and session, the session's first registration there.
+var r4NativeFirstRegistrations = map[r4NativeRegisteredSession]r4NotRemovableRegistration{}
+
+// r4NativeRegistrationSpan is registration, of sid on stack, with its window and the starts its
+// stream allowed opened back to the start of sid's first registration on stack: a registration of
+// a session the listener holds keeps that session's consumer, and so its start, and can answer the
+// stamp an earlier registration of the session wrote.
+func r4NativeRegistrationSpan(stack *identifierRoleStack, sid string, registration r4NotRemovableRegistration) r4NotRemovableRegistration {
+	r4NativeHelperMu.Lock()
+	defer r4NativeHelperMu.Unlock()
+	key := r4NativeRegisteredSession{stack: stack, sid: sid}
+	first, ok := r4NativeFirstRegistrations[key]
+	if !ok {
+		r4NativeFirstRegistrations[key] = registration
+		return registration
+	}
+	registration.obs.Window.Start = first.obs.Window.Start
+	registration.starts[0] = first.starts[0]
+	return registration
+}
+
+// TestIdentifierR4NativeReregistrationBindsFromTheFirstRegistration holds a registration of a
+// session its stack registered before to the span from that first registration on
+// (r4NativeRegistrationSpan): a consumer start and a stamp inside the span bind, one from before
+// the first registration stays a difference, and another session's or another stack's first
+// registration does not widen it.
+func TestIdentifierR4NativeReregistrationBindsFromTheFirstRegistration(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	registration := func(from, to int, starts [2]int64) r4NotRemovableRegistration {
+		return r4NotRemovableRegistration{obs: r4Observation{Window: identifierTimeWindow{Start: at.Add(time.Duration(from) * time.Second), End: at.Add(time.Duration(to) * time.Second)}},
+			machine: "idref-x", starts: starts}
+	}
+	left, right, other := &identifierRoleStack{}, &identifierRoleStack{}, &identifierRoleStack{}
+	r4NativeRegistrationSpan(left, "s", registration(0, 1, [2]int64{6, 6}))
+	r4NativeRegistrationSpan(right, "s", registration(0, 1, [2]int64{6, 6}))
+	r4NativeRegistrationSpan(other, "s", registration(-60, -59, [2]int64{1, 1}))
+	r4NativeRegistrationSpan(left, "another", registration(-60, -59, [2]int64{1, 1}))
+	lAgain := r4NativeRegistrationSpan(left, "s", registration(30, 31, [2]int64{9, 9}))
+	rAgain := r4NativeRegistrationSpan(right, "s", registration(30, 31, [2]int64{9, 9}))
+	if lAgain.obs.Window.Start != at || lAgain.starts != [2]int64{6, 9} {
+		t.Fatalf("a second registration did not open back to the session's first on its stack: window=%v starts=%v", lAgain.obs.Window, lAgain.starts)
+	}
+	answer := r4NotRemovableRegistrationConfig(t, lAgain, rAgain).AnswerConfigs["register"]
+	judge := func(path string, left, right int64) identifierComparisonResult {
+		var res identifierComparisonResult
+		answer.TimestampPaths[path].Derived(path, json.Number(strconv.FormatInt(left, 10)), json.Number(strconv.FormatInt(right, 10)), nil, &res)
+		return res
+	}
+	first, second := at.Add(500*time.Millisecond).UnixMilli(), at.Add(30500*time.Millisecond).UnixMilli()
+	if res := judge("$.updated_at", first, second); len(res.Differences) != 0 {
+		t.Errorf("stamps inside each side's span must bind: %v", res.Differences)
+	}
+	if res := judge("$.delivery.consumer_start", 6, 6); len(res.Differences) != 0 {
+		t.Errorf("the first registration's consumer start must bind: %v", res.Differences)
+	}
+	if res := judge("$.updated_at", at.Add(-time.Second).UnixMilli(), second); len(res.Differences) == 0 {
+		t.Error("a stamp from before the session's first registration must stay a difference")
+	}
+	if res := judge("$.delivery.consumer_start", 5, 6); len(res.Differences) == 0 {
+		t.Error("a consumer start before the first registration's must stay a difference")
+	}
+	if res := judge("$.updated_at", first, at.Add(32*time.Second).UnixMilli()); len(res.Differences) == 0 {
+		t.Error("a stamp from after this registration ended must stay a difference")
+	}
+	if res := judge("$.delivery.consumer_start", 6, 10); len(res.Differences) == 0 {
+		t.Error("a consumer start past what the stream allowed by this registration's end must stay a difference")
+	}
 }
 
 // r4NativeHelperAnswer is one answer a shared setup helper got (r4NativeRecordHelper): the test it
