@@ -371,6 +371,8 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
     budget = {"size": size, "timeout": timeout}
     if inner:
         runner = _go_control_run
+        if "manual" not in normalized_tags:
+            normalized_tags = normalized_tags + ["manual"]
         budget = {"control_size": size, "control_timeout": timeout, "testonly": True}
     runner(
         name = name,

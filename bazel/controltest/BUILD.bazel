@@ -16,7 +16,6 @@ go_control_run_test(
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "noop.patch",
-    tags = ["manual"],
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
@@ -53,7 +52,6 @@ go_control_run_test(
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "change-answer.patch",
-    tags = ["manual"],
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
