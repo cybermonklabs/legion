@@ -1408,9 +1408,10 @@ func identifierHeldWakeKeys(held map[uint64]r4AgentCopy) []string {
 // r4AwaitHeldWakeSlice waits, between two spans of a case on s whose probes are compared, for the
 // wakes s's listener owes for copies it holds (awaitHeldWakes), under the suggestion outcome sweep's
 // hold, so no such wake lands in either span, and holds the slice to them
-// (identifierWakeGapProblems), failing t naming whatever else it holds, but for the stack's own
-// renewals (r4SliceRows). spanHead is the stream head at the span's start, after which the copies a
-// wake may name were sent. It answers the probes the slice moved, which the span's counts leave out.
+// (identifierWakeGapProblems), the stack's own renewals to their own rule (r4SliceRows), failing t
+// naming whatever else it holds. spanHead is the stream head at the span's start, after which the
+// copies a wake may name were sent. It answers the probes the slice moved, which the span's counts
+// leave out.
 func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, spanHead int64) map[string]int64 {
 	t.Helper()
 	if s.Probes == nil || s.Probes.NATSJetStream == nil {
@@ -1451,26 +1452,40 @@ func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, sp
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
+	rowsJudged, renewals := r4SliceRows(rows, afterRows, delta.Tables, identifierLaunchedProcesses(s.Pool.Config().ConnString()))
 	gap := identifierWakeGap{published: published, named: identifierHeldWakeKeys(held), copies: identifierCopyWakeKeys(sent),
-		probes: r4ProbeDelta(probes, afterProbes), rows: r4SliceRows(delta.Tables)}
-	for _, problem := range identifierWakeGapProblems(gap) {
+		probes: r4ProbeDelta(probes, afterProbes), rows: rowsJudged}
+	for _, problem := range append(identifierWakeGapProblems(gap), renewals...) {
 		t.Errorf("%s: held-copy wake slice: %s", label, problem)
 	}
 	return gap.probes
 }
 
-// r4SliceRows is the rows a slice wrote, but for the tables of the stack's own renewals
-// (identifierOwnRowTables): its processes renew their duty holds, record their leased passes and
-// stamp their registry rows on schedules of their own, in a slice as in any span, and a window
-// judges those writes by their own rule (identifierOwnRowChanges), not as the case's.
-func r4SliceRows(tables map[string][]r4TableRow) map[string][]r4TableRow {
+// r4SliceRows is the rows a slice between the snapshots before and after wrote that its gap is held
+// to, and each write to the tables of the stack's own renewals (identifierOwnRowTables) that is no
+// renewal of its own. Its processes renew their duty holds, record their leased passes and stamp
+// their registry rows on schedules of their own, in a slice as in any span, so those tables leave
+// the rows and are judged as a window judges them (identifierOwnRowChanges, under the processes
+// the stack launched): only a renewal of the stack's own holds, passes and registry rows passes,
+// and any other insert, delete, column change or holder is named.
+func r4SliceRows(before, after identifierEffectSnapshot, tables map[string][]r4TableRow, processes []identifierStackProcess) (map[string][]r4TableRow, []string) {
+	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
+		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
+	}
+	window := identifierTimeWindow{Start: before.At, End: after.At}
+	own := identifierOwnRowsOf(keyed(before, "server_processes"), keyed(after, "server_processes"), keyed(before, "duty_holds"), before.At)
+	identifierStackOwn(&own, processes, keyed(after, "server_processes"), window)
+	var violations []string
+	for _, table := range slices.Sorted(maps.Keys(identifierOwnRowTables)) {
+		violations = append(violations, identifierOwnRowChanges(table, keyed(before, table), keyed(after, table), own, window)...)
+	}
 	out := map[string][]r4TableRow{}
 	for table, rows := range tables {
 		if !identifierOwnRowTables[table] {
 			out[table] = rows
 		}
 	}
-	return out
+	return out, violations
 }
 
 // r4SpanProbes is the probes a span moved from before to after, less each slice left out of it.
@@ -6041,20 +6056,61 @@ func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
 		}
 	})
 
-	t.Run("slice-leaves-the-stack's-own-renewals-out", func(t *testing.T) {
-		hold := func(name string) r4TableRow {
-			return wtobFxRow("name="+name, "changed", map[string]any{"name": name, "token": "t1"}, map[string]any{"name": name, "token": "t2"})
+	t.Run("slice-judges-the-stack's-own-renewals", func(t *testing.T) {
+		start := time.Date(2026, 12, 21, 4, 0, 0, 0, time.UTC)
+		at := func(seconds int) string {
+			return `"` + start.Add(time.Duration(seconds)*time.Second).Format(time.RFC3339Nano) + `"`
 		}
-		g := good()
-		g.rows = r4SliceRows(map[string][]r4TableRow{"duty_holds": {hold("webhook-redelivery"), hold("block-index"), hold("refs-forms-result"), hold("search-term-stats")},
-			"duty_passes": {hold("legion-facts")}, "server_processes": {hold("instance")}, "messages": nil})
-		if problems := identifierWakeGapProblems(g); len(problems) != 0 {
-			t.Fatalf("a slice whose stack renewed its own holds, passes and registry row holds nothing else: %q", problems)
+		table := func(key string, rows ...map[string]string) identifierSnapshotTable {
+			out := identifierSnapshotTable{PrimaryKey: []string{key}, Rows: map[string]map[string]json.RawMessage{}}
+			for _, row := range rows {
+				columns := map[string]json.RawMessage{}
+				for column, value := range row {
+					columns[column] = json.RawMessage(value)
+				}
+				out.Rows[row[key]] = columns
+			}
+			return out
 		}
-		g.rows = r4SliceRows(map[string][]r4TableRow{"duty_holds": {hold("webhook-redelivery")},
-			"messages": {wtobFxRow("id=m-1", "added", nil, map[string]any{"id": "m-1"})}})
-		if problems := strings.Join(identifierWakeGapProblems(g), "; "); problems != "table messages: the gap wrote 1 rows" {
-			t.Fatalf("a slice that wrote a message beside its renewals must fail naming the message alone: %q", problems)
+		hold := func(name, holder string, expires int) map[string]string {
+			return map[string]string{"name": `"` + name + `"`, "holder": `"` + holder + `"`, "expires_at": at(expires)}
+		}
+		snapshot := func(seconds int, holds []map[string]string, heartbeat int) identifierEffectSnapshot {
+			return identifierEffectSnapshot{At: start.Add(time.Duration(seconds) * time.Second), Rows: map[string]identifierSnapshotTable{
+				"duty_holds":       table("name", holds...),
+				"duty_passes":      table("lease"),
+				"server_processes": table("instance", map[string]string{"instance": `"i-1"`, "heartbeat_at": at(heartbeat)}),
+			}}
+		}
+		before := snapshot(0, []map[string]string{hold("dispatch-outbox", "h-1", 4), hold("search-text-versions-fill", "h-2", 10)}, -1)
+		// The outbox's hold renewed at 6 s with its 6 s TTL, the fill's at 7 s with its 15 s, and the
+		// registry row's heartbeat at 5 s, inside the slice's 9 s.
+		renewed := []map[string]string{hold("dispatch-outbox", "h-1", 12), hold("search-text-versions-fill", "h-2", 22)}
+		ownTables := map[string][]r4TableRow{"duty_holds": {wtobFxRow("name=dispatch-outbox", "changed", nil, nil)}, "server_processes": {wtobFxRow("instance=i-1", "changed", nil, nil)}}
+		judge := func(after identifierEffectSnapshot, extra map[string][]r4TableRow) string {
+			tables := maps.Clone(ownTables)
+			maps.Copy(tables, extra)
+			rows, renewals := r4SliceRows(before, after, tables, nil)
+			g := good()
+			g.rows = rows
+			return strings.Join(append(identifierWakeGapProblems(g), renewals...), "; ")
+		}
+		if problems := judge(snapshot(9, renewed, 5), map[string][]r4TableRow{"messages": nil}); problems != "" {
+			t.Fatalf("a slice whose stack renewed its own holds and registry row holds nothing else: %q", problems)
+		}
+		for _, tc := range []struct {
+			name, want string
+			holds      []map[string]string
+			extra      map[string][]r4TableRow
+		}{
+			{"a hold the slice inserted", "duty_holds row webhook-redelivery inserted", append(slices.Clone(renewed), hold("webhook-redelivery", "h-3", 20)), nil},
+			{"a hold that changed its holder", "duty_holds row dispatch-outbox changed expires_at, holder", []map[string]string{hold("dispatch-outbox", "h-9", 12), renewed[1]}, nil},
+			{"a message beside the renewals", "table messages: the gap wrote 1 rows", renewed,
+				map[string][]r4TableRow{"messages": {wtobFxRow("id=m-1", "added", nil, map[string]any{"id": "m-1"})}}},
+		} {
+			if problems := judge(snapshot(9, tc.holds, 5), tc.extra); !strings.HasPrefix(problems, tc.want) || strings.Contains(problems, "; ") {
+				t.Errorf("%s: the slice's problems are %q, want the one naming %q", tc.name, problems, tc.want)
+			}
 		}
 	})
 
