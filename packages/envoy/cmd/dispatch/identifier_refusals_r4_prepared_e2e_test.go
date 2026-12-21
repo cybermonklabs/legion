@@ -378,7 +378,11 @@ func r4PreparedMillisOf(value string) time.Time {
 // a text that embeds the event's id, which the binder pairs through the event's own row, binds as
 // that pair, its every other token equal; and issued_at binds to its own side's event created_at,
 // which the outbox copies cut to the millisecond (outbox/publisher.go envelope). The right row is
-// the left's key's, or the one whose event the binder pairs with the left's.
+// the left's key's, and only where the right holds no row under that key the one whose event the
+// binder pairs with the left's: the outbox publishes one event at its issue's subject and at the
+// project-keyed subject (outbox eventDestinations), two rows of one event, so each row's texts bind
+// to its own subject's. A row paired by its event alone binds no text that embeds another key, so
+// the comparison still finds where its key differs.
 func r4PreparedBindPublished(cfg *r4ComparisonConfig, left, right *r4Observation) error {
 	if cfg.TableIDPaths == nil {
 		cfg.TableIDPaths = map[string]string{}
@@ -396,15 +400,20 @@ func r4PreparedBindPublished(cfg *r4ComparisonConfig, left, right *r4Observation
 			if !r4PreparedIsPublishedRow(row.Columns) {
 				continue
 			}
-			var other map[string]any
-			for _, candidate := range right.Tables[table] {
-				if !r4PreparedIsPublishedRow(candidate.Columns) {
-					continue
+			pick := func(take func(candidate r4TableRow) bool) map[string]any {
+				for _, candidate := range right.Tables[table] {
+					if r4PreparedIsPublishedRow(candidate.Columns) && take(candidate) {
+						return candidate.Columns
+					}
 				}
-				if _, paired := cfg.IDBinder.match(eventID(row.Columns), eventID(candidate.Columns)); candidate.Key == row.Key || paired {
-					other = candidate.Columns
-					break
-				}
+				return nil
+			}
+			other := pick(func(candidate r4TableRow) bool { return candidate.Key == row.Key })
+			if other == nil {
+				other = pick(func(candidate r4TableRow) bool {
+					_, paired := cfg.IDBinder.match(eventID(row.Columns), eventID(candidate.Columns))
+					return paired
+				})
 			}
 			if other == nil {
 				continue
@@ -2233,6 +2242,76 @@ func TestPreparedPublishedRowsBindThroughTheirEvents(t *testing.T) {
 		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "table:published[event_id=5]."+c.at) }) {
 			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
 		}
+	}
+}
+
+// TestPreparedPublishedRowsBindEachSubjectToItsOwn holds r4PreparedBindPublished to the subject of
+// each published row. B's event 19 and H's event 20, which the binder pairs, each published at its
+// issue's subject and at the project-keyed subject, compare equal: each row's Nats-Msg-Id binds to
+// the other side's row of the same subject. Where H publishes the project-keyed copy at another
+// subject, the left row of that subject has no right row under its key and pairs by its event
+// alone, so the comparison fails naming the left row's subject. Where a table keys its rows by
+// their event, the rows pair by it, and a subject that differs fails at the row's subject.
+func TestPreparedPublishedRowsBindEachSubjectToItsOwn(t *testing.T) {
+	const (
+		issueSubject   = "notifications.dispatch.issue.IDRF-1.comment.delivery"
+		projectSubject = "notifications.dispatch.issue.IDRF.IDRF-1.comment.delivery"
+		otherSubject   = "notifications.dispatch.issue.IDRF.IDRF-2.comment.delivery"
+	)
+	start := time.Date(2026, 12, 21, 4, 0, 0, 0, time.UTC)
+	created := map[int]time.Time{19: start.Add(10 * time.Second), 20: start.Add(70 * time.Second)}
+	row := func(key string, id int, subject string) r4TableRow {
+		t.Helper()
+		dedupe := fmt.Sprintf("dispatch-%d", id)
+		event := fmt.Sprintf(`{"id":%d,"type":"comment.delivery","seq":3,"created_at":%q,"payload":{"error":"e"}}`, id, created[id].Format(time.RFC3339Nano))
+		data, err := json.Marshal(map[string]any{"event_id": dedupe, "source": "dispatch", "source_event_id": fmt.Sprint(id), "dedupe_key": dedupe,
+			"trace_id": dedupe, "topic": "dispatch.issue.IDRF-1.comment.delivery", "issued_at": created[id].UnixMilli(), "payload": event})
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := r4PreparedPublishedRow(subject, natsgo.Header{"Nats-Msg-Id": {dedupe + ":" + subject}}, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r4TableRow{Key: key, Columns: columns}
+	}
+	bySubject := func(id int, subject string) r4TableRow { return row("subject="+subject, id, subject) }
+	compare := func(table string, b, h []r4TableRow) identifierComparisonResult {
+		t.Helper()
+		observe := func(role string, rows []r4TableRow, from time.Time) *r4Observation {
+			return &r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+				Tables: map[string][]r4TableRow{table: rows}, Window: identifierTimeWindow{Start: from, End: from.Add(30 * time.Second)}}
+		}
+		bObs, hObs := observe("B", b, start), observe("H", h, start.Add(time.Minute))
+		cfg := r4Control(r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}})
+		if err := cfg.IDBinder.BindPair("19", "20", "events[comment].id"); err != nil {
+			t.Fatal(err)
+		}
+		for index, left := range b {
+			root := fmt.Sprintf("table:%s[%s]", table, left.Key)
+			cfg.TableIDPaths[root+".event.id"] = "events[comment].id"
+			cfg.TableTimestamps[root+".event.created_at"] = identifierTimestampBinding{}
+			if left.Key != h[index].Key && !strings.HasPrefix(left.Key, "subject=") {
+				cfg.IDBinder.pairRow(table, left.Key, h[index].Key)
+			}
+		}
+		if err := r4PreparedBindPublished(&cfg, bObs, hObs); err != nil {
+			t.Fatal(err)
+		}
+		return compareR4BToH(*bObs, *hObs, cfg)
+	}
+	const table = "published|lone-cr"
+	b := []r4TableRow{bySubject(19, issueSubject), bySubject(19, projectSubject)}
+	if res := compare(table, b, []r4TableRow{bySubject(20, issueSubject), bySubject(20, projectSubject)}); !res.Equal {
+		t.Fatalf("one event published at two subjects, each side's own event id, compared unequal: %v", res.Differences)
+	}
+	res := compare(table, b, []r4TableRow{bySubject(20, issueSubject), bySubject(20, otherSubject)})
+	if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "table:"+table+"[subject="+projectSubject+"]") }) {
+		t.Errorf("a project-keyed copy H publishes at another subject did not fail naming the left row's subject: %v", res.Differences)
+	}
+	res = compare("published", []r4TableRow{row("event_id=19", 19, projectSubject)}, []r4TableRow{row("event_id=20", 20, otherSubject)})
+	if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "table:published[event_id=19].subject") }) {
+		t.Errorf("rows paired by their event whose subjects differ did not fail at the subject: %v", res.Differences)
 	}
 }
 
