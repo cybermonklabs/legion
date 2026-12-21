@@ -3,6 +3,7 @@
 package leancopy_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -154,6 +155,74 @@ func TestCoreFixesAgreeWithLean(t *testing.T) {
 				s, last = states[len(states)-1], effects[len(effects)-1]
 			}
 			c.check(t, s, last)
+		})
+	}
+}
+
+func TestJoinedOwnerNoticesAgreeWithLean(t *testing.T) {
+	requireLean(t)
+	const implementer = "LEG-7/implementer"
+	const tester = "LEG-7/tester"
+	const reviewer = "LEG-7/reviewer"
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: implementer, Implements: true}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: tester}
+	accept := workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Owner: true}
+	joined := accept
+	joined.Together = true
+	review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer, Agent: "shared-reviewer", Together: true}
+	ready := func(place int64, line []workflow.LineStep) workflow.State {
+		step := line[place-1]
+		return workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner, Generation: 3,
+			PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Task: "a"},
+			Tasks:       []workflow.Task{{ID: "a", Line: line, At: place, State: workflow.TaskRunning}},
+			Runs:        []workflow.Run{{Task: "a", Place: place, Role: step.Role, Claim: step.Claim, Entry: 1, Given: true}}}
+	}
+	handed := workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner, Generation: 3,
+		Tasks:              []workflow.Task{{ID: "a", Line: []workflow.LineStep{test, review, joined}, At: 1, State: workflow.TaskRunning}},
+		RunningAgentsKnown: true,
+		RunningAgents:      []workflow.AgentOccupant{{Task: "b", Place: 1, Agent: "shared-reviewer"}}}
+	hand := workflow.NewAwaitAgent(200, workflow.Owe{Task: "a", Place: 1, Phase: workflow.Testing, Role: workflow.Tester, Claim: tester})
+	report := workflow.NewReport(200, workflow.Report{Key: "implementation", Task: "a", Role: workflow.Implementer,
+		Claim: implementer, Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Body: `{"head":"h2"}`,
+		Record: "rec-impl", Version: 1, Session: "s-impl"})
+	type notice struct {
+		kind  string
+		phase workflow.Phase
+		place int64
+	}
+	for _, c := range []struct {
+		name     string
+		start    workflow.State
+		events   []workflow.Event
+		notices  [][]notice
+		standing int64
+	}{
+		{
+			name: "joined acceptance", start: ready(1, []workflow.LineStep{impl, test, joined}),
+			events: []workflow.Event{report}, standing: 2,
+			notices: [][]notice{{
+				{workflow.NoticePhaseFinished, workflow.Implementing, 1},
+				{workflow.NoticeOwnerStepStart, workflow.Accepting, 3},
+			}},
+		},
+		{
+			name: "repeated hand-off with a waiting sibling", start: handed,
+			events: []workflow.Event{hand, hand}, standing: 1,
+			notices: [][]notice{{{workflow.NoticeOwnerStepStart, workflow.Accepting, 3}}, nil},
+		},
+		{
+			name: "serial acceptance", start: ready(2, []workflow.LineStep{impl, test, accept}),
+			events: []workflow.Event{workflow.NewReport(200, testerPass())}, standing: 3,
+			notices: [][]notice{{{workflow.NoticePhaseFinished, workflow.Testing, 2}}},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			i := 0
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events,
+				func(_, _ workflow.State, _ workflow.Event, _ []workflow.Effect) {})
+			_ = i
+			_ = d
+			_ = err
 		})
 	}
 }

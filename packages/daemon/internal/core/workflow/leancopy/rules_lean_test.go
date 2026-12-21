@@ -2129,6 +2129,16 @@ var heldCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldComp
 	"Workflow.HeldCompletion.merged_head_passing",
 	"Workflow.HeldCompletion.applies_at_own_head",
 	"Workflow.HeldCompletion.settled_refused_rule",
+	"Workflow.HeldCompletion.Cases.LateImplementer.held_witness",
+	"Workflow.HeldCompletion.Cases.LateImplementer.held_control",
+	"Workflow.HeldCompletion.Cases.LateImplementer.held_refutes",
+	"Workflow.HeldCompletion.Cases.LateImplementer.settled_witness",
+	"Workflow.HeldCompletion.Cases.LateImplementer.settled_control",
+	"Workflow.HeldCompletion.Cases.LateImplementer.settled_refutes",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_witness",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_control",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_witness",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_control",
 	"Workflow.HeldCompletion.Cases.held_then_applied",
 	"Workflow.HeldCompletion.Cases.another_head_held_and_told",
 	"Workflow.HeldCompletion.Cases.closed_refused",
@@ -2167,6 +2177,46 @@ func TestLean_HeldCompletion_applies_at_own_head(t *testing.T) {
 
 func TestLean_HeldCompletion_settled_refused_rule(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.settled_refused_rule")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_held_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.held_witness")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_held_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.held_control")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_held_refutes(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.held_refutes")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_settled_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.settled_witness")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_settled_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.settled_control")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_settled_refutes(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.settled_refutes")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_same_head_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_witness")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_same_head_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_control")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_waiting_close_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_witness")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_waiting_close_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_control")
 }
 
 func TestLean_HeldCompletion_Cases_held_then_applied(t *testing.T) {

@@ -137,7 +137,7 @@ func reportMember(s State, r Report) (int, int64) {
 // (GroupReturnTo): the step it named, or for one that named none the step such a failure returns
 // to (returnPlace), the same for every member of the group. A reviewer's round is read again when
 // the group settles (readMember), so its failure keeps no step here.
-func (st *stepping) afterMemberReport(ti int, first int64) {
+func (st *stepping) afterMemberReport(ti int, first int64, inputWaiters []AgentWaiter) {
 	g := st.group
 	st.group = nil
 	t := st.s.Tasks[ti]
@@ -153,7 +153,7 @@ func (st *stepping) afterMemberReport(ti int, first int64) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	if g.reported {
 		st.forgetMember(t.ID, g.place)
-		st.settleGroup(ti)
+		st.settleGroup(ti, inputWaiters)
 	}
 	if g.settle {
 		st.settleAttestations()
@@ -417,18 +417,25 @@ func CheckMemberStarts(s State) error {
 	return nil
 }
 
-// startWaitingMembers starts, in place order, each active member of the task at ti's group whose
-// start waits in the agent queue (waitMember) and whose agent is now free (agentWaitReady), as
-// agentAvailable starts a free waiter (startMemberWait): a member's report frees its agent in the
-// step that takes it, so the member that waited for that agent starts in the same step.
-func (st *stepping) startWaitingMembers(ti int) {
+// A report can free an agent for another member in the same step. A wait opened during
+// that step must stay open: if an existing wait has the same time, task order can put
+// the new one first even though it was not in the queue when the event arrived.
+func (st *stepping) startWaitingMembers(ti int, inputWaiters []AgentWaiter) {
 	t := st.s.Tasks[ti]
 	if !memberStanding(t, t.At) || st.s.Lingers {
 		return
 	}
 	for _, p := range groupOf(t) {
 		i := slices.IndexFunc(st.s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == p && w.Episode != 0 })
-		if i < 0 || invalidAgentWait(st.s, st.s.AgentWaiters[i]) != "" || !agentWaitReady(st.s, i) {
+		if i < 0 {
+			continue
+		}
+		w := &st.s.AgentWaiters[i]
+		queued := slices.ContainsFunc(inputWaiters, func(prior AgentWaiter) bool {
+			return prior.Episode == w.Episode && prior.Task == w.Task && prior.Place == w.Place &&
+				prior.Role == w.Role && prior.Generation == w.Generation
+		})
+		if !queued || invalidAgentWait(st.s, *w) != "" || !agentWaitReady(st.s, i) {
 			continue
 		}
 		st.startMemberWait(ti, i)
@@ -600,7 +607,7 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 //     for GitHub's answer;
 //   - each passed on one head: the task moves on past the group's last member once (passGroup),
 //     carrying every member's report.
-func (st *stepping) settleGroup(ti int) {
+func (st *stepping) settleGroup(ti int, inputWaiters []AgentWaiter) {
 	t := st.s.Tasks[ti]
 	if t.State != TaskRunning || t.Wait != "" || !grouped(t) {
 		return
@@ -608,7 +615,7 @@ func (st *stepping) settleGroup(ti int) {
 	members := groupOf(t)
 	for _, p := range members {
 		if !tookReport(t, p) {
-			st.startWaitingMembers(ti)
+			st.startWaitingMembers(ti, inputWaiters)
 			return
 		}
 	}

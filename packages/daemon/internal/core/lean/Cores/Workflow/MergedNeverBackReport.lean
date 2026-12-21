@@ -1,5 +1,6 @@
 import Cores.Workflow.MergedNeverBack
 import Cores.Workflow.MergedNeverBackWalk
+set_option maxErrors 100000
 
 /-!
 # The walk from each event's input
@@ -69,6 +70,15 @@ end MergedNeverBack
 
 /-! ## The events that start or hold a running task, end runs, or close owed tasks -/
 
+private theorem keepsMerged_startMemberWait {a x : Stepping} {ti i : Nat} (h : KeepsMerged a x)
+    (hm : memberStanding (x.s.tasks.getD ti default) (x.s.agentWaiters.getD i default).place = true) :
+    KeepsMerged a (startMemberWait x ti i) := by
+  obtain ⟨-, -, hg, hp⟩ := memberStanding_parts hm
+  have hph := (isStepPlace_eq_true (mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)).2.2
+  unfold startMemberWait
+  exact KeepsMerged.mk
+    (KeepsMerged.enterReady_step (KeepsMerged.mk (KeepsMerged.removeAgentWait (KeepsMerged.emit h)) rfl) hph) rfl
+
 theorem mout_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : MOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -79,7 +89,9 @@ theorem mout_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : O
     all_goals first
       | exact mout_same hN []
       | (refine mout_keeps (t := at_) ?_
-         repeat' km_step)
+         repeat' first
+           | exact keepsMerged_startMemberWait (by assumption) (by assumption)
+           | km_step)
     all_goals exact MergedNeverBack.low_of_ready (by assumption) (MergedNeverBack.ready_of_guard (by assumption))
 
 theorem mout_delivered (s : State) (e : Core.EffectID) (hN : (s.tasks.map (·.id)).Nodup) :
@@ -140,17 +152,17 @@ def MFinishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effe
   ∃ st, MReach s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
 
 theorem mfinishes_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
-    {a b : Id (State × List Effect)} (ha : p → MFinishes s t r a.run) (hb : ¬ p → MFinishes s t r b.run) :
-    MFinishes s t r (if p then a else b).run := by
+    {a b : Id Stepping} (ha : p → MFinishes s t r a.run.out) (hb : ¬ p → MFinishes s t r b.run.out) :
+    MFinishes s t r (if p then a else b).run.out := by
   split
   · exact ha ‹_›
   · exact hb ‹_›
 
 theorem mfinishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : MReach s t r st) :
-    MFinishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+    MFinishes s t r (pure (reportOn.settleStep st) : Id Stepping).run.out := ⟨st, h, rfl⟩
 
 theorem mfinishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : MReach s t r st) :
-    MFinishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
+    MFinishes s t r (reportOn.settleStep st).out := ⟨st, h, rfl⟩
 
 theorem MReach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : MReach s t r st) (hq : Quiet f) : MReach s t r (emit st f).2 := MReach.plain f hq h
@@ -271,7 +283,7 @@ theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (h
 set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `MReach` stepping, settled. -/
 theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
-    MFinishes s t r (report s t r) := by
+    MFinishes s t r (reportOn { s, effects := [], «at» := t } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -283,9 +295,11 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true,
+    Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false, Bool.and_self,
+    bne_self_eq_false, Option.isSome_none, Option.any_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (first | (intro _) | with_reducible apply mfinishes_ite)
   all_goals first | with_reducible apply mfinishes_settle | with_reducible apply mfinishes_settle'
   all_goals repeat' mreach_step
@@ -299,7 +313,7 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of the task's current run: rule 17's writes alone, settled. -/
 theorem report_mfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : ¬ Current s r) :
-    MFinishes s t r (report s t r) := by
+    MFinishes s t r (reportOn { s, effects := [], «at» := t } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -312,16 +326,18 @@ theorem report_mfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true,
+    Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false, Bool.and_self,
+    bne_self_eq_false, Option.isSome_none, Option.any_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply mfinishes_ite)
   all_goals first | with_reducible apply mfinishes_settle | with_reducible apply mfinishes_settle'
   all_goals repeat' mreach_step
   all_goals (apply C5Reach.Pre.base'; rfl)
 
-theorem report_mfinishes {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : MFinishes s t r (report s t r) := by
+theorem report_mfinishes {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
+    MFinishes s t r (reportOn { s, effects := [], «at» := t } r).out := by
   by_cases hC : Current s r
   · exact report_mfinishes_current h hC
   · exact report_mfinishes_left h hC
@@ -402,31 +418,84 @@ theorem mout_refuseSpent {s : State} {t : Core.Time} {X : Stepping} {r : Report}
     (h : KeepsMerged { s, effects := [], «at» := t } X) : MOut s (refuseSpent X r code w) :=
   mout_refuse (KeepsMerged.spend h)
 
-/-- Every report, from a state whose tasks meet the rows' contract. -/
-theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) : MOut s (report s t r) := by
+/-- A report read without a group's take. -/
+private theorem mout_reportOn (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) :
+    MOut s (reportOn { s, effects := [], «at» := t } r).out := by
   have hN := hc.1
   have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]; exact mout_refuse hk
-  · rw [report_noRun h]
+  · rw [reportOn_invalidReturnTo h]; exact mout_refuse hk
+  · rw [reportOn_noRun h]
     obtain ⟨code, w, h1⟩ :=
       servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [h1]; exact mout_refuse hk
-  · obtain ⟨w, hw⟩ := report_stale (t := t) h; rw [hw]; exact mout_refuseSpent hk
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h; rw [hw]; exact mout_refuseSpent hk
-  · obtain ⟨w, hw⟩ := report_author (t := t) h; rw [hw]; exact mout_refuse hk
-  · obtain ⟨w, hw⟩ := report_superseded (t := t) h; rw [hw]; exact mout_refuse hk
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mout_refuse hk
-  · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) h; rw [hw]; exact mout_refuseSpent hk
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) h; rw [hw]; exact mout_refuseSpent hk
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) h; rw [hw]; exact mout_refuse hk
+  · obtain ⟨w, hw⟩ := reportOn_superseded (t := t) h; rw [hw]; exact mout_refuse hk
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) h; rw [hw]; exact mout_refuse hk
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) h; rw [hw]
     exact mout_refuse (km_ite (km_ite (KeepsMerged.emit hk) (KeepsMerged.owe hk)) hk)
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mout_refuse hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) h; rw [hw]; exact mout_refuse hk
+  · rcases reportOn_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mout_refuseSpent hk
     · rw [hw]; exact mout_refuse hk
   · obtain ⟨st, hR, hout⟩ := report_mfinishes (t := t) h
     rw [hout]
     obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
     exact mout_keepsR hr hk
+
+private theorem keeps_line_bound {s : State} {x : Stepping} {t : Core.Time}
+    (h : KeepsMerged { s, effects := [], «at» := t } x) (hc : Rows.Contract s) (i : Nat) :
+    (x.s.tasks.getD i default).line.length < 2 ^ 62 := by
+  rw [(core_eq (h.task i).1.1).2.2]
+  by_cases hi : i < s.tasks.length
+  · exact hc.2.2 _ (Rows.getD_mem hi)
+  · rw [getD_default_of_le (Nat.le_of_not_gt hi)]
+    decide
+
+private theorem mout_memberReport (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s)
+    (ti : Nat) (m : Int64) :
+    MOut s (afterMemberReport (reportOn (memberStart s t ti m) r) ti
+      (s.tasks.getD ti default).«at» s.agentWaiters).out := by
+  let X := reportOn (memberStart s t ti m) r
+  let A := afterTake X ti (s.tasks.getD ti default).«at»
+  have hk := KeepsMerged.refl ({ s, effects := [], «at» := t } : Stepping) hc.1
+  have hA : KeepsMerged { s, effects := [], «at» := t } A :=
+    hk.ofMemberFrame (DoneOnly.memberReport_afterTake s t r ti m).1
+  have hs : ∀ id p, KeepsMerged { s, effects := [], «at» := t } (settleGroup (forgetMember A id p) ti s.agentWaiters) := by
+    intro id p
+    have hF := KeepsMerged.of_tasks hA (forgetMember_tasks A id p)
+    exact hF.settleGroup (keeps_line_bound hF hc ti) s.agentWaiters
+  change MOut s (afterMemberReport X ti (s.tasks.getD ti default).«at» s.agentWaiters).out
+  rw [afterMemberReport_eq]
+  split
+  · obtain ⟨ref, hR, hK⟩ := KeepsMerged.settleAttestations (km_ite (hs _ _) hA) hc.2.2
+    exact mout_keepsR hR hK
+  · exact mout_keeps (km_ite (hs _ _) hA)
+
+/-- A member is read at its own place whether it stands or supplies a late review. The group's decision and the
+attestation settle run at the restored place. -/
+theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) : MOut s (report s t r) := by
+  have hk := KeepsMerged.refl ({ s, effects := [], «at» := t } : Stepping) hc.1
+  refine report_by_member (MOut s) (fun _ => mout_reportOn s t r hc) ?_ ?_
+  · intro ti m hm h0 _
+    by_cases hL : C5Frames.LateRead s r
+    · rw [lateMember_reportOn hL]
+      exact mout_reportOn s t r hc
+    · have hg : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != s.generation ||
+          r.generation != s.generation) = false := by
+        apply Bool.eq_false_iff.mpr
+        intro h
+        apply hL
+        simpa only [C5Frames.LateRead, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, or_assoc] using h
+      by_cases hr : lateMemberReview s (s.tasks.getD ti default) m r = true
+      · rw [lateMember_review hm h0 hg hr]
+        exact mout_memberReport s t r hc ti m
+      · rw [lateMember_refuse hg (by rw [reportMember_place hm h0]; exact Bool.eq_false_iff.mpr hr)]
+        exact mout_refuse hk
+  · intro ti m _ _ _
+    exact mout_memberReport s t r hc ti m
 
 /-- A `Settle`, from a state whose tasks meet the rows' contract: the attestations settle, the runs over end, each
 retro held for children is released or held again, the carried joins are asked, and the last pass returns. -/
@@ -472,12 +541,16 @@ stands at its implementation step, and not a passed task on main (LEGION's rules
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
+  have hB : KeepsMerged { s, effects := [], «at» := t }
+      { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
+    KeepsMerged.mk (KeepsMerged.refl _ hN) rfl
   unfold pullRequestEvent
   simp only [Id.run_pure, Id.run_bind]
   repeat' split
   all_goals first
     | exact mout_same hN []
     | exact mout_state hN _ _ rfl
+    | exact mout_keeps (hB.settleGroup (keeps_line_bound hB hc _))
     | (refine mout_keeps (t := t) ?_
        repeat' km_step)
   all_goals first

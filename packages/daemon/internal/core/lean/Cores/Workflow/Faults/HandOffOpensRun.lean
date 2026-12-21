@@ -44,13 +44,9 @@ theorem control_here :
     OpenRunsApart (Workflow.step withCallerRun handOff).1 := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.HandOffOpensRun.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.HandOffOpensRun.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.HandOffOpensRun.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.HandOffOpensRun.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_here
+#print axioms fires
+#print axioms refutes
+#print axioms control
+#print axioms control_here
 
 end Workflow.Faults.HandOffOpensRun

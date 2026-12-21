@@ -1,6 +1,7 @@
 import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
+set_option maxErrors 100000
 
 /-!
 # `Workflow.step`: the functions of the workflow core that move a task
