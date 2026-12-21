@@ -60,8 +60,8 @@ func TestARegistrationWhoseCarryingRecordScanAnswersNoMessageIsNotConfirmed(t *t
 		t.Fatal("the carrying-record scan read no record")
 	}
 	committedNothing(t, r, c, "the incomplete carrying-record scan", revision, before)
-	if got := r.writer.Head(c.sid, c.ctx); got.Value.Registration.Seq != nil {
-		t.Fatalf("the incomplete scan confirmed the registration at %d", *got.Value.Registration.Seq)
+	if got := r.writer.Head(c.sid, c.ctx); got.Value.Registration.ContextRetirementPair != nil {
+		t.Fatalf("the incomplete scan confirmed the registration at %d", got.Value.Registration.Seq)
 	}
 	restore()
 	answer := c.tailCheck()

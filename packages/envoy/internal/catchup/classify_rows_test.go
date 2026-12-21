@@ -21,9 +21,9 @@ func classificationInput(t testing.TB) catchup.ClassInput {
 	}
 	identity := listenerwire.CatchupHeadIdentity{Origin: "generation", Revision: new(uint64(10))}
 	h := &listenerwire.CatchupContextHead{Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-		Registration: listenerwire.CatchupHeadRegistration{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Identity: identity, Seq: new(uint64(20)), Stream: s, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: "mailboxes", Seq: 8, At: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)}}, Follows: []string{},
+		Registration: listenerwire.CatchupHeadRegistration{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Identity: identity, ContextRetirementPair: &native.ContextRetirementPair{Seq: 20, Stream: s}, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: "mailboxes", ContextWatermark: native.ContextWatermark{Seq: 8, At: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)}}}, Follows: []string{},
 		Change: listenerwire.CatchupHeadChange{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}}, Parts: 1}
-	h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: identity, Seq: 20, Stream: s}
+	h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: identity, ContextRetirementPair: native.ContextRetirementPair{Seq: 20, Stream: s}}
 	return catchup.ClassInput{Evidence: contextstate.Evidence{Head: h, HeadRevision: 12, Generation: "generation", Landed: true, History: listenerwire.CatchupResolutionHistory{Identity: "notifications"}, HistoryRead: true, RecordsRead: true, FirstSeq: 1, FirstSeqAgain: 1, Again: listenerwire.CatchupResolutionAgain{HeadRevision: 12, Generation: "generation", Notifications: "notifications"}}}
 }
 
@@ -50,11 +50,11 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 	}
 	unknown := func(in *catchup.ClassInput) {
 		in.Evidence.Head.Registration.Witness = nil
-		in.Evidence.Head.Registration.Stream = resolutionStream(t, "archive")
+		in.Evidence.Head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: in.Evidence.Head.Registration.Seq, Stream: resolutionStream(t, "archive")}
 	}
 	fallback := func(in *catchup.ClassInput) {
 		in.Evidence.Head.Registration.Witness = nil
-		in.Evidence.Head.Registration.Seq, in.Evidence.Head.Registration.Stream = nil, ""
+		in.Evidence.Head.Registration.ContextRetirementPair = nil
 	}
 	excluded := func(in *catchup.ClassInput) {
 		in.Evidence.History.Identity, in.Evidence.Again.Notifications = "restored", "restored"

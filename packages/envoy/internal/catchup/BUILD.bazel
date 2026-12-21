@@ -83,6 +83,9 @@ go_test(
         "dispatch_unfollow_live_test.go",
         "endpoints_live_test.go",
         "epochs_test.go",
+        "export_coll_test.go",
+        "export_land_test.go",
+        "export_res_test.go",
         "export_test.go",
         "frames_live_test.go",
         "heads_export_test.go",
@@ -153,15 +156,15 @@ go_test(
 )
 
 # The tests of catchup_test's //go:build natslive files, in its build with that tag. Each starts an
-# in-process NATS cluster and dials it. They run one after another for longer than a 600 s deadline;
-# sixteen shards keep the slowest shard, the one holding the thousand-cycle collection test, near half
-# of it.
+# in-process NATS cluster and dials it. They run one after another for far longer than a 600 s
+# deadline; thirty-two shards keep the slowest shard, the one holding the thousand-cycle collection
+# test, under half of it, so a node twice as slow still finishes each shard.
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     of = "catchup_test",
     deadline = 600,
-    shard_count = 16,
+    shard_count = 32,
     tag = "natslive",
     tags = [
         "no-sandbox",

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Catch-up's Go wire types carry native's pieces: `CatchupHeadPair` is gone in favour of
+  `native.ContextRetirementPair`, `CatchupHeadWatermark` embeds `native.ContextWatermark` beside
+  `MailboxStreamID`, and `CatchupTailRegistration`, `CatchupHeadRegistration` (through a pointer,
+  nil while its birth pair is null) and `CatchupHeadWitness` embed the retirement pair. The wire
+  bytes and `CatchupContextHeadMaxBytes` are unchanged; a birth pair null on one side only is
+  refused. `listenerwire/native` exports `CheckJSONText`, `IsJSONNull`, `AppendJSONString`,
+  `WholeNumber`, `ValidFollowedSubject` and the encoders and decoders of the watermark and the
+  retirement pair, which catch-up calls in place of its own copies.
+time: 2026-12-21T03:00:00Z
+custom:
+    Issue: INFRA-8632

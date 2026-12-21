@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestInForceTakesEachChangeOnceByItsIdentity(t *testing.T) {
@@ -14,7 +15,7 @@ func TestInForceTakesEachChangeOnceByItsIdentity(t *testing.T) {
 	registration.Registration.Identity.Revision, registration.Change.Identity.Revision = nil, nil
 	confirmation := headValue()
 	confirmation.Registration.Identity.Revision, confirmation.Change.Identity.Revision = new(uint64(10)), new(uint64(10))
-	confirmation.Registration.Seq, confirmation.Registration.Stream = new(uint64(10)), stream(t, "old")
+	confirmation.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: 10, Stream: stream(t, "old")}
 	follow := confirmation
 	follow.Change.Kind = listenerwire.CatchupChangeFollow
 	follow.Change.Identity.Revision = nil
@@ -34,7 +35,7 @@ func TestInForceTakesEachChangeOnceByItsIdentity(t *testing.T) {
 		{"creation record", []listenerwire.CatchupResolutionRecord{{Seq: 1, Revision: 1}}, 40, 0, 0},
 	}
 	witness := replay
-	witness.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: witness.Registration.Identity, Seq: 10, Stream: stream(t, "old")}
+	witness.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: witness.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: 10, Stream: stream(t, "old")}}
 	cases = append(cases, struct {
 		name     string
 		records  []listenerwire.CatchupResolutionRecord

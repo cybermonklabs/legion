@@ -117,6 +117,10 @@ type Service struct {
 	// scope (originVisibility): visibilityFreshness, or a test's window
 	// (hooks.visibilityFreshness).
 	visibilityFreshness time.Duration
+	// passEvery is how often the replica's own collection starts a pass (startCollection):
+	// collectionEvery, or a test's shorter interval, set before Start, so a test sees the replica's
+	// own passes run.
+	passEvery time.Duration
 	// recordIndex makes each search for a change id read only the head records stored since the
 	// subject's previous search.
 	recordIndex *recordIndex
@@ -216,6 +220,7 @@ func New(cfg Config) (*Service, error) {
 		chain:               cfg.Chain,
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
+		passEvery:           collectionEvery,
 		readers:             make(chan struct{}, maxReaders),
 		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
@@ -332,9 +337,9 @@ func (s *Service) start(ctx context.Context) error {
 
 // startCollection runs the replica's collection (runCollection) until the stop channel closes, on a
 // context that outlives Start's own: collection runs whether or not any partition owner does, its
-// first pass one collectionEvery after the start and each next one as run schedules it. A replica
-// runs no pass at its start, so a rolling restart of every replica does not read the whole bucket
-// from each of them at once.
+// first pass one passEvery after the start and each next one as run schedules it. A replica runs no
+// pass at its start, so a rolling restart of every replica does not read the whole bucket from each
+// of them at once.
 func (s *Service) startCollection(ctx context.Context) {
 	collectCtx, stop := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
 	collecting := make(chan struct{})
@@ -344,7 +349,7 @@ func (s *Service) startCollection(ctx context.Context) {
 	go func() {
 		defer close(collecting)
 		defer stop()
-		first := time.NewTimer(collectionEvery)
+		first := time.NewTimer(s.passEvery)
 		defer first.Stop()
 		select {
 		case <-collectCtx.Done():

@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -15,9 +16,10 @@ import (
 
 // mergedView is what a merged read of a context N admits from the other mailboxes of N's session,
 // by the merged-view rule of the parent design ("Context admission and eligibility"): a copy of
-// another mailbox X is in the view only when its mailbox sequence is above X's floor, N's scope
-// permits it (native.ScopePermits, given its origin project's visibility), and it is direct mail of
-// N's session, or its source is before the cut of N's registration in force with its topic in that
+// another mailbox X is in the view only when its mailbox sequence is above X's floor, which X has
+// only when the session's context enumeration holds X (siblingFloor), N's scope permits it
+// (native.ScopePermits, given its origin project's visibility), and it is direct mail of N's
+// session, or its source is before the cut of N's registration in force with its topic in that
 // registration's accepted set, or its Envoy-Session-Contexts stamp names N. The cut is the
 // registration's resolved pair, its sequence under the ENVOY_NOTIFICATIONS identity its stream
 // names, so a source compares with it only under that identity or along a recorded restore that
@@ -29,8 +31,8 @@ type mergedView struct {
 	sid, ctx, mailbox string
 	// identity is the mailbox stream identity the read captured, which a floor is held to.
 	identity string
-	// conn is the connection the view reads the stores on: floors, the chain of restores and the
-	// visibility of origin projects.
+	// conn is the connection the view reads the stores on: the session's context enumeration,
+	// floors, the chain of restores and the visibility of origin projects.
 	conn *bus.Client
 	// scope is N's scope, which N's authority parts hold, since N's id hashes it.
 	scope contextScope
@@ -46,8 +48,11 @@ type mergedView struct {
 	cutChain     listenerwire.RecoveryChain
 	cutChainRead bool
 	cutKnown     bool
-	// floors is each other mailbox's floor, by its context, read once for the read.
-	floors map[string]uint64
+	// contexts is each context the enumeration of N's session holds, read once for the read when
+	// a copy of another mailbox first needs a floor, and nil until then; floors is the floor of each
+	// of them that a copy needed, read once for the read.
+	contexts map[string]bool
+	floors   map[string]uint64
 	// visibilities is what the read reads of its copies' origin projects' visibility, each project
 	// once for the read.
 	visibilities visibilities
@@ -95,12 +100,12 @@ func viewOf(sid, cid, identity string, reg registration, conn *bus.Client) (*mer
 
 // admits reports whether frame, the frame built of an item of a session mailbox of v's session, is
 // in v's view. An item of N's own mailbox is. An item of another mailbox X is only when it is a
-// data copy above X's floor (floor) that N's scope permits by its origin project, that project's
-// visibility (originVisibility) and its subject (contextScope.permits), and one of three holds: it
-// is direct mail of N's session (directTo), a copy of the daemon's agent-input family addressed to
-// N's session among them; its origin subject matches a topic N's registration in force accepted
-// and its source is before N's cut (beforeCut), for which only such a copy whose source sequence
-// is below the cut by number reads ENVOY_NOTIFICATIONS' chain of restores; or its
+// data copy above X's floor (siblingFloor) that N's scope permits by its origin project, that
+// project's visibility (originVisibility) and its subject (contextScope.permits), and one of three
+// holds: it is direct mail of N's session (directTo), a copy of the daemon's agent-input family
+// addressed to N's session among them; its origin subject matches a topic N's registration in force
+// accepted and its source is before N's cut (beforeCut), for which only such a copy whose source
+// sequence is below the cut by number reads ENVOY_NOTIFICATIONS' chain of restores; or its
 // Envoy-Session-Contexts stamp names N. A family copy addressed to another session is in no view,
 // and a family copy never matches a topic. Every other item of X, a marker or gap of X's among
 // them, is excluded.
@@ -116,7 +121,7 @@ func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame)
 	if frame.Item.Type != native.ItemTypeCopy || item == nil {
 		return false, nil
 	}
-	floor, err := s.floor(ctx, v, owner)
+	floor, err := s.siblingFloor(ctx, v, owner)
 	if err != nil {
 		return false, err
 	}
@@ -211,6 +216,27 @@ func (s *Service) readCutChain(ctx context.Context, v *mergedView) error {
 	return nil
 }
 
+// siblingFloor is the floor of the mailbox of context owner of v's session (floor) when the
+// session's context enumeration (sessionHeads), read once for the read, holds owner, and 0 when it
+// does not: a context with no head key in the session is none of its contexts, and a position key
+// it left behind says nothing the view takes.
+func (s *Service) siblingFloor(ctx context.Context, v *mergedView, owner string) (uint64, error) {
+	if v.contexts == nil {
+		heads, err := s.sessionHeads(ctx, v.conn, v.sid, math.MaxUint64)
+		if err != nil {
+			return 0, err
+		}
+		v.contexts = make(map[string]bool, len(heads))
+		for _, h := range heads {
+			v.contexts[h.cid] = true
+		}
+	}
+	if !v.contexts[owner] {
+		return 0, nil
+	}
+	return s.floor(ctx, v, owner)
+}
+
 // floor is the floor of the mailbox of context owner of v's session: the owner's mailbox_seq when
 // its position names v's identity, and 0 when its position names another identity or there is
 // none, since a sequence under another identity says nothing of this stream. It is read from the
@@ -252,7 +278,7 @@ func directTo(subject, sid string) bool {
 // set, from that topic's text, and the scope its authority parts hold.
 type registration struct {
 	descriptor listenerwire.CatchupHeadRegistration
-	pair       listenerwire.CatchupHeadPair
+	pair       native.ContextRetirementPair
 	topics     []string
 	scope      contextScope
 }
@@ -260,7 +286,7 @@ type registration struct {
 // registrationOf is the registration h holds in force under its resolved pair, its texts and
 // authority parts read on conn. A text or a part the registration names that the bucket does not
 // hold fails the read, since no collection deletes one while its registration is in force.
-func (s *Service) registrationOf(ctx context.Context, conn *bus.Client, h head, pair listenerwire.CatchupHeadPair) (registration, error) {
+func (s *Service) registrationOf(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair) (registration, error) {
 	reg := registration{descriptor: h.value.Registration, pair: pair}
 	for _, digest := range reg.descriptor.Accepted {
 		key, err := native.ContextTopicKeySubject(h.sid, h.cid, digest)

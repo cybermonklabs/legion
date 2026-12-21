@@ -35,6 +35,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

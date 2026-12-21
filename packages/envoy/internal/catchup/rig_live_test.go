@@ -685,11 +685,12 @@ type caughtUp struct {
 // request id from the durable cursor. It takes a frame only for the pending attempt and only when
 // the frame's Nats-Last-Sequence names the frame it took last, or the attempt's start cursor for its
 // first; a frame of the pending attempt that does not chain ends the attempt, takes no later answer
-// for it, and the client asks again from its durable cursor. It takes the first answer of the
-// pending attempt's request id: unavailable makes it ask again after its retry; a result whose last
-// frame is not the frame it took last, or that ended at the read bound, makes it ask again; any
-// other result ends the catch-up. Each answer is waited for until the test's deadline, past any R a
-// test sets.
+// for it, and the client asks again from its durable cursor. A message on the live subject that does
+// not decode with the contracts' frame decoder fails the test, as framesOf does, since no library
+// can take it. It takes the first answer of the pending attempt's request id: unavailable makes it
+// ask again after its retry; a result whose last frame is not the frame it took last, or that ended
+// at the read bound, makes it ask again; any other result ends the catch-up. Each answer is waited
+// for until the test's deadline, past any R a test sets.
 func (c *client) catchUp(cursor uint64) caughtUp {
 	c.t.Helper()
 	return c.catchUpBy(cursor, false, func(requestID string, from uint64) listenerwire.CatchupCatchupRequest { return own(requestID, from) })
@@ -724,7 +725,7 @@ func (c *client) catchUpBy(cursor uint64, toTail bool, request func(requestID st
 					if c.lose != nil && c.lose(d) {
 						continue
 					}
-					if d.isFrame() && d.err == nil && d.frame.Kind == native.FrameKindCatchup && d.frame.CatchupRequestID == requestID {
+					if d.isFrame() && (d.err != nil || d.frame.Kind == native.FrameKindCatchup && d.frame.CatchupRequestID == requestID) {
 						from++
 						return d, true
 					}
@@ -736,6 +737,8 @@ func (c *client) catchUpBy(cursor uint64, toTail bool, request func(requestID st
 				return delivery{}, false
 			})
 			switch {
+			case d.isFrame() && d.err != nil:
+				c.t.Fatalf("a frame on %s does not decode with the contracts' decoder: %v (headers %v)", c.live, d.err, d.msg.Header)
 			case d.isFrame() && d.frame.LastSequence == last:
 				out.handled = append(out.handled, d.frame.Sequence)
 				last = d.frame.Sequence

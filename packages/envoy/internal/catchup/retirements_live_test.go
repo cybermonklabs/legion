@@ -68,11 +68,13 @@ func TestTheServiceCommitsEquivalentOwnerRetirementRequestsOnce(t *testing.T) {
 }
 
 // ownerAck is one acknowledgement a replica sent for a delivery of catchup-retirements: the stream
-// sequence of the request it answers, its body, and when the operator's subscription heard it.
+// sequence of the request it answers, the delivery's count, its body, and when the operator's
+// subscription heard it.
 type ownerAck struct {
-	seq  uint64
-	body string
-	at   time.Time
+	seq       uint64
+	delivered uint64
+	body      string
+	at        time.Time
 }
 
 // ownerAcks is every acknowledgement sent for a delivery of catchup-retirements, with its body, as
@@ -104,16 +106,17 @@ func recordOwnerAcks(t *testing.T, r *rig) *ownerAcks {
 
 func (a *ownerAcks) add(msg *natsgo.Msg) {
 	tokens := strings.Split(msg.Subject, ".")
-	var seq uint64
+	var seq, delivered uint64
 	for i := 2; i+3 < len(tokens); i++ {
 		if tokens[i] == bus.Stream && tokens[i+1] == topology.CatchupRetirementsDurable {
+			delivered, _ = strconv.ParseUint(tokens[i+2], 10, 64)
 			seq, _ = strconv.ParseUint(tokens[i+3], 10, 64)
 			break
 		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.acks = append(a.acks, ownerAck{seq: seq, body: string(msg.Data), at: time.Now()})
+	a.acks = append(a.acks, ownerAck{seq: seq, delivered: delivered, body: string(msg.Data), at: time.Now()})
 }
 
 // of is each acknowledgement of a delivery of the request at seq so far whose body starts with kind,
@@ -136,6 +139,25 @@ func (a *ownerAcks) acknowledged(t *testing.T, what string, seq uint64) ownerAck
 		}
 		return acked[0], true
 	})
+}
+
+// answered waits for the first answer, other than an in-progress, to a delivery of the request at
+// seq whose count is above after, and fails t at once unless that answer is an acknowledgement: a
+// negative acknowledgement or a termination ends the wait.
+func (a *ownerAcks) answered(t *testing.T, what string, seq, after uint64) ownerAck {
+	t.Helper()
+	answer := testwait.Until(t, what+" to be answered", func() (ownerAck, bool) {
+		for _, ack := range a.of(seq, "") {
+			if ack.delivered > after && !strings.HasPrefix(ack.body, "+WPI") {
+				return ack, true
+			}
+		}
+		return ownerAck{}, false
+	})
+	if !strings.HasPrefix(answer.body, "+ACK") {
+		t.Fatalf("%s, delivery %d of the request at %d, was answered %q, want an acknowledgement", what, answer.delivered, seq, answer.body)
+	}
+	return answer
 }
 
 // notificationTime is when ENVOY_NOTIFICATIONS stored its message at seq.
@@ -190,7 +212,7 @@ func TestAnOwnerRetirementRequestCommitsOnlyOnTheRevisionItNames(t *testing.T) {
 	stale := r.writer.Notification(subject, encode(t, listenerwire.CatchupOwnerRetirementRequest{SessionID: replaced.sid, ContextID: replaced.ctx, Term: 7, Revision: before}))
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: named.sid, ContextID: named.ctx, Term: 7, Revision: r.writer.Head(named.sid, named.ctx).Revision}
 	current := r.writer.Notification(subject, encode(t, request))
-	acks.acknowledged(t, "the request that names a replaced revision to be acknowledged", stale)
+	acks.answered(t, "the request that names a replaced revision", stale, 0)
 	acked := acks.acknowledged(t, "the request that names the current revision to be acknowledged", current)
 	head := retiredBy(t, r, named, request)
 	landed := r.writer.Landed(named.sid, named.ctx, head.Revision)
@@ -253,7 +275,8 @@ func TestAnOwnerRetirementRequestStoppedBeforeItsAcknowledgementRetiresOnce(t *t
 	}
 	bucket := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	r.start("b", 1, replicaConfig{})
-	acks.acknowledged(t, "the request delivered again to be acknowledged", seq)
+	// The stopped replica took the request's first delivery, and may have answered it as it stopped.
+	acks.answered(t, "the request delivered again", seq, 1)
 	if last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; last != bucket {
 		t.Errorf("the second handling of the request moved the bucket stream's last sequence from %d to %d, want no write", bucket, last)
 	}

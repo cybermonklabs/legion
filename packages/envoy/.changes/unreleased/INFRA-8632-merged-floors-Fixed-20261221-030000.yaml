@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up's merged view takes each other context's floor through the session's context
+  enumeration and that context's `n.<pkey>` key, so a sibling mailbox whose context the session no
+  longer holds has floor 0 rather than a floor read from the copy's subject. A follow whose follows
+  would pass 256 topics is refused `too_many_topics` before it stores any topic text, so the refusal
+  writes nothing.
+time: 2026-12-21T03:00:00Z
+custom:
+    Issue: INFRA-8632

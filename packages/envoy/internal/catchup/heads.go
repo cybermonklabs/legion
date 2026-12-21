@@ -68,7 +68,7 @@ func (h head) change() string {
 
 // confirmed reports whether the registration the head names carries its position.
 func (h head) confirmed() bool {
-	return h.value != nil && h.value.Registration.Seq != nil
+	return h.value != nil && h.value.Registration.ContextRetirementPair != nil
 }
 
 // kept is h's value for a write that rewrites h's key: the same head, the registration's identity,
@@ -361,8 +361,8 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head,
 // force's position, before which no record of a change under it stands, or the stream's first
 // message for a head that names no confirmed registration.
 func recordSearchStart(h head) uint64 {
-	if h.value != nil && h.value.Registration.Seq != nil {
-		return *h.value.Registration.Seq
+	if h.value != nil && h.value.Registration.ContextRetirementPair != nil {
+		return h.value.Registration.Seq
 	}
 	return 1
 }

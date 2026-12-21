@@ -3,15 +3,23 @@
 package catchup_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -95,10 +103,25 @@ func wideContext(t *testing.T, r *rig) (*contextClient, [][]byte) {
 // sent again under a new change id, with acknowledges set to that binding, stores its parts under
 // the same creation record, and its manifest commits on that record's revision: the commit is the
 // head key's next write after it, and the registration takes effect with its three authority parts
-// and both topics.
+// and both topics. Held just before its write, the commit finds each authority part stored with its
+// staged part's bytes at the bucket stream's leader: step 2 copied each part, and each copy was
+// stored, before the commit.
 func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	var commit atomic.Pointer[string]
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	releaseCommit := sync.OnceFunc(func() { close(release) })
+	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}, hooks: catchup.Hooks{RecordWriting: func(ctx context.Context, subject string) {
+		if armed := commit.Load(); armed == nil || *armed != subject || !commit.CompareAndSwap(armed, nil) {
+			return
+		}
+		held <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}}})
+	t.Cleanup(releaseCommit)
 	c, parts := wideContext(t, r)
 	change := newChangeID()
 	stageRegistration(c, change, parts)
@@ -119,8 +142,21 @@ func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *t
 	if h := r.writer.Head(c.sid, c.ctx); h.Revision != created.Revision {
 		t.Fatalf("the acknowledged registration's part requests moved the head from %d to %d", created.Revision, h.Revision)
 	}
-	result := admitted(t, "the acknowledged manifest", askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
-		acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, alphaTopic, betaTopic)))
+	subject := c.contextSubject()
+	commit.Store(&subject)
+	answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+		acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, alphaTopic, betaTopic))
+	testwait.Receive(t, "the acknowledged manifest's commit to reach its write", held)
+	if h := r.writer.Head(c.sid, c.ctx); h.Revision != created.Revision {
+		t.Errorf("the head key moved from the creation record at %d to %d before the held commit", created.Revision, h.Revision)
+	}
+	authorityHolds(t, r, c, parts, "before the commit")
+	releaseCommit()
+	got := testwait.Receive(t, "the acknowledged manifest's answer", answer)
+	if got.err != nil {
+		t.Fatalf("the acknowledged manifest: %v", got.err)
+	}
+	result := admitted(t, "the acknowledged manifest", got.answer)
 	head := r.writer.Head(c.sid, c.ctx)
 	if result.Commit.Change != acknowledged || head.Value == nil || head.Value.Registration.ID != acknowledged || head.Value.Parts != 3 ||
 		!slices.Equal(r.headTopics(c.sid, c.ctx, head.Value.Follows), []string{alphaTopic, betaTopic}) {
@@ -128,9 +164,16 @@ func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *t
 	}
 	records := r.writer.Records(c.sid, c.ctx)
 	if len(records) < 2 || records[0].Creation == nil || records[0].Revision != created.Revision ||
-		records[1].Value == nil || records[1].Value.Registration.ID != acknowledged || records[1].Value.Registration.Seq != nil || records[1].Seq != result.Commit.Seq {
+		records[1].Value == nil || records[1].Value.Registration.ID != acknowledged || records[1].Value.Registration.ContextRetirementPair != nil || records[1].Seq != result.Commit.Seq {
 		t.Fatalf("the head subject holds %+v, want the creation record at %d and then the acknowledged registration's commit at %d", records, created.Revision, result.Commit.Seq)
 	}
+	authorityHolds(t, r, c, parts, "after the commit")
+}
+
+// authorityHolds fails t unless each authority key of c holds, at the bucket stream's leader, the
+// bytes of its part of parts, when names when the test reads them.
+func authorityHolds(t *testing.T, r *rig, c *contextClient, parts [][]byte, when string) {
+	t.Helper()
 	for n := range parts {
 		key, err := native.ContextAuthorityKeySubject(c.sid, c.ctx, uint64(n))
 		if err != nil {
@@ -138,7 +181,7 @@ func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *t
 		}
 		part, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
 		if err != nil || !slices.Equal(part.Data, parts[n]) {
-			t.Errorf("the authority part %d holds %d bytes (%v), want the staged part's %d", n, len(part.Data), err, len(parts[n]))
+			t.Errorf("%s the authority part %d holds %d bytes (%v), want the staged part's %d", when, n, len(part.Data), err, len(parts[n]))
 		}
 	}
 }
@@ -216,6 +259,15 @@ func TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts(t *testi
 	for i := range topics {
 		prefix := fmt.Sprintf("notifications.%03d", i)
 		topics[i] = prefix + strings.Repeat(`"`, native.SubjectMaxBytes-len(prefix))
+	}
+	// The client refuses at once a publish past the server's max_payload; the bound guards a send that
+	// went out, which a handler that never answers would otherwise hold to the test's deadline.
+	whole := encode(t, c.registerRequest(topics...))
+	sendCtx, cancel := context.WithTimeout(testnats.Context(t), 10*time.Second)
+	_, err := c.conn.RequestWithContext(sendCtx, c.subject(listenerwire.CatchupVerbRegister), whole)
+	cancel()
+	if !errors.Is(err, natsgo.ErrMaxPayload) {
+		t.Fatalf("case 1's registration sent as one register request of %d bytes ended %v, want the refusal of the server's max_payload, %d bytes", len(whole), err, c.conn.MaxPayload())
 	}
 	stage := func(change string) {
 		t.Helper()

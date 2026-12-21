@@ -8,6 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -41,14 +46,34 @@ const (
 const budgetStream = "KV_" + topology.SenderBudgetBucket
 
 // testClock is a clock every replica of a rig reads, which only the test moves, so no budget
-// refills between two reservations unless the test says so.
-type testClock struct{ at atomic.Pointer[time.Time] }
+// refills between two reservations unless the test says so. A replica in a process of its own
+// reads it from file (budgetRig.startProcess), which advance writes again once it is set.
+type testClock struct {
+	at   atomic.Pointer[time.Time]
+	t    testing.TB
+	file string
+}
 
 func (c *testClock) now() time.Time { return *c.at.Load() }
 
 func (c *testClock) advance(d time.Duration) {
 	at := c.now().Add(d)
 	c.at.Store(&at)
+	if c.file != "" {
+		c.write()
+	}
+}
+
+// write writes the clock's time to its file, through a rename, so a reader never reads half of it.
+func (c *testClock) write() {
+	c.t.Helper()
+	next := c.file + ".next"
+	if err := os.WriteFile(next, []byte(c.now().Format(time.RFC3339Nano)), 0o600); err != nil {
+		c.t.Fatalf("write the clock's file: %v", err)
+	}
+	if err := os.Rename(next, c.file); err != nil {
+		c.t.Fatalf("put the clock's file in place: %v", err)
+	}
 }
 
 // budgetRig is a catch-up cluster with every store the service reads, catch-up replicas that run
@@ -79,7 +104,7 @@ func newBudgetRig(t *testing.T, perMinute, burst int) *budgetRig {
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
-	clock := &testClock{}
+	clock := &testClock{t: t}
 	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	clock.at.Store(&at)
 	r := &budgetRig{t: t, cluster: cluster, js: js, client: &bus.Client{Conn: operator}, clock: clock}
@@ -113,6 +138,82 @@ func (r *budgetRig) start(member int) *replica {
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, r.env...)
 	service := catchuptest.StartWith(r.t, r.cluster, func(c *catchup.Config) { c.Now = r.clock.now }, env...)
 	return &replica{proxy: proxy, service: service}
+}
+
+// replicaClockEnv names the file a replica process reads its clock from (startProcess): set, it
+// makes a copy of this test binary started with -test.run=^TestReplicaProcessHelper$ that replica.
+const replicaClockEnv = "ENVOY_SENDERBUDGET_TEST_REPLICA_CLOCK"
+
+// replicaServing is what a replica process prints once it serves its endpoints.
+const replicaServing = "the replica process serves its endpoints"
+
+// startProcess starts a replica whose connections reach member in a process of its own: a copy of
+// this test binary that runs TestReplicaProcessHelper on the rig's clock and shares no memory with
+// this process. It returns once every member holds the interest of each of the replica's
+// endpoints. The replica stops at the end of the test.
+func (r *budgetRig) startProcess(member int) {
+	r.t.Helper()
+	r.clock.file = filepath.Join(r.t.TempDir(), "clock")
+	r.clock.write()
+	binary, err := os.Executable()
+	if err != nil {
+		r.t.Fatalf("find the test binary: %v", err)
+	}
+	cmd := exec.Command(binary, "-test.run=^TestReplicaProcessHelper$")
+	settings := append([]string{catchup.NATSURLsSetting + "=" + r.cluster.Servers[member].URL()}, r.env...)
+	cmd.Env = append(catchuptest.Environ(r.t, r.cluster, settings...), replicaClockEnv+"="+r.clock.file)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		r.t.Fatalf("make the replica process's standard input: %v", err)
+	}
+	process := cmdtest.Start(r.t, "the replica process", cmd)
+	r.t.Cleanup(func() {
+		_ = stdin.Close()
+		process.WaitExit(r.t, "its standard input ended")
+	})
+	process.WaitForOutput(r.t, replicaServing)
+	for _, subject := range catchuptest.EndpointSubjects() {
+		r.cluster.AwaitAccountInterest(r.t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+	}
+}
+
+// TestReplicaProcessHelper runs only in a replica process startProcess starts, as a catch-up
+// replica on the settings of its environment and on the clock in the file replicaClockEnv names,
+// until its standard input ends.
+func TestReplicaProcessHelper(t *testing.T) {
+	file := os.Getenv(replicaClockEnv)
+	if file == "" {
+		t.Skip("subprocess helper")
+	}
+	values, err := catchup.ReadSettings(os.Environ())
+	if err != nil {
+		t.Fatalf("the replica process's settings: %v", err)
+	}
+	now := func() time.Time {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			panic(fmt.Sprintf("read the clock's file: %v", err))
+		}
+		at, err := time.Parse(time.RFC3339Nano, string(raw))
+		if err != nil {
+			panic(fmt.Sprintf("the clock's file holds %q: %v", raw, err))
+		}
+		return at
+	}
+	service, err := catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), Chain: catchuptest.NewChains(), Now: now})
+	if err != nil {
+		t.Fatalf("make the replica: %v", err)
+	}
+	if err := service.Start(t.Context()); err != nil {
+		t.Fatalf("start the replica: %v", err)
+	}
+	fmt.Println(replicaServing)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	stop, cancel := context.WithTimeout(context.Background(), values.DrainLimit)
+	defer cancel()
+	if err := service.Stop(stop); err != nil {
+		t.Fatalf("stop the replica: %v", err)
+	}
 }
 
 // writes counts the replica's publishes of sid's budget record so far.
@@ -474,8 +575,9 @@ func TestAnUncertainStoreKeepsTheCharge(t *testing.T) {
 
 // A restart reads the sender's balance and refill time and never refills: a replica spends a burst
 // of three at one message a minute, each publish stored, and is stopped; a replica started after it
-// refuses the sender's next reservation sender_rate_limited, and, a minute later on the clock,
-// counts the one message the stored refill time owes, and no more.
+// in a process of its own, which holds nothing the first held in memory, refuses the sender's next
+// reservation sender_rate_limited, and, a minute later on the clock, counts the one message the
+// stored refill time owes, and no more.
 func TestARestartDoesNotRefill(t *testing.T) {
 	r := newBudgetRig(t, 1, 3)
 	first := r.start(0)
@@ -489,7 +591,7 @@ func TestARestartDoesNotRefill(t *testing.T) {
 	if err := first.service.Stop(stop); err != nil {
 		t.Fatalf("stop the first replica: %v", err)
 	}
-	r.start(1)
+	r.startProcess(1)
 	restarted := r.sender(1, senderA)
 	restarted.limited(id.New())
 	r.clock.advance(time.Minute)

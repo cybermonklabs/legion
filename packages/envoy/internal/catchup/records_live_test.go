@@ -62,6 +62,9 @@ func (c *contextClient) testChange(kind listenerwire.CatchupContextRecordKind, t
 	})
 }
 
+// testOwnerRetirement is the partition owner's retirement of c that names the record at named, sent
+// through catchup-retirements (catchuptest.Writer.ContextRecord): the position of the retirement a
+// replica committed for it, or 0 where it committed none.
 func (c *contextClient) testOwnerRetirement(named uint64) uint64 {
 	c.t.Helper()
 	term := uint64(1)

@@ -162,7 +162,7 @@ func TransferTopicKeySubject(sid, transferID, topic string) (string, error) {
 // digest is topic.
 func DecodeTransferTopic(value []byte, topic string) (string, error) {
 	subject := string(value)
-	if !validFollowedSubject(subject) {
+	if !ValidFollowedSubject(subject) {
 		return "", fmt.Errorf("native: transfer topic: %q is not a subject under notifications.", subject)
 	}
 	if digest, err := TopicDigest(subject); err != nil || digest != topic {
@@ -332,7 +332,7 @@ func decodeTransferTopics(r *recordReader) []string {
 	seen := make(map[string]struct{}, len(values))
 	for i, value := range values {
 		var topic string
-		if isJSONNull(value) || json.Unmarshal(value, &topic) != nil || !isDigestHex(topic) {
+		if IsJSONNull(value) || json.Unmarshal(value, &topic) != nil || !isDigestHex(topic) {
 			r.fail("topics[%d] is not a topic digest of 64 lowercase hexadecimal characters", i)
 			return nil
 		}
@@ -346,10 +346,11 @@ func decodeTransferTopics(r *recordReader) []string {
 	return topics
 }
 
-// validFollowedSubject reports whether subject is a followed subject: a NATS subject under
+// ValidFollowedSubject reports whether subject is a followed subject: a NATS subject under
 // notifications. of at most the bus's longest, whose tokens are non-empty, with '*' and '>' only as
-// whole tokens and '>' only last, and with no white space or control character.
-func validFollowedSubject(subject string) bool {
+// whole tokens and '>' only last, and with no white space or control character. The TypeScript twin
+// is isFollowedSubject in packages/contracts' src/envoy-native-records.ts.
+func ValidFollowedSubject(subject string) bool {
 	if !strings.HasPrefix(subject, "notifications.") || len(subject) > SubjectMaxBytes || !utf8.ValidString(subject) {
 		return false
 	}

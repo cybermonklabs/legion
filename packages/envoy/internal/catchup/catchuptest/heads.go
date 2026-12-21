@@ -388,7 +388,7 @@ func (w *Writer) Confirm(sid, ctx string, value listenerwire.CatchupContextHead,
 
 func (w *Writer) confirm(sid, ctx string, value listenerwire.CatchupContextHead, revision, cut uint64, stream string) uint64 {
 	w.t.Helper()
-	value.Registration.Seq, value.Registration.Stream = &cut, stream
+	value.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: stream}
 	w.Landed(sid, ctx, w.WriteHead(sid, ctx, value, revision))
 	return cut
 }

@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -111,7 +110,7 @@ type owedReading struct {
 // 0 and it has not passed the activation point. Each item is found by leader-routed reads of
 // ENVOY_MAILBOXES on conn (bus.Client.NextBySubject), one for each item passed over and none past
 // the captured tail, never by a reader, so a tail check still makes none.
-func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair listenerwire.CatchupHeadPair, taken capture) (time.Duration, error) {
+func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair native.ContextRetirementPair, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, conn, h.sid, h.cid)
 	if err != nil {
 		return 0, fmt.Errorf("read the context's position: %w", err)
@@ -160,7 +159,7 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 // pair), is at or above the marker. The own mailbox is read forward on conn at the stream's leader
 // from its first item until the marker or past read_seq: the head keeps no mailbox identity beside
 // its pair, so its tail is no place to start from.
-func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading, mailbox string, pair listenerwire.CatchupHeadPair, position native.NativePosition) (bool, error) {
+func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading, mailbox string, pair native.ContextRetirementPair, position native.NativePosition) (bool, error) {
 	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
 		return false, nil
 	}

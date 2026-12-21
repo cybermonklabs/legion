@@ -45,11 +45,11 @@ func (a TokenAnswer) ContextID(sid string) (string, error) {
 // appendTokenAnswer appends the text of a, whatever its values.
 func appendTokenAnswer(dst []byte, a TokenAnswer) []byte {
 	dst = append(dst, `{"admission_profile":`...)
-	dst = appendJSONString(dst, a.AdmissionProfile)
+	dst = AppendJSONString(dst, a.AdmissionProfile)
 	dst = append(dst, `,"admission_profile_version":`...)
-	dst = appendJSONString(dst, a.AdmissionProfileVersion)
+	dst = AppendJSONString(dst, a.AdmissionProfileVersion)
 	dst = append(dst, `,"scope":`...)
-	dst = appendJSONString(dst, a.Scope)
+	dst = AppendJSONString(dst, a.Scope)
 	dst = append(dst, `,"read_only":`...)
 	dst = strconv.AppendBool(dst, a.ReadOnly)
 	dst = append(dst, `,"approve_only":`...)
@@ -59,7 +59,7 @@ func appendTokenAnswer(dst []byte, a TokenAnswer) []byte {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		dst = appendJSONString(dst, project)
+		dst = AppendJSONString(dst, project)
 	}
 	return append(dst, ']', '}')
 }
@@ -75,7 +75,7 @@ func EncodeTokenAnswer(a TokenAnswer) ([]byte, error) {
 }
 
 // DecodeTokenAnswer reads the five fields of a token answer, refusing an answer the library must
-// not act on: text checkJSONText refuses, not a JSON object, a missing, unknown or malformed field,
+// not act on: text CheckJSONText refuses, not a JSON object, a missing, unknown or malformed field,
 // a profile, version or scope that is not visible ASCII within its bound, a project that is no
 // project key, a project list out of bytewise order or naming a project twice, and any text but
 // the one EncodeTokenAnswer writes for what it holds.
@@ -93,7 +93,7 @@ func DecodeTokenAnswer(data []byte) (TokenAnswer, error) {
 	a.Projects = make([]string, 0, len(values))
 	for i, value := range values {
 		var project string
-		if isJSONNull(value) || json.Unmarshal(value, &project) != nil || !projectKeyPattern.MatchString(project) {
+		if IsJSONNull(value) || json.Unmarshal(value, &project) != nil || !projectKeyPattern.MatchString(project) {
 			r.fail("projects[%d] is no project key", i)
 			break
 		}

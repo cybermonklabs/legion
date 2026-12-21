@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The catch-up TypeScript types that hold a native piece's fields build on the native type: the
+  head and tail registrations, the head watermark and the head witness extend
+  `EnvoyContextWatermark` or `EnvoyContextRetirementPair`, with the head registration's birth pair
+  nullable as one. `envoy-native-context-records.ts` exports the decoders and encoders of the
+  watermark and the retirement pair and `jsonMembers`, and `envoy-native-records.ts` exports
+  `isFollowedSubject`, which the catch-up codec calls in place of its own copies. The wire bytes are
+  unchanged; `scripts/gen-go.ts` writes the embedded Go types.
+time: 2026-12-21T03:00:00Z
+custom:
+    Issue: INFRA-8632

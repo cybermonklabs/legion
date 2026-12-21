@@ -82,13 +82,14 @@ const readerPull = `"no_wait":true`
 // connections reaches its requests, and no drain of a program waits on a connection it left.
 var healthClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
-// Each malformed setting of the program's table, and a response threshold R at the queue bounds' sum,
-// stops the start of the built program before it listens or dials, exiting 2 with an error line
-// that names the setting; a page bound below one source at the deployed source limit, which only a
-// read of ENVOY_NOTIFICATIONS shows, stops it at its start, exiting 1 with an error line that names
-// that setting. Every other setting of each row is valid, and its health port and NATS servers are
-// ports the test holds bound, so a start that took a malformed value for its default would go on to
-// its health listen, which fails, exiting 1 and naming the health port.
+// Each malformed setting of the program's table, an effective sender burst above 2,000, and a
+// response threshold R at the queue bounds' sum, stops the start of the built program before it
+// listens or dials, exiting 2 with one error line that names each setting of the rule that refused
+// it; a page bound below one source at the deployed source limit, which only a read of
+// ENVOY_NOTIFICATIONS shows, stops it at its start, exiting 1 with an error line that names that
+// setting. Every other setting of each row is valid, and its health port and NATS servers are ports
+// the test holds bound, so a start that took a malformed value for its default would go on to its
+// health listen, which fails, exiting 1 and naming the health port.
 func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	set := func(setting, value string) func(map[string]string) {
@@ -118,6 +119,12 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		row{catchup.ContextCapSetting + "=1", set(catchup.ContextCapSetting, "1"), []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + " above the header bound", set(catchup.ContextCapSetting, strconv.Itoa(native.SessionContextsMaxIDs+1)), []string{catchup.ContextCapSetting}},
 		row{bus.SenderMessagesPerMinuteEnvVar + "=60001", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(bus.MaxSenderMessagesPerMinute+1)), []string{bus.SenderMessagesPerMinuteEnvVar}},
+		row{bus.SenderMessageBurstEnvVar + "=2001", func(environ map[string]string) {
+			environ[bus.SenderMessagesPerMinuteEnvVar] = "60"
+			environ[bus.SenderMessageBurstEnvVar] = strconv.Itoa(listenerwire.CatchupSenderBurstMax + 1)
+		}, []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
+		// Unset, the burst is the rate.
+		row{bus.SenderMessagesPerMinuteEnvVar + "=2001 and no burst", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(listenerwire.CatchupSenderBurstMax+1)), []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
 		// Q + 2S + D + 1 minute is 2m + 6m + 4m + 1m, 13m: R there is refused, naming all four.
 		row{"R at Q + 2S + D + 1 minute", func(environ map[string]string) {
 			environ[catchup.MaxQueueAgeSetting] = "2m"
@@ -134,10 +141,8 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 			if code != 2 {
 				t.Errorf("envoy-catchup exited %d, logging:\n%s\nwant 2, its settings refused before it listens or dials", code, logged)
 			}
-			for _, setting := range row.names {
-				if !errorNames(t, logged, setting) {
-					t.Errorf("envoy-catchup logged no error line naming %s:\n%s", setting, logged)
-				}
+			if !errorNames(t, logged, row.names...) {
+				t.Errorf("envoy-catchup logged no error line naming %s:\n%s", strings.Join(row.names, " and "), logged)
 			}
 		})
 	}
@@ -167,31 +172,89 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	})
 }
 
-// The built program with valid settings boots. While a store it reads does not exist yet it is
-// starting: /healthz answers 200 and /readyz 503. Once every store exists it is healthy, and both
-// answer 200. Every answer's body decodes as listenerwire.Health, the one health body of Envoy's
-// services, and as no other type. A SIGTERM then stops it with exit 0.
+// The built program with valid settings, a sender burst of 2,000 among them, the largest the table
+// takes, boots. While a store it reads does not exist yet it is starting: /healthz answers 200 and
+// /readyz 503. Once every store exists it is healthy, and both answer 200. Every answer's body
+// decodes as listenerwire.Health, the one health body of Envoy's services, and as no other type. A
+// SIGTERM then stops it with exit 0.
 func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
-	p := startProgram(t, binary, catchuptest.Environ(t, cluster))
+	p := startProgram(t, binary, catchuptest.Environ(t, cluster,
+		bus.SenderMessagesPerMinuteEnvVar+"=60", bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(listenerwire.CatchupSenderBurstMax)))
 
-	starting := testwait.Until(t, "envoy-catchup to report it starts", func() (listenerwire.Health, bool) {
-		_, health := p.health(t, "/healthz")
-		return health, health.Status == listenerwire.HealthStarting
+	starting, running := p.waitHealth(t, "envoy-catchup to report it starts, or that it refused to", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthStarting || health.Status == listenerwire.HealthUnhealthy
 	})
-	p.requireHealth(t, starting.Status, http.StatusOK, http.StatusServiceUnavailable)
+	if !running || starting.Status != listenerwire.HealthStarting {
+		t.Fatalf("envoy-catchup ended or reports %+v before its stores exist, logging:\n%s\nwant it starting", starting, p.Output.String())
+	}
+	p.requireHealth(t, listenerwire.HealthStarting, http.StatusOK, http.StatusServiceUnavailable)
 
 	catchuptest.CreateStores(t, cluster)
-	testwait.Until(t, "envoy-catchup to report it is healthy once its stores exist", func() (listenerwire.Health, bool) {
-		_, health := p.health(t, "/readyz")
-		return health, health.Status == listenerwire.HealthHealthy
+	healthy, running := p.waitHealth(t, "envoy-catchup to report it is healthy once its stores exist, or that it refused to start", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
 	})
+	if !running || healthy.Status != listenerwire.HealthHealthy {
+		t.Fatalf("envoy-catchup with a sender burst of %d ended or reports %+v once its stores exist, logging:\n%s\nwant it healthy", listenerwire.CatchupSenderBurstMax, healthy, p.Output.String())
+	}
 	p.requireHealth(t, listenerwire.HealthHealthy, http.StatusOK, http.StatusOK)
 
 	p.signal(t, syscall.SIGTERM)
 	if _, status := p.exited(t, "its SIGTERM"); !status.Exited() || status.ExitStatus() != 0 {
 		t.Errorf("envoy-catchup ended %v after its SIGTERM, logging:\n%s\nwant exit 0", status, p.Output.String())
+	}
+}
+
+// With catchup-retirements missing or differing from the durable the service takes the partition
+// owners' retirement requests through, the built program reports an error that names the durable.
+// Missing, it waits for the durable, starting: /healthz answers 200 and /readyz 503, and the body
+// names the durable as the store it waits for. Differing, here in its MaxDeliver, it logs an error
+// line that names the durable and exits 1.
+func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *testing.T) {
+	binary := cmdtest.Build(t, name)
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	for _, store := range catchuptest.Stores() {
+		if store.Name() == bus.Stream {
+			store.Consumers = nil
+		}
+		catchuptest.Create(t, cluster, store)
+	}
+	durable := "durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream
+
+	missing := startProgram(t, binary, catchuptest.Environ(t, cluster))
+	waiting, running := missing.waitHealth(t, name+" to name the durable it waits for, or to leave its start", func(health listenerwire.Health) bool {
+		return health.Status != listenerwire.HealthStarting || strings.Contains(health.Error, durable)
+	})
+	if !running || waiting.Status != listenerwire.HealthStarting || !strings.Contains(waiting.Error, durable) {
+		t.Fatalf("%s without the %s ended or reports %+v, logging:\n%s\nwant it starting and naming the durable", name, durable, waiting, missing.Output.String())
+	}
+	missing.requireHealth(t, listenerwire.HealthStarting, http.StatusOK, http.StatusServiceUnavailable)
+	missing.signal(t, syscall.SIGTERM)
+	missing.exited(t, "its SIGTERM")
+
+	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	config := topology.CatchupRetirementsFixedSettings().Config
+	config.MaxDeliver = 5
+	if _, err := admin.AddConsumer(bus.Stream, &config, natsgo.Context(testnats.Context(t))); err != nil {
+		t.Fatalf("make the %s with MaxDeliver 5: %v", durable, err)
+	}
+	differs := startProgram(t, binary, catchuptest.Environ(t, cluster))
+	if healthy, running := differs.waitHealth(t, name+" on a differing durable to end, or to report it is healthy", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy
+	}); running {
+		t.Fatalf("%s on a %s with MaxDeliver 5 reports %+v, logging:\n%s\nwant it to refuse its start", name, durable, healthy, differs.Output.String())
+	}
+	_, status := differs.exited(t, "its refused start")
+	logged := differs.Output.String()
+	if !status.Exited() || status.ExitStatus() != 1 {
+		t.Errorf("%s on a %s with MaxDeliver 5 ended %v, logging:\n%s\nwant exit 1", name, durable, status, logged)
+	}
+	if !errorNames(t, logged, durable) {
+		t.Errorf("%s on a %s with MaxDeliver 5 logged no error line naming it:\n%s", name, durable, logged)
 	}
 }
 
@@ -319,12 +382,15 @@ func runProgram(t *testing.T, binary string, environ []string) (int, string) {
 	return p.Cmd.ProcessState.ExitCode(), p.Output.String()
 }
 
-// errorNames reports whether logged, the program's log, holds an error line that names setting.
-func errorNames(t *testing.T, logged, setting string) bool {
+// errorNames reports whether logged, the program's log, holds an error line that names each of
+// settings.
+func errorNames(t *testing.T, logged string, settings ...string) bool {
 	t.Helper()
 	_, ok := logtest.LineWhere(logtest.JSONLines(t, logged), func(line map[string]any) bool {
 		encoded, err := json.Marshal(line)
-		return err == nil && line["level"] == "ERROR" && strings.Contains(string(encoded), setting)
+		return err == nil && line["level"] == "ERROR" && !slices.ContainsFunc(settings, func(setting string) bool {
+			return !strings.Contains(string(encoded), setting)
+		})
 	})
 	return ok
 }
@@ -401,6 +467,17 @@ func freePort(t *testing.T) int {
 // which must decode as listenerwire.Health and as no other type (decodeHealth).
 func (p *program) health(t *testing.T, path string) (int, listenerwire.Health) {
 	t.Helper()
+	code, health, err := p.healthNow(t, path)
+	if err != nil {
+		t.Fatalf("%v; %s logged:\n%s", err, name, p.Output.String())
+	}
+	return code, health
+}
+
+// healthNow is health, or the error of a request that got no answer, as from a program that has
+// ended.
+func (p *program) healthNow(t *testing.T, path string) (int, listenerwire.Health, error) {
+	t.Helper()
 	url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(p.port)) + path
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, url, nil)
 	if err != nil {
@@ -408,14 +485,36 @@ func (p *program) health(t *testing.T, path string) (int, listenerwire.Health) {
 	}
 	response, err := healthClient.Do(request)
 	if err != nil {
-		t.Fatalf("GET %s: %v; %s logged:\n%s", url, err, name, p.Output.String())
+		return 0, listenerwire.Health{}, fmt.Errorf("GET %s: %w", url, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		t.Fatalf("read the answer of GET %s: %v", url, err)
+		return 0, listenerwire.Health{}, fmt.Errorf("read the answer of GET %s: %w", url, err)
 	}
-	return response.StatusCode, decodeHealth(t, path, body)
+	return response.StatusCode, decodeHealth(t, path, body), nil
+}
+
+// waitHealth waits until the program's /healthz body is one settled reports true of, which it
+// returns, or until the program ends, and reports whether the program still runs.
+func (p *program) waitHealth(t *testing.T, what string, settled func(listenerwire.Health) bool) (listenerwire.Health, bool) {
+	t.Helper()
+	type reading struct {
+		health  listenerwire.Health
+		running bool
+	}
+	read := testwait.Until(t, what, func() (reading, bool) {
+		select {
+		case <-p.Exited:
+			return reading{}, true
+		default:
+		}
+		if _, health, err := p.healthNow(t, "/healthz"); err == nil {
+			return reading{health, true}, settled(health)
+		}
+		return reading{}, false
+	})
+	return read.health, read.running
 }
 
 // decodeHealth is body, the answer of path, as listenerwire.Health, failing t unless it decodes as

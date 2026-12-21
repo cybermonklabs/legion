@@ -427,7 +427,10 @@ test("a bare registration result carries the native commit answer's own bytes", 
       path.join(import.meta.dir, "../fixtures/envoy-native/context-records.json"),
       "utf8"
     )
-  ) as { commit_answers: CommitAnswerRow[]; commit_answer_refused: VectorRow[] };
+  ) as {
+    commit_answers: CommitAnswerRow[];
+    commit_answer_refused: (VectorRow & { splice?: VectorSplice })[];
+  };
   expect(fixtures.commit_answers.length).toBeGreaterThan(0);
   expect(fixtures.commit_answer_refused.length).toBeGreaterThan(0);
   // A follow's, an unfollow's or a retirement's commit answer names its own record's sequence as
@@ -446,9 +449,16 @@ test("a bare registration result carries the native commit answer's own bytes", 
     expect({ name, text: encodeCatchup("CatchupRegisterResult", result) }).toEqual({ name, text });
     expect(decodeCatchup("CatchupRegisterResult", text)).toEqual(result);
   }
-  for (const { name, value } of fixtures.commit_answer_refused) {
+  for (const { name, value, splice } of fixtures.commit_answer_refused) {
     const text = `{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}`;
-    expect(() => decodeCatchup("CatchupRegisterResult", text), name).toThrow();
+    expect(
+      () =>
+        decodeCatchup(
+          "CatchupRegisterResult",
+          wireText(vectorBody(text, splice), "CatchupRegisterResult")
+        ),
+      name
+    ).toThrow();
   }
 });
 

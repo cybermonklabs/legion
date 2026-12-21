@@ -148,11 +148,11 @@ func registrationSizes(t *testing.T, r *rig, c *contextClient) (commit, confirma
 	messages := headMessages(t, r, c)
 	for i := len(messages) - 1; i > 0; i-- {
 		before, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](messages[i-1].Data)
-		if err != nil || before.Change.Kind != listenerwire.CatchupChangeRegistration || before.Registration.Seq != nil {
+		if err != nil || before.Change.Kind != listenerwire.CatchupChangeRegistration || before.Registration.ContextRetirementPair != nil {
 			continue
 		}
 		after, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](messages[i].Data)
-		if err == nil && after.Registration.ID == before.Registration.ID && after.Registration.Seq != nil {
+		if err == nil && after.Registration.ID == before.Registration.ID && after.Registration.ContextRetirementPair != nil {
 			return storedSize(messages[i-1]), storedSize(messages[i])
 		}
 	}
@@ -377,10 +377,10 @@ func TestARegistrationIsAdmittedOnlyWhenItsCommitAndOneConfirmationFit(t *testin
 			for try := 1; reply.Result == nil && reply.Refusal != nil && reply.Refusal.Refused == native.ContextRefusalUnavailable && try < 3; try++ {
 				reply = c.registerWith(retryOf(request))
 			}
-			answersPair(t, "the registration at the soft limit", admitted(t, "the registration at the soft limit", reply), request.Change, listenerwire.CatchupHeadPair{Seq: cut, Stream: r.writer.RegistrationStream()})
+			answersPair(t, "the registration at the soft limit", admitted(t, "the registration at the soft limit", reply), request.Change, native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()})
 			r.writer.Landed(c.sid, c.ctx, committed+1)
 			h := r.writer.Head(c.sid, c.ctx)
-			if h.Value == nil || h.Value.Registration.ID != request.Change || h.Value.Registration.Seq == nil || *h.Value.Registration.Seq != cut || h.Value.Lost != "" {
+			if h.Value == nil || h.Value.Registration.ID != request.Change || h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Seq != cut || h.Value.Lost != "" {
 				t.Fatalf("the registration at the soft limit left the head %+v, want it confirmed at %d", h, cut)
 			}
 			confirmations := 0
@@ -390,7 +390,7 @@ func TestARegistrationIsAdmittedOnlyWhenItsCommitAndOneConfirmationFit(t *testin
 				if v == nil || v.Registration.ID != request.Change {
 					continue
 				}
-				if v.Registration.Seq == nil {
+				if v.Registration.ContextRetirementPair == nil {
 					unconfirmed = true
 				} else if unconfirmed {
 					confirmations++

@@ -31,7 +31,7 @@ func committedNothing(t *testing.T, r *rig, c *contextClient, what string, revis
 func replacedBy(t *testing.T, r *rig, c *contextClient, what string, request listenerwire.CatchupRegisterRequest, result listenerwire.CatchupRegisterResult) {
 	t.Helper()
 	h := r.writer.Head(c.sid, c.ctx)
-	if result.Commit.Change != request.Change || h.Value == nil || h.Value.Registration.ID != request.Change || h.Value.Lost != "" || h.Value.Registration.Seq == nil {
+	if result.Commit.Change != request.Change || h.Value == nil || h.Value.Registration.ID != request.Change || h.Value.Lost != "" || h.Value.Registration.ContextRetirementPair == nil {
 		t.Errorf("%s answered %+v and left the head %+v, want the registration %s in force, confirmed, with no lost member", what, result.Commit, h, request.Change)
 	}
 }
@@ -76,7 +76,7 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 	}{
 		{"(25a) and (25b) a registration that resolves unknown", func(t *testing.T, r *rig) {
 			c := r.contextOf(1, rigSession, 0)
-			unresolvedRegistration(t, r, c, false)
+			unresolvedRegistration(t, r, c)
 			r.start("a", 0, replicaConfig{})
 			request := c.registerRequest()
 			challenge := challengeOf(t, r, c, "the registration without acknowledges", request)
@@ -170,19 +170,10 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 				t.Errorf("the acknowledgement of %+v was answered %+v, want the same binding read more than 72 hours later", held.Challenge, fresh.Challenge)
 			}
 		}},
-		{"(24h) an equal registration over (24d) with the records above 33 expired", func(t *testing.T, r *rig) {
-			testWrittenResolution(t, r, "24h unknown expired above 33")
-			r.start("a", 0, replicaConfig{})
-			c := r.contextOf(1, rigSession, 0)
-			request := listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Scope: c.scope, Projects: c.projects, Topics: []string{}}
-			challenge := challengeOf(t, r, c, "the equal registration without acknowledges", request)
-			acknowledged := acknowledging(request, challenge.Challenge)
-			result := admitted(t, "the equal registration with acknowledges", c.registerWith(acknowledged))
-			replacedBy(t, r, c, "the equal registration with acknowledges", acknowledged, result)
-			if accepted := r.writer.Head(c.sid, c.ctx).Value.Registration.Accepted; len(accepted) != 0 {
-				t.Errorf("the new registration accepts %v, want the old one's empty set", accepted)
-			}
-		}},
+		{"(24h) an equal registration over (24d) with the records above 33 expired", equalRegistrationOver("24h unknown expired above 33")},
+		{"(24h) an equal registration over an excluded expiry-fallback birth pair", equalRegistrationOver("24h unknown excluded fallback")},
+		{"(24h) an equal registration over an unreached expiry-fallback birth pair", equalRegistrationOver("24h unknown unreached fallback")},
+		{"(24h) an equal registration over a restore from an archive of an earlier identity", equalRegistrationOver("24h unknown archive of an earlier identity")},
 		{"(25h) a missing head of a new context", func(t *testing.T, r *rig) {
 			r.start("a", 0, replicaConfig{})
 			c := r.contextOf(1, rigSession, 0)
@@ -203,7 +194,8 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 			replacedBy(t, r, c, "the acknowledged registration of a collected context", acknowledged, admitted(t, "the acknowledged registration", c.registerWith(acknowledged)))
 		}},
 		{"(25h) second history: registered, retired, collected and registered again", func(t *testing.T, r *rig) {
-			r.start("a", 0, replicaConfig{})
+			clock := &collectionClock{}
+			r.start("a", 0, replicaConfig{now: clock.now})
 			c := r.contextOf(1, rigSession, 0)
 			request := c.registerRequest(alphaTopic)
 			first := challengeOf(t, r, c, "the first registration", request)
@@ -215,10 +207,17 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 				h := r.writer.Head(c.sid, c.ctx)
 				return h.Revision, h.Revision == 0
 			})
+			// The first binding can come back only once a retirement, a collection and its marker's
+			// expiry have each taken 72 hours, which the test's 1-second marker skips.
+			clock.advance(72*time.Hour + time.Minute)
 			again := c.registerRequest(alphaTopic)
 			second := challengeOf(t, r, c, "the registration again without acknowledges", again)
 			if !sameButAt(first.Challenge, second.Challenge) || second.Challenge.At.Equal(first.Challenge.At) {
 				t.Errorf("the second challenge %+v, want the first %+v in every field but at", second.Challenge, first.Challenge)
+			}
+			stale := challengeOf(t, r, c, "the registration again acknowledging the first binding", acknowledging(again, first.Challenge))
+			if !sameButAt(stale.Challenge, second.Challenge) {
+				t.Errorf("the acknowledgement of the first binding %+v was answered %+v, want the second challenge %+v again", first.Challenge, stale.Challenge, second.Challenge)
 			}
 			acknowledged = acknowledging(again, second.Challenge)
 			replacedBy(t, r, c, "the registration again acknowledging the second binding", acknowledged, admitted(t, "the registration again", c.registerWith(acknowledged)))
@@ -265,11 +264,12 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 			_, revision, seq := unconfirmedRegistration(t, r, c)
 			v := *r.writer.Head(c.sid, c.ctx).Value
 			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
-			v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, Seq: seq, Stream: resolutionStream(t, "archive")}
+			v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: seq, Stream: resolutionStream(t, "archive")}}
 			revision = r.writer.WriteHead(c.sid, c.ctx, v, revision)
 			(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, revision)}).expireRecords(t, r)
-			r.start("a", 0, replicaConfig{})
-			manifestMeetsARecoveryState(t, r, c)
+			clock := &collectionClock{}
+			r.start("a", 0, replicaConfig{now: clock.now})
+			manifestMeetsARecoveryState(t, r, c, clock)
 		}},
 		{"(25m) a manifest whose staged parts wait to be copied meets a lost head", func(t *testing.T, r *rig) {
 			c := r.contextOf(1, rigSession, 0)
@@ -277,15 +277,16 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 			identity := listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}
 			lost := listenerwire.CatchupContextHead{
 				Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-				Registration: listenerwire.CatchupHeadRegistration{ID: newChangeID(), Identity: identity, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), Seq: r.writer.MailboxTail(), At: time.Now()}},
+				Registration: listenerwire.CatchupHeadRegistration{ID: newChangeID(), Identity: identity, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{Seq: r.writer.MailboxTail(), At: time.Now()}}},
 				Follows:      []string{}, Change: listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
 				Parts: 1,
 				Lost:  listenerwire.CatchupLostKept,
 			}
 			lost.Change.ID = lost.Registration.ID
 			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, lost, creation))
-			r.start("a", 0, replicaConfig{})
-			manifestMeetsARecoveryState(t, r, c)
+			clock := &collectionClock{}
+			r.start("a", 0, replicaConfig{now: clock.now})
+			manifestMeetsARecoveryState(t, r, c, clock)
 		}},
 		{"(25l) an acknowledged registration's commit at the soft limit", func(t *testing.T, r *rig) {
 			a := r.start("a", 0, replicaConfig{env: softLimitEnv()})
@@ -324,6 +325,31 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			row.run(t, newRig(t, rigConfig{}))
 		})
+	}
+}
+
+// equalRegistrationOver runs a (24h) row on the unknown history of resolution fixture history: the
+// registration of the context's accepted set sent without acknowledges is answered the unknown
+// challenge that binds the head and commits nothing, and only that registration sent again with
+// acknowledges set to the challenge's binding commits a new registration, whose accepted set is the
+// old one's.
+func equalRegistrationOver(history string) func(t *testing.T, r *rig) {
+	return func(t *testing.T, r *rig) {
+		c := testWrittenResolution(t, r, history).c
+		r.start("a", 0, replicaConfig{})
+		request := c.registerRequest()
+		const what = "the equal registration without acknowledges"
+		challenge := challengeOf(t, r, c, what, request)
+		if challenge.Challenge.Reason != native.ContextChallengeUnknown {
+			t.Errorf("%s was answered %+v, want an unknown challenge", what, challenge.Challenge)
+		}
+		bindsHead(t, r, c, what, challenge)
+		acknowledged := acknowledging(request, challenge.Challenge)
+		result := admitted(t, "the equal registration with acknowledges", c.registerWith(acknowledged))
+		replacedBy(t, r, c, "the equal registration with acknowledges", acknowledged, result)
+		if accepted := r.writer.Head(c.sid, c.ctx).Value.Registration.Accepted; len(accepted) != 0 {
+			t.Errorf("the new registration accepts %v, want the old one's empty set", accepted)
+		}
 	}
 }
 
@@ -382,10 +408,11 @@ func foundOverALostHead(t *testing.T, r *rig) (*contextClient, listenerwire.Catc
 }
 
 // manifestMeetsARecoveryState sends c a registration in parts, a topic text and the context's
-// staged authority parts and then its manifest, and fails t unless the manifest is answered the
-// challenge with no confirmation, witness record, copy of a staged part or store again of a text
-// (case 25m).
-func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient) {
+// staged authority parts, moves the replica's clock past the age at which a change stores its texts
+// again, so the text's key is old enough for a store to write it, and then sends its manifest. It
+// fails t unless the manifest is answered the challenge with no confirmation, witness record, copy of
+// a staged part or store again of a text (case 25m).
+func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient, clock *collectionClock) {
 	t.Helper()
 	change := newChangeID()
 	text, err := listenerwire.EncodeCatchupTopicText(alphaTopic)
@@ -408,12 +435,21 @@ func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient) {
 	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
 		t.Fatal(err)
 	}
+	topicKey := collectionTopic(t, c.ctx, alphaTopic)
+	textBefore, held := collectionKey(t, r, topicKey)
+	if !held {
+		t.Fatalf("the part request stored no text under %s", topicKey)
+	}
+	clock.advance(catchup.TextRestoreAge + time.Hour)
 	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	manifest := manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), alphaTopic)
 	answer := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifest)
 	challenge := challenged(t, "the manifest that meets a recovery state", answer)
 	if challenge.Challenge.Revision != revision {
 		t.Errorf("the manifest was answered %+v, want the challenge of the head at %d", challenge.Challenge, revision)
+	}
+	if textAfter, _ := collectionKey(t, r, topicKey); textAfter.Sequence != textBefore.Sequence {
+		t.Errorf("the manifest that meets a recovery state stored the text %s again, at %d after %d", topicKey, textAfter.Sequence, textBefore.Sequence)
 	}
 	committedNothing(t, r, c, "the manifest that meets a recovery state", revision, before)
 	authorityAfter, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, authority)

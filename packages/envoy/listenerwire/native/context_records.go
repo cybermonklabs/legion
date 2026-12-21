@@ -12,8 +12,9 @@ import (
 
 // The keys of a session context's records in the envoy_context_records bucket, the topic digest
 // that names a topic's text, the history digest a challenge's binding names, and the codecs of the
-// session's context operation: the commit answer, the challenge answer with its binding, and the
-// part request, the manifest, the part answer and the refusal answer of a change in parts.
+// session's context operation: the commit answer with its watermark, the challenge answer with its
+// binding and the binding's retirement pair, and the part request, the manifest, the part answer
+// and the refusal answer of a change in parts.
 // They are the twins of packages/contracts' src/envoy-native-context-records.ts, and
 // fixtures/envoy-native/context-records.json holds both languages to the same keys and bytes. The
 // values these keys hold, and their maxima, are the catch-up service's contracts, and none is read
@@ -28,7 +29,7 @@ import (
 // characters and the change id, 128 random bits, as 32; every number a whole number in decimal from
 // 0 to JSONSequenceMax; and a time as its canonical text (canonicalTime), but a binding's at and a
 // challenge answer's generation_seen, which have exactly nine fraction digits (bindingTimeLayout).
-// Each decoder refuses text checkJSONText refuses, a v other than ContextChangeVersion, a missing or
+// Each decoder refuses text CheckJSONText refuses, a v other than ContextChangeVersion, a missing or
 // unknown field, a value of another form and an encoding past its maximum, and each encoder refuses
 // what its decoder refuses. A decoder takes an object's fields in any order, and an encoder writes
 // them in its own, so a form's decoded value encodes to one text.
@@ -194,24 +195,68 @@ type contextWatermarkWire struct {
 	At  string `json:"at"`
 }
 
+// EncodeContextWatermark writes w on its own, {"seq","at"}, the text a commit answer holds,
+// refusing what DecodeContextWatermark refuses.
+func EncodeContextWatermark(w ContextWatermark) ([]byte, error) {
+	raw, err := encodeRecord(contextWatermarkWire{Seq: w.Seq, At: canonicalTime(w.At)})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextWatermark(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// DecodeContextWatermark reads a watermark on its own: seq, a mailbox tail, a whole number from 0
+// to JSONSequenceMax, and at, a time in its canonical text other than the zero time. The form that
+// holds it bounds its encoding.
+func DecodeContextWatermark(raw []byte) (ContextWatermark, error) {
+	r := readRecord("context watermark", raw, 0)
+	r.keys([]string{"seq", "at"})
+	w := ContextWatermark{Seq: r.integer("seq", JSONSequenceMax), At: r.time("at")}
+	if err := r.failed(); err != nil {
+		return ContextWatermark{}, err
+	}
+	return w, nil
+}
+
+// nestedPiece is the piece the member name of r's record holds, which decode reads from the
+// member's own raw text, so the piece keeps every refusal it has on its own.
+func nestedPiece[T any](r *recordReader, name string, decode func([]byte) (T, error)) T {
+	var piece T
+	if r.failed() != nil {
+		return piece
+	}
+	piece, err := decode(r.fields[name])
+	if err != nil {
+		r.fail("%s: %s", name, strings.TrimPrefix(err.Error(), "native: "))
+	}
+	return piece
+}
+
 type contextCommitAnswerWire struct {
-	V                  int                  `json:"v"`
-	Change             string               `json:"change"`
-	Seq                uint64               `json:"seq"`
-	RegistrationSeq    uint64               `json:"registration_seq"`
-	RegistrationStream string               `json:"registration_stream"`
-	Watermark          contextWatermarkWire `json:"watermark"`
+	V                  int             `json:"v"`
+	Change             string          `json:"change"`
+	Seq                uint64          `json:"seq"`
+	RegistrationSeq    uint64          `json:"registration_seq"`
+	RegistrationStream string          `json:"registration_stream"`
+	Watermark          json.RawMessage `json:"watermark"`
 }
 
 // EncodeContextCommitAnswer writes a, refusing what DecodeContextCommitAnswer refuses.
 func EncodeContextCommitAnswer(a ContextCommitAnswer) ([]byte, error) {
+	watermark, err := EncodeContextWatermark(a.Watermark)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := encodeRecord(contextCommitAnswerWire{
 		V:                  ContextChangeVersion,
 		Change:             a.Change,
 		Seq:                a.Seq,
 		RegistrationSeq:    a.RegistrationSeq,
 		RegistrationStream: a.RegistrationStream,
-		Watermark:          contextWatermarkWire{Seq: a.Watermark.Seq, At: canonicalTime(a.Watermark.At)},
+		Watermark:          watermark,
 	}, a.Change, a.RegistrationStream)
 	if err != nil {
 		return nil, err
@@ -234,11 +279,7 @@ func DecodeContextCommitAnswer(raw []byte) (ContextCommitAnswer, error) {
 		RegistrationSeq:    r.landedSeq("registration_seq"),
 		RegistrationStream: r.matching("registration_stream", isDigestHex, "64 lowercase hexadecimal characters"),
 	}
-	if r.failed() == nil {
-		w := r.object("watermark", r.fields["watermark"])
-		w.keys([]string{"seq", "at"})
-		a.Watermark = ContextWatermark{Seq: w.integer("seq", JSONSequenceMax), At: w.time("at")}
-	}
+	a.Watermark = nestedPiece(r, "watermark", DecodeContextWatermark)
 	if err := r.failed(); err != nil {
 		return ContextCommitAnswer{}, err
 	}
@@ -410,7 +451,11 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	wire := contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts}
 	texts := []string{m.Change, m.Kind}
 	if m.Acknowledges != nil {
-		wire.Acknowledges = m.Acknowledges.wire()
+		acknowledges, err := m.Acknowledges.wire()
+		if err != nil {
+			return nil, err
+		}
+		wire.Acknowledges = acknowledges
 		texts = append(texts, m.Acknowledges.texts()...)
 	}
 	raw, err := encodeRecord(wire, texts...)
@@ -652,18 +697,44 @@ type contextRetirementWire struct {
 	Stream string `json:"stream"`
 }
 
-type contextBindingWire struct {
-	Context    string                 `json:"context"`
-	Generation string                 `json:"generation"`
-	Revision   uint64                 `json:"revision"`
-	State      string                 `json:"state"`
-	History    string                 `json:"history"`
-	Reason     string                 `json:"reason"`
-	Retirement *contextRetirementWire `json:"retirement,omitempty"`
-	At         string                 `json:"at"`
+// EncodeContextRetirementPair writes p on its own, {"seq","stream"}, the text a retired binding
+// holds, refusing what DecodeContextRetirementPair refuses.
+func EncodeContextRetirementPair(p ContextRetirementPair) ([]byte, error) {
+	raw, err := encodeRecord(contextRetirementWire{Seq: p.Seq, Stream: p.Stream}, p.Stream)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextRetirementPair(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
-func (b ContextBinding) wire() *contextBindingWire {
+// DecodeContextRetirementPair reads a retirement pair on its own: seq, a whole number from 0 to
+// JSONSequenceMax, and stream, a stream identity (ValidStreamID). The form that holds it bounds its
+// encoding.
+func DecodeContextRetirementPair(raw []byte) (ContextRetirementPair, error) {
+	r := readRecord("context retirement pair", raw, 0)
+	r.keys([]string{"seq", "stream"})
+	p := ContextRetirementPair{Seq: r.integer("seq", JSONSequenceMax), Stream: r.streamIdentity("stream")}
+	if err := r.failed(); err != nil {
+		return ContextRetirementPair{}, err
+	}
+	return p, nil
+}
+
+type contextBindingWire struct {
+	Context    string          `json:"context"`
+	Generation string          `json:"generation"`
+	Revision   uint64          `json:"revision"`
+	State      string          `json:"state"`
+	History    string          `json:"history"`
+	Reason     string          `json:"reason"`
+	Retirement json.RawMessage `json:"retirement,omitempty"`
+	At         string          `json:"at"`
+}
+
+func (b ContextBinding) wire() (*contextBindingWire, error) {
 	w := &contextBindingWire{
 		Context:    b.Context,
 		Generation: b.Generation,
@@ -674,9 +745,13 @@ func (b ContextBinding) wire() *contextBindingWire {
 		At:         formatBindingTime(b.At),
 	}
 	if b.Retirement != nil {
-		w.Retirement = &contextRetirementWire{Seq: b.Retirement.Seq, Stream: b.Retirement.Stream}
+		retirement, err := EncodeContextRetirementPair(*b.Retirement)
+		if err != nil {
+			return nil, err
+		}
+		w.Retirement = retirement
 	}
-	return w
+	return w, nil
 }
 
 // texts is b's text fields, which encodeRecord checks are UTF-8.
@@ -705,9 +780,8 @@ func (r *recordReader) contextBinding() ContextBinding {
 		case b.Reason == ContextChallengeRetired && !r.has("retirement"):
 			r.fail("a retired binding names no retirement")
 		case b.Reason == ContextChallengeRetired:
-			pair := r.object("retirement", r.fields["retirement"])
-			pair.keys([]string{"seq", "stream"})
-			b.Retirement = &ContextRetirementPair{Seq: pair.integer("seq", JSONSequenceMax), Stream: pair.streamIdentity("stream")}
+			pair := nestedPiece(r, "retirement", DecodeContextRetirementPair)
+			b.Retirement = &pair
 		case r.has("retirement"):
 			r.fail("an unknown binding names a retirement")
 		}
@@ -720,7 +794,11 @@ func (r *recordReader) contextBinding() ContextBinding {
 // generation, revision, state, history, reason, retirement and at. It refuses what
 // DecodeContextBinding refuses.
 func EncodeContextBinding(b ContextBinding) ([]byte, error) {
-	raw, err := encodeRecord(b.wire(), b.texts()...)
+	wire, err := b.wire()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := encodeRecord(wire, b.texts()...)
 	if err != nil {
 		return nil, err
 	}
@@ -755,7 +833,7 @@ func jsonName(raw []byte) string {
 	return name
 }
 
-// scanJSONValue scans the JSON value that starts at i in raw, text checkJSONText and encoding/json
+// scanJSONValue scans the JSON value that starts at i in raw, text CheckJSONText and encoding/json
 // took: the index just past it, and the first member name, in the order of the text, that an
 // object in it names a second time, its escapes decoded, and whether there is one. The TypeScript
 // twin is scanJsonValue in src/envoy-native-context-records.ts.
@@ -808,7 +886,7 @@ type jsonMember struct {
 	value []byte
 }
 
-// jsonMembers is each member of the JSON object raw holds, text checkJSONText and encoding/json
+// jsonMembers is each member of the JSON object raw holds, text CheckJSONText and encoding/json
 // took, in the order of the text.
 func jsonMembers(raw []byte) []jsonMember {
 	var members []jsonMember
@@ -905,7 +983,11 @@ type contextChallengeWire struct {
 // EncodeContextChallenge writes a challenge answer, generation_seen last where a names one,
 // refusing what DecodeContextChallenge refuses.
 func EncodeContextChallenge(a ContextChallenge) ([]byte, error) {
-	wire := contextChallengeWire{V: ContextChangeVersion, Change: a.Change, Challenge: a.Challenge.wire()}
+	challenge, err := a.Challenge.wire()
+	if err != nil {
+		return nil, err
+	}
+	wire := contextChallengeWire{V: ContextChangeVersion, Change: a.Change, Challenge: challenge}
 	if !a.GenerationSeen.IsZero() {
 		wire.GenerationSeen = formatBindingTime(a.GenerationSeen)
 	}

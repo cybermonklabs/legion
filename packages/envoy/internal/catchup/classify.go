@@ -45,7 +45,7 @@ type Class struct {
 	Kind       ClassKind
 	Row        int
 	Resolution contextstate.Resolution
-	Pair       listenerwire.CatchupHeadPair
+	Pair       native.ContextRetirementPair
 	Change     string
 	Watermark  listenerwire.CatchupHeadWatermark
 }

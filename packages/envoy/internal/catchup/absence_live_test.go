@@ -288,10 +288,10 @@ func TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResol
 	}
 	h := r.writer.Head(u.sid, u.ctx)
 	stream := r.writer.RegistrationStream()
-	if h.Value == nil || h.Value.Registration.Seq == nil {
+	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil {
 		t.Fatalf("admission's count left the registration unconfirmed: %+v", h)
 	}
-	if got := *h.Value.Registration.Seq; got != cut || h.Value.Registration.Stream != stream {
+	if got := h.Value.Registration.Seq; got != cut || h.Value.Registration.Stream != stream {
 		t.Fatalf("admission's count confirmed the registration at %d of %s, want its own record at %d of %s", got, h.Value.Registration.Stream, cut, stream)
 	}
 	if w := h.Value.Registration.Witness; w == nil || w.Seq != cut || w.Stream != stream {

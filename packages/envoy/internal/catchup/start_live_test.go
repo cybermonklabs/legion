@@ -171,6 +171,8 @@ func TestTheServiceWaitsForCatchupRetirementsAndNeverCreatesIt(t *testing.T) {
 	requireNoConsumerCreate(t, "the service started on "+topology.CatchupRetirementsDurable, proxy.TakeSubjects(t))
 }
 
+// The service refuses to start under a catchup-retirements durable that differs from the one
+// storage provisions, naming the durable, is then unhealthy, and leaves the durable as it was made.
 func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -211,7 +213,25 @@ func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 			}
 			proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 			service := catchuptest.New(t, cluster, catchup.NATSURLsSetting+"="+proxy.URL())
-			err := service.Start(testnats.Context(t))
+			started := make(chan error, 1)
+			go func() { started <- service.Start(testnats.Context(t)) }()
+			// A start that took the durable reads the queue's durable next, which a refused start
+			// never reaches, and may then wait for the durable it took until the test's deadline.
+			queueRead := "$JS.API.CONSUMER.INFO." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable
+			var subjects []string
+			returned := testwait.Until(t, "the start to return, or to read the queue's durable", func() (*error, bool) {
+				select {
+				case err := <-started:
+					return &err, true
+				default:
+				}
+				subjects = append(subjects, proxy.TakeSubjects(t)...)
+				return nil, slices.Contains(subjects, queueRead)
+			})
+			if returned == nil {
+				t.Fatalf("the start on a durable %s with %s read the queue's durable %s, which a refused start never reaches, and has not returned", topology.CatchupRetirementsDurable, row.name, topology.CatchupRequestsDurable)
+			}
+			err := *returned
 			if err == nil || !strings.Contains(err.Error(), "durable "+topology.CatchupRetirementsDurable+" of stream "+bus.Stream) {
 				t.Fatalf("the start on a durable %s with %s returned %v, want a refusal naming the durable", topology.CatchupRetirementsDurable, row.name, err)
 			}
@@ -220,7 +240,7 @@ func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 				t.Fatalf("the refused service reports %+v, want unhealthy with its refusal", health)
 			}
 			requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
-			requireNoConsumerCreate(t, "the refused service", proxy.TakeSubjects(t))
+			requireNoConsumerCreate(t, "the refused service", append(subjects, proxy.TakeSubjects(t)...))
 			admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open the operator's JetStream: %v", err)

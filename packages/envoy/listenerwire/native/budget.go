@@ -133,7 +133,7 @@ func appendStoredReadItem(out []byte, item StoredReadItem) ([]byte, error) {
 		return nil, err
 	}
 	out = append(out, `,"subject":`...)
-	out = appendJSONString(out, item.Subject)
+	out = AppendJSONString(out, item.Subject)
 	out = append(out, `,"stored_at":"`...)
 	out = append(out, stamp...)
 	out = append(out, `","envelope":"`...)
@@ -153,7 +153,7 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 	if len(page.Messages) > StoredReadPageMaxItems {
 		return nil, fmt.Errorf("native: a page holds at most %d messages", StoredReadPageMaxItems)
 	}
-	out := appendJSONString([]byte(`{"stream_id":`), page.StreamID)
+	out := AppendJSONString([]byte(`{"stream_id":`), page.StreamID)
 	out = append(out, `,"messages":[`...)
 	var err error
 	for i, item := range page.Messages {
@@ -176,7 +176,7 @@ func EncodeStoredReadPage(page StoredReadPage) ([]byte, error) {
 			return nil, fmt.Errorf("native: %q is no catch-up gap kind", page.Gap.Kind)
 		}
 		out = append(out, `{"kind":`...)
-		out = appendJSONString(out, page.Gap.Kind)
+		out = AppendJSONString(out, page.Gap.Kind)
 		out = append(out, `,"first_seq":`...)
 		if out, err = appendJSONSequence(out, page.Gap.FirstSeq); err != nil {
 			return nil, err

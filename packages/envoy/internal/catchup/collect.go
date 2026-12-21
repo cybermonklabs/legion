@@ -65,9 +65,9 @@ type collector struct {
 	markerTTL  string
 }
 
-// collector is the replica's collection at the ages of R7.
+// collector is the replica's collection at the ages of R7, a pass every passEvery.
 func (s *Service) collector() collector {
-	return collector{s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: collectionEvery, markerTTL: collectionMarkerTTL}
+	return collector{s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: s.passEvery, markerTTL: collectionMarkerTTL}
 }
 
 // runCollection runs collection passes until ctx ends, when it returns nil (run). A pass that fails
@@ -864,7 +864,7 @@ func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client,
 // reg begins on its head subject: reg's pair mapped through chain to its identity now, or sequence 1
 // when the chain reaches no identity whose registration_stream is reg's, or reg names no pair.
 func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.CatchupHeadRegistration) uint64 {
-	if reg.Seq == nil {
+	if reg.ContextRetirementPair == nil {
 		return 1
 	}
 	identities := []string{chain.Identity}
@@ -875,7 +875,7 @@ func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.Ca
 		if stream, err := native.RegistrationStream(identity); err != nil || stream != reg.Stream {
 			continue
 		}
-		if mapped, ok := chain.Map(identity, *reg.Seq); ok {
+		if mapped, ok := chain.Map(identity, reg.Seq); ok {
 			return max(mapped, 1)
 		}
 	}
@@ -919,7 +919,7 @@ func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *colle
 			continue
 		}
 		v := r.value
-		confirmation := v.Change.Kind == listenerwire.CatchupChangeRegistration && v.Registration.Seq != nil
+		confirmation := v.Change.Kind == listenerwire.CatchupChangeRegistration && v.Registration.ContextRetirementPair != nil
 		commit := v.Change.ID != previous && v.Collect == nil && !confirmation
 		previous = v.Change.ID
 		if commit && now.Sub(r.at) <= p.c.deleteAge {

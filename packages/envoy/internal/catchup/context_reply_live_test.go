@@ -253,12 +253,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	}
 	keys := "$KV." + native.ContextRecordsBucket + "." + ckey + "."
 	headKey := catchuptest.HeadKey(t, rigSession, c.ctx)
-	replies := map[string]bool{}
-	for _, d := range drops {
-		if d.reply != "" {
-			replies[d.reply] = true
-		}
-	}
+	replies := repliesOf(drops)
 	requireDropped(t, logs, a, mark, func(subject string) bool {
 		// A read writes nothing, so a served read shows only as its answer on the delivery's reply.
 		return replies[subject] || subject == headKey || strings.HasPrefix(subject, keys) ||
@@ -279,9 +274,10 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 }
 
 // No store-account user may publish a session's request: the server refuses, by its permissions,
-// the unfollow of a registered context of the rig session with an _R_. reply from each of the
-// cluster's answering, storage, writer, operator, daemon and Dispatch users, so no forged request
-// reaches the service, and the context's head does not move.
+// the unfollow of a registered context of the rig session from each of the cluster's answering,
+// storage, writer, operator, daemon and Dispatch users, once with no reply, which only the user's
+// grant can refuse, and once with an _R_. reply, which the server refuses for any client. No forged
+// request reaches the service: the context's head and the bucket's last sequence do not move.
 func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 	const token = "infra"
 	identity := bus.ListenerSpelling("dispatch.example.internal")
@@ -290,6 +286,7 @@ func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic, betaTopic)
 	head := r.writer.Head(rigSession, c.ctx)
+	last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	subject := c.subject(listenerwire.CatchupVerbUnfollow)
 	body := encode(t, listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}})
 	for _, user := range []struct {
@@ -304,11 +301,17 @@ func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 		{"dispatch", r.cluster.Dispatch(t, identity)},
 	} {
 		t.Run(user.name, func(t *testing.T) {
+			// A connection's last error keeps a refusal after a later publish the server takes, so
+			// each publish has a connection of its own.
+			requirePublishRefused(t, r.cluster.Connect(t, 1, user.user), subject, body)
 			requirePublishRefused(t, r.cluster.Connect(t, 1, user.user), subject, body, listenerwire.CatchupImportReplyPrefix+"forged."+user.name)
 		})
 	}
 	if after := r.writer.Head(rigSession, c.ctx); after.Revision != head.Revision {
 		t.Errorf("the head moved from revision %d to %d after the store-account users' publishes", head.Revision, after.Revision)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != last {
+		t.Errorf("the bucket's last sequence moved from %d to %d after the store-account users' publishes", last, after)
 	}
 }
 
@@ -317,8 +320,8 @@ func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 // subject. That daemon's request, with a reply under its reply prefix, gets the read's answer. A
 // writer's push consumer's delivery of the body with its $JS.ACK. reply, that daemon's publish with
 // no reply, its publish with a reply under nats.go's _INBOX., and its publish with a reply under the
-// other token's reply prefix each get no answer: the replica logs each refusal and sends no request
-// that names ENVOY_MAILBOXES, the stream the read reads.
+// other token's reply prefix each get no answer: the replica logs each refusal, publishes nothing on
+// any of their replies and sends no request that names ENVOY_MAILBOXES, the stream the read reads.
 func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 	r := newRig(t, rigConfig{daemonTokens: []string{infraToken, opsToken}})
 	logs := &logLines{}
@@ -362,11 +365,23 @@ func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 	if err := daemon.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the daemon's publishes: %v", err)
 	}
-	requireDropped(t, logs, a, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, drops...)
+	replies := repliesOf(drops)
+	requireDropped(t, logs, a, mark, func(subject string) bool { return replies[subject] || strings.Contains(subject, native.MailboxStream) }, drops...)
 }
 
 // sent is a request the test sent to an endpoint: its caller kind, its subject and its reply.
 type sent struct{ kind, subject, reply string }
+
+// repliesOf is the set of non-empty replies among drops: an answer to a dropped request goes there.
+func repliesOf(drops []sent) map[string]bool {
+	replies := map[string]bool{}
+	for _, d := range drops {
+		if d.reply != "" {
+			replies[d.reply] = true
+		}
+	}
+	return replies
+}
 
 // replicaMark is how many subjects a replica had published on its connections, and on its pinned
 // connection, at a moment of the test.

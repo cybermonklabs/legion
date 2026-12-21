@@ -153,42 +153,42 @@ func topicRefusal(sid string, topics []string) error {
 // commitAnswer is the commit answer of change, whose record landed at seq, under the registration
 // whose resolved pair is pair and whose captured triple is watermark, never the stream's identity
 // now, so every replica and every retry answers the same.
-func commitAnswer(change string, seq uint64, pair listenerwire.CatchupHeadPair, watermark listenerwire.CatchupHeadWatermark) native.ContextCommitAnswer {
+func commitAnswer(change string, seq uint64, pair native.ContextRetirementPair, watermark listenerwire.CatchupHeadWatermark) native.ContextCommitAnswer {
 	return native.ContextCommitAnswer{
 		Change:             change,
 		Seq:                seq,
 		RegistrationSeq:    pair.Seq,
 		RegistrationStream: pair.Stream,
-		Watermark:          native.ContextWatermark{Seq: watermark.Seq, At: watermark.At},
+		Watermark:          watermark.ContextWatermark,
 	}
 }
 
 // birthPair is the birth pair of reg, the pair its confirmation names.
-func birthPair(change string, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupHeadPair, error) {
-	if reg.Seq == nil {
-		return listenerwire.CatchupHeadPair{}, fmt.Errorf("the change %s names the registration %s, which no confirmation positions", change, reg.ID)
+func birthPair(change string, reg listenerwire.CatchupHeadRegistration) (native.ContextRetirementPair, error) {
+	if reg.ContextRetirementPair == nil {
+		return native.ContextRetirementPair{}, fmt.Errorf("the change %s names the registration %s, which no confirmation positions", change, reg.ID)
 	}
-	return listenerwire.CatchupHeadPair{Seq: *reg.Seq, Stream: reg.Stream}, nil
+	return *reg.ContextRetirementPair, nil
 }
 
 // foundPair is the pair the resolver gives reg against the evidence of h's context (resolve, with
 // no landing wait and no sync), for a found change whose own record repeats reg, never reg's birth
 // pair. A registration the resolver gives unknown is refused unknown, naming no position; one it
 // gives unavailable answers unavailable with its retry.
-func (s *Service) foundPair(ctx context.Context, conn *bus.Client, h head, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupHeadPair, error) {
+func (s *Service) foundPair(ctx context.Context, conn *bus.Client, h head, reg listenerwire.CatchupHeadRegistration) (native.ContextRetirementPair, error) {
 	resolution, err := s.resolve(ctx, conn, h, reg, reg.Identity)
 	if err != nil {
-		return listenerwire.CatchupHeadPair{}, err
+		return native.ContextRetirementPair{}, err
 	}
 	switch {
 	case resolution.Outcome == listenerwire.CatchupResolutionPair && resolution.Pair != nil:
 		return *resolution.Pair, nil
 	case resolution.Outcome == listenerwire.CatchupResolutionUnknown:
-		return listenerwire.CatchupHeadPair{}, refusedWith(listenerwire.CatchupRefusalUnknown)
+		return native.ContextRetirementPair{}, refusedWith(listenerwire.CatchupRefusalUnknown)
 	}
 	s.logger.Warn("catch-up answers a found context change unavailable: it could not resolve the registration the change repeats",
 		"session", h.sid, "context", h.cid, "registration", reg.ID, "cause", resolution.Cause)
-	return listenerwire.CatchupHeadPair{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
+	return native.ContextRetirementPair{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 }
 
 // foundAnswer is the commit answer of change, whose own record landed at seq and repeats reg, under
@@ -727,7 +727,7 @@ func registrationHead(h head, change, origin string, accepted []string, parts ui
 			ID:        change,
 			Identity:  identity,
 			Accepted:  accepted,
-			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: pair.identity, Seq: pair.tail, At: pair.at},
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: pair.identity, ContextWatermark: native.ContextWatermark{Seq: pair.tail, At: pair.at}},
 		},
 		Follows: accepted,
 		Change:  listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches(before, accepted, named)},
@@ -757,8 +757,8 @@ func (s *Service) appendRegistration(ctx context.Context, conn *bus.Client, h he
 	}
 	seq, revision := status.LastSequence+1, g+1
 	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &revision, &revision
-	confirmed.Registration.Seq, confirmed.Registration.Stream = &seq, stream
-	confirmed.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: confirmed.Registration.Identity, Stream: stream, Seq: seq}
+	confirmed.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: stream}
+	confirmed.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: confirmed.Registration.Identity, ContextRetirementPair: *confirmed.Registration.ContextRetirementPair}
 	body, err := listenerwire.EncodeCatchup(confirmed)
 	if err != nil {
 		return 0, err
@@ -857,7 +857,7 @@ func (s *Service) registrationOfChange(ctx context.Context, conn *bus.Client, h 
 		if !found {
 			return listenerwire.CatchupHeadRegistration{}, false, fmt.Errorf("the registration %s on %s holds no confirmation the stream still holds", change, subject)
 		}
-		if confirmation.value.Registration.Seq != nil {
+		if confirmation.value.Registration.ContextRetirementPair != nil {
 			return confirmation.value.Registration, true, nil
 		}
 		from = confirmation.seq + 1
@@ -869,7 +869,7 @@ func (s *Service) registrationOfChange(ctx context.Context, conn *bus.Client, h 
 // that pair's sequence, the triple reg captured, its mailbox_stream_id included, never a capture of
 // today, the transfer reg activated, and the first watermark (firstWatermark). A retry of a
 // registration so returns the triple its descriptor holds.
-func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid, cid, change string, resolved listenerwire.CatchupHeadPair, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupRegisterResult, error) {
+func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid, cid, change string, resolved native.ContextRetirementPair, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupRegisterResult, error) {
 	accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, resolved.Seq, reg)
 	if err != nil {
 		return listenerwire.CatchupRegisterResult{}, err
@@ -1028,7 +1028,7 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 		commit, err := s.unregistered(ctx, conn, c.head, change, retirement)
 		return step2{commit: commit, answered: true}, err
 	}
-	var resolved *listenerwire.CatchupHeadPair
+	var resolved *native.ContextRetirementPair
 	if c.class.Kind == ClassRegistered {
 		resolved = &c.class.Pair
 	}
@@ -1059,13 +1059,15 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 // changeTopics commits change, a follow or an unfollow of topics by context cid of session sid,
 // and answers its commit answer. The first read of the head comes before step 1, so a change of a
 // context with no registration stores nothing (unregistered). A follow then stores each topic's
-// text (step 1). Step 2 (changeStep2) resolves the registration in force, stores again each text
-// the change touches whose key is older than textRestoreAge (storeTexts, refreshTexts), and writes
-// the commit on the revision it classified: the head in force with the follows after the change,
-// each touched topic with whether the context follows it after and followed it just before, past
-// listenerwire.CatchupTopicsMax refused too_many_topics with no write. A commit another write came
-// before decides again. The first read and step 1 are one attempt, and each turn of step 2
-// another, each on the pinned connection standing at its start.
+// text (step 1) unless the follows after it on that read pass listenerwire.CatchupTopicsMax, so a
+// follow past the limit stores no text. Step 2 (changeStep2) resolves the registration in force and
+// decides on the revision it classified: a change whose follows after it pass
+// listenerwire.CatchupTopicsMax is refused too_many_topics before it stores anything; any other
+// stores again each text the change touches whose key is older than textRestoreAge (storeTexts,
+// refreshTexts) and writes the commit: the head in force with the follows after the change, each
+// touched topic with whether the context follows it after and followed it just before. A commit
+// another write came before decides again. The first read and step 1 are one attempt, and each turn
+// of step 2 another, each on the pinned connection standing at its start.
 func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listenerwire.CatchupContextChangeKind, change string, topics []string) (native.ContextCommitAnswer, error) {
 	digests, err := topicDigests(topics)
 	if err != nil {
@@ -1082,7 +1084,7 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 	if !h.registered() {
 		return s.unregistered(ctx, conn, h, change, false)
 	}
-	if kind == listenerwire.CatchupChangeFollow {
+	if kind == listenerwire.CatchupChangeFollow && len(followsAfter(kind, h.value.Follows, digests)) <= listenerwire.CatchupTopicsMax {
 		if err := s.storeTexts(ctx, conn, sid, cid, topics); err != nil {
 			return native.ContextCommitAnswer{}, err
 		}
@@ -1099,6 +1101,12 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		if decided.again {
 			continue
 		}
+		h := decided.c.head
+		before := h.value.Follows
+		after := followsAfter(kind, before, digests)
+		if len(after) > listenerwire.CatchupTopicsMax {
+			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
+		}
 		if kind == listenerwire.CatchupChangeFollow {
 			err = s.storeTexts(ctx, conn, sid, cid, topics)
 		} else {
@@ -1106,17 +1114,6 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		}
 		if err != nil {
 			return native.ContextCommitAnswer{}, err
-		}
-		h := decided.c.head
-		before := h.value.Follows
-		var after []string
-		if kind == listenerwire.CatchupChangeFollow {
-			after = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(before), digests...))))
-		} else {
-			after = slices.DeleteFunc(slices.Clone(before), func(digest string) bool { return slices.Contains(digests, digest) })
-		}
-		if len(after) > listenerwire.CatchupTopicsMax {
-			return native.ContextCommitAnswer{}, contextRule(native.ContextRefusalTooManyTopics)
 		}
 		value := h.kept()
 		value.StatusBefore, value.Follows = value.Status, after
@@ -1128,13 +1125,22 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 	}
 }
 
+// followsAfter is the digests a context that follows before follows after a change of kind that
+// names digests, in bytewise order.
+func followsAfter(kind listenerwire.CatchupContextChangeKind, before, digests []string) []string {
+	if kind == listenerwire.CatchupChangeFollow {
+		return slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(before), digests...))))
+	}
+	return slices.DeleteFunc(slices.Clone(before), func(digest string) bool { return slices.Contains(digests, digest) })
+}
+
 // commitChange writes value, the commit of a change on h, as class, on conn, the attempt's pinned
 // connection, and answers its commit answer under the registration's resolved pair once its record
 // has landed. done is false when the caller decides again: another write came first, the write's
 // answer was lost, or a later value landed over it, in each of which the next step 2 finds the
 // change where it committed. A write whose connection has ended sent nothing, and ends the attempt
 // with its error.
-func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class softlimit.Class, resolved listenerwire.CatchupHeadPair) (native.ContextCommitAnswer, bool, error) {
+func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class softlimit.Class, resolved native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, false, err
@@ -1167,7 +1173,7 @@ func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, va
 // to one, else the pair the resolver gives the registration the own record repeats (foundAnswer),
 // whose unknown or unavailable is the answer, found. A change whose own record the stream no
 // longer holds is found nowhere, and is applied again against the head in force.
-func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head, landed landing, change string, resolved *listenerwire.CatchupHeadPair) (native.ContextCommitAnswer, bool, error) {
+func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head, landed landing, change string, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	if h.change() == change && ownRecord(h.value, h.revision) && landed.seq != 0 {
 		if resolved != nil {
 			return commitAnswer(change, landed.seq, *resolved, h.value.Registration.Watermark), true, nil

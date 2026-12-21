@@ -824,7 +824,10 @@ func TestARequestWhoseStoreIsDelayedPastQAnswersUnavailableWithNoRead(t *testing
 
 // A request whose reply mapping expires before its answer, under a response threshold R the test
 // shortens to 3 seconds, still has its answer published on the reply subject it was stored with,
-// and on no other subject; the session receives none.
+// and on no other subject: from the moment the run holds its answer, the replica publishes on no
+// subject but that one and JetStream's API, whose subjects no subscriber receives. The session
+// receives nothing, neither an answer nor a message on its live subject, since its mailbox holds no
+// copy to frame.
 func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *testing.T) {
 	const threshold = 3 * time.Second
 	r := newRig(t, rigConfig{responseThreshold: threshold})
@@ -852,6 +855,7 @@ func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *t
 		defer mu.Unlock()
 		return reply, reply != ""
 	})
+	held, heldPinned := len(a.subjects(t)), len(a.pinnedSubjects(t))
 	r.idle(c.ctx)
 	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatalf("flush the acknowledged expired-mapping run: %v", err)
@@ -860,8 +864,13 @@ func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *t
 		t.Fatalf("the acknowledged expired-mapping run published %d answers on %s, want 1", n, stored)
 	}
 	testwait.Span(t, time.Second, "an answer the session's expired mapping still delivered would reach it within this span; nothing marks one that does not come")
-	if answers := c.answersOf(id); len(answers) != 0 {
-		t.Errorf("the session received %d answers after its reply mapping expired, want none", len(answers))
+	if log := c.log.all(); len(log) != 0 {
+		t.Errorf("the session received %d messages after its reply mapping expired, the first on %s, want none", len(log), log[0].msg.Subject)
+	}
+	for _, subject := range slices.Concat(a.subjects(t)[held:], a.pinnedSubjects(t)[heldPinned:]) {
+		if subject != stored && !strings.HasPrefix(subject, "$JS.") {
+			t.Errorf("once the run held its answer, the replica published on %s, which is neither the request's stored reply subject %s nor a JetStream API subject", subject, stored)
+		}
 	}
 	for _, subject := range a.subjects(t) {
 		if (strings.HasPrefix(subject, "_R_.") || strings.HasPrefix(subject, "_INBOX")) && subject != stored {
@@ -1233,31 +1242,67 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 	runs.releaseAll()
 }
 
-// Two sessions that choose one request id are each served from their own mailbox: another session
-// sends the id first and is answered, then the rig's session sends the same id on a context of the
-// same id. The first store leaves the id in the queue's duplicate window, so only a store keyed by
-// the request subject's session and context lets the second request in.
+// Two sessions, and two contexts of one session, that choose one request id are each stored under
+// their own authenticated session and context and served from their own mailbox: another session
+// sends the id first, then the rig's session sends it on a context of the same id, and then on a
+// second context. Each run is held at its start, so the three requests stand in the queue together,
+// each in its duplicate window: each is stored on its context's subject under the Nats-Msg-Id
+// <session>.<context>.<request id>, which only a store keyed by the request subject's session and
+// context lets in beside the others, and once released each is answered with its own copy alone.
 func TestTwoSessionsSendingOneRequestIdAreEachServedFromTheirOwnMailbox(t *testing.T) {
 	const otherSession = "ses_takes_another_requests_id"
 	r := newRig(t, rigConfig{sessions: []string{otherSession}})
-	r.start("a", 0, replicaConfig{})
-	ctx := newContext()
 	id := newRequestID()
-	for _, sid := range []string{otherSession, rigSession} {
-		c := r.clientOf(1, sid, ctx)
-		copied := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: ctx})
-		c.send(own(id, 0))
-		answer, at := c.answerOf(id)
-		if result := resultOf(t, "the request of "+sid+" under the shared id", id, answer); result.LastFrameSeq != copied {
-			t.Fatalf("the request of %s ended at %d, want its copy at %d", sid, result.LastFrameSeq, copied)
+	runs := newHeldRuns(heldOnly([]string{id}))
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
+	ctx := newContext()
+	type sender struct {
+		sid, ctx string
+		c        *client
+		copied   uint64
+	}
+	senders := []*sender{{sid: otherSession, ctx: ctx}, {sid: rigSession, ctx: ctx}, {sid: rigSession, ctx: newContext()}}
+	stream, err := r.js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", topology.CatchupRequestsStream, err)
+	}
+	for _, s := range senders {
+		s.c = r.clientOf(1, s.sid, s.ctx)
+		s.copied = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: s.sid, ContextID: s.ctx})
+		before := r.requests().State.LastSeq
+		s.c.send(own(id, 0))
+		seq := testwait.Until(t, "the request of "+s.sid+"."+s.ctx+" to be stored or answered", func() (uint64, bool) {
+			if len(s.c.answersOf(id)) != 0 {
+				return 0, true
+			}
+			last := r.requests().State.LastSeq
+			return last, last > before
+		})
+		if seq == 0 {
+			t.Fatalf("the request of %s.%s under the shared id was answered %+v before its run, want it stored beside the others", s.sid, s.ctx, s.c.answersOf(id))
 		}
-		frames := c.framesOf(id, at)
+		msg, err := stream.GetMsg(testnats.Context(t), seq)
+		if err != nil {
+			t.Fatalf("read the stored request at %d of %s: %v", seq, topology.CatchupRequestsStream, err)
+		}
+		subject, msgID := topology.CatchupRequestsSubjectPrefix+s.sid+"."+s.ctx, s.sid+"."+s.ctx+"."+id
+		if got := msg.Header.Get(native.HeaderNatsMsgID); msg.Subject != subject || got != msgID {
+			t.Errorf("the request of %s.%s was stored on %s under the Nats-Msg-Id %q, want %s under %q", s.sid, s.ctx, msg.Subject, got, subject, msgID)
+		}
+	}
+	runs.releaseAll()
+	for _, s := range senders {
+		answer, at := s.c.answerOf(id)
+		if result := resultOf(t, "the request of "+s.sid+"."+s.ctx+" under the shared id", id, answer); result.LastFrameSeq != s.copied {
+			t.Fatalf("the request of %s.%s ended at %d, want its copy at %d", s.sid, s.ctx, result.LastFrameSeq, s.copied)
+		}
+		frames := s.c.framesOf(id, at)
 		if len(frames) == 0 {
-			t.Fatalf("the request of %s was answered with no frame, want its copy at %d", sid, copied)
+			t.Fatalf("the request of %s.%s was answered with no frame, want its copy at %d", s.sid, s.ctx, s.copied)
 		}
 		for _, d := range frames {
-			if d.frame.MailboxSession != sid || d.frame.MailboxContext != ctx || d.frame.Sequence != copied {
-				t.Fatalf("the request of %s received another mailbox's frame: %+v", sid, d.frame)
+			if d.frame.MailboxSession != s.sid || d.frame.MailboxContext != s.ctx || d.frame.Sequence != s.copied {
+				t.Fatalf("the request of %s.%s received another mailbox's frame: %+v", s.sid, s.ctx, d.frame)
 			}
 		}
 	}

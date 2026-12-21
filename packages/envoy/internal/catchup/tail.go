@@ -86,7 +86,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		result := &listenerwire.CatchupTailResult{
 			MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
 			Registration: listenerwire.CatchupTailRegistration{
-				Change: c.class.Change, Seq: c.class.Pair.Seq, Stream: c.class.Pair.Stream, Watermark: c.class.Watermark,
+				Change: c.class.Change, ContextRetirementPair: c.class.Pair, Watermark: c.class.Watermark,
 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,
 			},
 		}

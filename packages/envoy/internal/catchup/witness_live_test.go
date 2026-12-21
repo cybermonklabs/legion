@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func sameWitness(a, b *listenerwire.CatchupHeadWitness) bool {
 // witnessedBefore fails t unless the records of c's head subject after the re-landed new40 hold a
 // witness record of the registration in force, with pair as its witness and nothing else changed,
 // before the record of change, which keeps that witness. It returns the witness record.
-func witnessedBefore(t *testing.T, r *rig, c *contextClient, registration string, pair listenerwire.CatchupHeadPair, change string) catchuptest.HeadRecord {
+func witnessedBefore(t *testing.T, r *rig, c *contextClient, registration string, pair native.ContextRetirementPair, change string) catchuptest.HeadRecord {
 	t.Helper()
 	var witness *catchuptest.HeadRecord
 	for _, record := range recordsAfter(r, c, 40) {
@@ -74,7 +75,7 @@ func witnessedBefore(t *testing.T, r *rig, c *contextClient, registration string
 }
 
 // answersPair fails t unless result answers change under pair, with seq that pair's sequence.
-func answersPair(t *testing.T, what string, result listenerwire.CatchupRegisterResult, change string, pair listenerwire.CatchupHeadPair) {
+func answersPair(t *testing.T, what string, result listenerwire.CatchupRegisterResult, change string, pair native.ContextRetirementPair) {
 	t.Helper()
 	if result.Commit.Change != change || result.Commit.RegistrationSeq != pair.Seq || result.Commit.RegistrationStream != pair.Stream || result.Commit.Seq != pair.Seq {
 		t.Errorf("%s answered %+v, want change %s at the pair %+v with seq %d", what, result.Commit, change, pair, pair.Seq)
@@ -85,10 +86,10 @@ func answersPair(t *testing.T, what string, result listenerwire.CatchupRegisterR
 // (24d)'s state, whose registration's record landed at old35, ENVOY_NOTIFICATIONS was restored
 // through 33 and the new epoch landed the head again at new40, a follow's step 2 resolves new40 and
 // writes it as the witness record before its commit, which keeps it. After every record above 33
-// has expired, fresh replicas resolve new40 from the witness: the registration's retry answers it,
-// and the registration again commits nothing and answers new40 with the change id in force. With
-// the head retired, and with the head lost, the follow is refused and the registration challenged,
-// and no reader writes a confirmation or a witness record.
+// has expired, fresh replicas resolve new40 from the witness: the registration's retry answers it and
+// commits nothing, and the registration again commits nothing and answers new40 with the change id
+// in force. With the head retired, and with the head lost, the follow is refused and the
+// registration challenged, and no reader writes a confirmation or a witness record.
 func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -109,7 +110,7 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 			state := testWrittenResolution(t, r, "24d")
 			c := state.c
 			registration := registrationOf(t, r, c)
-			new40 := listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+			new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 			if row.state != nil {
 				h := r.writer.Head(c.sid, c.ctx)
 				v := *h.Value
@@ -140,12 +141,14 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 				t.Fatal(err)
 			}
 			b := r.start("b", 1, replicaConfig{})
+			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			answersPair(t, "the registration's retry on a fresh replica", admitted(t, "the registration's retry", c.registerWith(retryOf(registration))), registration.Change, new40)
+			committedNothing(t, r, c, "the registration's retry on a fresh replica", revision, before)
 			if err := b.service.Stop(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
 			r.start("c", 2, replicaConfig{})
-			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			revision, before = r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			again := admitted(t, "the registration again", c.registerWith(c.registerRequest()))
 			answersPair(t, "the registration again", again, registration.Change, new40)
 			committedNothing(t, r, c, "the registration again", revision, before)
@@ -155,17 +158,21 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 
 // A follow's step 2 writes the witness before its commit ((24d) fourth run): no reader resolves the
 // context after the restore until a follow commits 30 hours after it; that follow's step 2 resolves
-// new40 and writes its witness record before the commit, which keeps the witness, and once every
-// record above 33 has expired a fresh replica's registration retry answers new40 from the witness.
+// new40, answers it and writes its witness record before the commit, which keeps the witness, and
+// once every record above 33 has expired a fresh replica's registration retry answers new40 from the
+// witness and commits nothing.
 func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	state := testWrittenResolution(t, r, "24d")
 	c := state.c
 	registration := registrationOf(t, r, c)
-	new40 := listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 	a := r.start("a", 0, replicaConfig{now: func() time.Time { return time.Now().Add(30 * time.Hour) }})
 	follow, refusal := c.followAs(newChangeID(), betaTopic)
 	seq := stored(t, "the follow 30 hours after the restore", follow, refusal)
+	if follow.RegistrationSeq != new40.Seq || follow.RegistrationStream != new40.Stream {
+		t.Errorf("the follow 30 hours after the restore answered the registration %d/%s, want new40 %+v", follow.RegistrationSeq, follow.RegistrationStream, new40)
+	}
 	witnessedBefore(t, r, c, registration.Change, new40, follow.Change)
 	state.expireThrough = seq
 	state.expireRecords(t, r)
@@ -173,7 +180,9 @@ func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.start("b", 1, replicaConfig{})
+	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	answersPair(t, "the registration's retry after new40 expired", admitted(t, "the registration's retry", c.registerWith(retryOf(registration))), registration.Change, new40)
+	committedNothing(t, r, c, "the registration's retry after new40 expired", revision, before)
 }
 
 // Every rewrite of a head keeps the registration's identity and its witness, each null revision
@@ -183,7 +192,7 @@ func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 // record over it, naming the follow's revision, and a retirement keep the registration's identity and
 // the witness. A new logical registration writes a new descriptor with no witness, whose
 // confirmation names its commit's revision; a follow whose records aged out commits again under its
-// change id with a new identity.
+// change id with a new identity, following its topic again.
 func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	state := testWrittenResolution(t, r, "24d")
@@ -191,7 +200,7 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 	h := r.writer.Head(c.sid, c.ctx)
 	registrationIdentity := h.Value.Registration.Identity
 	origin := r.writer.ContextRecordsIdentity()
-	new40 := listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 	f := *h.Value
 	f.StatusBefore = f.Status
 	f.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: origin}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
@@ -206,7 +215,7 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 	collectionDeleted(t, r, orphan, "72h")
 	retirement, refusal := c.retireAs(newChangeID())
 	retirementSeq := stored(t, "the retirement", retirement, refusal)
-	witness := listenerwire.CatchupHeadWitness{Identity: registrationIdentity, Seq: new40.Seq, Stream: new40.Stream}
+	witness := listenerwire.CatchupHeadWitness{Identity: registrationIdentity, ContextRetirementPair: native.ContextRetirementPair{Seq: new40.Seq, Stream: new40.Stream}}
 	sawWitnessRecord, sawCollectionRecord := false, false
 	var followRevision uint64
 	for _, record := range recordsAfter(r, c, fSeq) {
@@ -251,7 +260,7 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 		if v == nil || v.Registration.ID != acknowledged.Change {
 			continue
 		}
-		if v.Registration.Seq == nil {
+		if v.Registration.ContextRetirementPair == nil {
 			commitRevision = record.Revision
 			if v.Registration.Identity.Revision != nil || v.Registration.Witness != nil || v.Change.Identity.Revision != nil || record.Seq != again.Commit.Seq {
 				t.Errorf("the new registration's commit at %d holds %+v, want a new descriptor of null revisions and no witness at %d", record.Seq, v.Registration, again.Commit.Seq)
@@ -260,7 +269,7 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 		}
 		named := listenerwire.CatchupHeadIdentity{Origin: origin, Revision: &commitRevision}
 		if commitRevision == 0 || !sameIdentity(v.Registration.Identity, named) || !sameIdentity(v.Change.Identity, named) ||
-			!sameWitness(v.Registration.Witness, &listenerwire.CatchupHeadWitness{Identity: named, Seq: again.Commit.Seq, Stream: again.Commit.RegistrationStream}) {
+			!sameWitness(v.Registration.Witness, &listenerwire.CatchupHeadWitness{Identity: named, ContextRetirementPair: native.ContextRetirementPair{Seq: again.Commit.Seq, Stream: again.Commit.RegistrationStream}}) {
 			t.Errorf("the new registration's confirmation at %d holds %+v and change %+v, want the identity %+v and its own record's witness", record.Seq, v.Registration, v.Change.Identity, named)
 		}
 	}
@@ -278,12 +287,19 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 	c.unfollowed(gammaTopic)
 	retried, refusal := c.followAs(followed.Change, gammaTopic)
 	retriedSeq := stored(t, "the follow sent again after its records aged out", retried, refusal)
+	gamma, err := native.TopicDigest(gammaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, record := range r.writer.Records(c.sid, c.ctx) {
 		if record.Seq != retriedSeq {
 			continue
 		}
 		if record.Value.Change.ID != followed.Change || record.Value.Change.Identity.Revision != nil || record.Revision == firstRevision {
 			t.Errorf("the follow committed again at %d holds %+v at revision %d, want a new logical commit of %s, not revision %d's", record.Seq, record.Value.Change, record.Revision, followed.Change, firstRevision)
+		}
+		if !slices.Contains(record.Value.Follows, gamma) {
+			t.Errorf("the follow committed again at %d follows %v, want %s among them again", record.Seq, record.Value.Follows, gammaTopic)
 		}
 	}
 }
@@ -316,9 +332,9 @@ func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T
 		if record.Value == nil || record.Value.Registration.ID != again.Commit.Change {
 			continue
 		}
-		if record.Value.Registration.Seq == nil && commit == nil {
+		if record.Value.Registration.ContextRetirementPair == nil && commit == nil {
 			commit = &record
-		} else if record.Value.Registration.Seq != nil && confirmation == nil {
+		} else if record.Value.Registration.ContextRetirementPair != nil && confirmation == nil {
 			confirmation = &record
 		}
 	}
@@ -326,17 +342,17 @@ func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T
 		t.Fatalf("the registration again left no commit and confirmation on its head subject")
 	}
 	v := commit.Value
-	if commit.Seq != again.Commit.RegistrationSeq || v.Registration.Stream != "" || v.Registration.Witness != nil ||
+	if commit.Seq != again.Commit.RegistrationSeq || v.Registration.ContextRetirementPair != nil || v.Registration.Witness != nil ||
 		!sameIdentity(v.Registration.Identity, listenerwire.CatchupHeadIdentity{Origin: origin}) || !sameIdentity(v.Change.Identity, v.Registration.Identity) ||
 		len(v.Registration.Accepted) != listenerwire.CatchupTopicsMax || len(v.Follows) != listenerwire.CatchupTopicsMax || len(v.Change.Topics) != 2*listenerwire.CatchupTopicsMax {
 		t.Errorf("the commit at %d holds %+v, want the answered %d with null registration_seq and registration_stream, a new identity, no witness and 256 accepted, 256 followed and 512 touched topics",
 			commit.Seq, v.Registration, again.Commit.RegistrationSeq)
 	}
-	pair := listenerwire.CatchupHeadPair{Seq: commit.Seq, Stream: r.writer.RegistrationStream()}
+	pair := native.ContextRetirementPair{Seq: commit.Seq, Stream: r.writer.RegistrationStream()}
 	named := listenerwire.CatchupHeadIdentity{Origin: origin, Revision: &commit.Revision}
 	w := confirmation.Value
-	if *w.Registration.Seq != pair.Seq || w.Registration.Stream != pair.Stream || !sameIdentity(w.Registration.Identity, named) || !sameIdentity(w.Change.Identity, named) ||
-		!sameWitness(w.Registration.Witness, &listenerwire.CatchupHeadWitness{Identity: named, Seq: pair.Seq, Stream: pair.Stream}) {
+	if w.Registration.Seq != pair.Seq || w.Registration.Stream != pair.Stream || !sameIdentity(w.Registration.Identity, named) || !sameIdentity(w.Change.Identity, named) ||
+		!sameWitness(w.Registration.Witness, &listenerwire.CatchupHeadWitness{Identity: named, ContextRetirementPair: native.ContextRetirementPair{Seq: pair.Seq, Stream: pair.Stream}}) {
 		t.Errorf("the confirmation at %d holds %+v and change %+v, want the birth pair and witness %+v under the identity %+v", confirmation.Seq, w.Registration, w.Change.Identity, pair, named)
 	}
 	answersPair(t, "the registration again", again, again.Commit.Change, pair)
@@ -348,14 +364,16 @@ func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T
 // A change sent again under its own change id answers new40: the registration found in the head in
 // force, the registration found in an earlier record once a later registration replaced it, the
 // follow found in an earlier record, the follow found over a head that holds no registration once
-// the context retired, and the retirement in force.
+// the context retired, which answers the follow's commit answer and writes nothing, and the
+// retirement in force.
 func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPair(t *testing.T) {
 	type found struct {
+		r            *rig
 		c            *contextClient
 		registration listenerwire.CatchupRegisterRequest
 		follow       string
-		followSeq    uint64
-		new40        listenerwire.CatchupHeadPair
+		followAnswer native.ContextCommitAnswer
+		new40        native.ContextRetirementPair
 	}
 	answers := func(t *testing.T, f found, what string, result *native.ContextCommitAnswer, refusal *native.ContextRefusal, seq uint64) {
 		t.Helper()
@@ -377,12 +395,19 @@ func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPai
 		{"the follow found in an earlier record", func(t *testing.T, f found) {
 			f.c.followed(gammaTopic)
 			result, refusal := f.c.followAs(f.follow, betaTopic)
-			answers(t, f, "the follow's retry after a later follow", result, refusal, f.followSeq)
+			answers(t, f, "the follow's retry after a later follow", result, refusal, f.followAnswer.Seq)
 		}},
 		{"the follow found over a head that holds no registration", func(t *testing.T, f found) {
 			f.c.retired()
+			before := f.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			result, refusal := f.c.followAs(f.follow, betaTopic)
-			answers(t, f, "the follow's retry over the retired head", result, refusal, f.followSeq)
+			answers(t, f, "the follow's retry over the retired head", result, refusal, f.followAnswer.Seq)
+			if !sameCommit(*result, f.followAnswer) {
+				t.Errorf("the follow's retry over the retired head answered %+v, want the follow's commit answer %+v", *result, f.followAnswer)
+			}
+			if after := f.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+				t.Errorf("the follow's retry over the retired head moved the bucket's last sequence from %d to %d", before, after)
+			}
 		}},
 		{"the retirement in force", func(t *testing.T, f found) {
 			retirement := newChangeID()
@@ -395,11 +420,12 @@ func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPai
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			state := testWrittenResolution(t, r, "24d")
-			f := found{c: state.c, registration: registrationOf(t, r, state.c), follow: newChangeID()}
-			f.new40 = listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+			f := found{r: r, c: state.c, registration: registrationOf(t, r, state.c), follow: newChangeID()}
+			f.new40 = native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 			r.start("a", 0, replicaConfig{})
 			result, refusal := f.c.followAs(f.follow, betaTopic)
-			f.followSeq = stored(t, "the follow after the restore", result, refusal)
+			stored(t, "the follow after the restore", result, refusal)
+			f.followAnswer = *result
 			if result.RegistrationSeq != f.new40.Seq || result.RegistrationStream != f.new40.Stream {
 				t.Fatalf("the follow after the restore answered %+v, want new40 %+v", *result, f.new40)
 			}
@@ -435,7 +461,7 @@ func TestAFoundChangeOverAHeadWithNoRegistrationAnswersTheResolversClass(t *test
 				stream = resolutionStream(t, "archive")
 			}
 			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
-			v.Registration.Seq, v.Registration.Stream = new(seq), stream
+			v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: stream}
 			revision = r.writer.WriteHead(c.sid, c.ctx, v, revision)
 			confirmed := r.writer.Landed(c.sid, c.ctx, revision)
 			if unknown {

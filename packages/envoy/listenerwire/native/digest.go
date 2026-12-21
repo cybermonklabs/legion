@@ -151,7 +151,7 @@ func StatedSender(body []byte) string {
 	}
 	var sender map[string]json.RawMessage
 	var sessionID string
-	if json.Unmarshal(raw, &sender) != nil || checkJSONText(sender["session_id"]) != nil ||
+	if json.Unmarshal(raw, &sender) != nil || CheckJSONText(sender["session_id"]) != nil ||
 		json.Unmarshal(sender["session_id"], &sessionID) != nil {
 		return ""
 	}

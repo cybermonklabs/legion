@@ -100,77 +100,92 @@ func readCatchupVectors(t *testing.T, name string) (catchupVectors, error) {
 	return vectors, nil
 }
 
-// catchupRoundTrip decodes raw as a T, encodes it and decodes that again, and answers the
-// encoding, refusing when the two decodes differ.
-func catchupRoundTrip[T listenerwire.CatchupWireType](raw []byte) ([]byte, error) {
-	first, err := listenerwire.DecodeCatchup[T](raw)
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := listenerwire.EncodeCatchup(first)
-	if err != nil {
-		return nil, fmt.Errorf("encode the decoded value: %w", err)
-	}
-	second, err := listenerwire.DecodeCatchup[T](encoded)
-	if err != nil {
-		return nil, fmt.Errorf("decode the encoding %s: %w", encoded, err)
-	}
-	if !reflect.DeepEqual(first, second) {
-		return nil, fmt.Errorf("decoded %+v, then %+v from its encoding %s", first, second, encoded)
-	}
-	return encoded, nil
+// catchupCodec is a wire type's decoder alone, which a refused value must meet with its own
+// refusal, and its round trip: decode raw, encode it and decode that again, answering the
+// encoding and refusing when the two decodes differ.
+type catchupCodec struct {
+	decode    func([]byte) error
+	roundTrip func([]byte) ([]byte, error)
 }
 
-// catchupCodecs is the round trip of each wire type by its name. A type of AllCatchupWireTypes
-// missing here fails TestEveryCatchupWireTypeRoundTripsItsCommittedVector.
-var catchupCodecs = map[string]func([]byte) ([]byte, error){
-	"CatchupTailRequest":               catchupRoundTrip[listenerwire.CatchupTailRequest],
-	"CatchupTailAnswer":                catchupRoundTrip[listenerwire.CatchupTailAnswer],
-	"CatchupInheritedRequest":          catchupRoundTrip[listenerwire.CatchupInheritedRequest],
-	"CatchupInheritedAnswer":           catchupRoundTrip[listenerwire.CatchupInheritedAnswer],
-	"CatchupCatchupRequest":            catchupRoundTrip[listenerwire.CatchupCatchupRequest],
-	"CatchupCatchupAnswer":             catchupRoundTrip[listenerwire.CatchupCatchupAnswer],
-	"CatchupRegisterRequest":           catchupRoundTrip[listenerwire.CatchupRegisterRequest],
-	"CatchupRegisterResult":            catchupRoundTrip[listenerwire.CatchupRegisterResult],
-	"CatchupFollowRequest":             catchupRoundTrip[listenerwire.CatchupFollowRequest],
-	"CatchupUnfollowRequest":           catchupRoundTrip[listenerwire.CatchupUnfollowRequest],
-	"CatchupRetireRequest":             catchupRoundTrip[listenerwire.CatchupRetireRequest],
-	"CatchupDeadLetterRequest":         catchupRoundTrip[listenerwire.CatchupDeadLetterRequest],
-	"CatchupDeadLetterAnswer":          catchupRoundTrip[listenerwire.CatchupDeadLetterAnswer],
-	"CatchupReserveRequest":            catchupRoundTrip[listenerwire.CatchupReserveRequest],
-	"CatchupReserveAnswer":             catchupRoundTrip[listenerwire.CatchupReserveAnswer],
-	"CatchupSettleRequest":             catchupRoundTrip[listenerwire.CatchupSettleRequest],
-	"CatchupSettleAnswer":              catchupRoundTrip[listenerwire.CatchupSettleAnswer],
-	"CatchupStoredReadRequest":         catchupRoundTrip[listenerwire.CatchupStoredReadRequest],
-	"CatchupStoredReadAnswer":          catchupRoundTrip[listenerwire.CatchupStoredReadAnswer],
-	"CatchupDaemonReadRequest":         catchupRoundTrip[listenerwire.CatchupDaemonReadRequest],
-	"CatchupDaemonReadAnswer":          catchupRoundTrip[listenerwire.CatchupDaemonReadAnswer],
-	"CatchupReplayRequest":             catchupRoundTrip[listenerwire.CatchupReplayRequest],
-	"CatchupReplayAnswer":              catchupRoundTrip[listenerwire.CatchupReplayAnswer],
-	"CatchupQueuedRequest":             catchupRoundTrip[listenerwire.CatchupQueuedRequest],
-	"CatchupContextRecord":             catchupRoundTrip[listenerwire.CatchupContextRecord],
-	"CatchupRepositoryAuthorityRecord": catchupRoundTrip[listenerwire.CatchupRepositoryAuthorityRecord],
-	"CatchupPassRecord":                catchupRoundTrip[listenerwire.CatchupPassRecord],
-	"CatchupAuthorityIndex":            catchupRoundTrip[listenerwire.CatchupAuthorityIndex],
-	"CatchupDeadLetterRecord":          catchupRoundTrip[listenerwire.CatchupDeadLetterRecord],
-	"CatchupDeadLetterNotice":          catchupRoundTrip[listenerwire.CatchupDeadLetterNotice],
-	"CatchupBudgetRecord":              catchupRoundTrip[listenerwire.CatchupBudgetRecord],
-	"CatchupContextHead":               catchupRoundTrip[listenerwire.CatchupContextHead],
-	"CatchupContextCreation":           catchupRoundTrip[listenerwire.CatchupContextCreation],
-	"CatchupContextSync":               catchupRoundTrip[listenerwire.CatchupContextSync],
-	"CatchupRecoveryRecord":            catchupRoundTrip[listenerwire.CatchupRecoveryRecord],
-	"CatchupBucketRecoveryRecord":      catchupRoundTrip[listenerwire.CatchupBucketRecoveryRecord],
-	"CatchupOwnerRetirementRequest":    catchupRoundTrip[listenerwire.CatchupOwnerRetirementRequest],
-	"CatchupPredecessorProgress":       catchupRoundTrip[listenerwire.CatchupPredecessorProgress],
-	"CatchupResolutionVector":          catchupRoundTrip[listenerwire.CatchupResolutionVector],
-	"CatchupDispatchUnfollowRequest":   catchupRoundTrip[listenerwire.CatchupDispatchUnfollowRequest],
-	"CatchupDispatchUnfollowAnswer":    catchupRoundTrip[listenerwire.CatchupDispatchUnfollowAnswer],
-	"CatchupDispatchUnfollowResult":    catchupRoundTrip[listenerwire.CatchupDispatchUnfollowResult],
+func codecOf[T listenerwire.CatchupWireType]() catchupCodec {
+	return catchupCodec{
+		decode: func(raw []byte) error {
+			_, err := listenerwire.DecodeCatchup[T](raw)
+			return err
+		},
+		roundTrip: func(raw []byte) ([]byte, error) {
+			first, err := listenerwire.DecodeCatchup[T](raw)
+			if err != nil {
+				return nil, err
+			}
+			encoded, err := listenerwire.EncodeCatchup(first)
+			if err != nil {
+				return nil, fmt.Errorf("encode the decoded value: %w", err)
+			}
+			second, err := listenerwire.DecodeCatchup[T](encoded)
+			if err != nil {
+				return nil, fmt.Errorf("decode the encoding %s: %w", encoded, err)
+			}
+			if !reflect.DeepEqual(first, second) {
+				return nil, fmt.Errorf("decoded %+v, then %+v from its encoding %s", first, second, encoded)
+			}
+			return encoded, nil
+		},
+	}
+}
+
+// catchupCodecs is the codec of each wire type by its name. A type of AllCatchupWireTypes missing
+// here fails TestEveryCatchupWireTypeRoundTripsItsCommittedVector.
+var catchupCodecs = map[string]func() catchupCodec{
+	"CatchupTailRequest":               codecOf[listenerwire.CatchupTailRequest],
+	"CatchupTailAnswer":                codecOf[listenerwire.CatchupTailAnswer],
+	"CatchupInheritedRequest":          codecOf[listenerwire.CatchupInheritedRequest],
+	"CatchupInheritedAnswer":           codecOf[listenerwire.CatchupInheritedAnswer],
+	"CatchupCatchupRequest":            codecOf[listenerwire.CatchupCatchupRequest],
+	"CatchupCatchupAnswer":             codecOf[listenerwire.CatchupCatchupAnswer],
+	"CatchupRegisterRequest":           codecOf[listenerwire.CatchupRegisterRequest],
+	"CatchupRegisterResult":            codecOf[listenerwire.CatchupRegisterResult],
+	"CatchupFollowRequest":             codecOf[listenerwire.CatchupFollowRequest],
+	"CatchupUnfollowRequest":           codecOf[listenerwire.CatchupUnfollowRequest],
+	"CatchupRetireRequest":             codecOf[listenerwire.CatchupRetireRequest],
+	"CatchupDeadLetterRequest":         codecOf[listenerwire.CatchupDeadLetterRequest],
+	"CatchupDeadLetterAnswer":          codecOf[listenerwire.CatchupDeadLetterAnswer],
+	"CatchupReserveRequest":            codecOf[listenerwire.CatchupReserveRequest],
+	"CatchupReserveAnswer":             codecOf[listenerwire.CatchupReserveAnswer],
+	"CatchupSettleRequest":             codecOf[listenerwire.CatchupSettleRequest],
+	"CatchupSettleAnswer":              codecOf[listenerwire.CatchupSettleAnswer],
+	"CatchupStoredReadRequest":         codecOf[listenerwire.CatchupStoredReadRequest],
+	"CatchupStoredReadAnswer":          codecOf[listenerwire.CatchupStoredReadAnswer],
+	"CatchupDaemonReadRequest":         codecOf[listenerwire.CatchupDaemonReadRequest],
+	"CatchupDaemonReadAnswer":          codecOf[listenerwire.CatchupDaemonReadAnswer],
+	"CatchupReplayRequest":             codecOf[listenerwire.CatchupReplayRequest],
+	"CatchupReplayAnswer":              codecOf[listenerwire.CatchupReplayAnswer],
+	"CatchupQueuedRequest":             codecOf[listenerwire.CatchupQueuedRequest],
+	"CatchupContextRecord":             codecOf[listenerwire.CatchupContextRecord],
+	"CatchupRepositoryAuthorityRecord": codecOf[listenerwire.CatchupRepositoryAuthorityRecord],
+	"CatchupPassRecord":                codecOf[listenerwire.CatchupPassRecord],
+	"CatchupAuthorityIndex":            codecOf[listenerwire.CatchupAuthorityIndex],
+	"CatchupDeadLetterRecord":          codecOf[listenerwire.CatchupDeadLetterRecord],
+	"CatchupDeadLetterNotice":          codecOf[listenerwire.CatchupDeadLetterNotice],
+	"CatchupBudgetRecord":              codecOf[listenerwire.CatchupBudgetRecord],
+	"CatchupContextHead":               codecOf[listenerwire.CatchupContextHead],
+	"CatchupContextCreation":           codecOf[listenerwire.CatchupContextCreation],
+	"CatchupContextSync":               codecOf[listenerwire.CatchupContextSync],
+	"CatchupRecoveryRecord":            codecOf[listenerwire.CatchupRecoveryRecord],
+	"CatchupBucketRecoveryRecord":      codecOf[listenerwire.CatchupBucketRecoveryRecord],
+	"CatchupOwnerRetirementRequest":    codecOf[listenerwire.CatchupOwnerRetirementRequest],
+	"CatchupPredecessorProgress":       codecOf[listenerwire.CatchupPredecessorProgress],
+	"CatchupResolutionVector":          codecOf[listenerwire.CatchupResolutionVector],
+	"CatchupDispatchUnfollowRequest":   codecOf[listenerwire.CatchupDispatchUnfollowRequest],
+	"CatchupDispatchUnfollowAnswer":    codecOf[listenerwire.CatchupDispatchUnfollowAnswer],
+	"CatchupDispatchUnfollowResult":    codecOf[listenerwire.CatchupDispatchUnfollowResult],
 }
 
 // Each wire type has its committed vector file, every valid value of it decodes, encodes to its
-// own text and decodes again to the same value, and every refused value is refused. The file of
-// each type is what the TypeScript decoders and the libraries' conformance suite read.
+// own text and decodes again to the same value, and every refused value is refused by the type's
+// decoder itself. The file of each type is what the TypeScript decoders and the libraries'
+// conformance suite read.
 func TestEveryCatchupWireTypeRoundTripsItsCommittedVector(t *testing.T) {
 	t.Parallel()
 	if len(listenerwire.AllCatchupWireTypes) == 0 {
@@ -183,10 +198,11 @@ func TestEveryCatchupWireTypeRoundTripsItsCommittedVector(t *testing.T) {
 	}
 	for _, name := range listenerwire.AllCatchupWireTypes {
 		t.Run(name, func(t *testing.T) {
-			roundTrip, ok := catchupCodecs[name]
+			codecFor, ok := catchupCodecs[name]
 			if !ok {
-				t.Fatalf("%s has no round trip in catchupCodecs", name)
+				t.Fatalf("%s has no codec in catchupCodecs", name)
 			}
+			codec := codecFor()
 			vectors, err := readCatchupVectors(t, name)
 			if err != nil {
 				t.Fatalf("%s has no committed vector: %v", name, err)
@@ -196,7 +212,7 @@ func TestEveryCatchupWireTypeRoundTripsItsCommittedVector(t *testing.T) {
 					name, vectors.Type, len(vectors.Valid), len(vectors.Refused), name)
 			}
 			for _, row := range vectors.Valid {
-				encoded, err := roundTrip([]byte(row.Value))
+				encoded, err := codec.roundTrip([]byte(row.Value))
 				if err != nil {
 					t.Errorf("valid %q: %v", row.Name, err)
 				} else if string(encoded) != row.canonical() {
@@ -204,8 +220,8 @@ func TestEveryCatchupWireTypeRoundTripsItsCommittedVector(t *testing.T) {
 				}
 			}
 			for _, row := range vectors.Refused {
-				if encoded, err := roundTrip([]byte(row.Value)); err == nil {
-					t.Errorf("refused %q decodes, and encodes to %s", row.Name, encoded)
+				if err := codec.decode([]byte(row.Value)); err == nil {
+					t.Errorf("refused %q decodes", row.Name)
 				}
 			}
 			for _, row := range vectors.Builders {
@@ -236,10 +252,11 @@ func TestEveryCatchupContextValueRefusesAnotherVersion(t *testing.T) {
 	}
 	for _, name := range listenerwire.AllCatchupContextValueTypes {
 		t.Run(name, func(t *testing.T) {
-			roundTrip, ok := catchupCodecs[name]
+			codecFor, ok := catchupCodecs[name]
 			if !ok {
-				t.Fatalf("%s has no round trip in catchupCodecs", name)
+				t.Fatalf("%s has no codec in catchupCodecs", name)
 			}
+			codec := codecFor()
 			vectors, err := readCatchupVectors(t, name)
 			if err != nil || len(vectors.Valid) == 0 {
 				t.Fatalf("%s has no committed valid value: %v", name, err)
@@ -250,8 +267,8 @@ func TestEveryCatchupContextValueRefusesAnotherVersion(t *testing.T) {
 					t.Fatalf("valid %q encodes to %s, which does not open with v 2", row.Name, row.canonical())
 				}
 				for _, version := range []string{"1", "3"} {
-					if encoded, err := roundTrip([]byte(`{"v":` + version + "," + rest)); err == nil {
-						t.Errorf("valid %q at v %s decodes, and encodes to %s", row.Name, version, encoded)
+					if err := codec.decode([]byte(`{"v":` + version + "," + rest)); err == nil {
+						t.Errorf("valid %q at v %s decodes", row.Name, version)
 					}
 				}
 			}
@@ -742,8 +759,8 @@ func TestTheDispatchUnfollowDecodersDecideEachCaseOf27(t *testing.T) {
 	if len(refusalAtMax) != listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes || len(refusalPastMax) != listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes+1 {
 		t.Fatalf("UNKNOWN: the refusal answers are %d and %d bytes, not %d and one more", len(refusalAtMax), len(refusalPastMax), listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes)
 	}
-	request := catchupRoundTrip[listenerwire.CatchupDispatchUnfollowRequest]
-	answer := catchupRoundTrip[listenerwire.CatchupDispatchUnfollowAnswer]
+	request := codecOf[listenerwire.CatchupDispatchUnfollowRequest]().roundTrip
+	answer := codecOf[listenerwire.CatchupDispatchUnfollowAnswer]().roundTrip
 	for _, row := range []struct {
 		name      string
 		body      []byte
@@ -1002,9 +1019,10 @@ func deref(s *string) string {
 // and answer of the native contracts' inherited-read vectors is the tail request's progress, the
 // inherited read's request and the inherited answer's result byte for byte; every binding of the
 // context-records vectors is a registration's acknowledges and every challenge answer the tail
-// answer's challenge, each encoded in its canonical order; and each piece those vectors refuse is
-// refused inside the container, a piece padded past its bound or naming a member twice among them,
-// a row's splice put in place of the first of its text's at as raw bytes that are not UTF-8.
+// answer's challenge, each encoded in its canonical order; and the container's decoder itself
+// refuses each piece those vectors refuse, a piece padded past its bound or naming a member twice
+// among them, a row's splice put in place of the first of its text's at as raw bytes that are not
+// UTF-8.
 func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 	t.Parallel()
 	// row is a native vector: its piece's text, which the inherited-read vectors name encoded and
@@ -1060,24 +1078,24 @@ func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 	containers := []struct {
 		valid, refused []row
 		contain        func(piece string) string
-		roundTrip      func([]byte) ([]byte, error)
+		codec          catchupCodec
 	}{
 		{inherited.ProgressReports, inherited.ProgressReportRefusals, func(piece string) string {
 			return `{"request_id":"` + requestID + `","progress":` + piece + `}`
-		}, catchupRoundTrip[listenerwire.CatchupTailRequest]},
+		}, codecOf[listenerwire.CatchupTailRequest]()},
 		{inherited.PredecessorMail, inherited.PredecessorMailRefusals, func(piece string) string {
 			return `{"request_id":"` + requestID + `","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":` + piece + tailRegistration + `}}`
-		}, catchupRoundTrip[listenerwire.CatchupTailAnswer]},
-		{inherited.Requests, inherited.RequestRefusals, func(piece string) string { return piece }, catchupRoundTrip[listenerwire.CatchupInheritedRequest]},
+		}, codecOf[listenerwire.CatchupTailAnswer]()},
+		{inherited.Requests, inherited.RequestRefusals, func(piece string) string { return piece }, codecOf[listenerwire.CatchupInheritedRequest]()},
 		{inherited.Answers, inherited.AnswerRefusals, func(piece string) string {
 			return `{"request_id":"` + requestID + `","result":` + piece + `}`
-		}, catchupRoundTrip[listenerwire.CatchupInheritedAnswer]},
+		}, codecOf[listenerwire.CatchupInheritedAnswer]()},
 		{slices.Concat(records.Bindings, records.BindingOrders), records.BindingRefused, func(piece string) string {
 			return `{"request_id":"` + requestID + `","change":"` + requestID + `","scope":"projects","read_only":false,"projects":[],"topics":[],"acknowledges":` + piece + `}`
-		}, catchupRoundTrip[listenerwire.CatchupRegisterRequest]},
+		}, codecOf[listenerwire.CatchupRegisterRequest]()},
 		{slices.Concat(records.Challenges, records.ChallengeOrders), records.ChallengeRefused, func(piece string) string {
 			return `{"request_id":"` + requestID + `","challenge":` + piece + `}`
-		}, catchupRoundTrip[listenerwire.CatchupTailAnswer]},
+		}, codecOf[listenerwire.CatchupTailAnswer]()},
 	}
 	for i, c := range containers {
 		if len(c.valid) == 0 || len(c.refused) == 0 {
@@ -1086,26 +1104,97 @@ func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 		for _, r := range c.valid {
 			text := c.contain(cmp.Or(r.Encoded, r.Value))
 			want := c.contain(cmp.Or(r.Canonical, r.Encoded, r.Value))
-			if encoded, err := c.roundTrip([]byte(text)); err != nil || string(encoded) != want {
+			if encoded, err := c.codec.roundTrip([]byte(text)); err != nil || string(encoded) != want {
 				t.Errorf("container %d, %s: %s round-trips to %s (%v), want %s", i, r.Name, text, encoded, err, want)
 			}
 		}
 		for _, r := range c.refused {
 			body := []byte(c.contain(cmp.Or(r.Encoded, r.Value)))
 			if r.Splice != nil {
-				at := bytes.Index(body, []byte(r.Splice.At))
-				if at < 0 {
-					t.Fatalf("container %d, %s: the text holds no %s", i, r.Name, r.Splice.At)
-				}
-				raw := make([]byte, len(r.Splice.Bytes))
-				for j, b := range r.Splice.Bytes {
-					raw[j] = byte(b)
-				}
-				body = slices.Concat(body[:at], raw, body[at+len(r.Splice.At):])
+				body = spliced(t, body, r.Splice.At, r.Splice.Bytes)
 			}
-			if encoded, err := c.roundTrip(body); err == nil {
-				t.Errorf("container %d, %s: the refused piece decodes, and encodes to %s", i, r.Name, encoded)
+			if err := c.codec.decode(body); err == nil {
+				t.Errorf("container %d, %s: the container's decoder takes the refused piece", i, r.Name)
 			}
+		}
+	}
+}
+
+// spliced is body with the first at in it replaced by splice, a native vector's raw bytes that no
+// JSON text can hold.
+func spliced(t *testing.T, body []byte, at string, splice []int) []byte {
+	t.Helper()
+	i := bytes.Index(body, []byte(at))
+	if i < 0 {
+		t.Fatalf("the text %s holds no %s", body, at)
+	}
+	raw := make([]byte, len(splice))
+	for j, b := range splice {
+		raw[j] = byte(b)
+	}
+	return slices.Concat(body[:i], raw, body[i+len(at):])
+}
+
+// A registration's bare result carries the native commit answer by that piece's own codec: each
+// commit answer of the context-records vectors whose seq is its registration_seq is the result's
+// commit byte for byte and decodes to native's value, one whose seq is another is refused, since
+// no registration answers so, and the result's decoder itself refuses each commit answer those
+// vectors refuse, a row's splice put in place of its text's at as raw bytes that are not UTF-8.
+// The TypeScript twin is "a bare registration result carries the native commit answer's own
+// bytes" in src/envoy-catchup.test.ts.
+func TestABareRegistrationResultCarriesTheNativeCommitAnswersBytes(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		Name   string `json:"name"`
+		Value  string `json:"value"`
+		Splice *struct {
+			At    string `json:"at"`
+			Bytes []int  `json:"bytes"`
+		} `json:"splice"`
+	}
+	var records struct {
+		CommitAnswers       []row `json:"commit_answers"`
+		CommitAnswerRefused []row `json:"commit_answer_refused"`
+	}
+	readNativeCatchupVectors(t, "context-records", &records)
+	if len(records.CommitAnswers) == 0 || len(records.CommitAnswerRefused) == 0 {
+		t.Fatal("UNKNOWN: the native commit answer vectors are missing")
+	}
+	result := func(commit []byte) []byte {
+		return slices.Concat([]byte(`{"commit":`), commit, []byte(`,"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}`))
+	}
+	codec := codecOf[listenerwire.CatchupRegisterResult]()
+	anotherSeq := 0
+	for _, r := range records.CommitAnswers {
+		answer, err := native.DecodeContextCommitAnswer([]byte(r.Value))
+		if err != nil {
+			t.Fatalf("%s: native refuses its own vector: %v", r.Name, err)
+		}
+		text := result([]byte(r.Value))
+		if answer.Seq != answer.RegistrationSeq {
+			anotherSeq++
+			if err := codec.decode(text); err == nil {
+				t.Errorf("%s: a result whose commit answer's seq is not its registration_seq decodes", r.Name)
+			}
+			continue
+		}
+		if encoded, err := codec.roundTrip(text); err != nil || !bytes.Equal(encoded, text) {
+			t.Errorf("%s: %s round-trips to %s (%v)", r.Name, text, encoded, err)
+		}
+		if decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](text); err != nil || !reflect.DeepEqual(decoded.Commit, answer) {
+			t.Errorf("%s: the result's commit decodes to %+v (%v), want native's %+v", r.Name, decoded.Commit, err, answer)
+		}
+	}
+	if anotherSeq == 0 {
+		t.Error("UNKNOWN: no commit answer vector names a seq other than its registration_seq")
+	}
+	for _, r := range records.CommitAnswerRefused {
+		body := result([]byte(r.Value))
+		if r.Splice != nil {
+			body = spliced(t, body, r.Splice.At, r.Splice.Bytes)
+		}
+		if err := codec.decode(body); err == nil {
+			t.Errorf("%s: the result's decoder takes the refused commit answer", r.Name)
 		}
 	}
 }
@@ -1391,14 +1480,13 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		Status:       listenerwire.CatchupStatusRegistered,
 		StatusBefore: listenerwire.CatchupStatusRegistered,
 		Registration: listenerwire.CatchupHeadRegistration{
-			Seq:       &maximalSeq,
-			Stream:    strings.Repeat("f", 64),
-			ID:        maximalRequestID,
-			Identity:  identity,
-			Witness:   &listenerwire.CatchupHeadWitness{Identity: identity, Stream: strings.Repeat("f", 64), Seq: maximalSeq},
-			Accepted:  digests(listenerwire.CatchupTopicsMax),
-			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: maximalStreamID, Seq: maximalSeq, At: maximalTime},
-			Transfer:  &listenerwire.CatchupHeadTransfer{ID: maximalRequestID, Start: maximalSeq},
+			ContextRetirementPair: &native.ContextRetirementPair{Seq: maximalSeq, Stream: strings.Repeat("f", 64)},
+			ID:                    maximalRequestID,
+			Identity:              identity,
+			Witness:               &listenerwire.CatchupHeadWitness{Identity: identity, ContextRetirementPair: native.ContextRetirementPair{Seq: maximalSeq, Stream: strings.Repeat("f", 64)}},
+			Accepted:              digests(listenerwire.CatchupTopicsMax),
+			Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: maximalStreamID, ContextWatermark: native.ContextWatermark{Seq: maximalSeq, At: maximalTime}},
+			Transfer:              &listenerwire.CatchupHeadTransfer{ID: maximalRequestID, Start: maximalSeq},
 		},
 		Follows: digests(listenerwire.CatchupTopicsMax),
 		// An owner's retirement member comes only with a retirement change.
@@ -1413,18 +1501,18 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		t.Fatalf("EncodeCatchup(the largest head): %v", err)
 	}
 	t.Logf("the largest head encodes to %d bytes", len(raw))
-	if len(raw) > listenerwire.CatchupContextHeadMaxBytes {
-		t.Errorf("the largest head encodes to %d bytes, past CatchupContextHeadMaxBytes = %d", len(raw), listenerwire.CatchupContextHeadMaxBytes)
-	}
 	padded := func(spaces int) []byte {
 		return []byte(strings.Replace(string(raw), `,"follows"`, ","+strings.Repeat(" ", spaces)+`"follows"`, 1))
 	}
-	room := listenerwire.CatchupContextHeadMaxBytes - len(raw)
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](padded(room)); err != nil {
-		t.Errorf("a head of exactly CatchupContextHeadMaxBytes is refused: %v", err)
-	}
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](padded(room + 1)); err == nil {
-		t.Errorf("a head one byte past CatchupContextHeadMaxBytes decodes")
+	if room := listenerwire.CatchupContextHeadMaxBytes - len(raw); room < 0 {
+		t.Errorf("the largest head encodes to %d bytes, past CatchupContextHeadMaxBytes = %d", len(raw), listenerwire.CatchupContextHeadMaxBytes)
+	} else {
+		if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](padded(room)); err != nil {
+			t.Errorf("a head of exactly CatchupContextHeadMaxBytes is refused: %v", err)
+		}
+		if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](padded(room + 1)); err == nil {
+			t.Errorf("a head one byte past CatchupContextHeadMaxBytes decodes")
+		}
 	}
 	pastAccepted, pastFollows, pastTouched := head, head, head
 	pastAccepted.Registration.Accepted = digests(listenerwire.CatchupTopicsMax + 1)
@@ -1456,7 +1544,7 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		t.Errorf("the largest owner's retirement request encodes to %d bytes, past CatchupOwnerRetirementRequestMaxBytes = %d", request, listenerwire.CatchupOwnerRetirementRequestMaxBytes)
 	}
 	result := listenerwire.CatchupTailResult{MailboxStreamID: maximalStreamID, TailSeq: maximalSeq, TailAt: maximalTime, Registration: listenerwire.CatchupTailRegistration{
-		Change: maximalChangeID, Seq: maximalSeq, Stream: strings.Repeat("f", 64),
+		Change: maximalChangeID, ContextRetirementPair: native.ContextRetirementPair{Seq: maximalSeq, Stream: strings.Repeat("f", 64)},
 		Watermark: head.Registration.Watermark, AccountedSeq: maximalSeq, AccountedAt: maximalTime,
 	}}
 	answer, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: maximalRequestID, Result: &result})

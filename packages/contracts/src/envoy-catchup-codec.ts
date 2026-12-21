@@ -65,12 +65,17 @@ import {
   decodeEnvoyContextBinding,
   decodeEnvoyContextChallenge,
   decodeEnvoyContextCommitAnswer,
+  decodeEnvoyContextRetirementPair,
   type EnvoyContextBinding,
   type EnvoyContextChallenge,
   type EnvoyContextCommitAnswer,
+  type EnvoyContextRetirementPair,
+  type EnvoyContextWatermark,
   encodeEnvoyContextBinding,
   encodeEnvoyContextChallenge,
   encodeEnvoyContextCommitAnswer,
+  encodeEnvoyContextRetirementPair,
+  jsonMembers,
 } from "./envoy-native-context-records";
 import {
   type CatchupGap,
@@ -87,6 +92,7 @@ import {
   type StoredReadItem,
   type StoredReadPage,
 } from "./envoy-native-frames";
+import { isFollowedSubject } from "./envoy-native-records";
 import {
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
@@ -105,9 +111,9 @@ import {
   isWholeNumber,
   readNativeJson,
   textBytes,
+  wireText,
 } from "./envoy-native-text";
 import { PROJECT_VISIBILITIES } from "./envoy-native-token";
-import { goBlankPattern } from "./go-blank";
 import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -164,12 +170,10 @@ export type CatchupTailAnswer =
   | CatchupAnswer<CatchupTailResult>
   | { readonly request_id: string; readonly challenge: EnvoyContextChallenge };
 
-/** The registration in force a registered tail check names: its change id, its resolved pair, its
- *  captured triple and the first watermark. */
-export interface CatchupTailRegistration {
+/** The registration in force a registered tail check names: its change id, its resolved pair
+ *  (native's pair, held flat), its captured triple and the first watermark. */
+export interface CatchupTailRegistration extends EnvoyContextRetirementPair {
   readonly change: string;
-  readonly seq: number;
-  readonly stream: string;
   readonly watermark: CatchupHeadWatermark;
   readonly accounted_seq: number;
   readonly accounted_at?: string;
@@ -430,10 +434,10 @@ export interface CatchupBudgetRecord {
   readonly e: readonly CatchupBudgetEntry[];
 }
 
-export interface CatchupHeadWatermark {
+/** A registration's captured triple: native's watermark, held flat beside the identity of the
+ *  mailbox stream it was captured under. */
+export interface CatchupHeadWatermark extends EnvoyContextWatermark {
   readonly mailbox_stream_id: string;
-  readonly seq: number;
-  readonly at: string;
 }
 
 export interface CatchupHeadTransfer {
@@ -448,17 +452,18 @@ export interface CatchupHeadIdentity {
   readonly revision: number | null;
 }
 
-export interface CatchupHeadWitness {
+/** A registration's witness: native's pair, held flat beside the registration identity it is
+ *  for. */
+export interface CatchupHeadWitness extends EnvoyContextRetirementPair {
   readonly identity: CatchupHeadIdentity;
-  readonly stream: string;
-  readonly seq: number;
 }
 
-export interface CatchupHeadRegistration {
-  /** registration_seq, null in the commit and null together with stream. */
-  readonly seq: number | null;
-  /** registration_stream, null together with seq. */
-  readonly stream: string | null;
+/** A native piece held flat whose every field is null until the piece is there. */
+type NullablePiece<Piece> = { readonly [Field in keyof Piece]: Piece[Field] | null };
+
+/** The registration a head names. Its birth pair is native's pair held flat, `seq` its
+ *  registration_seq and `stream` its registration_stream, null together in the commit. */
+export interface CatchupHeadRegistration extends NullablePiece<EnvoyContextRetirementPair> {
   readonly id: string;
   readonly identity: CatchupHeadIdentity;
   /** Null until a reader writes it. */
@@ -538,11 +543,6 @@ export interface CatchupPredecessorProgress {
   readonly sent_through: number;
 }
 
-export interface CatchupHeadPair {
-  readonly seq: number;
-  readonly stream: string;
-}
-
 export interface CatchupResolutionHistory {
   readonly identity: string;
   readonly restores: readonly CatchupRecoveryRecord[];
@@ -578,7 +578,7 @@ export interface CatchupResolutionEvidence {
 export interface CatchupResolutionResult {
   readonly outcome: CatchupResolutionOutcome;
   readonly row: number;
-  readonly pair?: CatchupHeadPair;
+  readonly pair?: EnvoyContextRetirementPair;
 }
 
 export interface CatchupResolutionVector {
@@ -666,25 +666,13 @@ function fail(what: string, reason: string): never {
   throw new CatchupRefused(`${what}: ${reason}`);
 }
 
-/**
- * Whether `subject` is a followed subject: under `notifications.`, of at most
- * CATCHUP_LIMITS.topic_bytes, its tokens non-empty with `*` and `>` only as whole tokens and `>`
- * only last, with no white space as Go's `unicode.IsSpace` reads it or control character. The rule
- * a transfer's topic key holds its subject to (`decodeEnvoyTransferTopic`), restated here because
- * its module does not export it.
- */
+/** Whether `subject` is a followed subject (`isFollowedSubject`, the rule a transfer's topic key
+ *  holds its subject to) of at most CATCHUP_LIMITS.topic_bytes that has a UTF-8 encoding. */
 function isTopic(subject: string): boolean {
-  if (!subject.startsWith("notifications.") || utf8Bytes(subject) > CATCHUP_LIMITS.topic_bytes) {
-    return false;
-  }
-  if (!isWellFormedText(subject) || hasControlCharacter(subject)) return false;
-  if (Array.from(subject).some((character) => goBlankPattern.test(character))) return false;
-  const tokens = subject.split(".");
-  return tokens.every(
-    (token, i) =>
-      token !== "" &&
-      (!token.includes("*") || token === "*") &&
-      (!token.includes(">") || (token === ">" && i === tokens.length - 1))
+  return (
+    utf8Bytes(subject) <= CATCHUP_LIMITS.topic_bytes &&
+    isWellFormedText(subject) &&
+    isFollowedSubject(subject)
   );
 }
 
@@ -874,6 +862,7 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
     case "binding":
     case "challenge":
     case "commit":
+    case "pair":
       try {
         return NATIVE_FIELDS[type.of](raw ?? JSON.stringify(asObject(what, value)));
       } catch (error) {
@@ -909,58 +898,20 @@ const NATIVE_PIECES: Record<
   inherited_answer: { decode: decodeInheritedReadAnswer, encode: encodeInheritedReadAnswer },
 };
 
-const NATIVE_FIELDS: Record<"binding" | "challenge" | "commit", (text: string) => unknown> = {
+const NATIVE_FIELDS: Record<
+  "binding" | "challenge" | "commit" | "pair",
+  (text: string) => unknown
+> = {
   binding: decodeEnvoyContextBinding,
   challenge: decodeEnvoyContextChallenge,
   commit: decodeEnvoyContextCommitAnswer,
+  pair: decodeEnvoyContextRetirementPair,
 };
 
 /** The native piece `shape` is, which names it. */
 function nativePiece(shapeName: string, shape: CatchupShape): CatchupNativePiece {
   if (shape.native === undefined) throw new Error(`the native shape ${shapeName} names no piece`);
   return shape.native;
-}
-
-/**
- * The text of each member of the JSON object `text`, which `readNativeJson` has read whole, by its
- * name: the last of a name given twice, as the parse keeps it.
- */
-function memberTexts(text: string): Map<string, string> {
-  const members = new Map<string, string>();
-  let at = text.indexOf("{") + 1;
-  const skipBlank = () => {
-    while (" \t\n\r".includes(text[at] as string)) at++;
-  };
-  const skipString = () => {
-    for (at++; text[at] !== '"'; at++) {
-      if (text[at] === "\\") at++;
-    }
-    at++;
-  };
-  skipBlank();
-  while (text[at] === '"') {
-    const nameAt = at;
-    skipString();
-    const name = JSON.parse(text.slice(nameAt, at)) as string;
-    skipBlank();
-    at++;
-    skipBlank();
-    const valueAt = at;
-    for (let depth = 0; depth > 0 || !",}] \t\n\r".includes(text[at] as string); ) {
-      if (text[at] === '"') {
-        skipString();
-        continue;
-      }
-      if (text[at] === "{" || text[at] === "[") depth++;
-      if (text[at] === "}" || text[at] === "]") depth--;
-      at++;
-    }
-    members.set(name, text.slice(valueAt, at));
-    skipBlank();
-    if (text[at] === ",") at++;
-    skipBlank();
-  }
-  return members;
 }
 
 /** The fields of `value` that `shapeName` declares, each read by its type, then its shape's rule;
@@ -979,7 +930,10 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
     }
   }
   const fields = asObject(what, value);
-  const members = raw === undefined ? undefined : memberTexts(raw);
+  const members =
+    raw === undefined
+      ? undefined
+      : new Map(jsonMembers(raw).map(({ name, value: text }) => [name, text]));
   const known = new Set(shape.fields.map((field) => field.name));
   const version = versionOf(shape);
   if (version !== undefined) {
@@ -1315,6 +1269,8 @@ function encodeValue(type: CatchupFieldType, value: unknown): string {
       return encodeEnvoyContextBinding(value as EnvoyContextBinding);
     case "challenge":
       return encodeEnvoyContextChallenge(value as EnvoyContextChallenge);
+    case "pair":
+      return encodeEnvoyContextRetirementPair(value as EnvoyContextRetirementPair);
     default:
       if (typeof value !== "string") throw new TypeError("not a string");
       return jsonText(value);
@@ -1381,16 +1337,13 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, i) => byte === right[i]);
 }
 
-/** The text whose UTF-8 encoding `bytes` is, refused unless `bytes` is that one encoding. */
+/** The text whose UTF-8 encoding `bytes` is (`wireText`), refused as a catch-up value. */
 function utf8Text(what: string, bytes: Uint8Array): string {
-  let text = "";
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return wireText(bytes, what);
   } catch {
     fail(what, "bytes that are not UTF-8");
   }
-  if (!sameBytes(textBytes(text), bytes)) fail(what, "bytes that are not UTF-8");
-  return text;
 }
 
 /**

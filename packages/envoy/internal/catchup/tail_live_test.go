@@ -258,7 +258,7 @@ func TestATailCheckAnswersRegisteredWithTheResolvedRegistration(t *testing.T) {
 	c := state.c
 	registration := r.writer.Head(c.sid, c.ctx).Value.Registration
 	captured := registration.Watermark
-	new40 := listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 	if captured.Seq < 2 || captured.MailboxStreamID != r.writer.MailboxIdentity() {
 		t.Fatalf("N captured the triple %+v, want a tail of at least 2 under %s", captured, r.writer.MailboxIdentity())
 	}

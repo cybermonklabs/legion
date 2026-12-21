@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/senderbudget"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -84,7 +85,9 @@ func emptyHistory(profile string) catchup.ProfileReading {
 }
 
 // gate is one row of the transfer gate: the rig, its replica and the replica's history reader and
-// log, and the row's own session and transfer key state.
+// log, and the row's own session and transfer key state. cut is ENVOY_MAILBOXES' tail before and
+// after the registration register sent last, between which that registration captured its own cut,
+// and bucket the last sequence of envoy_context_records' stream before it.
 type gate struct {
 	t         *testing.T
 	r         *rig
@@ -93,6 +96,8 @@ type gate struct {
 	logs      *logLines
 	sid       string
 	keyState  native.TransferState
+	cut       [2]uint64
+	bucket    uint64
 }
 
 // logLines is a replica's log, each line as slog's JSON handler writes it.
@@ -209,18 +214,27 @@ func (g *gate) putFollowing(key native.Transfer, followed []string) native.Trans
 // register registers the context of index index of the row's session, accepting betaTopic and
 // asking start when it is not nil, as a library does (contextClient.admit): a new context's
 // challenge is acknowledged before its registration commits. It returns the context and the last
-// answer.
+// answer, and keeps the gate's cut and bucket for the checks of that answer. A request that asks a
+// start goes once ENVOY_MAILBOXES' tail is past it, since a cut equal to that start would not show
+// which of the two a commit took.
 func (g *gate) register(index int, start *uint64) (*contextClient, registrationReply) {
 	g.t.Helper()
 	c := g.r.contextOf(1, g.sid, index)
 	request := c.registerRequest(betaTopic)
 	request.Start = start
+	for start != nil && g.r.writer.MailboxTail() <= *start {
+		g.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: g.sid, ContextID: newContext()})
+	}
+	g.cut[0], g.bucket = g.r.writer.MailboxTail(), g.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	answer, _ := c.admit(request)
+	g.cut[1] = g.r.writer.MailboxTail()
 	return c, answer
 }
 
 // ordinary fails the row unless answer admits an ordinary registration: no transfer in the answer
-// or the record, whose accepted set is the topic the request asked, and whose start is its own cut.
+// or the record, whose accepted set is the topic the request asked, and whose start is its own cut,
+// whatever start the request asked: the watermark of the answer and the record is ENVOY_MAILBOXES'
+// tail under its identity as the registration captured them.
 func (g *gate) ordinary(c *contextClient, answer registrationReply) {
 	g.t.Helper()
 	result := admitted(g.t, "the registration", answer)
@@ -228,6 +242,11 @@ func (g *gate) ordinary(c *contextClient, answer registrationReply) {
 	topics := g.r.headTopics(c.sid, c.ctx, record.Follows)
 	if result.Transfer != nil || record.Registration.Transfer != nil || record.Change.Kind != listenerwire.CatchupChangeRegistration || !slices.Equal(topics, []string{betaTopic}) {
 		g.t.Errorf("the registration answered transfer %+v and stored %+v with topics %v, want ordinary beta registration", result.Transfer, record, topics)
+	}
+	identity, watermark := g.r.writer.MailboxIdentity(), record.Registration.Watermark
+	if watermark.MailboxStreamID != identity || watermark.Seq < g.cut[0] || watermark.Seq > g.cut[1] || result.Commit.Watermark.Seq != watermark.Seq {
+		g.t.Errorf("the registration stored the watermark %+v and answered the watermark %+v, want its own cut: the tail of %s under %s, from %d to %d",
+			watermark, result.Commit.Watermark, native.MailboxStream, identity, g.cut[0], g.cut[1])
 	}
 }
 
@@ -249,14 +268,41 @@ func (g *gate) activation(c *contextClient, answer registrationReply, key native
 	return result
 }
 
-// refused fails the row unless answer is code with its retry, and the context holds no record.
+// refused fails the row unless answer is code with its retry, and the registration wrote nothing
+// (wroteNothing).
 func (g *gate) refused(c *contextClient, answer registrationReply, code listenerwire.CatchupRefusalCode) {
 	g.t.Helper()
 	if answer.Refusal == nil || answer.Refusal.Refused != string(code) || answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
 		raw, _ := json.Marshal(answer)
 		g.t.Errorf("the registration was answered %s, want %s with retry_after_ms %d", raw, code, listenerwire.CatchupUnavailableRetryAfterMs)
 	}
-	c.noRecords("the refused registration")
+	g.wroteNothing(c, "the refused registration")
+}
+
+// wroteNothing fails the row unless the registration register sent last wrote nothing to
+// envoy_context_records: the context's head key holds no creation record and no head, no key under
+// the context's ckey holds a topic text, an authority part or a staged part, its subject holds no
+// record, and the bucket stream's last sequence is the one before the registration.
+func (g *gate) wroteNothing(c *contextClient, what string) {
+	g.t.Helper()
+	c.noRecords(what)
+	if head := g.r.writer.Head(c.sid, c.ctx); head.Revision != 0 {
+		g.t.Errorf("%s left the head key at revision %d holding the creation record %+v and the head %+v, want nothing", what, head.Revision, head.Creation, head.Value)
+	}
+	ckey, err := native.ContextCkey(c.sid, c.ctx)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	keys, err := (&bus.Client{Conn: g.r.operator}).StreamStatus(testnats.Context(g.t), catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+ckey+".>")
+	if err != nil {
+		g.t.Fatalf("read the context's keys in %s: %v", catchuptest.ContextRecordsStream, err)
+	}
+	if len(keys.Subjects) != 0 {
+		g.t.Errorf("%s stored the keys %v, want no topic text and no authority part", what, keys.Subjects)
+	}
+	if last := g.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; last != g.bucket {
+		g.t.Errorf("%s moved the last sequence of %s from %d to %d, want no write", what, catchuptest.ContextRecordsStream, g.bucket, last)
+	}
 }
 
 // gateRow is one row of "The transfer gate's states": the state of the transfer key it writes,
@@ -353,7 +399,7 @@ var gateRows = []gateRow{
 			raw, _ := json.Marshal(answer)
 			g.t.Errorf("the activation of a transfer whose topic keys name %d subjects was answered %s, want too_many_topics", len(subjects), raw)
 		}
-		c.noRecords("the activation past the topic limit")
+		g.wroteNothing(c, "the activation past the topic limit")
 	}},
 	{name: "open floor_unknown", key: native.TransferOpen, run: func(g *gate) {
 		transferID := id.New()

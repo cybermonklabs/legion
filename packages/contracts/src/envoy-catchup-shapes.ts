@@ -20,13 +20,13 @@ import {
 } from "./envoy-catchup";
 import type {
   CatchupContextHead,
-  CatchupHeadPair,
   CatchupResolutionAgain,
   CatchupResolutionEvidence,
   CatchupResolutionResult,
   CatchupResolutionVector,
 } from "./envoy-catchup-codec";
 import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
+import type { EnvoyContextRetirementPair } from "./envoy-native-context-records";
 import {
   JSON_SEQUENCE_MAX,
   RESTORED_THROUGH_FIELD,
@@ -136,16 +136,27 @@ export type CatchupFieldType =
   | { readonly of: "binding" }
   /** The native challenge answer (`EnvoyContextChallenge`), as `encodeEnvoyContextChallenge`
    *  writes it and `decodeEnvoyContextChallenge` reads it from the member's own text. */
-  | { readonly of: "challenge" };
+  | { readonly of: "challenge" }
+  /** The native retirement pair (`EnvoyContextRetirementPair`), as
+   *  `encodeEnvoyContextRetirementPair` writes it and `decodeEnvoyContextRetirementPair` reads it
+   *  from the member's own text. */
+  | { readonly of: "pair" };
+
+/** A native piece whose fields a shape holds flat among its own: the generated Go struct embeds
+ *  the piece's type, a pointer where the piece's fields are nullable, and the TypeScript interface
+ *  of the shape is built from the piece's. The table's fields keep their place on the wire and
+ *  their rules, which may be narrower than the piece's own. */
+export type CatchupFlatPiece = "retirement_pair" | "watermark";
 
 /** One field: its JSON name, its Go name, its type, whether it may be absent or, when nullable,
- *  always present and `null` for none, and what it holds. */
+ *  always present and `null` for none, the native piece that holds it flat, and what it holds. */
 export interface CatchupField {
   readonly name: string;
   readonly go: string;
   readonly type: CatchupFieldType;
   readonly optional?: true;
   readonly nullable?: true;
+  readonly piece?: CatchupFlatPiece;
   readonly doc: string;
 }
 
@@ -490,12 +501,14 @@ export const CATCHUP_SHAPES = {
         name: "seq",
         go: "Seq",
         type: seq(1),
+        piece: "retirement_pair",
         doc: "The resolved pair's sequence, not the birth pair's.",
       },
       {
         name: "stream",
         go: "Stream",
         type: { of: "digest" },
+        piece: "retirement_pair",
         doc: "The resolved pair's stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored seq.",
       },
       {
@@ -1174,6 +1187,7 @@ export const CATCHUP_SHAPES = {
         go: "Seq",
         type: seq(1),
         nullable: true,
+        piece: "retirement_pair",
         doc: "The registration's registration_seq: the sequence at which its commit's sourced record landed in ENVOY_NOTIFICATIONS, its cut. Null in the commit, which its confirmation follows with the position, and null together with stream.",
       },
       {
@@ -1181,7 +1195,8 @@ export const CATCHUP_SHAPES = {
         go: "Stream",
         type: { of: "digest" },
         nullable: true,
-        doc: "The registration's registration_stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity under which that record landed. Null together with seq, which Go holds as the empty string.",
+        piece: "retirement_pair",
+        doc: "The registration's registration_stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity under which that record landed. Null together with seq, which Go holds as a nil pair.",
       },
       {
         name: "id",
@@ -1243,12 +1258,14 @@ export const CATCHUP_SHAPES = {
         name: "seq",
         go: "Seq",
         type: seq(),
+        piece: "watermark",
         doc: "The mailbox stream's last sequence, captured before the registration's record.",
       },
       {
         name: "at",
         go: "At",
         type: { of: "time" },
+        piece: "watermark",
         doc: "The service's clock, read just before it captured seq.",
       },
     ],
@@ -1337,12 +1354,14 @@ export const CATCHUP_SHAPES = {
         name: "stream",
         go: "Stream",
         type: { of: "digest" },
+        piece: "retirement_pair",
         doc: "The SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored seq.",
       },
       {
         name: "seq",
         go: "Seq",
         type: seq(1),
+        piece: "retirement_pair",
         doc: "The sequence of the registration's own record in ENVOY_NOTIFICATIONS.",
       },
     ],
@@ -1787,19 +1806,6 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupHeadPair: {
-    kind: "record_part",
-    doc: "A notification pair: a sequence and the SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored it, as registration_seq and registration_stream are written.",
-    fields: [
-      { name: "seq", go: "Seq", type: seq(1), doc: "The sequence." },
-      {
-        name: "stream",
-        go: "Stream",
-        type: { of: "digest" },
-        doc: "The SHA-256 of the identity that first stored seq.",
-      },
-    ],
-  },
   CatchupResolutionHistory: {
     kind: "record_part",
     doc: "The selected history a resolution reads: ENVOY_NOTIFICATIONS's current identity and the recovery records in its metadata.",
@@ -1968,7 +1974,7 @@ export const CATCHUP_SHAPES = {
       {
         name: "pair",
         go: "Pair",
-        type: { of: "object", shape: "CatchupHeadPair" },
+        type: { of: "pair" },
         optional: true,
         doc: "For outcome pair, and only for it: the registration's resolved pair.",
       },
@@ -2075,7 +2081,7 @@ const CONTEXT_RECORDS = "context-records-1";
 const REGISTRATION_CHANGE = "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5";
 const FOLLOW_CHANGE = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
 
-function notificationPair(seq: number, identity: string): CatchupHeadPair {
+function notificationPair(seq: number, identity: string): EnvoyContextRetirementPair {
   return { seq, stream: registrationStream(identity) };
 }
 
@@ -2088,8 +2094,8 @@ const ARCHIVED = notificationPair(35, NOTIFICATIONS_ARCHIVE);
  *  them; whether a follow committed over the registration; and the evidence beside the head. */
 interface ResolutionCase {
   readonly revision?: number | null;
-  readonly birth?: CatchupHeadPair;
-  readonly witness?: CatchupHeadPair;
+  readonly birth?: EnvoyContextRetirementPair;
+  readonly witness?: EnvoyContextRetirementPair;
   readonly witnessRevision?: number;
   readonly followed?: true;
   readonly records?: (head: CatchupContextHead) => CatchupResolutionEvidence["records"];

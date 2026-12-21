@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -414,22 +416,24 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 // authority parts stored only where r's context id is their hash; a follow, an unfollow or a
 // retirement as a commit on the head in force, following r's whole topic set, its change's identity
 // under the bucket's identity now with no revision; and an owner's retirement as the partition
-// owner's request takes effect, a retirement with its term on the head's revision when r names the
-// head in force's record, else no write and 0, as a request a later write voided.
+// owner requests it of a running catch-up replica (ownerRetirement).
 func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	w.t.Helper()
 	if r.Kind == listenerwire.CatchupContextRegistration {
 		return w.Register(Registration{
 			SessionID: r.SessionID, ContextID: r.ContextID, Scope: r.Scope, ReadOnly: r.ReadOnly, Projects: r.Projects,
-			Topics: r.Topics, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.MailboxStreamID, Seq: r.TailSeq, At: r.TailAt}, Transfer: r.Transfer,
+			Topics: r.Topics, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.MailboxStreamID, ContextWatermark: native.ContextWatermark{Seq: r.TailSeq, At: r.TailAt}}, Transfer: r.Transfer,
 			RegistrationStream: r.RegistrationStream,
 		})
+	}
+	if r.Kind == listenerwire.CatchupContextOwnerRetirement {
+		return w.ownerRetirement(r)
 	}
 	head := w.Head(r.SessionID, r.ContextID)
 	if head.Value == nil {
 		w.t.Fatalf("a %s of %s.%s, whose head holds no registration", r.Kind, r.SessionID, r.ContextID)
 	}
-	landed := w.Landed(r.SessionID, r.ContextID, head.Revision)
+	w.Landed(r.SessionID, r.ContextID, head.Revision)
 	value := *head.Value
 	// A change carries the registration as the service's kept value does, each null revision
 	// written as the revision it names, so the resolver can read the registration's identity under
@@ -475,20 +479,7 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 			}
 		}
 		value.Follows = after
-	case listenerwire.CatchupContextRetirement, listenerwire.CatchupContextOwnerRetirement:
-		if r.Kind == listenerwire.CatchupContextOwnerRetirement {
-			current := landed
-			for _, record := range w.Records(r.SessionID, r.ContextID) {
-				if record.Value != nil && record.Value.Change.ID == head.Value.Change.ID {
-					current = record.Seq
-					break
-				}
-			}
-			if r.NamedSeq == nil || *r.NamedSeq != current {
-				return 0
-			}
-			value.Retirement = &listenerwire.CatchupHeadRetirement{Term: cmp.Or(*r.Term, 1), Revision: head.Revision}
-		}
+	case listenerwire.CatchupContextRetirement:
 		value.Status = listenerwire.CatchupStatusRetired
 		change.Kind, change.Topics = listenerwire.CatchupChangeRetirement, []listenerwire.CatchupHeadTouch{}
 	default:
@@ -496,6 +487,56 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	}
 	value.Change = change
 	return w.Landed(r.SessionID, r.ContextID, w.WriteHead(r.SessionID, r.ContextID, value, head.Revision))
+}
+
+// ownerRetirement stores r, an owner's retirement of fan-out's format, as the partition owner's
+// request on catchup-retirements: on the head key's revision of the newest record of the change
+// whose record r names, the revision an owner read while that change was the head's newest. It
+// waits until a catch-up replica has acknowledged the request, and returns the position of the
+// retirement the request committed, or 0 where the head holds none: the replica, not the writer,
+// judges whether the request takes effect.
+func (w *Writer) ownerRetirement(r listenerwire.CatchupContextRecord) uint64 {
+	w.t.Helper()
+	if r.NamedSeq == nil {
+		w.t.Fatalf("an owner's retirement of %s.%s that names no record", r.SessionID, r.ContextID)
+	}
+	records := w.Records(r.SessionID, r.ContextID)
+	change := ""
+	for _, record := range records {
+		if record.Seq == *r.NamedSeq && record.Value != nil {
+			change = record.Value.Change.ID
+		}
+	}
+	if change == "" {
+		w.t.Fatalf("an owner's retirement of %s.%s names %d, which holds no head record of the context", r.SessionID, r.ContextID, *r.NamedSeq)
+	}
+	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: r.SessionID, ContextID: r.ContextID, Term: cmp.Or(*r.Term, 1)}
+	for _, record := range records {
+		if record.Value != nil && record.Value.Change.ID == change {
+			request.Revision = record.Revision
+		}
+	}
+	body, err := listenerwire.EncodeCatchup(request)
+	if err != nil {
+		w.t.Fatalf("encode the owner's retirement request %+v: %v", request, err)
+	}
+	seq := w.Notification(native.RetirementRequestSubject(0), body)
+	consumer, err := w.js.Consumer(testnats.Context(w.t), bus.Stream, topology.CatchupRetirementsDurable)
+	if err != nil {
+		w.t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)
+	}
+	testwait.Until(w.t, "a catch-up replica to acknowledge the owner's retirement request at "+strconv.FormatUint(seq, 10), func() (bool, bool) {
+		info, err := consumer.Info(testnats.Context(w.t))
+		if err != nil {
+			w.t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)
+		}
+		return true, info.AckFloor.Stream >= seq
+	})
+	head := w.Head(r.SessionID, r.ContextID)
+	if v := head.Value; v == nil || v.Retirement == nil || v.Retirement.Term != request.Term || v.Retirement.Revision != request.Revision {
+		return 0
+	}
+	return w.Landed(r.SessionID, r.ContextID, head.Revision)
 }
 
 // digests is the digest of each of topics, sorted, each once.

@@ -14,7 +14,7 @@ import (
 // and in bytewise order. scope and readOnly come from the token answer. The text is what
 // ECMAScript's JSON.stringify writes for that array, the rule of contextId in packages/contracts
 // (src/envoy-native-context.ts): encoding/json writes other text, since it escapes <, >, & and
-// U+2028 and U+2029, so the array is written here by hand (appendJSONString). Text that is not
+// U+2028 and U+2029, so the array is written here by hand (AppendJSONString). Text that is not
 // UTF-8 is refused. fixtures/envoy-native/context.json holds both languages to the same ids.
 func ContextID(sid, scope string, readOnly bool, projects []string) (string, error) {
 	for _, texts := range [2][]string{{sid, scope}, projects} {
@@ -26,11 +26,11 @@ func ContextID(sid, scope string, readOnly bool, projects []string) (string, err
 	}
 	unique := slices.Compact(slices.Sorted(slices.Values(projects)))
 	text := []byte{'['}
-	text = appendJSONString(text, ContextDomain)
+	text = AppendJSONString(text, ContextDomain)
 	text = append(text, ',')
-	text = appendJSONString(text, sid)
+	text = AppendJSONString(text, sid)
 	text = append(text, ',')
-	text = appendJSONString(text, scope)
+	text = AppendJSONString(text, scope)
 	text = append(text, ',')
 	text = strconv.AppendBool(text, readOnly)
 	text = append(text, ',', '[')
@@ -38,7 +38,7 @@ func ContextID(sid, scope string, readOnly bool, projects []string) (string, err
 		if i > 0 {
 			text = append(text, ',')
 		}
-		text = appendJSONString(text, project)
+		text = AppendJSONString(text, project)
 	}
 	text = append(text, ']', ']')
 	sum := sha256.Sum256(text)

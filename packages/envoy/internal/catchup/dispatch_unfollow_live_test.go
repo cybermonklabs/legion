@@ -428,7 +428,8 @@ func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t
 // Dispatch's removal asked by the session itself names the session's own id: it commits. One whose
 // session asker names another session, and one whose sid is *, which another session's context
 // would match, are refused bad_request for their request id by the codec, before any read, and
-// write nothing.
+// write nothing, although the session's second context and the other session's context each follow
+// the topic they name.
 func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	const other = "ses_dispatch_other"
 	d := newDispatchCase(t, rigConfig{sessions: []string{other}}, replicaConfig{})
@@ -441,35 +442,46 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	answer := d.remove(request)
 	removedFrom(t, "the removal the session asked for", request, answer, 1, unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, nil))
 
-	last, others := d.bucketLast(), d.r.writer.Head(o.sid, o.ctx)
+	second := d.r.contextOf(1, rigSession, 1)
+	second.registered(alphaTopic)
+	last, others, own := d.bucketLast(), d.r.writer.Head(o.sid, o.ctx), d.r.writer.Head(second.sid, second.ctx)
 	anotherSession := removal(rigSession, newChangeID(), alphaTopic)
 	anotherSession.Asker = listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerSession, ID: other}
 	wildcard := removal("*", newChangeID(), alphaTopic)
-	for _, row := range []struct {
+	rows := []struct {
 		name    string
 		request listenerwire.CatchupDispatchUnfollowRequest
 	}{
 		{"a session asker that names another session", anotherSession},
 		{"a sid of *", wildcard},
-	} {
+	}
+	answers := make([]listenerwire.CatchupDispatchUnfollowAnswer, len(rows))
+	for i, row := range rows {
 		body, err := json.Marshal(row.request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		refusedRemoval(t, row.name, row.request.RequestID, d.send(body), listenerwire.CatchupRefusalBadRequest)
+		answers[i] = d.send(body)
 	}
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the refused removals moved the bucket's last sequence from %d to %d", last, after)
 	}
+	if h := d.r.writer.Head(second.sid, second.ctx); h.Revision != own.Revision || !following(t, second, alphaTopic) {
+		t.Errorf("the refused removals moved the session's second head from %d to %d", own.Revision, h.Revision)
+	}
 	if h := d.r.writer.Head(o.sid, o.ctx); h.Revision != others.Revision || !following(t, o, alphaTopic) {
 		t.Errorf("the refused removals moved the other session's head from %d to %d", others.Revision, h.Revision)
+	}
+	for i, row := range rows {
+		refusedRemoval(t, row.name, row.request.RequestID, answers[i], listenerwire.CatchupRefusalBadRequest)
 	}
 }
 
 // The dispatch kind serves unfollow alone. The replica's $SRV.INFO answer lists one endpoint under
 // the dispatch kind, Dispatch's removal. A valid follow, registration and retirement under
 // dispatch.<identity>, each with a reply under Dispatch's reply prefix, get no responder, a stored
-// read on read.dispatch.<identity> is refused bad_request by read-other-kinds, and none writes.
+// read on read.dispatch.<identity> is refused bad_request by read-other-kinds, the one endpoint
+// whose request count in $SRV.STATS the read raises, and none writes.
 func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
 	c := d.r.contextOf(1, rigSession, 0)
@@ -517,6 +529,7 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 	}
 	read := readAfter(alphaTopic, d.r.writer.NotificationsIdentity(), 0, 10)
 	subject := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDispatchKind + "." + dispatchIdentity
+	before := endpointRequests(t, operator)
 	msg, err = operator.RequestWithContext(testnats.Context(t), subject, encode(t, read))
 	if err != nil {
 		t.Fatalf("a stored read on %s: %v", subject, err)
@@ -526,16 +539,65 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 		t.Fatalf("the stored read on %s was answered %q (%v)", subject, msg.Data, err)
 	}
 	refusedWith(t, "a stored read on "+subject, answer, listenerwire.CatchupRefusalBadRequest)
+	// NATS Services counts a request once its handler returns, and the endpoint's handler returns
+	// once it has started the goroutine that answers, so the answer can come before the count.
+	total := func(requests map[string]int) (n int) {
+		for _, count := range requests {
+			n += count
+		}
+		return n
+	}
+	counted := testwait.Until(t, "an endpoint's count of the stored read in $SRV.STATS", func() (map[string]int, bool) {
+		counted := endpointRequests(t, operator)
+		return counted, total(counted) > total(before)
+	})
+	if _, ok := counted["read-other-kinds"]; !ok {
+		t.Errorf("$SRV.STATS lists the endpoints %v, and no read-other-kinds", counted)
+	}
+	for name, n := range counted {
+		took, want := n-before[name], 0
+		if name == "read-other-kinds" {
+			want = 1
+		}
+		if took != want {
+			t.Errorf("the endpoint %s took %d requests during the stored read on %s, want %d", name, took, subject, want)
+		}
+	}
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the requests under the dispatch kind moved the bucket's last sequence from %d to %d", last, after)
 	}
 }
 
+// endpointRequests is the request count of each endpoint, by name, in the replica's $SRV.STATS
+// answer, asked as conn.
+func endpointRequests(t *testing.T, conn *natsgo.Conn) map[string]int {
+	t.Helper()
+	msg, err := conn.RequestWithContext(testnats.Context(t), "$SRV.STATS."+catchup.ServiceName, nil)
+	if err != nil {
+		t.Fatalf("ask the replica for its $SRV.STATS: %v", err)
+	}
+	var stats struct {
+		Endpoints []struct {
+			Name        string `json:"name"`
+			NumRequests int    `json:"num_requests"`
+		} `json:"endpoints"`
+	}
+	if err := json.Unmarshal(msg.Data, &stats); err != nil {
+		t.Fatalf("decode the $SRV.STATS answer %q: %v", msg.Data, err)
+	}
+	requests := make(map[string]int, len(stats.Endpoints))
+	for _, endpoint := range stats.Endpoints {
+		requests[endpoint.Name] = endpoint.NumRequests
+	}
+	return requests
+}
+
 // Dispatch's removal acts only on a request whose reply is under Dispatch's reply prefix of the
 // subject's identity. A valid body with a reply under nats.go's _INBOX. from the operator, one a
 // writer's push consumer delivers with a $JS.ACK. reply, and one Dispatch's user publishes with no
-// reply each get no answer: the replica logs each refusal, and no head and no key of the bucket
-// moves. No subject the session account imports overlaps envoy.catchup.v1.*.dispatch.>.
+// reply each get no answer: the replica logs each refusal and publishes nothing on their replies,
+// and no head and no key of the bucket moves. No subject the session account imports overlaps
+// envoy.catchup.v1.*.dispatch.>.
 func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T) {
 	for _, export := range listenerwire.CatchupSessionExports {
 		if natsserver.SubjectsCollide(export.Subject, native.CatchupPrefix+"*."+listenerwire.CatchupDispatchKind+".>") {
@@ -562,8 +624,9 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 		t.Fatalf("flush Dispatch's publish: %v", err)
 	}
 	drops = append(drops, sent{kind, subject, ""})
+	replies := repliesOf(drops)
 	requireDropped(t, d.logs, d.a, mark, func(subject string) bool {
-		return strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
+		return replies[subject] || strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
 	}, drops...)
 	if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != head.Revision || !following(t, c, alphaTopic) {
 		t.Errorf("the dropped removals moved the head from %d to %d", head.Revision, h.Revision)
