@@ -7,9 +7,6 @@ Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.
 See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
 
-For a pull request, a `before_merge` check applies when its `branches` names that branch, or, when it names no branches, when no check of the issue names that branch.
-The results route, check states settler and merge bot gate use the same rule, with each check restricted to its `ci_repo` where it names a valid repository.
-
 ## Required configuration
 
 Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`settings.go`](settings.go) orders their rows into one table.
@@ -41,6 +38,11 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
 
 ## [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
+
+## Which checks apply to a pull request
+
+For a pull request, a `before_merge` check applies when its `branches` names that branch, or, when it names no branches, when no check of the issue names that branch.
+The results route, check states settler and merge bot gate use the same rule, with each check restricted to its `ci_repo` where it names a valid repository.
 
 ## [Closing stale pull requests](../../../../docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md)
 
