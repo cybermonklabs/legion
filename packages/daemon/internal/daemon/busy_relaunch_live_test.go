@@ -126,11 +126,13 @@ const relaunchFirstPromptWithin = 90 * time.Second
 // (pi-legion/extensions/legion.ts, SESSION_ACTIVITY_PERIOD_MS).
 const relaunchReportWithin = time.Minute
 
-// deepWorkerSystemLine is the first line of packages/pi-legion/agents/deep-worker.md's body, below
-// its frontmatter, which Oh My Pi puts in the system prompt of a `task` subagent of that agent,
-// and nowhere else: it is how the stand-in tells the subagent's own request from a turn of the
-// role's, as the plugins' own pin tests do (isRequestOf, packages/pi-shared/test/omp-harness.ts).
-// It is read from the file the pane loads, so this proof holds no word of the definition.
+// deepWorkerSystemLine is the first line of prose of packages/pi-legion/agents/deep-worker.md's
+// body, below its frontmatter and past its headings, which Oh My Pi puts in the system prompt of a
+// `task` subagent of that agent, and nowhere else: it is how the stand-in tells the subagent's own
+// request from a turn of the role's, as the plugins' own pin tests do (firstNonHeadingLine,
+// packages/pi-shared/test/omp-harness.test.ts). A heading is no mark: every role's composed prompt
+// holds `## Principles` too. It is read from the file the pane loads, so this proof holds no word
+// of the definition.
 func deepWorkerSystemLine(t *testing.T, root string) string {
 	t.Helper()
 	file := filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md")
@@ -144,11 +146,11 @@ func deepWorkerSystemLine(t *testing.T, root string) string {
 		t.Fatalf("%s has no frontmatter", file)
 	}
 	for _, line := range strings.Split(body, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
 			return line
 		}
 	}
-	t.Fatalf("%s has no body below its frontmatter", file)
+	t.Fatalf("%s has no line of prose below its frontmatter", file)
 	return ""
 }
 
