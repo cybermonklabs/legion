@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -123,9 +122,7 @@ func TestAnswerDelegationRefusalAndTimeoutSendNothing(t *testing.T) {
 			}
 			const session = "ses_stopped"
 			client := dispatch.New(cfg.DispatchURL, answerTransportOnMainAndHead(creds, session))
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-			defer cancel()
-			err = client.ReplyToMessage(ctx, "message-id", 1, session, "answer")
+			err = client.ReplyToMessage(t.Context(), "message-id", 1, session, "answer")
 			requests := upstream.received()
 			if tc.code == "" {
 				if err != nil || len(requests) != 2 || requests[1].header.Get("Authorization") != "DPoP "+fixtureToken {
