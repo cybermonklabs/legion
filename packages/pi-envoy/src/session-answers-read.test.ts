@@ -241,13 +241,14 @@ test.each([
 test("a cut read with a newer item reports only removals inside the returned range", async () => {
   const oldest = writtenBefore(4, "m-cut", "Keep the older instructions.");
   const boundary = writtenBefore(3, "m-boundary", "Keep these instructions too.");
+  const tied = writtenBefore(3, "m-before-boundary", "Keep the remaining instructions.");
   const retracted = {
     ...writtenBefore(2, "ask-retracted", "Withdraw this answer.", ANSWER),
     ref: "dispatch://CORE-7/ask/ask-retracted",
   };
   const newer = writtenBefore(1, "m-new", "Check the docs.");
-  let items: SessionAnswer[] = [retracted, boundary, oldest];
-  let total = 3;
+  let items: SessionAnswer[] = [retracted, boundary, tied, oldest];
+  let total = 4;
   const read = dispatchReading(
     (session) =>
       Response.json({
@@ -261,26 +262,28 @@ test("a cut read with a newer item reports only removals inside the returned ran
   const session = {};
   const first = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   expect(JSON.stringify(first?.at(-1))).toContain(oldest.text);
+  expect(JSON.stringify(first?.at(-1))).toContain(tied.text);
   items = [newer, boundary];
   const turn = [skill, ask, readCall, readResult];
   const next = await withSessionAnswers(turn, requestOf(read, noBranch, session));
   const update = JSON.stringify(next?.at(-1));
   expect(update).toContain(newer.text);
-  expect(update).toContain("1 older item left out");
+  expect(update).toContain("2 older items left out");
   expect(update).not.toContain(oldest.id);
+  expect(update).not.toContain(tied.id);
   expect(update).toContain(
     "Items no longer in the latest read: dispatch://CORE-7/ask/ask-retracted"
   );
 
-  items = [newer, boundary, oldest];
+  items = [newer, boundary, tied, oldest];
   const complete = await withSessionAnswers(
     [...turn, grepCall, grepResult],
     requestOf(read, noBranch, session)
   );
   expect(complete?.at(-1)).toBe(grepResult);
 
-  items = [newer, boundary];
-  total = 2;
+  items = [newer, boundary, tied];
+  total = 3;
   const finallyAbsent = await withSessionAnswers(
     [...turn, grepCall, grepResult, { ...ask, timestamp: 9 }],
     requestOf(read, noBranch, session)

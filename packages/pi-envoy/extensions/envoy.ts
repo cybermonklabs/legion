@@ -7589,7 +7589,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // Read the session's durable record of the people's targeted messages it took.
   const takesUnread = new Set<string>();
   const answersTakes = (session: string, own: SessionContext["sessionManager"]): SessionTakes => {
     if (session === "") return NO_TAKES;
@@ -7618,9 +7617,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Every card in a request says when this session got it, beside when it was sent
     // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
     // for the present time. Every session that reaches Dispatch, Legion panes and `task` subagents
-    // included, carries the dispatch-first skill. Only top-level sessions carry answers. A side
-    // turn or handoff replays the main loop's safe answers messages without another read or
-    // record, so the provider can reuse its cached prefix. Oh My Pi hands this handler no abort
+    // included, carries the dispatch-first skill. Side turns and handoffs replay the main loop's
+    // safe answers messages without reading or recording them again, so the provider can reuse
+    // its cached prefix. Oh My Pi hands this handler no abort
     // signal: it races the handler against the run's own and drops what an aborted handler
     // returns, and the handler goes on to its read, which it shares and which goes on to fill the
     // cache, and to its decision and its record, which come after those of every earlier request

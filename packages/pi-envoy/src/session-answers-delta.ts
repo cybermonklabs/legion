@@ -66,54 +66,38 @@ export function answersDelta(
         }
       }
     } else {
-      // This old record cannot identify which items it printed.
       return undefined;
     }
     if (sent.invalidated !== undefined) {
       for (const id of sent.invalidated) known.delete(id);
     } else if (sent.words !== undefined) {
-      const currentIds = new Set(
-        sent.words.flatMap((word) => {
-          const item = decodeSessionAnswerWord(word);
-          return item?.kind === undefined || item.id === undefined
-            ? []
-            : [identity({ kind: item.kind, id: item.id })];
-        })
-      );
+      const currentIds = identitiesFromWords(sent.words);
       for (const id of known.keys()) if (!currentIds.has(id)) known.delete(id);
     }
   }
   if (!foundList) return undefined;
 
   const items: SessionAnswer[] = [];
-  let alreadyShown = 0;
   for (const item of snapshot.items) {
     const word = sessionAnswersWords([item])[0];
-    if (word !== undefined && known.get(identity(item))?.word === word) alreadyShown++;
-    else items.push(item);
+    if (word === undefined || known.get(identity(item))?.word !== word) items.push(item);
   }
+  const alreadyShown = snapshot.items.length - items.length;
   const options = {
     ...snapshot.options,
     total: Math.max(0, (snapshot.options.total ?? snapshot.items.length) - alreadyShown),
   };
   const rendered = renderSessionAnswers(items, options);
-  const currentIds = new Set(
-    current.words.flatMap((word) => {
-      const item = decodeSessionAnswerWord(word);
-      return item?.kind === undefined || item.id === undefined
-        ? []
-        : [identity({ kind: item.kind, id: item.id })];
-    })
-  );
+  const currentIds = identitiesFromWords(current.words);
   const since = current.since === undefined ? Number.NaN : Date.parse(current.since);
-  // A cut is a newest-first prefix, not evidence that older items were removed.
+  // Dispatch can cut between items sharing the boundary timestamp.
   const cutoff = wasReadCut(snapshot) ? Date.parse(snapshot.items.at(-1)?.at ?? "") : undefined;
   const invalidated: string[] = [];
   const removed: string[] = [];
   for (const [id, item] of known) {
     if (
       !currentIds.has(id) &&
-      (cutoff === undefined || item.at >= cutoff) &&
+      (cutoff === undefined || item.at > cutoff) &&
       (Number.isNaN(since) || Number.isNaN(item.at) || item.at >= since)
     ) {
       removed.push(item.label);
@@ -166,4 +150,15 @@ export function answersDelta(
 
 function identity(item: { readonly kind: string; readonly id: string }): string {
   return JSON.stringify([item.kind, item.id]);
+}
+
+function identitiesFromWords(words: readonly string[]): Set<string> {
+  const ids = new Set<string>();
+  for (const word of words) {
+    const item = decodeSessionAnswerWord(word);
+    if (item?.kind !== undefined && item.id !== undefined) {
+      ids.add(identity({ kind: item.kind, id: item.id }));
+    }
+  }
+  return ids;
 }

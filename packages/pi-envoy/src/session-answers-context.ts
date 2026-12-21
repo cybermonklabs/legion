@@ -319,16 +319,12 @@ function showsNew(sent: AnswersSent, next: ShownAnswers): boolean {
   if (sent.words === undefined || next.words === undefined) {
     return withoutReadLine(shown) !== withoutReadLine(next.text);
   }
-  if (
+  const readBecameComplete =
     sent.snapshot !== undefined &&
     next.snapshot !== undefined &&
     wasReadCut(sent.snapshot) &&
-    !wasReadCut(next.snapshot)
-  ) {
-    // A complete read can establish a removal even if it returns the same items as a cut read.
-    return true;
-  }
-  return sessionAnswersChanged(sent.words, next.words, next.since);
+    !wasReadCut(next.snapshot);
+  return readBecameComplete || sessionAnswersChanged(sent.words, next.words, next.since);
 }
 
 /** Whether `value` is an array of strings. */
@@ -646,8 +642,6 @@ function takenOnly(
   return sessionAnswersAfterTakes(carried, taken, newInput);
 }
 
-/** A delta can bring an item below the full list's cut into view. Check its take before
- * comparing versions or rendering the update, without refilling the full list. */
 function eligibleForDelta(
   carried: CarriedAnswers | undefined,
   gate: TakeGate
@@ -656,12 +650,22 @@ function eligibleForDelta(
   if (carried?.words === undefined || snapshot === undefined || gate.targeted.size === 0) {
     return carried;
   }
-  const items = snapshot.items.filter(
-    (item) =>
-      item.kind !== "message" || item.targeted !== true || !sessionAnswerHeld(item, gate.takes())
-  );
+  let items: SessionAnswer[] | undefined;
+  for (let i = 0; i < snapshot.items.length; i++) {
+    const item = snapshot.items[i];
+    if (item === undefined) continue;
+    if (
+      item.kind === "message" &&
+      item.targeted === true &&
+      sessionAnswerHeld(item, gate.takes())
+    ) {
+      items ??= snapshot.items.slice(0, i);
+    } else {
+      items?.push(item);
+    }
+  }
+  if (items === undefined) return carried;
   const held = snapshot.items.length - items.length;
-  if (held === 0) return carried;
   const { options } = snapshot;
   const total = options.total;
   return {
@@ -791,10 +795,8 @@ function rebuilt(
   if (recorded.length === 0) return undefined;
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) lastAt.set(messageKey(message), index);
-  let resetThrough = -1;
+  let lastOpaqueListToReplace = -1;
   if (gate !== undefined) {
-    // Replace an opaque main-loop list once identities are available. A private replay
-    // has no new read and keeps the safe projection it was given.
     let structuredLater =
       hasStructuredSource(carried) && carried.text !== undefined && isList(carried.text);
     for (let i = recorded.length - 1; i >= 0; i--) {
@@ -802,7 +804,7 @@ function rebuilt(
       if (sent === undefined || !lastAt.has(sent.after) || !isList(sent.blocks[0])) continue;
       if (sent.snapshot !== undefined) structuredLater = true;
       else if (sent.words === undefined && structuredLater) {
-        resetThrough = i;
+        lastOpaqueListToReplace = i;
         break;
       }
     }
@@ -814,7 +816,10 @@ function rebuilt(
   const visible: AnswersSent[] = [];
   for (const [recordIndex, recordedSent] of recorded.entries()) {
     const index = lastAt.get(recordedSent.after);
-    if (index === undefined || (recordIndex <= resetThrough && isList(recordedSent.blocks[0]))) {
+    if (
+      index === undefined ||
+      (recordIndex <= lastOpaqueListToReplace && isList(recordedSent.blocks[0]))
+    ) {
       continue;
     }
     // Compare the read with what was sent, not with this request's sanitized rendering. The
@@ -843,7 +848,11 @@ function rebuilt(
     }
     records.push(sent);
     const there = after.get(index);
-    if (gate !== undefined) visible.push({ ...sent, words: recordedSent.words });
+    if (gate !== undefined) {
+      visible.push(
+        sent.words === recordedSent.words ? sent : { ...sent, words: recordedSent.words }
+      );
+    }
     if (there === undefined) after.set(index, [sent]);
     else there.push(sent);
   }
@@ -955,8 +964,6 @@ function addedBlocks(
  * with its bytes (`rebuilt`), and one is appended after the last message only when the read shows
  * a change against them (`addedBlocks`):
  *
- * - a read with text appends a full list when the request holds no list, otherwise only new or
- *   changed items and notices of removals (`answersDelta`); a failure line is appended alone;
  * - a read with no text that gives words appends the "no item" list (`SESSION_ANSWERS_NO_ITEM`)
  *   when the newest list among them shows an item those words no longer hold while its time is
  *   inside the read's window (`sessionAnswersChanged`), or is an older copy's, which has no words.
@@ -1021,6 +1028,7 @@ function withAnswersSent(
   const added = delta === null ? undefined : (delta?.blocks ?? full);
   tellFailure(carried, request, added !== undefined);
   const words = eligible?.words;
+  const snapshot = delta?.snapshot ?? current?.snapshot;
   const record: AnswersSent | undefined =
     added === undefined
       ? undefined
@@ -1028,11 +1036,8 @@ function withAnswersSent(
           after: messageKey(messages.at(-1)),
           blocks: added,
           ...(words === undefined ? {} : { words }),
-          ...(delta !== undefined && delta !== null
-            ? { snapshot: delta.snapshot, invalidated: delta.invalidated }
-            : current?.snapshot === undefined
-              ? {}
-              : { snapshot: current.snapshot }),
+          ...(snapshot === undefined ? {} : { snapshot }),
+          ...(delta === undefined || delta === null ? {} : { invalidated: delta.invalidated }),
           taken_rule: true,
         };
   if (record !== undefined) request.record(record);
@@ -1439,8 +1444,7 @@ async function decidedInTurn(
  *
  * A list's structured source is taken only from a local raw cache of the same session and
  * Dispatch URL whose re-render equals the whole list (`request.legacySnapshot`), and the host is
- * told which path ran (`legacyFallback`). With that source, the request compares structured
- * items rather than guessing from their text. With none, this copy's own ordered read decides
+ * told which path ran (`legacyFallback`). With no such source, this copy's own ordered read decides
  * the request, and the list is left out unless that read stands in for it (`unsafeLegacy`). A
  * failure line names no message: it is the request's read, unless a Stop withdrew a message or
  * the request carries a person's message as its new input, when this copy's own read decides the
