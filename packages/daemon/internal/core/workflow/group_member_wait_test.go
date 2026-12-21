@@ -66,8 +66,8 @@ func TestAMemberWhoseAgentIsBusyWaitsInTheAgentQueue(t *testing.T) {
 // A stale report of a step whose start waits for its agent is refused alone, also where the step
 // is a group's first member, whose task waits for nothing while the member's start waits in the
 // agent queue: rule 8c owes the entry again only to a step that runs free, and the release of the
-// member's wait owes the fresh entry. Without the member's wait the same report owes the entry
-// again.
+// member's wait owes the fresh entry. Without the member's wait, or with a wait of an earlier
+// generation (no wait the core keeps: invalidAgentWait), the same report owes the entry again.
 func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
 	t.Parallel()
 	// waiting is staleTester with the reviewer joined to the tester, so task a stands at its group
@@ -79,6 +79,7 @@ func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
 		s.LastEffect = 1
 	})
 	free := with(waiting, func(s *State) { s.AgentWaiters = nil })
+	staleWait := with(waiting, func(s *State) { s.AgentWaiters[0].Generation = 2 })
 	stale := testerReport(func(r *Report) { r.Commit = "h1" })
 	for _, c := range []struct {
 		name, control string
@@ -87,6 +88,7 @@ func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
 	}{
 		{"the first member's start waits for its agent: the refusal alone", "rule 8c reads only the task's wait and owes a start beside the held one", waiting, false},
 		{"the first member runs free: the entry is owed again", "a stale report owes nothing where its step runs free", free, true},
+		{"a wait of an earlier generation is no wait: the entry is owed again", "any wait at the place, kept or not, holds the re-owe back", staleWait, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
