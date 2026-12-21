@@ -32,7 +32,7 @@ mock.module(utilsPath, () => ({
 }));
 // The pinned package's cache paths are selected by Bun at runtime, not known to static imports.
 const { checkBashInterception } = await import(interceptorPath);
-const { extractFlatShellCommandSegments } = await import(locate("tools/shell-tokenize"));
+const { extractFlatShellCommandSegments, extractLeadingCdTarget } = await import(locate("tools/shell-tokenize"));
 const { DEFAULT_BASH_INTERCEPTOR_RULES } = await import(locate("exec/settings"));
 const toolSets = [["bash", "read", "write", "edit"], ["bash", "read", "grep", "glob", "edit", "write"]];
 const commands = readFileSync(join(import.meta.dir, "corpus.txt"), "utf8").split("\n")
@@ -42,8 +42,13 @@ if (commands.length === 0 || new Set(commands).size !== commands.length) throw n
 console.log(JSON.stringify({ version }));
 for (const command of commands) {
 	const segments = extractFlatShellCommandSegments(command);
+	const rest = extractLeadingCdTarget(command)?.rest;
 	for (const tools of toolSets) {
-		const { block, message = "", suggestedTool: tool = "" } = checkBashInterception(command, tools, DEFAULT_BASH_INTERCEPTOR_RULES);
+		let decision = checkBashInterception(command, tools, DEFAULT_BASH_INTERCEPTOR_RULES);
+		if (!decision.block && rest !== undefined && rest !== command) {
+			decision = checkBashInterception(rest, tools, DEFAULT_BASH_INTERCEPTOR_RULES, command);
+		}
+		const { block, message = "", suggestedTool: tool = "" } = decision;
 		console.log(JSON.stringify({ command, tools, block, message, tool, segments }));
 	}
 }

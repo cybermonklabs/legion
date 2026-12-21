@@ -107,4 +107,27 @@ func TestConfiguredRules(t *testing.T) {
 	if block, _, _ := Check("cat notes.txt", []string{"read"}, []Rule{}); block {
 		t.Fatal("an explicitly empty rule list must not use defaults")
 	}
+	for _, tc := range []struct {
+		pattern, flags, command string
+		block                   bool
+	}{
+		{"READ", "y", "READ x", true},
+		{"^cat.notes", "s", "cat\nnotes", true},
+		{"^b", "m", "a\rb", true},
+		{"^b", "m", "a\u2028b", true},
+		{"b$", "m", "b\rc", true},
+		{"^x.y$", "", "x\u2028y", false},
+		{`^[.$^]\.$`, "", "x; $.", true},
+		{`x\ny$`, "", "x\ny\nother", false},
+		{`\bcat`, "", "écat", true},
+		{`\Bcat`, "", "écat", false},
+		{`^\Acat`, "", "Acat", true},
+		{`^\p{L}$`, "", "p{L}", true},
+		{`^[\P]$`, "", "P", true},
+		{`a)(b`, "y", "ab", false},
+	} {
+		if block, _, _ := Check(tc.command, []string{"read"}, []Rule{{Pattern: tc.pattern, Flags: tc.flags, Tool: "read"}}); block != tc.block {
+			t.Errorf("pattern %q with flags %q on %q blocked = %t, want %t", tc.pattern, tc.flags, tc.command, block, tc.block)
+		}
+	}
 }

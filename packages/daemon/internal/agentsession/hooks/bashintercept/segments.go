@@ -109,3 +109,60 @@ func jsSpace(r rune) bool {
 	// The ECMAScript trim set includes BOM but excludes NEL (U+0085).
 	return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r)
 }
+
+// leadingCdRest returns the command after a plain cd, without allocating a path the hook never uses.
+func leadingCdRest(command string) (string, bool) {
+	if !strings.HasPrefix(command, "cd") || len(command) < 3 || command[2] != ' ' && command[2] != '\t' {
+		return "", false
+	}
+	i := 3
+	for i < len(command) && (command[i] == ' ' || command[i] == '\t') {
+		i++
+	}
+	var quote byte
+	hasPath := false
+	for ; i < len(command); i++ {
+		ch := command[i]
+		if quote == 0 && strings.ContainsRune(" \t\n\r&|;<>()", rune(ch)) {
+			break
+		}
+		if quote != 0 && ch == quote {
+			quote = 0
+			continue
+		}
+		if quote == 0 && (ch == '\'' || ch == '"') {
+			quote = ch
+			continue
+		}
+		if quote != '\'' && ch == '\\' && i+1 < len(command) {
+			next := command[i+1]
+			if next == '\r' || next == '\n' {
+				return "", false
+			}
+			if quote == 0 || strings.ContainsRune("\"\\$`", rune(next)) {
+				i++
+				ch = next
+			}
+		}
+		if strings.ContainsRune("$`(", rune(ch)) {
+			return "", false
+		}
+		hasPath = true
+	}
+	if quote != 0 || !hasPath {
+		return "", false
+	}
+	for i < len(command) && (command[i] == ' ' || command[i] == '\t') {
+		i++
+	}
+	rest := command[i:]
+	switch {
+	case strings.HasPrefix(rest, "&&"):
+		rest = rest[2:]
+	case strings.HasPrefix(rest, ";") && !strings.HasPrefix(rest, ";;") && !strings.HasPrefix(rest, ";&"):
+		rest = rest[1:]
+	default:
+		return "", false
+	}
+	return strings.TrimLeft(rest, " \t"), true
+}

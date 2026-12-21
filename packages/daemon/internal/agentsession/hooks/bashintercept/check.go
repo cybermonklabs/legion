@@ -1,8 +1,11 @@
 package bashintercept
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dlclark/regexp2"
 )
@@ -17,13 +20,15 @@ func Check(command string, tools []string, rules []Rule) (block bool, message, t
 	if rules == nil {
 		rules = Default
 	}
-	return check(command, tools, compileRules(rules))
+	message, tool, _ = check(context.Background(), command, tools, compileRules(rules, regexp2.DefaultMatchTimeout))
+	return message != "", message, tool
 }
 
-func compileRules(rules []Rule) []compiledRule {
+func compileRules(rules []Rule, timeout time.Duration) []compiledRule {
 	compiled := make([]compiledRule, 0, len(rules))
 	for _, rule := range rules {
 		if re := compileRule(rule); re != nil {
+			re.MatchTimeout = timeout
 			compiled = append(compiled, compiledRule{re, rule.Tool, rule.Message})
 		}
 	}
@@ -45,47 +50,125 @@ func compileRule(rule Rule) *regexp2.Regexp {
 		switch flag {
 		case 'i':
 			opts |= regexp2.IgnoreCase
-		case 'm':
-			opts |= regexp2.Multiline
-		case 's':
-			opts |= regexp2.Singleline
-		case 'u', 'v':
-			opts |= regexp2.Unicode
-		case 'y':
-			// Oh My Pi resets lastIndex to zero before every sticky match.
-			rule.Pattern = `\A(?:` + rule.Pattern + `)`
+		case 'm', 's', 'y': // Applied to the pattern below, rather than with regexp2 options.
 		case 'd', 'g': // Indices and global match state do not affect a boolean test at index zero.
 		default:
 			return nil
 		}
 	}
-	const unicodeFlags = 1<<('u'-'a') | 1<<('v'-'a')
-	if seen&unicodeFlags == unicodeFlags {
-		return nil
-	}
+	rule.Pattern = jsPattern(rule.Pattern, seen&(1<<('s'-'a')) != 0, seen&(1<<('m'-'a')) != 0)
 	re, err := regexp2.Compile(rule.Pattern, opts)
 	if err != nil {
 		return nil
 	}
+	if seen&(1<<('y'-'a')) != 0 {
+		// Check the unwrapped pattern first, so the wrapper cannot repair unmatched groups.
+		re, err = regexp2.Compile(`\A(?:`+rule.Pattern+`)`, opts)
+		if err != nil {
+			return nil
+		}
+	}
 	return re
 }
 
-func check(command string, tools []string, rules []compiledRule) (block bool, message, tool string) {
-	if len(tools) == 0 || len(rules) == 0 {
-		return false, "", ""
+func jsPattern(pattern string, dotAll, multiline bool) string {
+	const nonLineEnd = `[^\n\r\u2028\u2029]`
+	const anyChar = `[\s\S]`
+	var b strings.Builder
+	last := 0
+	inClass := false
+	for i := 0; i < len(pattern); i++ {
+		start := i
+		var replacement string
+		switch ch := pattern[i]; {
+		case ch == '\\' && i+1 < len(pattern):
+			i++
+			switch escaped := pattern[i]; escaped {
+			case 'A', 'G', 'z', 'Z', 'p', 'P', 'a', 'e':
+				// These are identity escapes in non-Unicode JavaScript, not regexp2 operators.
+				replacement = pattern[i : i+1]
+			case 'b':
+				if !inClass {
+					replacement = `(?:(?<=\w)(?!\w)|(?<!\w)(?=\w))`
+				}
+			case 'B':
+				if !inClass {
+					replacement = `(?:(?<=\w)(?=\w)|(?<!\w)(?!\w))`
+				} else {
+					replacement = "B"
+				}
+			}
+		case inClass:
+			inClass = ch != ']'
+		case ch == '[':
+			inClass = true
+		case ch == '.':
+			replacement = nonLineEnd
+			if dotAll {
+				replacement = anyChar
+			}
+		case ch == '^':
+			if multiline {
+				replacement = `(?<!` + nonLineEnd + `)`
+			}
+		case ch == '$':
+			replacement = `(?!` + anyChar + `)`
+			if multiline {
+				replacement = `(?!` + nonLineEnd + `)`
+			}
+		}
+		if replacement != "" {
+			b.WriteString(pattern[last:start])
+			b.WriteString(replacement)
+			last = i + 1
+		}
 	}
+	if last == 0 {
+		return pattern
+	}
+	b.WriteString(pattern[last:])
+	return b.String()
+}
+
+func check(ctx context.Context, command string, tools []string, rules []compiledRule) (message, tool string, err error) {
+	if len(tools) == 0 || len(rules) == 0 {
+		return "", "", nil
+	}
+	rule, err := firstMatch(ctx, command, tools, rules)
+	if rule == nil && err == nil {
+		// Like the Bash approval check with no cwd argument, consider a plain cd prefix
+		// without requiring the driver to see the executor's workspace.
+		if rest, ok := leadingCdRest(command); ok {
+			rule, err = firstMatch(ctx, rest, tools, rules)
+		}
+	}
+	if rule == nil {
+		return "", "", err
+	}
+	return "Blocked: " + rule.message + "\n\nOriginal command: " + command, rule.tool, nil
+}
+
+func firstMatch(ctx context.Context, command string, tools []string, rules []compiledRule) (*compiledRule, error) {
 	candidates := interceptionCandidates(command)
-	for _, rule := range rules {
+	for i := range rules {
+		rule := &rules[i]
 		if !slices.Contains(tools, rule.tool) {
 			continue
 		}
 		for _, candidate := range candidates {
-			if matched, _ := rule.regex.MatchString(candidate); matched {
-				return true, "Blocked: " + rule.message + "\n\nOriginal command: " + command, rule.tool
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			matched, err := rule.regex.MatchString(candidate)
+			if err != nil {
+				return nil, fmt.Errorf("bash-interceptor rule for %q timed out", rule.tool)
+			}
+			if matched {
+				return rule, nil
 			}
 		}
 	}
-	return false, "", ""
+	return nil, nil
 }
 
 func interceptionCandidates(command string) []string {
