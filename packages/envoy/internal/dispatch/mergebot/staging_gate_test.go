@@ -182,7 +182,7 @@ func TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun(t *tes
 	linkGateToPullRequest(t, r, gateCase{"closed", true, true, new(false)}, 2, 0)
 	pulls := r.readiness.Snapshot.PullRequests
 	index := slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == 2 })
-	pulls[index].HeadRef = "legion/GATE-1"
+	pulls[index].StoredHeadRef = "legion/GATE-1"
 
 	recheckGroup(t, r)
 	group, found, err := r.s.LastGroup(t.Context(), stagingRepo)

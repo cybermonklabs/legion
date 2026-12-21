@@ -113,7 +113,7 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	}
 	mode := b.Modes.Of(repo)
 	if mode == ModeStage || finishesLanding(mode) {
-		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number, pr.HeadRef)
+		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number, pr.StoredHeadRef)
 		if err != nil {
 			return IssueResults{}, err
 		}
