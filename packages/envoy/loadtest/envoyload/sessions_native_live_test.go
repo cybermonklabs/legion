@@ -219,5 +219,10 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
 		"ENVOY_FANOUT_DISPATCH_URL=" + broker.URL,
 		"ENVOY_FANOUT_DISPATCH_TOKEN_FILE=" + token,
 	}
-	cmdtest.Start(t, "fanoutproto", cmd)
+	process := cmdtest.Start(t, "fanoutproto", cmd)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("fanoutproto output:\n%s", process.Output.String())
+		}
+	})
 }
