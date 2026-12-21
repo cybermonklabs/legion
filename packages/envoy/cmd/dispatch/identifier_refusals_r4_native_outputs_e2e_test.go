@@ -523,25 +523,33 @@ func r4OutputsLogControls(t *testing.T, caseID string, bLogs, hLogs map[string]r
 // Dispatch answers other than 201, and records the answer whole for its case's comparison.
 func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title string) string {
 	t.Helper()
+	key, observed := r4NativeCreateIssueForcedAnswer(t, stack, title)
+	r4NativeRecordHelper(t, stack, "forced create issue "+title, observed, nil)
+	return key
+}
+
+// r4NativeCreateIssueForcedAnswer is r4NativeCreateIssueForced for a case that compares the answer
+// beside its own others, with the ids that case binds: it records nothing for the comparison of
+// shared setup answers.
+func r4NativeCreateIssueForcedAnswer(t *testing.T, stack *identifierRoleStack, title string) (string, identifierObservedAnswer) {
+	t.Helper()
 	body, _ := json.Marshal(map[string]any{
 		"project": idRefProjectKey,
 		"title":   title,
 		"force":   true,
 		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	})
-	step := "forced create issue " + title
-	ans, observed := r4NativeSetupSend(t, stack, step, http.StatusCreated, identifierBuiltRequest{
+	ans, observed := r4NativeSetupSend(t, stack, "forced create issue "+title, http.StatusCreated, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues", Body: string(body),
 		Credential: credPersonalPerson, UserAgent: stack.nextUserAgent("r4-create-issue-forced-" + stack.Role),
 	})
-	r4NativeRecordHelper(t, stack, step, observed, nil)
 	var out struct {
 		Key string `json:"key"`
 	}
 	if json.Unmarshal(ans.body, &out) != nil || out.Key == "" {
 		t.Fatalf("%s forced create issue: body_sha256=%s names no key", stack.Role, sha256HexString(string(ans.body))[:12])
 	}
-	return out.Key
+	return out.Key, observed
 }
 
 // r4NativeStartProbeStack starts an ephemeral stack of input's build for one probe, with the
@@ -3672,7 +3680,8 @@ func TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName(t *testing.T) {
 // r4OutputsBindAnswerValues adds to cfg, which compares left with right, a binding at each path of
 // each answer both sides hold under one name where the two values differ: the pair's own
 // source where cfg's binder already pairs the two values, or where each is an id of one column of
-// a row its own answer's window wrote (r4OutputsWindowValueSources); the window binding where both
+// a row its own answer's window wrote (r4OutputsWindowValueSources), a number only a table's own id
+// (r4NativeBindNumberID); the window binding where both
 // are times inside their own answers' windows, so written by the requests that answered them; and
 // the source binding where both are the two sides' times at one path of an answer whose windows
 // hold them so, a time an earlier step wrote that this step reads back, or the two sides' stored
@@ -3702,7 +3711,7 @@ func r4OutputsBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observatio
 	for _, name := range sortedMapKeys(left.Answers, nil) {
 		l, r := left.Answers[name], right.Answers[name]
 		if lBody, rBody, ok := bodies(name); ok {
-			r4OutputsEachPairedText("$", lBody, rBody, func(path, lv, rv string) {
+			r4OutputsEachPaired("$", lBody, rBody, func(path, lv, rv string) {
 				lAt, lErr := time.Parse(time.RFC3339Nano, lv)
 				rAt, rErr := time.Parse(time.RFC3339Nano, rv)
 				if lErr == nil && rErr == nil && l.Window.contains(lAt) && r.Window.contains(rAt) {
@@ -3729,7 +3738,10 @@ func r4OutputsBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observatio
 		for _, bind := range stored {
 			answer.TimestampPaths["source:"+bind.SourceColumn] = bind
 		}
-		r4OutputsEachPairedText("$", lBody, rBody, func(path, lv, rv string) {
+		r4OutputsEachPaired("$", lBody, rBody, func(path string, lv, rv json.Number) {
+			r4NativeBindNumberID(cfg.IDBinder, &answer, path, l, r, lv, rv)
+		})
+		r4OutputsEachPaired("$", lBody, rBody, func(path, lv, rv string) {
 			_, id := answer.IDPaths[path]
 			_, at := answer.TimestampPaths[path]
 			if lv == rv || id || at {
@@ -3765,24 +3777,24 @@ func r4OutputsBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observatio
 	}
 }
 
-// r4OutputsEachPairedText calls found with the path and the two values of each text left and right,
-// decoded JSON values at path, hold at one path.
-func r4OutputsEachPairedText(path string, left, right any, found func(path, l, r string)) {
+// r4OutputsEachPaired calls found with the path and the two values of each scalar of type V left
+// and right, decoded JSON values at path, hold at one path.
+func r4OutputsEachPaired[V string | json.Number](path string, left, right any, found func(path string, l, r V)) {
 	switch lv := left.(type) {
 	case map[string]any:
 		rv, _ := right.(map[string]any)
 		for key, member := range lv {
 			if other, ok := rv[key]; ok {
-				r4OutputsEachPairedText(path+"."+key, member, other, found)
+				r4OutputsEachPaired(path+"."+key, member, other, found)
 			}
 		}
 	case []any:
 		rv, _ := right.([]any)
 		for index := range min(len(lv), len(rv)) {
-			r4OutputsEachPairedText(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], found)
+			r4OutputsEachPaired(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index], found)
 		}
-	case string:
-		if rv, ok := right.(string); ok {
+	case V:
+		if rv, ok := right.(V); ok {
 			found(path, lv, rv)
 		}
 	}
@@ -4953,9 +4965,6 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		deadLetterLine string
 		decideLine     string
 		allLines       []string
-		// levelComments is the refused and the decide comments, which the related-item check of
-		// the window's wake issue ranks level (identifierComparisonConfig.LevelSuggestions).
-		levelComments []string
 	}
 
 	// No pass ever settles the dead-letter and decide rows a probe seeds, so each role's probe runs
@@ -5045,7 +5054,11 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			decideComment.ID, badDest+".decide", decideEventID); err != nil {
 			t.Fatalf("%s seed D30 decide fallback row: %v", s.Role, err)
 		}
-		_ = r4NativeCreateIssueForced(t, s, "D30 wake outbox")
+		// The wake's answer is compared beside the case's others, its window holding the pass's
+		// writes to the copies whose comments the case binds. Its title shares no word with those
+		// comments: two of them would match a word alike and rank level in its related-item check,
+		// which offers each side's own least id of them.
+		_, setups["setup:wake"] = r4NativeCreateIssueForcedAnswer(t, s, "outbox wake")
 
 		var refPublished, wdPublished bool
 		var refAttempts, wdAttempts int
@@ -5146,7 +5159,6 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			deadLetterLine: deadLetterLine,
 			decideLine:     decideLine,
 			allLines:       lines,
-			levelComments:  []string{cOut.ID, decideComment.ID},
 		}
 	}
 
@@ -5207,18 +5219,6 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		}
 	}
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"comment_id": "comments.id"}, nil)
-	// The wake issue's title shares one word, D30, with the refused and the decide comments, whose
-	// bodies are as long, so its related-item check ranks the two level and offers each side's own
-	// least id of them.
-	levelSuggestions := func(cfg *r4ComparisonConfig, l, r fbObs) {
-		answer := cfg.AnswerConfigs["window:fallback"]
-		answer.LevelSuggestions = [2][]string{l.levelComments, r.levelComments}
-		cfg.AnswerConfigs["window:fallback"] = answer
-	}
-	if wOut != nil && bOut != nil {
-		levelSuggestions(&wb, *wOut, *bOut)
-	}
-	levelSuggestions(&bh, left, hOut)
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/fallback/"+form.name, wObs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
@@ -5600,6 +5600,17 @@ func r4OutputsHolderRecipients(role, holder string, event int64) expectedWriteRe
 	}}
 }
 
+// r4OutputsHolderRoleRoutes is the role route the outbox-holder case's setup gives issue before each
+// answer WB-1 judges (identifierWToBFixture.RoleRoutes): the route PATCH is sent before the case
+// seeds any claim of role, so B keeps its event's copy for the role's next holder, and the comment
+// after the case seeded holder's claim, so B holds its copy for that holder.
+func r4OutputsHolderRoleRoutes(issue, role, holder string) map[string]identifierWToBRoleRoute {
+	return map[string]identifierWToBRoleRoute{
+		"setup:route":   {Issue: issue, Role: role, Claim: wtobRoleUnclaimed},
+		"setup:comment": {Issue: issue, Role: role, Claim: wtobRoleClaimed, Holder: holder},
+	}
+}
+
 // TestIdentifierR4OutputsSetupCommentsHoldBToTheirSetup holds WB-1's value rule (wtobContractRule),
 // built from the held and outbox-holder cases' setup recipients (r4OutputsHeldRecipients,
 // r4OutputsHolderRecipients), to the write_recipients B answered each case's comment with: B's value
@@ -5676,6 +5687,61 @@ func TestIdentifierR4OutputsSetupCommentsHoldBToTheirSetup(t *testing.T) {
 	}
 }
 
+// TestIdentifierR4OutputsHolderRoleRoutesGiveWB1ItsPatterns holds the role routes the outbox-holder
+// case gives its W-to-B fixture (r4OutputsHolderRoleRoutes) to WB-1's kept-role and pending-role
+// patterns: B's route PATCH answer, which keeps its issue.updated copy for the role, and B's comment
+// answer, pending on the seeded holder, pass under those routes. The route PATCH fails under none or
+// under the comment's claim, and the comment's recorded value is no pattern WB-1 admits under none
+// or under the route's claim.
+func TestIdentifierR4OutputsHolderRoleRoutesGiveWB1ItsPatterns(t *testing.T) {
+	t.Parallel()
+	const (
+		role       = "r4-d32-outbox-role-lone-cr"
+		holderJSON = `OBXHLDAA\rOBXHLDBB`
+		holder     = "OBXHLDAA\rOBXHLDBB"
+	)
+	routes := r4OutputsHolderRoleRoutes("K-1", role, holder)
+	swapped := map[string]identifierWToBRoleRoute{"setup:route": routes["setup:comment"], "setup:comment": routes["setup:route"]}
+	issue := `{"key":"K-1","route":"role:` + role + `"`
+	routeCase := func(fixtureRoutes map[string]identifierWToBRoleRoute) identifierWToBCase {
+		route := wtobTestUnkeyed(http.MethodPatch, "/api/v1/issues/{key}", "/api/v1/issues/K-1").with(func(r *wtobTestRequest) {
+			r.cred, r.body = credPersonCookie, `{"route":"role:`+role+`"}`
+		})
+		w := wtobTestAnswer(0, http.StatusOK, issue+"}\n", nil)
+		w.RequestEffects = wtobTestDelta(0, nil, nil)
+		b := wtobTestAnswer(1, http.StatusOK, issue+`,"write_recipients":{"known":true,"items":[{"kind":"role","id":"`+role+`","state":"will_keep"}],"event_ids":[3]}}`+"\n", nil)
+		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {{Key: "id=3", Columns: map[string]any{"operation": "added", "after": map[string]any{
+			"id": json.Number("3"), "type": "issue.updated", "issue_key": "K-1", "notify": true, "payload": map[string]any{"key": "K-1"},
+			"published_destinations": []any{wtobTestSubjectKey, wtobTestSubjectProject},
+		}}}}}, map[string][]map[string]any{"listener": {wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject)}})
+		c := wtobTestCase(route, w, b, identifierWToBFixture{RoleRoutes: fixtureRoutes})
+		c.Answer = "setup:route"
+		return c
+	}
+	commentCase := func(fixtureRoutes map[string]identifierWToBRoleRoute) identifierWToBCase {
+		comment := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments").with(func(r *wtobTestRequest) {
+			r.cred, r.body = credPersonCookie, `{"body":"D32 outbox event on role-routed issue"}`
+		})
+		const body = `{"id":"c-1","issue_key":"K-1"`
+		fixture := identifierWToBFixture{
+			AnswerRecipients: map[string]expectedWriteRecipients{"setup:comment": r4OutputsHolderRecipients(role, holder, 4)},
+			RoleRoutes:       fixtureRoutes,
+		}
+		c := wtobTestCase(comment, wtobTestAnswer(0, http.StatusCreated, body+"}\n", nil), wtobTestAnswer(1, http.StatusCreated,
+			body+`,"write_recipients":{"known":true,"items":[{"kind":"role","id":"`+role+`","state":"pending","session_id":"`+holderJSON+`"}],"event_ids":[4]}}`+"\n", nil), fixture)
+		c.Answer = "setup:comment"
+		return c
+	}
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-route-patch-keeps-its-copy-for-the-role", routeCase(routes), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"the-route-patch-with-no-role-route", routeCase(nil), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"the-route-patch-under-the-comment's-claim", routeCase(swapped), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"the-comment-pends-on-the-seeded-holder", commentCase(routes), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"the-comment-with-no-role-route", commentCase(nil), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"the-comment-under-the-route's-claim", commentCase(swapped), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+	})
+}
+
 func r4NativeCaseOutputsOutboxHolder(t *testing.T, h *identifierRefusalsHarness) {
 	for _, form := range r4NativeOutputForms("OBXCTRL", "OBXHLDAA\rOBXHLDBB") {
 		t.Run(form.name, func(t *testing.T) { r4NativeOutputsOutboxHolderForm(t, h, form) })
@@ -5693,6 +5759,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		waitsLine  string
 		allLines   []string
 		recipients expectedWriteRecipients
+		roleRoutes map[string]identifierWToBRoleRoute
 	}
 
 	// The role's holder has no session record, so the outbox retries the probe's event for ever; each
@@ -5807,6 +5874,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 			waitsLine:  waitsLine,
 			allLines:   lines,
 			recipients: r4OutputsHolderRecipients(roleName, holderID, eventID),
+			roleRoutes: r4OutputsHolderRoleRoutes(issueKey, roleName, holderID),
 		}
 	}
 
@@ -5868,6 +5936,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 	}
 	wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
 		c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{"setup:comment": wRight.recipients}
+		c.Fixture.RoleRoutes = wRight.roleRoutes
 	})
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/outbox-holder/"+form.name, wObs, bObs, hOut.obs, wb, bh)
@@ -5917,9 +5986,11 @@ func r4NativeOutputStoredEvents(t *testing.T, s *identifierRoleStack, eventID in
 }
 
 // What the expiry-role case's line and cursor row name of each side's own run: the stream sequence
-// its notice was stored at, and its stream's identity (bus.StreamIDMetadataKey).
+// its notice was stored at, the one its cursor stood at before that notice, and its stream's
+// identity (bus.StreamIDMetadataKey).
 const (
 	r4OutputsNoticeSequence = "ENVOY_NOTIFICATIONS sequence of the expiry notice"
+	r4OutputsPriorCursor    = "ENVOY_NOTIFICATIONS sequence the expiry cursor stood at before the notice"
 	r4OutputsStreamID       = "ENVOY_NOTIFICATIONS stream identity"
 )
 
@@ -5932,14 +6003,15 @@ var (
 )
 
 // r4OutputsExpiryRead is what the expiry-role case reads of one side's run once its notice was
-// passed over: the notice's line; the stream sequence the notice was stored at and the stream's
-// identity; the cursor row the pass moved; the outbox_role_copy_expiries rows naming the notice's
-// event, whole, which a notice passed over writes none of (outbox/role_expiry_notices.go
-// recordKeptExpiry); and the Dispatch envelopes of that event the stream stored past the notice,
-// whole.
+// passed over: the notice's line; the stream sequence the notice was stored at, the one the cursor
+// stood at before it, and the stream's identity; the cursor row the pass moved; the
+// outbox_role_copy_expiries rows naming the notice's event, whole, which a notice passed over
+// writes none of (outbox/role_expiry_notices.go recordKeptExpiry); and the Dispatch envelopes of
+// that event the stream stored past the notice, whole.
 type r4OutputsExpiryRead struct {
 	line         string
 	notice       uint64
+	prior        int64
 	stream       string
 	cursor       int64
 	cursorStream string
@@ -5964,6 +6036,7 @@ func (r r4OutputsExpiryRead) side(role string, win identifierTimeWindow) r4Outpu
 		},
 		ids: map[string][]string{
 			r4OutputsNoticeSequence: {strconv.FormatUint(r.notice, 10)},
+			r4OutputsPriorCursor:    {strconv.FormatInt(r.prior, 10)},
 			r4OutputsStreamID:       {r.stream},
 		},
 	}
@@ -6017,8 +6090,10 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 		if err != nil {
 			t.Fatalf("%s publish D35 expiry notice: %v", s.Role, err)
 		}
-		// Wake the outbox scan so passKeptExpiries runs immediately rather than waiting 30s for keptExpiryReadEvery.
-		_ = r4NativeCreateIssueForced(t, s, "D35 wake outbox")
+		// Wake the outbox scan so passKeptExpiries runs immediately rather than waiting 30s for
+		// keptExpiryReadEvery. The pass moves the cursor inside the wake's window, from the sequence
+		// it stood at to the notice's, so the case compares the wake's answer beside its own others.
+		_, wake := r4NativeCreateIssueForcedAnswer(t, s, "D35 wake outbox")
 
 		r4NativeWaitUntil(t, 12*time.Second, s.Role+" outbox_kept_expiry_cursor advances past D35 notice", func() bool {
 			var cur int64
@@ -6029,8 +6104,7 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 			return cur >= int64(ack.Sequence) && cur > beforeCursor
 		})
 
-		var read r4OutputsExpiryRead
-		read.notice = ack.Sequence
+		read := r4OutputsExpiryRead{notice: ack.Sequence, prior: beforeCursor}
 		if err := s.Pool.QueryRow(context.Background(), `SELECT sequence, stream_id FROM outbox_kept_expiry_cursor WHERE id`).Scan(&read.cursor, &read.cursorStream); err != nil {
 			t.Fatalf("%s read the expiry notices' cursor: %v", s.Role, err)
 		}
@@ -6051,8 +6125,10 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 		if read.line == "" {
 			t.Fatalf("%s D35 did not observe expiry-notice refusal log line", s.Role)
 		}
+		side := read.side(s.Role, identifierTimeWindow{Start: start, End: time.Now().UTC()})
+		side.obs.Answers = map[string]identifierObservedAnswer{"setup:wake": wake}
 		return expObs{
-			r4OutputsBackground: read.side(s.Role, identifierTimeWindow{Start: start, End: time.Now().UTC()}),
+			r4OutputsBackground: side,
 			logLine:             read.line,
 			allLines:            lines,
 		}
@@ -6117,27 +6193,32 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 // and line (r4OutputsExpiryRead) to each side's own run: cursors at each side's notice in each
 // side's stream, and lines naming that notice, compare equal from B to H; a cursor one past its
 // notice, a cursor naming the other side's stream and a line naming another sequence each fail.
+// The sequence each side's cursor stood at before its notice, which its wake's window moves it
+// from, binds to the other side's own and to no other sequence.
 func TestIdentifierR4OutputsExpiryCursorNamesEachSidesNotice(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	type run struct {
 		notice, logged       uint64
-		cursor               int64
+		prior, cursor        int64
 		cursorStream, stream string
 	}
 	side := func(role string, from time.Duration, r run) r4OutputsBackground {
 		win := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + 5*time.Second)}
 		line := fmt.Sprintf(`time=%s level=ERROR msg="dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over" sequence=%d subject=notifications.kept_expired.r4-d35-trigger event_id=r4-d35-expiry-evt-ordinary role=invalid/EXPCTRLORD copy_sequence=1 error="its role is no role name"`,
 			win.Start.Add(time.Second).Format(time.RFC3339Nano), r.logged)
-		return r4OutputsExpiryRead{line: line, notice: r.notice, stream: r.stream, cursor: r.cursor, cursorStream: r.cursorStream}.side(role, win)
+		return r4OutputsExpiryRead{line: line, notice: r.notice, prior: r.prior, stream: r.stream, cursor: r.cursor, cursorStream: r.cursorStream}.side(role, win)
 	}
-	equal := func(b, h r4OutputsBackground) bool {
+	config := func(b, h r4OutputsBackground) r4ComparisonConfig {
 		var cfg r4ComparisonConfig
 		r4OutputsBackgroundConfig(t, &cfg, b, h, r4OutputsExpiryLogIDs, r4OutputsExpiryTableIDs)
-		return compareR4BToH(b.obs, h.obs, cfg).Equal
+		return cfg
 	}
-	b := side("B", 0, run{notice: 120, logged: 120, cursor: 120, cursorStream: "stream-b", stream: "stream-b"})
-	hRun := run{notice: 7, logged: 7, cursor: 7, cursorStream: "stream-h", stream: "stream-h"}
+	equal := func(b, h r4OutputsBackground) bool {
+		return compareR4BToH(b.obs, h.obs, config(b, h)).Equal
+	}
+	b := side("B", 0, run{notice: 120, logged: 120, prior: 117, cursor: 120, cursorStream: "stream-b", stream: "stream-b"})
+	hRun := run{notice: 7, logged: 7, prior: 4, cursor: 7, cursorStream: "stream-h", stream: "stream-h"}
 	if !equal(b, side("H", time.Minute, hRun)) {
 		t.Fatal("cursors at each side's own notice in its own stream, and lines naming it, must compare equal")
 	}
@@ -6153,6 +6234,13 @@ func TestIdentifierR4OutputsExpiryCursorNamesEachSidesNotice(t *testing.T) {
 		if equal(b, side("H", time.Minute, h)) {
 			t.Errorf("%s compared equal", name)
 		}
+	}
+	binder := config(b, side("H", time.Minute, hRun)).IDBinder
+	if source, bound := binder.match("117", "4"); !bound || source != r4OutputsPriorCursor {
+		t.Errorf("each side's cursor before its notice must bind to the other's: source=%q bound=%t", source, bound)
+	}
+	if _, bound := binder.match("117", "5"); bound {
+		t.Error("a cursor one past the other side's prior one must not bind")
 	}
 }
 
