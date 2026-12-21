@@ -46,7 +46,7 @@ import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault, dangerText, surfaceMutedBg } from "../../../theme/shell-classes";
-import { formatArtifactBytes } from "../../artifacts/ArtifactHeader";
+import { formatArtifactBytes } from "../../artifacts/file-words";
 import type { AgentImagesData } from "../conversation";
 import { readAgentStreamImage } from "../stream-reads";
 import { AgentReadsContext } from "./agent-reads";
