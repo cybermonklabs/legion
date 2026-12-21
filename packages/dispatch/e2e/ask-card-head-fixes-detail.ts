@@ -10,7 +10,7 @@ import {
   getAsk,
   patchIssue,
 } from "./api";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -539,9 +539,12 @@ export function registerCardHeadDetailStubTests(): void {
         readings.push(await readNames(card(pane, id), id, name, turn));
       }
       await page.goto(`/issues/${scene.issue}?issue_page=new`);
-      await peekTrigger(page).click();
-      const drawerRow = drawer(page).locator(`[data-inbox-row="${scene.askedBack}"]`).first();
-      await drawerRow.locator("time").first().click();
+      // Wait for the new issue frame, then use the shell's Inbox shortcut from outside its fields.
+      await expect(page.getByRole("heading", { name: "The ledger's agent names" })).toBeVisible();
+      await page.locator("body").focus();
+      await page.keyboard.press("i");
+      await expect(drawer(page)).toBeVisible();
+      const drawerRow = await openDrawerRow(page, scene.askedBack);
       readings.push(
         await readNames(
           card(drawerRow, scene.askedBack),
