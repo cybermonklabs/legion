@@ -89,9 +89,19 @@ const firstMessagePullRequest = 86
 
 // firstMessageRepository is the repository a first-message proof's issue is on, as its GitHub
 // stand-in answers it: its default branch, the commit that branch and the pull request's base
-// stand at, and the pull request's head.
+// stand at, and the pull request's number and head. A repository that names no number holds pull
+// request firstMessagePullRequest (pull).
 type firstMessageRepository struct {
 	name, branch, base, head string
+	number                   int
+}
+
+// pull is the number of the pull request repo holds for its issue.
+func (repo firstMessageRepository) pull() int {
+	if repo.number != 0 {
+		return repo.number
+	}
+	return firstMessagePullRequest
 }
 
 // firstMessageLiveRepository is liveGitHub's repository, whose commits no pane fetches.
@@ -109,13 +119,13 @@ var firstMessagePodRepository = firstMessageRepository{
 
 // serveFirstMessageGitHub points the rig's daemon at a GitHub stand-in for issue's repository
 // repo: it answers the repository-role reads every launch makes (the branch's commit, no role file)
-// and GET /pulls/86 for issue's pull request, which a reviewer's launch reads for its base.
-// liveRepo is liveGitHub's; another repository, the issue-pod proof's, is answered the same way
-// here. Call it before the daemon boots.
+// and GET /pulls/<repo.pull()> for issue's pull request, which a reviewer's launch reads for its
+// base. liveRepo is liveGitHub's; another repository, the issue-pod proof's, is answered the same
+// way here. Call it before the daemon boots.
 func serveFirstMessageGitHub(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
 	t.Helper()
 	github := &liveGitHub{t: t, base: repo.branch, sha: repo.head, key: issue,
-		number: firstMessagePullRequest, also: map[string]any{}}
+		number: repo.pull(), also: map[string]any{}}
 	handle := github.ServeHTTP
 	if repo.name != liveRepo {
 		handle = func(w http.ResponseWriter, req *http.Request) {
@@ -130,8 +140,8 @@ func serveFirstMessageGitHub(t *testing.T, r *rig, issue string, repo firstMessa
 
 // answerFirstMessageRepository answers a GET of path in repo as liveGitHub answers liveRepo's:
 // the repository with its default branch, every branch at repo.base but issue's at repo.head, no
-// role file and an empty tree at any commit, and pull request 86 from issue's branch onto the
-// default branch. It says whether path was one of these. The repository's name is matched
+// role file and an empty tree at any commit, and repo's pull request (pull) from issue's branch
+// onto the default branch. It says whether path was one of these. The repository's name is matched
 // without regard to case, as GitHub matches it: a project's default repository comes back from
 // Dispatch in lower case, and a controller reads its role file there.
 func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, issue string, repo firstMessageRepository) bool {
@@ -147,8 +157,8 @@ func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, iss
 	switch {
 	case rest == "":
 		answer = map[string]any{"full_name": repo.name, "default_branch": repo.branch}
-	case rest == fmt.Sprintf("/pulls/%d", firstMessagePullRequest):
-		answer = map[string]any{"number": firstMessagePullRequest, "state": "open", "mergeable": true,
+	case rest == fmt.Sprintf("/pulls/%d", repo.pull()):
+		answer = map[string]any{"number": repo.pull(), "state": "open", "mergeable": true,
 			"base": map[string]string{"ref": repo.branch, "sha": repo.base},
 			"head": map[string]string{"ref": "legion/" + issue, "sha": repo.head}}
 	case strings.HasPrefix(rest, "/git/ref/heads/"):
@@ -179,7 +189,7 @@ func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firs
 	t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo.name,
-			Number: firstMessagePullRequest, Branch: "legion/" + issue, HeadSHA: repo.head,
+			Number: repo.pull(), Branch: "legion/" + issue, HeadSHA: repo.head,
 			State: record.PullRequestOpen, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record %s's pull request: %v", issue, err)

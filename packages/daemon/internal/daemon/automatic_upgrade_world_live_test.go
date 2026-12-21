@@ -440,16 +440,7 @@ type upgradeOrigin struct {
 // CA, and serves the repository on bind, named at host.
 func serveUpgradeOrigin(t *testing.T, work, evidence, bind, host string, repo ghrepo.Repository) *upgradeOrigin {
 	t.Helper()
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatalf("the run's git server runs git's http-backend, and no git is on PATH: %v", err)
-	}
-	o := &upgradeOrigin{t: t, git: git, home: filepath.Join(work, "origin-home"), root: filepath.Join(work, "origin"), repo: repo, branch: "main",
-		log: evidenceFile(t, filepath.Join(evidence, "origin.log"))}
-	o.bare = filepath.Join(o.root, repo.Owner(), repo.Name())
-	if err := os.MkdirAll(o.home, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	o := newUpgradeOrigin(t, work, evidence, repo, "main")
 	o.must("", "init", "--quiet", "--bare", "--initial-branch", o.branch, o.bare)
 	o.must(o.bare, "config", "http.receivepack", "true")
 	seed := filepath.Join(work, "origin-seed")
@@ -458,14 +449,40 @@ func serveUpgradeOrigin(t *testing.T, work, evidence, bind, host string, repo gh
 	o.must(seed, "add", "README.md")
 	o.must(seed, "commit", "--quiet", "-m", "The automatic upgrade proof's repository")
 	o.must(seed, "push", "--quiet", o.bare, o.branch)
+	o.serve(bind, host)
+	return o
+}
+
+// newUpgradeOrigin is the run's git server before it serves: its git, its home and its log under
+// work and evidence, and the path of the bare repository of repo, whose default branch is branch,
+// which the caller makes there before it calls serve.
+func newUpgradeOrigin(t *testing.T, work, evidence string, repo ghrepo.Repository, branch string) *upgradeOrigin {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("the run's git server runs git's http-backend, and no git is on PATH: %v", err)
+	}
+	o := &upgradeOrigin{t: t, git: git, home: filepath.Join(work, "origin-home"), root: filepath.Join(work, "origin"), repo: repo, branch: branch,
+		log: evidenceFile(t, filepath.Join(evidence, "origin.log"))}
+	o.bare = filepath.Join(o.root, repo.Owner(), repo.Name())
+	if err := os.MkdirAll(o.home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// serve writes the CA and serves o's bare repository on bind, named at host.
+func (o *upgradeOrigin) serve(bind, host string) {
+	t := o.t
+	t.Helper()
 	ip := net.ParseIP(host)
 	if ip == nil {
 		t.Fatalf("the run's host %q is no IP address, which the git server's certificate names", host)
 	}
 	ca, leaf := upgradeCertificates(t, ip)
-	o.caFile = filepath.Join(work, "origin-ca.pem")
+	o.caFile = filepath.Join(filepath.Dir(o.home), "origin-ca.pem")
 	writeProofFile(t, o.caFile, string(ca))
-	backend := &cgi.Handler{Path: git, Root: "/git", Args: []string{"http-backend"},
+	backend := &cgi.Handler{Path: o.git, Root: "/git", Args: []string{"http-backend"},
 		Env: []string{"GIT_PROJECT_ROOT=" + o.root, "GIT_HTTP_EXPORT_ALL=1", "HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1"}}
 	listener, err := net.Listen("tcp", net.JoinHostPort(bind, "0"))
 	if err != nil {
@@ -483,7 +500,6 @@ func serveUpgradeOrigin(t *testing.T, work, evidence, bind, host string, repo gh
 	go func() { _ = server.ServeTLS(listener, "", "") }()
 	t.Cleanup(func() { _ = server.Close() })
 	o.base = "https://" + net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)) + "/git"
-	return o
 }
 
 // must runs git in dir ("" for none) with the run's own identity and no configuration of the

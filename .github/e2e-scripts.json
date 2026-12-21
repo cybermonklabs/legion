@@ -850,6 +850,19 @@
       "head_worker_image": true
     },
     {
+      "script": "review-prepare-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "REVIEW_PREPARE_EVIDENCE_DIR",
+      "timeout_minutes": 260,
+      "why_hosted": "Run it from an amd64 Linux checkout with docker, git, bun, openssl, jq, kubectl, curl, zstd and a tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/review-prepare-kind.sh. As first-message-pod-kind.sh does, it makes a kind cluster of its own with Agent Sandbox and gVisor, which a Legion issue pod may not make, and runs the whole daemon, a listener, scratch Dispatch, PostgreSQL and lib/kind-broker.sh's fake broker on it; its repository is a synthetic history of a production repository's size, which its driver generates and serves from a git server of its own under a CA of the run's, and whose two issue pods' clones go to /mnt/legion-e2e. It needs no external credential. It is dispatch_only because it runs the worker image of its checkout's own commit, which main's head may not have yet. Its 260 minutes are the driver's 200-minute test timeout, which holds two pods' provisioning of that history and both cases, and the cluster, the image load and the driver's build before it.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "cache-remake-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

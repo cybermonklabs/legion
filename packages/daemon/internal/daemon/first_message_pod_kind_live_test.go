@@ -104,7 +104,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFirstMessagePod(t, r, issue)
+	seedFirstMessagePod(t, r, issue, firstMessagePodRepository)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
 	seedFirstMessagePlan(t, r, issue, implementer)
 	assertFirstMessageClaimVisible(t, r, implementer)
@@ -210,12 +210,14 @@ func firstMessagePodSessionCount(t *testing.T, r *rig, want int) {
 	}
 }
 
-func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
+// seedFirstMessagePod seeds issue on repo's repository and default branch, admitted, with its
+// implementer's launch owed, which the daemon makes at its boot.
+func seedFirstMessagePod(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(issue, "in_progress")
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: issue, Repo: burstableLiveRepository.String(), DefaultBranch: "master", GitHubRepo: burstableLiveRepository.String(),
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: issue, Repo: repo.name, DefaultBranch: repo.branch, GitHubRepo: repo.name,
 			Tree: issue, Project: r.cfg.Project, Title: "First-message pod proof", Phase: phase.Implementing, Generation: 1,
 			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}, phase.Implementing); err != nil {
 			return err
