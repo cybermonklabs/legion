@@ -337,6 +337,11 @@ func searchAsOfLiteral(versions store.TextVersions) string {
 // searchAsOfPostArms for one that reads each post kind's matches whole. The columns a hit only
 // shows that a write changes - a comment's document as its anchor names it, an ask's documents and
 // its typed block - are null here and read for the page's rows alone (searchAsOfShown).
+//
+// The issue arm's second branch, the issues the query names by key, holds a named issue to the
+// query's conditions as a search of the present does (searchNamedKeyMeets), on the vector the cut's
+// other arms match, the issue's version at the cut, which the branch already reads for its rank: so
+// a key beside an excluded word the issue then held or a phrase it lacked names no hit.
 func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) string {
 	posts := searchAsOfPostArms
 	if ranksFirst {
@@ -359,7 +364,8 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
+     and ` + searchNamedKeyMeets(`v.search @@ q.tsq`)
 	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + searchAsOfDocumentLegs(cut), posts[0], posts[1], posts[2]})
 	if ranksFirst && kinds&asOfPostKinds != asOfPostKinds {
 		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail

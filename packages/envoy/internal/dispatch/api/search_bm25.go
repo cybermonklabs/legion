@@ -930,6 +930,13 @@ func searchBM25Top(p searchBM25Params) string {
 // row it holds passed searchBM25OwnerFilter with the same viewer: so only the named-key arm, which
 // bypasses the read, needs its own access test, and the document arm needs no delete test, since
 // the owner filter left out every document its delete marked (artifact_deletions).
+//
+// The named-key arm bypasses the read's conditions too, so it holds a named issue to them itself
+// (searchNamedKeyMeets) on the issue's search_items vector, the one the read tests every other
+// candidate's conditions on, so a named issue and a hit are judged on the same words: `CORE-12
+// -navigation` names no hit where CORE-12 holds navigation, while `CORE-12 census grades` leads with
+// CORE-12 whatever its words. The test reads the issue's row by its kind and id
+// (searchNamedKeyProbe).
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -946,7 +953,8 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0)
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
+     and ` + searchNamedKeyMeets(searchNamedKeyProbe)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -997,6 +1005,13 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
      and m.deleted_at is null`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
+
+// searchNamedKeyProbe is whether the named issue's search_items vector matches q.tsq, read from the
+// issue's row by the whole primary key. With statistics the planner reads it through
+// search_items_pkey (TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey). On a table of a few
+// rows it may read search_items_kind_written_at instead, since both indexes then estimate one row
+// at one cost: the answer is the same either way.
+const searchNamedKeyProbe = `exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`
 
 // searchBM25FusedSQL is the one score a search of the present ranks every hit by: reciprocal rank
 // fusion of its lists, the body and title lists (BM25, searchBM25ReadSQL) and the meaning list
@@ -1243,19 +1258,20 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 const searchWebsearchText = `regexp_replace($1, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
 
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
-// its operators (searchReading reads none): websearch_to_tsquery's tsquery of the query as
-// searchWebsearchText gives it, and whether the query writes an operator. It does where the person
-// writes a double quote, websearch_to_tsquery's phrase mark, which it reads in $1, so the quotes
-// searchWebsearchText adds write none, and where its tsquery differs from the AND of each of its
-// words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word is
-// a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or
-// an em space is inside a word to it). A word alone that Postgres reads as a phrase of its parts - a
-// hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
-// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words, and
-// only the quote tells `"search_items"`, the phrase search items, from `search_items`. Its columns
-// are searchEngine's: the text BM25 ranks by, the conditions, the operator forms the tsquery holds,
-// and the tsquery's nodes (numnode), which runSearch reads for a query of no lexeme rather than
-// parse the query in a statement of its own.
+// what its operators match (searchReading reads them only to leave out the words a query
+// excludes): websearch_to_tsquery's tsquery of the query as searchWebsearchText gives it, and
+// whether the query writes an operator. It does where the person writes a double quote,
+// websearch_to_tsquery's phrase mark, which it reads in $1, so the quotes searchWebsearchText adds
+// write none, and where its tsquery differs from the AND of each of its words read alone as
+// phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word is a run between ASCII
+// white space, the only space websearch_to_tsquery splits at (a full-width or an em space is inside
+// a word to it). A word alone that Postgres reads as a phrase of its parts - a hyphenated word, an
+// issue key, a date, a snake_case or dotted name - is the same in both, so `search_items fill` and
+// `INFRA-8556 bm25` are plain words, which match any of their words, and only the quote tells
+// `"search_items"`, the phrase search items, from `search_items`. Its columns are searchEngine's:
+// the text BM25 ranks by, the conditions, the operator forms the tsquery holds, and the tsquery's
+// nodes (numnode), which runSearch reads for a query of no lexeme rather than parse the query in a
+// statement of its own.
 //
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
 // parser splits them (ts_debug), each once, in the query's order, that its positive part holds:
@@ -1288,6 +1304,21 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
           from (select websearch_to_tsquery('english', ` + searchWebsearchText + `) as full) w) q`
+
+// searchNamedKeyMeets is the test an issue the query names by key passes beside the query's other
+// words, at the present (searchBM25Legs) and at a cut (searchAsOfKeywordLegs), where matches is
+// whether the issue's vector matches q.tsq: where the query writes an operator - a double quote,
+// an exclusion (a ! in its tsquery) or an OR - the issue matches the query's
+// websearch_to_tsquery, as every other hit matches it, so a key beside an excluded word the issue
+// holds or a phrase it lacks names no hit. A query of plain words asks nothing of a named issue,
+// since q.tsq would ask it for every word, which the key is there to spare it; nor does one whose
+// only difference from plain words is a token websearch_to_tsquery splits apart, such as a pasted
+// link (dispatch://CORE-12/spec), which writes no operator a person meant
+// (searchEngine.operators names none for it).
+func searchNamedKeyMeets(matches string) string {
+	return `(not (position('"' in $1) > 0 or position('!' in q.tsq::text) > 0 or position(' | ' in q.tsq::text) > 0)
+          or ` + matches + `)`
+}
 
 // searchEngine is a query as Postgres reads it (searchEngineReadingSQL). A query that writes no
 // operator matches an item that holds any of its analysed words, ranked by BM25 over its own text

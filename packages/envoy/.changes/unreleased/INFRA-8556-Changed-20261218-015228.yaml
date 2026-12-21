@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch search puts an issue first when a longer query writes its key, as it already did for a
+  query that is the key alone. `CORE-12 census grades` lists CORE-12 first, above an issue or
+  document that writes `CORE-12` and the other words more often. A key is read in the hyphen form,
+  in any case, inside punctuation or inside a link (`core-012`, `CORE-12's`,
+  `dispatch://CORE-12/spec`), and a search of the present lists several keys in the order the
+  query writes them. An excluded word or phrase (`-CORE-12`, `-"two CORE-12"`) names no issue,
+  and beside other words neither `CORE 12`, a bare number, a key numbered 0 nor a version
+  (`zlib-1.3.1`, `linux-6.8`) does. A query that writes an operator holds a named issue to its
+  conditions, as every other hit: `CORE-12 -navigation` names no hit where CORE-12 holds
+  navigation, nor does `CORE-12 "harbour logbook"` where it lacks the phrase. A word of a key's
+  shape that no issue holds, or an issue the reader may not see or the search's filters leave
+  out, changes nothing. Search also reads a query's words as `websearch_to_tsquery` does: a dash
+  after a space or a parenthesis negates the next word or phrase, a pair of dashes does not, and
+  a quoted phrase's words are words, its dashes its own.
+time: 2026-12-18T01:52:28Z
+custom:
+    Issue: INFRA-8556

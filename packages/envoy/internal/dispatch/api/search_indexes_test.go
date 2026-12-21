@@ -248,7 +248,9 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 }
 
 // With the GIN index missing, the total counts each fused hit once, including a named issue
-// whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
+// whose text holds no word of the query, which the count of matches leaves out and the fused hits
+// put back. The unpaginated count must equal reachable hits. (A named issue whose text fails a
+// condition the query writes is no hit at all: searchNamedKeyMeets.)
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXC")
@@ -262,7 +264,7 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer, err := w.served.runKeywordSearch(ctx, searchParameters{
-		text: w.issue + " -calibration", project: "RIDXC", ownKeys: []string{w.issue},
+		text: "quokkamarmalade", project: "RIDXC", ownKeys: []string{w.issue},
 		limit: 20, viewer: everyProjectViewer, missingIndexes: missing,
 	}, searchStatementBound)
 	if err != nil {
@@ -270,7 +272,7 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	}
 	if len(answer.Results) != 1 || answer.Results[0].ID != w.issue ||
 		answer.Total != 1 || answer.Reachable != 1 || answer.TotalCapped {
-		t.Fatalf("named issue with excluded word: %+v; want one reachable hit counted once", answer)
+		t.Fatalf("named issue holding no word of the query: %+v; want one reachable hit counted once", answer)
 	}
 }
 

@@ -969,9 +969,11 @@ const issuesSearchIndex = "issues_search"
 // above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
 // are held. That statement's vector match is read from issues_search under a condition naming
 // nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its statement's count alone (requirePresentSearchReads). And in neither plan
-// does a condition test the vector and the key together, which is the shape that cost the arm its
-// index.
+// ordered scans, its count through search_items_search, and its page statement's other reads by a
+// hit's key or through search_items_search; its named-key probe (searchNamedKeyProbe) is judged by
+// TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey, since on these two rows its two candidate
+// indexes tie. And neither plan holds one condition with both `@@` and own_keys, the
+// vector-match-or-key alternative that cost the arm its index.
 //
 // Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
 // handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
@@ -1005,7 +1007,24 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	present := planWithoutSeqScans(t, database, searchKinds(0).statements().keyword, presentKeywordArguments(t, ctx, database, parameters)...)
-	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, "set local enable_seqscan = off")
+	const presentName, seqscanOff = "the keyword statement of the present", "set local enable_seqscan = off"
+	read, path := bm25ReadPlan(t, ctx, database, parameters, seqscanOff)
+	requireBM25ReadThroughItsIndexes(t, presentName, newSearchPlanTree(t, read), parameters.kinds.candidateKinds(), path)
+	requireCountReadsTheGINIndex(t, presentName, newSearchPlanTree(t, countPlan(t, ctx, database, parameters, seqscanOff)))
+	held := 0
+	for _, read := range searchItemsReads(newSearchPlanTree(t, present)) {
+		if searchNamedKeyProbeRead(read) {
+			continue
+		}
+		held++
+		if !searchItemsReadByKeyOrWord(read) {
+			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
+				presentName, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, present))
+		}
+	}
+	if held == 0 {
+		t.Errorf("%s reads search_items nowhere beside the named-key probe, so its totals test no fused hit:\n%s", presentName, explaintest.Outline(t, present))
+	}
 
 	for name, plan := range map[string]json.RawMessage{"the related-item check's keyword statement": related, "the keyword statement of the present": present} {
 		var root planNode
@@ -1678,6 +1697,84 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				run(field, "", fixture.project, true)
 			}
 		}
+	}
+}
+
+// The named-key arm tests a named issue's search_items vector by reading the issue's row by its
+// whole primary key (searchNamedKeyProbe), and with statistics the planner reads it through
+// search_items_pkey by kind and id. This is the fixture that can tell: on a few unanalyzed rows,
+// as in TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch, search_items_pkey and the
+// kind-led search_items_kind_written_at both estimate the probe at one row and the same cost, and
+// Postgres keeps the newer index, so that test leaves the read out. Here the fixture is
+// TestEverySearchStatementReadsEachGrowingTableThroughAnIndex's, analyzed (growWithTheData), and
+// the keyword statement of the present is planned generic and with values, under
+// searchPlanSettings, for a query naming an issue beside documentSearchWord and beside each of
+// searchOperatorQueries. Each plan must hold the probe, and read it through search_items_pkey under
+// a condition on kind and id. The control plants the probe on expressions no btree index of
+// search_items holds, so the planner reads it some other way, through search_items_search or a
+// whole index, and the check must fail it: a later planner or index change that sends the probe to
+// the word index fails here.
+func TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey(t *testing.T) {
+	t.Parallel()
+	fixture := newDocumentSearchFixture(t)
+	growWithTheData(t, fixture)
+	ctx := context.Background()
+	connection, err := fixture.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plans: %v", err)
+	}
+	defer connection.Release()
+	key := fixture.issueKey
+	statement := searchKinds(0).statements().keyword
+	if planted := strings.Count(statement, searchNamedKeyProbe); planted != 1 {
+		t.Fatalf("the keyword statement of the present holds searchNamedKeyProbe %d times, want 1 for the control to replace", planted)
+	}
+	control := strings.Replace(statement, searchNamedKeyProbe,
+		`exists (select from search_items s where s.kind || '' = 'issue' and s.id || '' = i.key and s.search @@ q.tsq)`, 1)
+	requireProbeByKey := func(tb testing.TB, name string, plan json.RawMessage) {
+		tb.Helper()
+		probes := 0
+		for _, read := range searchItemsReads(newSearchPlanTree(tb, plan)) {
+			if !searchNamedKeyProbeRead(read) {
+				continue
+			}
+			probes++
+			if !searchItemsReadByItsKey(read) {
+				tb.Errorf("%s reads the named issue's search_items row by a %s of %q under %q filtered by %q, want search_items_pkey by kind and id:\n%s",
+					name, read.Type, read.Index, read.IndexCond, read.Filter, explaintest.Outline(tb, plan))
+			}
+		}
+		if probes == 0 {
+			tb.Errorf("%s holds no read of search_items by an issue's key, so the named-key probe is not in the plan to judge:\n%s",
+				name, explaintest.Outline(tb, plan))
+		}
+	}
+	texts := []string{key + " " + documentSearchWord}
+	for _, query := range searchOperatorQueries {
+		texts = append(texts, key+" "+query)
+	}
+	for number, text := range texts {
+		parameters := searchParameters{text: text, limit: searchDefaultLimit, viewer: everyProjectViewer, ownKeys: []string{key}}
+		arguments := presentSearchArguments(t, ctx, fixture.database, parameters, searchQueryArguments(ctx, parameters))
+		var plans []searchStatementPlan
+		if number == 0 {
+			plans = searchStatementPlans(t, connection, "named_key_probe", statement, arguments)
+		} else {
+			plans = []searchStatementPlan{{"with values", searchStatementPlanWithValues(t, connection, statement, arguments)}}
+		}
+		for _, plan := range plans {
+			requireProbeByKey(t, fmt.Sprintf("the keyword statement for %q, %s plan", text, plan.mode), plan.plan)
+		}
+		planted := searchStatementPlanWithValues(t, connection, control, arguments)
+		// The control must fail by reading the probe some other way, not by losing it from the plan.
+		if !slices.ContainsFunc(searchItemsReads(newSearchPlanTree(t, planted)), searchNamedKeyProbeRead) {
+			t.Fatalf("the control for %q holds no read of search_items by an issue's key, so it cannot show the check fails a probe read some other way:\n%s",
+				text, explaintest.Outline(t, planted))
+		}
+		explaintest.RequireControlFails(t, fmt.Sprintf("the keyword statement for %q with its named-key probe on unindexed expressions, with values plan", text),
+			"the control", "a probe read by the primary key from one read some other way", planted, func(tb testing.TB) {
+				requireProbeByKey(tb, "the control", planted)
+			})
 	}
 }
 

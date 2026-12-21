@@ -1239,16 +1239,39 @@ func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree searchPla
 	t.Helper()
 	reads := searchItemsReads(tree)
 	for _, read := range reads {
-		keyed := read.Index == "search_items_pkey" &&
-			(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
-			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
-		if read.Index != searchItemsSearchIndex && !keyed {
+		if !searchItemsReadByKeyOrWord(read) {
 			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
 				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
 	}
 	return len(reads)
 }
+
+// searchItemsReadByKeyOrWord is whether read, a read of search_items, is one
+// requireSearchItemsReadByKeyOrWord accepts: through search_items_search, or through
+// search_items_pkey by kind and id.
+func searchItemsReadByKeyOrWord(read searchItemsRead) bool {
+	return read.Index == searchItemsSearchIndex || searchItemsReadByItsKey(read)
+}
+
+// searchItemsReadByItsKey is whether read, a read of search_items, is a scan of search_items_pkey
+// under a condition on both its columns, kind and id.
+func searchItemsReadByItsKey(read searchItemsRead) bool {
+	return read.Index == "search_items_pkey" &&
+		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
+		strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
+}
+
+// searchNamedKeyProbeRead is whether read, a read of search_items, is the named-key arm's
+// (searchNamedKeyProbe): the only read of the table a page statement correlates with an issues row
+// by its key (`i_1.key`), in its index condition or its filter.
+func searchNamedKeyProbeRead(read searchItemsRead) bool {
+	return searchIssueKeyReference.MatchString(read.IndexCond) || searchIssueKeyReference.MatchString(read.Filter)
+}
+
+// searchIssueKeyReference is a plan's reference to an issues row's key under the alias i, as the
+// planner numbers it (i.key, i_1.key).
+var searchIssueKeyReference = regexp.MustCompile(`\bi(_[0-9]+)?\.key\b`)
 
 // searchItemsSearchIndex is the GIN index over search_items.search that the capped count reads
 // (store's searchIndexes).
