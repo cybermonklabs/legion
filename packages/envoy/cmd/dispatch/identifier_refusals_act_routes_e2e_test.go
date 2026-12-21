@@ -534,7 +534,67 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		stored := actRowDefineUseStored(env.Project)
 		req.AfterWarningWrite, req.AfterBaseWrite = stored, stored
 	}
+	req.RecipientSeeds = actRowRecipientSeeds(entry)
 	return req
+}
+
+// actRowRecipientSeeds is what the act-row seeds give B's recipient selection for entry's write
+// (identifierRecipientSeeds) on an item route refusal-build has no class for, and nil on every
+// other route. Each of these handlers resolves a person credential to the person
+// (actingPerson, api/server.go:2619-2660 at e510ed74; a comment's correction through
+// correctionActor, api/comment_actions.go:80-94), so the actor is the fixture person and each event
+// notifies (events.Broker.Notify, events/broker.go:634-645). The seeds are actRowSeedIssue's issue,
+// created by idRefSharedAgentSess with no route and no claim, whose primary document credits that
+// session; actRowSeedAsk's ask, opened by that session, which follows it (asks.PlanFollowNewAsk,
+// api/asks.go:374), and asked of the seed project's default assignee, the fixture person
+// (askedOfPersonExpression, api/ask_rows.go:101); and actRowSeedPersonComment's comment, the
+// person's own. An agent message and a broadcast get none, since their attempts name the message
+// id only their own answer gives, and neither does an ask rewrite, whose outcome event comes from
+// the run the request detaches (api/ask_rewrite.go:49).
+func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSeeds {
+	person := identifierSelectActor{Kind: "user", ID: idRefPersonEmail}
+	onIssue := func(kind string) []identifierSelectEvent {
+		return []identifierSelectEvent{{Kind: kind, Notify: true, Owned: true, OnIssue: true}}
+	}
+	comment := func(kind string) *identifierRecipientSeeds {
+		return &identifierRecipientSeeds{Events: onIssue(kind), Actor: person, PrimaryDocumentAuthors: []string{idRefSharedAgentSess}}
+	}
+	// An open ask stays in the Inbox of the person it is asked of; an answer or a decline closes
+	// it, and the Inbox lists it no more.
+	ask := func(kind, askPerson string) *identifierRecipientSeeds {
+		return &identifierRecipientSeeds{Events: onIssue(kind), Actor: person, AskFollowers: []string{idRefSharedAgentSess}, AskPerson: askPerson}
+	}
+	switch strings.Replace(entry.Method+" "+entry.Pattern, "/api/v2/", "/api/v1/", 1) {
+	case "PATCH /api/v1/comments/{id}", "PUT /api/v1/comments/{id}/body":
+		return comment("comment.edited")
+	case "DELETE /api/v1/comments/{id}":
+		return comment("comment.deleted")
+	case "PATCH /api/v1/asks/{id}":
+		if strings.HasPrefix(entry.Branch, "asked_of") {
+			return ask("ask.asked_of", idRefPersonEmail)
+		}
+		return ask("ask.edited", idRefPersonEmail)
+	case "PUT /api/v1/asks/{id}/asked-of":
+		return ask("ask.asked_of", idRefPersonEmail)
+	case "POST /api/v1/asks/{id}/answer":
+		return ask("ask.answered", "")
+	case "POST /api/v1/asks/{id}/decline":
+		return ask("ask.resolved", "")
+	case "PUT /api/v1/asks/{id}/state":
+		switch {
+		case strings.Contains(entry.Branch, "/unchanged"):
+			// The builder sets the state first, so this write changes nothing and appends no event.
+			return &identifierRecipientSeeds{Actor: person}
+		case strings.HasPrefix(entry.Branch, "state:declined"):
+			return ask("ask.resolved", "")
+		}
+		return ask("ask.answered", "")
+	case "PUT /api/v1/asks/{id}/followers/{session_id}":
+		return &identifierRecipientSeeds{Events: onIssue("ask.follower_added"), Actor: person, AuthorSessions: []string{actRowFollowerTarget}}
+	case "POST /api/v1/agents/{session_id}/interrupts":
+		return &identifierRecipientSeeds{Unknown: true, Actor: person}
+	}
+	return nil
 }
 
 // actRowDefineUseStored checks the Define use row of the case's project, the reader word a later
@@ -603,4 +663,103 @@ func actRowBuildMark(t *testing.T, env *identifierCaseEnv, entry identifierInven
 		path = actRowAppendQueryParam(path, "session", session)
 	}
 	return identifierBuiltRequest{Method: entry.Method, Path: path, Body: actRowJSON(body)}
+}
+
+// TestIdentifierActRowSeedsHoldWB1ToTheirRoutes drives refusal-build's W-to-B comparison
+// (identifierRefusalBuildFixture, then identifierWarningComparison) of the act-row item routes with
+// the seeds their builder gives (actRowRecipientSeeds): B's answer naming the predicted events and
+// recipients compares equal, and a value a seed is missing from, a seed set to another value, and an
+// event of a kind the seeds do not name each fail naming WB-1.
+func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
+	t.Parallel()
+	routed := func(session string) string { return `{"kind":"session","id":"` + session + `","state":"routed"}` }
+	inbox := `{"kind":"person","id":"` + idRefPersonEmail + `","state":"inbox"}`
+	type route struct {
+		name, method, pattern, path, branch, kind string
+		items                                     []string
+		known                                     bool
+	}
+	judge := func(t *testing.T, r route, seeds *identifierRecipientSeeds, value string, events ...r4TableRow) identifierComparisonResult {
+		t.Helper()
+		req := identifierBuiltRequest{Method: r.method, Path: r.path, Body: `{}`}
+		sent := &identifierSentRequest{Method: r.method, Pattern: r.pattern, Path: r.path, ContentType: "application/json", Body: []byte(req.Body)}
+		w := wtobTestAnswer(0, http.StatusOK, `{"id":"x-1"}`+"\n", nil)
+		w.Method, w.RequestEffects = r.method, wtobTestDelta(0, map[string][]r4TableRow{"events": events}, nil)
+		b := wtobTestAnswer(1, http.StatusOK, `{"id":"x-1","write_recipients":`+value+`}`+"\n", nil)
+		b.Method, b.RequestEffects, b.Sent = r.method, wtobTestDelta(1, map[string][]r4TableRow{"events": events}, nil), sent
+		fixture, err := identifierRefusalBuildFixture(compareWToB, sent, seeds, identifierWToBFixture{})
+		if err != nil {
+			t.Fatalf("%s: %v", r.name, err)
+		}
+		return identifierWarningComparison(compareWToB, "refusal-build/"+r.name+"/ordinary", w, b, req, req, nil, fixture, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+	}
+	failsNamingWB1 := func(t *testing.T, what string, res identifierComparisonResult) {
+		t.Helper()
+		if res.Equal || !strings.Contains(strings.Join(res.Differences, "\n"), "WB-1") {
+			t.Errorf("%s: must fail naming WB-1: equal=%t %v", what, res.Equal, res.Differences)
+		}
+	}
+	valueOf := func(r route, items []string, ids string) string {
+		return fmt.Sprintf(`{"known":%t,"items":[%s],"event_ids":[%s]}`, r.known, strings.Join(items, ","), ids)
+	}
+	for _, r := range []route{
+		{"comment-delete", http.MethodDelete, "/api/v1/comments/{id}", "/api/v1/comments/c-1", "person-token", "comment.deleted", []string{routed(idRefSharedAgentSess)}, true},
+		{"comment-body", http.MethodPut, "/api/v2/comments/{id}/body", "/api/v2/comments/c-1/body", "person-token", "comment.edited", []string{routed(idRefSharedAgentSess)}, true},
+		{"ask-reword", http.MethodPatch, "/api/v2/asks/{id}", "/api/v2/asks/a-1", "reword/person-token", "ask.edited", []string{routed(idRefSharedAgentSess), inbox}, true},
+		{"ask-asked-of", http.MethodPatch, "/api/v2/asks/{id}", "/api/v2/asks/a-1", "asked_of/person-token", "ask.asked_of", []string{inbox}, true},
+		{"ask-answer", http.MethodPost, "/api/v1/asks/{id}/answer", "/api/v1/asks/a-1/answer", "broker-own-session", "ask.answered", []string{routed(idRefSharedAgentSess)}, true},
+		{"ask-declined", http.MethodPut, "/api/v2/asks/{id}/state", "/api/v2/asks/a-1/state", "state:declined/person-token", "ask.resolved", []string{routed(idRefSharedAgentSess)}, true},
+		{"ask-follower", http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", "/api/v2/asks/a-1/followers/" + actRowFollowerTarget, "other-session/person-token", "ask.follower_added", []string{routed(actRowFollowerTarget)}, true},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: r.method, Pattern: r.pattern, Branch: r.branch})
+			if seeds == nil {
+				t.Fatalf("%s %s gives no seeds", r.method, r.pattern)
+			}
+			event := wtobTestEvent(7, r.kind, map[string]any{"id": "x-1"})
+			if res := judge(t, r, seeds, valueOf(r, r.items, "7"), event); !res.Equal {
+				t.Fatalf("B's answer as the seeds predict it must compare equal: %v", res.Differences)
+			}
+			missing := *seeds
+			missing.PrimaryDocumentAuthors, missing.AskFollowers, missing.AuthorSessions, missing.AskPerson = nil, nil, nil, ""
+			failsNamingWB1(t, "a seed missing", judge(t, r, &missing, valueOf(r, r.items, "7"), event))
+			wrong := *seeds
+			switch {
+			case seeds.AskPerson != "":
+				wrong.AskPerson = "bob@example.test"
+			case len(seeds.AskFollowers) > 0:
+				wrong.AskFollowers = []string{actRowOtherSession}
+			case len(seeds.AuthorSessions) > 0:
+				wrong.AuthorSessions = []string{actRowOtherSession}
+			default:
+				wrong.PrimaryDocumentAuthors = []string{actRowOtherSession}
+			}
+			failsNamingWB1(t, "a seed set to another value", judge(t, r, &wrong, valueOf(r, r.items, "7"), event))
+			failsNamingWB1(t, "an event of a kind the seeds do not name", judge(t, r, seeds, valueOf(r, r.items, "7,8"), event,
+				wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "x-1"})))
+		})
+	}
+	t.Run("ask-state-unchanged", func(t *testing.T) {
+		r := route{"ask-state-unchanged", http.MethodPut, "/api/v2/asks/{id}/state", "/api/v2/asks/a-1/state", "state:answered/unchanged/person-token", "", nil, true}
+		seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: r.method, Pattern: r.pattern, Branch: r.branch})
+		if res := judge(t, r, seeds, valueOf(r, nil, "")); !res.Equal {
+			t.Fatalf("an unchanged state's answer naming no event must compare equal: %v", res.Differences)
+		}
+		failsNamingWB1(t, "an event the unchanged state does not append", judge(t, r, seeds, valueOf(r, nil, "7"), wtobTestEvent(7, "ask.answered", map[string]any{"id": "a-1"})))
+	})
+	t.Run("interrupt", func(t *testing.T) {
+		r := route{"interrupt", http.MethodPost, "/api/v2/agents/{session_id}/interrupts", "/api/v2/agents/" + actRowInterruptTarget + "/interrupts", "person-token", "", nil, false}
+		seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: r.method, Pattern: r.pattern, Branch: r.branch})
+		if res := judge(t, r, seeds, valueOf(r, nil, "")); !res.Equal {
+			t.Fatalf("an interrupt's unknown audience must compare equal: %v", res.Differences)
+		}
+		known := r
+		known.known = true
+		failsNamingWB1(t, "a known audience on an interrupt", judge(t, r, seeds, valueOf(known, nil, "")))
+	})
+	for _, pattern := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/broadcasts", "/api/v1/asks/{id}/rewrites"} {
+		if seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: http.MethodPost, Pattern: pattern}); seeds != nil {
+			t.Errorf("POST %s gives seeds %+v, where its answer or a detached run decides what the seeds would name", pattern, *seeds)
+		}
+	}
 }
