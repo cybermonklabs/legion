@@ -37,7 +37,7 @@ interface GivenResponse {
 async function measured(given: GivenResponse = {}) {
   const path = given.document ? "/issues/TEST-1" : entry;
   const problems: string[] = [];
-  await measureBrowserResponse(
+  const record = await measureBrowserResponse(
     {
       body: async () => given.bytes ?? (given.document ? html : script),
       fromServiceWorker: () => given.serviceWorker ?? false,
@@ -60,8 +60,21 @@ async function measured(given: GivenResponse = {}) {
     given.requests ?? [{ id: "response-1", method: "GET", path, upstream: given.upstream ?? "b" }],
     problems
   );
-  return { problems };
+  return { problems, record };
 }
+
+test("a raw entry response is hashed by body, with its answering instance and receipt component", async () => {
+  const { problems, record } = await measured();
+  expect(problems).toEqual([]);
+  expect(record).toMatchObject({
+    attribution: { id: "response-1", origin: "http://127.0.0.1:1234", process: "b" },
+    body_bytes: script.length,
+    component_sha256: digest(script),
+    receipt_component_path: `web${entry}`,
+    runtime_insertion: null,
+    sha256: digest(script),
+  });
+});
 
 test("an entry with the right filename but other bytes fails", async () => {
   const { problems } = await measured({ bytes: Buffer.from("export const build = 'current';") });
@@ -89,6 +102,24 @@ test("a cached response id, absent log entry, wrong process or service worker is
   ]) {
     expect((await measured(given)).problems.length).toBeGreaterThan(0);
   }
+});
+
+test("a runtime document retains independently reconstructible raw and compiled body hashes", async () => {
+  const bytes = Buffer.from(html.toString().replace("</head>", `${runtime}</head>`));
+  const { problems, record } = await measured({ bytes, document: true, runtimeRum: true });
+  expect(problems).toEqual([]);
+  const raw = Buffer.from(record.body_base64 ?? "", "base64");
+  expect(raw).toEqual(bytes);
+  expect(digest(raw)).toBe(record.sha256);
+  expect(record.sha256).not.toBe(record.component_sha256);
+  const inserted = Buffer.from(record.runtime_insertion?.bytes_base64 ?? "", "base64");
+  const offset = record.runtime_insertion?.offset ?? -1;
+  expect(record.runtime_insertion?.format).toBe("dispatch-rum-config/application-json-v1");
+  expect(raw.subarray(offset, offset + inserted.length)).toEqual(inserted);
+  const compiled = Buffer.concat([raw.subarray(0, offset), raw.subarray(offset + inserted.length)]);
+  expect(compiled).toEqual(html);
+  expect(digest(compiled)).toBe(record.component_sha256);
+  expect(record.expected_component_sha256).toBe(record.component_sha256);
 });
 
 test("a runtime insertion never hides another document edit, duplicate, missing or unexpected script", async () => {
