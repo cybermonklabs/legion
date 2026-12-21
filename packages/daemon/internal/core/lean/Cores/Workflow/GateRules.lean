@@ -267,8 +267,8 @@ def MayRejoin (x : State) (t : Task) : Prop := mayRejoinAttester x t = true
 /-- doc.go line 658: that work failed or requested changes, and its failure is no failure of work on main that stood
 (`MergedRow`, R7). As the Go's settle reads it on its stepping `x` (`rowRejects`, INFRA-3570 spec v135, "A review round",
 LEGION 2026-12-20 18:36Z and 18:41Z): a fail verdict counts only where the report decides (a reviewer's only where GitHub
-does not decide the step), and a request for changes on GitHub only where GitHub decides the step, or where it already
-failed an input of this attempt before that input reached main (`rowRejects_iff`). -/
+does not decide the step), and a request for changes on GitHub only where GitHub decides the step, or where it failed an
+input of this attempt that went back for it (`returnedFailure`, 78aa5bad; `rowRejects_iff`). -/
 def WorkRejected (s x : State) (t : Task) : Prop :=
   rowRejects x t (stepRow s t) = true ∧ ¬ MergedRow s x t
 
@@ -277,10 +277,10 @@ theorem rowRejects_iff (x : State) (t : Task) (row : Row) :
       row.verdict = VerdictFail ∧ (row.role = Reviewer → githubDecides x t (attestedInputs x t t.«at») = false) ∨
         row.decision.state = DecisionChangesRequested ∧
           (githubDecides x t (attestedInputs x t t.«at») = true ∨
-            failedInputs x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry ≠ []) := by
+            returnedFailure x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry = true) := by
   unfold rowRejects verdictOf
   by_cases hR : row.role = Reviewer <;> by_cases hG : githubDecides x t (attestedInputs x t t.«at») = true <;>
-    simp [hR, hG, VerdictFail, List.length_pos_iff]
+    simp [hR, hG, VerdictFail]
 
 /-- A row the settle reads as a rejection failed or requested changes. -/
 theorem rowRejects_parts {x : State} {t : Task} {row : Row} (h : rowRejects x t row = true) :

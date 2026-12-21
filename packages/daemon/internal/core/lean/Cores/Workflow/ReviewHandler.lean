@@ -542,29 +542,46 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := t.«at» + 1, wait := "" } }
   return engineEnter (arrived st) ti
 
+/-- The inputs a return of `t`'s report sends back (`attestation.go` at infra-6532/t-g1-wom-p2-mig d1541f1a): the set
+the settlement resolved (`named`, the report's own failed tasks, `engineReportNamed`) where its move carries one, since
+the evidence alone can hold a read where GitHub still decided the step and name no failed input at all; else the fail
+evidence of the report's run at `entry` and `t`'s join attempt (`failedInputs`). -/
+def engineReturnNamed (s : State) (t : Task) (entry : Int64) (named : List String) : List String :=
+  if named.isEmpty then failedInputs s t t.«at» entry else named
+
+/-- The heads a return tells of a failed input `id` of `t`'s step (`tellInputHead`): its evidence's source and read
+heads, or, where no evidence of it is kept at that step (the report named it, d1541f1a), the input's own passed head and
+the head `t`'s join read. -/
+def engineFailedHeads (s : State) (t : Task) (id : String) : String × String :=
+  if (evidenceOf s.evidence id t.id t.«at»).2 then
+    ((evidenceOf s.evidence id t.id t.«at»).1.sourceHead, (evidenceOf s.evidence id t.id t.«at»).1.readHead)
+  else ((taskOf s.tasks id).1.passedHead, t.joinedHead)
+
 /-- The engine's `returnAttested` (`attestation.go:216-329`) on the attester at `ti`: no failed input of its reviewer's
-entry errs (`:254-256`); else it waits for its attestation (`:257-259`). No return can take back work already on main
-(R7; Go 10fb179c, the core's `returnAttested` and `revocable`): of the failed inputs, only those whose work is not on
-main (`onMain`) are returnable. Each returnable input's head is told (`tellInputHead`, the told marks the core loads),
-and each returnable input whose record state is passed, and only such (`:285-288`, FactNext §5 item 3), is returned to
-its last implementation step, its pass counted (`recordPass`), its start handed off; one with no implementation step
-errs (`:289-292`). A failed input on main is told to nobody and not sent back; Go records its defect instead
-(`recordJoinedFailures`), which the copy's state does not hold. The rejection reaches it where GitHub decides the
-attester's step (`engineRejectedAttestation`, `engineGithubDecides`), and the report's fail where it does not
-(`engineByReport`). The core's revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`) change the core's
+entry errs (`:254-256`); else it waits for its attestation (`:257-259`). The failed inputs are the set the settlement
+resolved where a report-decided move carries one (`named`, d1541f1a), else the evidence's (`engineReturnNamed`). No
+return can take back work already on main (R7; Go 10fb179c, the core's `returnAttested` and `revocable`): of the failed
+inputs, only those whose work is not on main (`onMain`) are returnable. Each returnable input's heads are told
+(`tellInputHead` of `engineFailedHeads`, the told marks the core loads), and each returnable input whose record state is
+passed, and only such (`:285-288`, FactNext §5 item 3), is returned to its last implementation step, its pass counted
+(`recordPass`), its start handed off; one with no implementation step errs (`:289-292`). A failed input on main is told
+to nobody and not sent back; Go records its defect instead (`recordJoinedFailures`), which the copy's state does not
+hold. The rejection reaches it where GitHub decides the attester's step (`engineRejectedAttestation`,
+`engineGithubDecides`), with no resolved set, and the report's fail where it does not (`engineByReport`), with the set
+its report named. The core's revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`) change the core's
 `returnAttested`, not the review path's; the children's hold of a returned input (`:299-317`) is deleted by the holds'
 note. -/
-def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
+def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) (named : List String := []) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
-  let failed := failedInputs st.s t t.«at» entry.entry
+  let failed := engineReturnNamed st.s t entry.entry named
   if failed.isEmpty then
     failure
   let returnable := failed.filter fun id => !onMain (taskOf st.s.tasks id).1
   let mut st := engineWait st ti
   for id in returnable do
-    let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
-    st := keepCore st (tellInputHead st id a.sourceHead "failed" a.readHead)
+    let heads := engineFailedHeads st.s t id
+    st := keepCore st (tellInputHead st id heads.1 "failed" heads.2)
   for id in returnable do
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
@@ -583,11 +600,12 @@ attester on an attesting plan returns its failed inputs (`:103-105`, `engineRetu
 the implementation step before its review (`returnOf`, `workflow/line.go:767-783`), its pass counted. Where none comes
 before it, Go stops the task (`:109-111`, `stopUnreturned`); LEGION's decision of 2026-12-18 15:01Z (R7: the step runs
 again itself, as one return) deletes that stop on this path (`no-obsolete-hold-for-go.md` §8: `engine_transition.go:111`,
-`line.go:767-783`), so the step runs again at its own place (`returnPlace`, FactNext §5 item 4). No linger guard. -/
-def engineReturnWork (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
+`line.go:767-783`), so the step runs again at its own place (`returnPlace`, FactNext §5 item 4). No linger guard. A
+report-decided move carries the set its settlement resolved (`named`, d1541f1a) to the attester's return. -/
+def engineReturnWork (st : Stepping) (ti : Nat) (row : Row) (named : List String := []) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   if st.s.attests && !implements t && (attestedInputs st.s t t.«at»).length > 0 then
-    return (← engineReturnAttested st ti row)
+    return (← engineReturnAttested st ti row named)
   let back := { t with «at» := returnPlace t 0, pass := t.pass + 1, wait := "" }
   let st := { st with s.tasks := putTask st.s.tasks ti back }
   return engineEnter (arrived st) ti
@@ -785,7 +803,7 @@ def engineByReport (st : Stepping) (ti : Nat) (row : Row) : Option Stepping :=
   else if passes then
     engineMoveOn (enginePassAttestedByReport (engineRecordReport st t row).1 t entry) ti (engineRecordReport st t row).2
   else if goesOn then engineMoveOn (engineRecordReport st t row).1 ti (engineRecordReport st t row).2
-  else engineReturnWork (engineRecordReport st t row).1 ti (engineRecordReport st t row).2
+  else engineReturnWork (engineRecordReport st t row).1 ti (engineRecordReport st t row).2 named
 
 /-- Go's `settleByReport` (`review.go:1894-1957` at 7c46b7a8): a request for changes the round holds is told the
 reviewer once and decides nothing (`engineTellRequestOnMain`); then the report decides (`engineByReport`). Its linger

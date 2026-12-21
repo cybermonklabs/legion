@@ -555,9 +555,9 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- A failure that names only work on main holds no task (`mergedFailure`, R7): the step went on as after a pass, so it
     -- is neither a rejection nor a review the wait is held for. A reviewer's verdict counts only where the report decides
     -- (`verdictOf`), and a request for changes on GitHub only where GitHub decides the step (`githubDecides`), or where it
-    -- already failed an input of this attempt before that input reached main, whose return still needs the merged head
-    -- read: a request beside a report that decided the step does not join the task again (`rowRejects`; LEGION
-    -- 2026-12-20 18:41Z).
+    -- failed an input of this attempt that went back for it (`returnedFailure`, 78aa5bad), whose return still needs the
+    -- merged head read: a request beside a report that decided the step does not join the task again (`rowRejects`;
+    -- LEGION 2026-12-20 18:41Z), and neither does fail evidence of a round that returned nothing (LEGION 2026-12-21).
     let merged := mergedFailure st.s t row
     let rejected := rowRejects st.s t row && !merged
     -- A review the report decides (GitHub does not decide the step) whose task's own pull request moved past the head

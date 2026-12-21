@@ -145,11 +145,15 @@ Go 2c7f7caf): a report that names a failed input and is no pass is a fail (`engi
 (`handler_request_fail_on_main`, `handler_request_fail_implementer`). Go reads a row that keeps no list, one written
 before its migration, by its fail evidence; the copy's rows always keep their list, since the core writes
 `failedTasks` with every completion, so Go's null branch has no counterpart here. A fail returns only the inputs whose
-work is off main (`engineReturnAttested`, `handler_mixed_fail_on_main`); the report of an attester whose join is stale,
+work is off main (`engineReturnAttested`, `handler_mixed_fail_on_main`), by the set its report named where the report
+decides (`engineReturnNamed`, Go d1541f1a, `handler_resolved_return`); the report of an attester whose join is stale,
 or whose own pull request left its joined head, leaves it waiting for its attestation unless it fails work on main
 alone, and the fact's settle joins it again at its first attesting step (`engineReportStale`,
 `handler_stale_report_on_main`); and the review history takes the commit the accepted report names, not the
 reviewer's own review on GitHub (`engineRecordReport`, `handler_history_on_main`). Each has its `_off_main` control.
+The core's settle reads a request for changes beside a report that decided the step as a rejection only where an input
+the step failed on this attempt went back for it (`returnedFailure` in `rowRejects`, Go 78aa5bad, LEGION 2026-12-21;
+`settle_request_returned`): fail evidence of a round that returned nothing is GitHub's, and an explicit pass stands.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.

@@ -1127,8 +1127,8 @@ theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt
   dsimp only
   opt_ph [optPh_gate]
 
-theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
-    Opt Ph (engineReturnAttested st ti row) := by
+theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} {named : List String} (h : Ph st) :
+    Opt Ph (engineReturnAttested st ti row named) := by
   unfold Workflow.engineReturnAttested
   dsimp only
   split
@@ -1139,8 +1139,8 @@ theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph s
   · opt_ph
   · exact opt_pure hz
 
-theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
-    Opt Ph (engineReturnWork st ti row) := by
+theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} {named : List String} (h : Ph st) :
+    Opt Ph (engineReturnWork st ti row named) := by
   unfold Workflow.engineReturnWork
   dsimp only
   opt_ph [Ph.engineReturnAttested]

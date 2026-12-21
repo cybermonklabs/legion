@@ -181,6 +181,18 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
       failed := failed ++ [id]
   return failed
 
+/-- Go's `returnedFailure` (`core/workflow/attest.go` at infra-6532/t-g1-wom-p2-mig 78aa5bad): whether an input the
+step at `place` of `t` failed on this attempt (`failedInputs` of `entry`) went back for that failure: it no longer
+stands passed at the head its read named. Each reading is written by a return alone: the input is at work rather than
+passed (`stepsPassed`), its `pass` counts a time it went back, or its passed head is another than the read's source
+head, which only a later pass after it went back writes. A request for changes on GitHub beside fail evidence of a
+round that returned nothing joins no attester again: the evidence is GitHub's own, and the report that decided the step
+stands (LEGION 2026-12-21). -/
+def returnedFailure (s : State) (t : Task) (place entry : Int64) : Bool :=
+  (failedInputs s t place entry).any fun id =>
+    (taskOf s.tasks id).2 && (!stepsPassed (taskOf s.tasks id).1 || (taskOf s.tasks id).1.pass > 0 ||
+      (taskOf s.tasks id).1.passedHead != (evidenceOf s.evidence id t.id place).1.sourceHead)
+
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
   if ok && (compare a.attempt old.attempt).then (compare a.entry old.entry) == .lt then evidence
@@ -497,15 +509,16 @@ def reportFails (s : State) (t : Task) (inputs : List String) (role verdict : St
 /-- Go's `settleAttestations` reading of a rejection from `row`, the completion of `t`'s step at its place, before its
 guard for a failure of work on main (`mergedFailure`): its verdict is a fail where the report decides (`verdictOf`, of
 the inputs the step attests), or its row holds a request for changes on GitHub where GitHub decides the step
-(`githubDecides`), or where that request already failed an input of this attempt, at the entry of the step's run, before
-that input reached main, whose return still needs the merged head read (`failedInputs`, the late path). A request beside
-a report that decided the step does not join the task again (LEGION 2026-12-20 18:41Z, e14d3d09). -/
+(`githubDecides`), or where it failed an input of this attempt, at the entry of the step's run, that went back for it
+(`returnedFailure`, the late path, 78aa5bad), whose return still needs the merged head read. A request beside a report
+that decided the step does not join the task again (LEGION 2026-12-20 18:41Z, e14d3d09), and neither does fail evidence
+of a round that returned nothing, which leaves an explicit pass standing (LEGION 2026-12-21). -/
 def rowRejects (s : State) (t : Task) (row : Row) : Bool :=
   let inputs := attestedInputs s t t.«at»
   let stepEntry := (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
   verdictOf s t inputs row.role row.verdict == VerdictFail ||
     row.decision.state == DecisionChangesRequested &&
-      (githubDecides s t inputs || (failedInputs s t t.«at» stepEntry.entry).length > 0)
+      (githubDecides s t inputs || returnedFailure s t t.«at» stepEntry.entry)
 
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval

@@ -637,8 +637,8 @@ theorem not_workStands_of {s : State} {Zs X : State} {v : Task} (h : SettleAttes
 /-- **A task whose own work is on main moves on at the settle, whatever GitHub decided** (INFRA-3570 spec v135, "A
 review round": no request for changes on GitHub decides a round of work on main). Waiting for its attestation where its
 work stands (on main, only on a completed report), its join current, its row's verdict no fail and not the completion a
-rejoin kept alone, its row no request for changes that already failed an input of this attempt before that input
-reached main (`hreq`, the late path, which rejoins it, e14d3d09), and its review not left behind by its own pull request
+rejoin kept alone, its row no request for changes that failed an input of this attempt that went back for it (`hreq`,
+the late path, which rejoins it, e14d3d09 and 78aa5bad), and its review not left behind by its own pull request
 (`hleft`: the report decides only for the head the review read, so the settle joins it again where that pull request
 moved past it, c7b5f919), the settle neither rejoins it (`rowRejects` reads no other request on main, and on main a
 fail verdict is read as reported, and this row holds none) nor holds it for its review (`ReviewLets` reads only steps
@@ -647,7 +647,7 @@ theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled
     (hv : (SettleAttest.stepRow s t).verdict ≠ VerdictFail) (hu : unreported (SettleAttest.stepRow s t) = false)
     (hj : joinedCurrent s.tasks t = true)
     (hreq : (SettleAttest.stepRow s t).decision.state ≠ DecisionChangesRequested ∨
-      failedInputs x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry = [])
+      returnedFailure x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry = false)
     (hleft : ¬ SettleAttest.ReviewLeft x t) :
     SettleAttest.MovesOn s x t := by
   have hg : githubDecides x t (attestedInputs x t t.«at») = false := by simp [githubDecides, hon]

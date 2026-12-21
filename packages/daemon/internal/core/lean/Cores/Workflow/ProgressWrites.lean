@@ -1680,11 +1680,12 @@ theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
 nothing: it waits for its attestation, tells the failed inputs' heads, and returns each failed input that passed to its
 last implementation step, idle (`moves_return`). Each return writes the task of a failed input, which the walk took
 passed, at an index the attester's, running, is not (`return_task_ne`). -/
-theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
+theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : Row} {named : List String}
+    (h : Moves s y.s)
     (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true)
     (ha : y.s.attests = true) (hi : implements (y.s.tasks.getD ti default) = false) :
-    Opt (fun z => Moves s z.s) (engineReturnAttested y ti row) := by
+    Opt (fun z => Moves s z.s) (engineReturnAttested y ti row named) := by
   have hm : implements (y.s.tasks.getD ti default) = true → merges (y.s.tasks.getD ti default) = true :=
     fun h' => absurd (hi.symm.trans h') (by decide)
   have hwait : Moves s (engineWait y ti).s := moves_engineWait h hr hs ha hm
@@ -1739,10 +1740,11 @@ theorem returnPlace_step {c : Task} (hs : (stepAt c c.«at»).2 = true) : (stepA
 /-- **`transition(TriggerReviewRejected)` moves as `Moves` says**, its task running at a step: an attester on a plan
 that attests returns its failed inputs (`moves_engineReturnAttested`); any other task returns to its return place, a
 step of its line, idle. -/
-theorem moves_engineReturnWork {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
+theorem moves_engineReturnWork {s : State} {y : Stepping} {ti : Nat} {row : Row} {named : List String}
+    (h : Moves s y.s)
     (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
-    Opt (fun z => Moves s z.s) (engineReturnWork y ti row) := by
+    Opt (fun z => Moves s z.s) (engineReturnWork y ti row named) := by
   unfold engineReturnWork
   dsimp only
   split
