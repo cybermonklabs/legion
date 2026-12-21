@@ -89,6 +89,16 @@ check_destinations() {
     PRIVATE_NAMES_GITLEAKS_CONFIG="$scratch/no-rules.toml" \
       "$scanner" origin "$url" < /dev/null > "$push_log" 2>&1 || fail "$url was scanned"
   done
+
+  url=https://github.com/cybermonklabs/legion
+  if PRIVATE_NAMES_GITLEAKS_CONFIG="$scratch/no-rules.toml" "$scanner" origin \
+    "https://fixture-user:fixture-password@${url#https://}" < /dev/null > "$push_log" 2>&1; then
+    fail 'the authenticated push did not require the rules file'
+  fi
+  local refusal
+  refusal=$(<"$push_log")
+  [[ $refusal == *"$url"* ]] || fail 'the refusal did not name the destination without user information'
+  [[ $refusal != *fixture-user* && $refusal != *fixture-password* ]] || fail 'the refusal printed URL user information'
 }
 
 exercise() {

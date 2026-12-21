@@ -40,12 +40,15 @@ guarded() {
 remote=${1:?usage: private-names-pre-push <remote> <url>}
 url=${2:?usage: private-names-pre-push <remote> <url>}
 guarded "$url" || exit 0
+# The URL as messages show it: an https or ssh URL can carry a credential before its host.
+shown=$url
+if [[ $url == *://*@* ]]; then shown="${url%%://*}://${url#*@}"; fi
 
 rules=${PRIVATE_NAMES_GITLEAKS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/gitleaks/private-names.toml}
 if [[ ! -r $rules ]]; then
-  echo "private-names: no rules file at $rules, so nothing was sent to $url." >&2
-  echo "private-names: to fix it, run this from the root of the deployment repository's checkout (the one holding shared/privatenames/gitleaks.toml), then push again:" >&2
-  echo "  install -D -m 0644 shared/privatenames/gitleaks.toml \"$rules\"" >&2
+  echo "private-names: no rules file at $rules, so nothing was sent to $shown." >&2
+  echo "private-names: to fix it, copy the deployment's private-names gitleaks rules there, then push again:" >&2
+  echo "  install -D -m 0644 <the deployment's private-names rules file> \"$rules\"" >&2
   exit 1
 fi
 
@@ -59,14 +62,14 @@ if [[ -n $fetch_url ]] && guarded "$fetch_url"; then
   known_refs=(--remotes="$remote")
 else
   tips=$(git ls-remote --refs --heads --tags "$url") || {
-    echo "private-names: could not read $url's branches, so nothing was sent to it." >&2
+    echo "private-names: could not read $shown's branches, so nothing was sent to it." >&2
     exit 1
   }
   # One batched lookup, never a lazy fetch: in a partial clone a lookup of each of thousands of
   # missing tips would fetch each from the remote. A tip this clone lacks excludes nothing.
   found=$(while read -r oid _; do printf '%s^{commit}\n' "$oid"; done <<< "$tips" |
     GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)') || {
-    echo "private-names: could not look up $url's branches here, so nothing was sent to it." >&2
+    echo "private-names: could not look up $shown's branches here, so nothing was sent to it." >&2
     exit 1
   }
   while read -r oid kind; do
@@ -90,7 +93,7 @@ while read -r local_ref local_oid remote_ref remote_oid; do
   # more than one argument can hold.
   sent=$(if ((${#exclude[@]})); then printf '^%s\n' "${exclude[@]}"; fi |
     git rev-list --stdin "$local_oid" --not "${known_refs[@]}") || {
-    echo "private-names: could not list the commits $local_ref would send, so nothing was sent to $url." >&2
+    echo "private-names: could not list the commits $local_ref would send, so nothing was sent to $shown." >&2
     exit 1
   }
   commits=()
@@ -113,7 +116,7 @@ while read -r local_ref local_oid remote_ref remote_oid; do
   } | gitleaks stdin "${gitleaks_flags[@]}" || refused=1
 done
 if ((refused)); then
-  echo "private-names: the finding above names a private name, so nothing was sent to $url." >&2
+  echo "private-names: the finding above names a private name, so nothing was sent to $shown." >&2
   echo "private-names: rewrite the commit, message, path or branch name and push again." >&2
 fi
 exit "$refused"
