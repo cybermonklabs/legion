@@ -40,6 +40,9 @@ The three share one module, which pins their dependency versions, and one image;
   Every GitHub API call a results read's comparison makes takes one call of the pool for that call's length, at most 32 for one read at once (`delivery.WithCallSlots`), and each head its check-run read reads takes one for that head's read, so no read holds every call and none waits for another read to end before its next call; the installation-token mint a read waits on takes none.
   The API's server and the gate reader each admit at most eight results reads that may ask GitHub at once.
 
+- Every GitHub call of a results read ends at the read's GitHub deadline, 40 s from the start of its wait for a results slot, and every GitHub call of a recorded result's read-through at one of its own from its start (`delivery.WithGitHubDeadline`), so a GitHub that never answers holds no answer past the client's bound.
+  The deadline ends the GitHub calls alone, never the read's own context: its database reads and writes go on, and a call it cut is a failed read that a later read asks again, never an answer refused for good.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.

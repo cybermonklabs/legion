@@ -801,10 +801,11 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // compares nothing, and answers a nil reader (results_as_of.go).
 //
 // A read that may ask GitHub runs as one results computation (startResultsComputation): on its call
-// slots, its history reads stopped at the results history deadline, where a history read leaves its
-// pull request incomplete. Every line the read writes names its log_id (resultsLog), and each read
-// of its own that failed and left a check not known is named once, by a line of its own, once every
-// check is answered (comparisonReader.writeCauses).
+// slots, every GitHub call it makes ended at its GitHub deadline, where a call the deadline cut
+// leaves the dependency it read not known and a history read leaves its pull request incomplete.
+// Every line the read writes names its log_id (resultsLog), and each read of its own that failed
+// and left a check not known is named once, by a line of its own, once every check is answered
+// (comparisonReader.writeCauses).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
@@ -1498,12 +1499,13 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // and it is answered before the database is read, since no head this read found could be used.
 //
 // It never fails the record: the row is written, and a head Dispatch could not learn leaves
-// the result read exactly as it would have been without the call. Its history reads stop at a
-// deadline of their own (historyDeadline, on the server's clock), so POST /results answers inside
-// the client's bound; a history stopped there leaves its pull request's row incomplete and unread,
-// for the reconcile to read whole. Its writes name the request's log_id (accesslog.LogID) as the
-// read that made them (delivery.WithReadID), so a results read that meets a row this one left
-// incomplete names this request.
+// the result read exactly as it would have been without the call. Every GitHub call it makes ends
+// at a deadline of its own (gitHubDeadline, on the server's clock, from the read-through's start),
+// so POST /results answers inside the client's bound: a call cut there is a failed read, as a
+// results read's is, which nothing refuses for good, and a history stopped there leaves its pull
+// request's row incomplete and unread, for the reconcile to read whole. Its writes name
+// the request's log_id (accesslog.LogID) as the read that made them (delivery.WithReadID), so a
+// results read that meets a row this one left incomplete names this request.
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -1516,9 +1518,9 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if known {
 		return
 	}
-	stop, release := s.clock().WithTimeoutCause(ctx, s.historyDeadline(), errResultsHistoryDeadline)
+	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
 	defer release()
-	read := delivery.WithReadID(delivery.WithHistoryDeadline(ctx, stop, nil), accesslog.LogID(ctx))
+	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, nil), stop), accesslog.LogID(ctx))
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)

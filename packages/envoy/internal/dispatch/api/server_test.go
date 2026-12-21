@@ -302,10 +302,11 @@ type testServerOptions struct {
 	// flight (server.resultsCallSlots); zero keeps production's resultsReadCallCap. A case that
 	// shows what the cap bounds passes 1.
 	resultsCallSlots int
-	// resultsHistoryDeadline is how long a results read's history reads may run
-	// (server.resultsHistoryDeadline); zero keeps production's resultsHistoryTimeout. A case that
-	// holds a history past it passes a bound it moves its clock past, so the stop costs no 40 s.
-	resultsHistoryDeadline time.Duration
+	// resultsGitHubDeadline is how long a results read's GitHub calls, and a recorded result's
+	// read-through's, may run (server.resultsGitHubDeadline); zero keeps production's
+	// resultsGitHubTimeout. A case that holds a call past it passes a bound it moves its clock past,
+	// or a shorter one it waits out, so the stop costs no 40 s.
+	resultsGitHubDeadline time.Duration
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
@@ -755,7 +756,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.resultsCallSlots = options.resultsCallSlots
-	served.resultsHistoryDeadline = options.resultsHistoryDeadline
+	served.resultsGitHubDeadline = options.resultsGitHubDeadline
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache

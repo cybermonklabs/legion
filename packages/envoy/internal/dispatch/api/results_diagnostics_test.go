@@ -26,6 +26,8 @@ import (
 // read for, and its error. Each row plants its failure on a Dispatch of its own whose lines go to a
 // JSON logger of its own (testServerOptions.logger), and reads the lines' fields, never their
 // wording. Two reads of two issues at once each name their own cause under their own log_id alone.
+// A recorded result's read-through that GitHub never answers ends at the same GitHub deadline as a
+// results read (TestARecordedResultsReadThroughEndsAtItsGitHubDeadline).
 //
 // A not-known answer that rests on an earlier read's failure names that read too: its log_id
 // (earlier_log_id), when it was made (earlier_at) and its error (earlier_error). The rows of a
@@ -298,7 +300,7 @@ const diagnosticsTimeout = 2 * time.Second
 // githubDeadlineCause is the cause of every GitHub call of a results read its GitHub deadline cut.
 const githubDeadlineCause = "the results read's GitHub deadline passed"
 
-// stoppedDeadline is the results read's GitHub deadline (testServerOptions.resultsHistoryDeadline)
+// stoppedDeadline is the results read's GitHub deadline (testServerOptions.resultsGitHubDeadline)
 // of the rows in which GitHub never answers one route, whose GitHub client keeps production's bound
 // of one call (githubapp.RequestTimeout): below that bound, so the deadline rather than the client
 // ends even a route a read asks once, and so far below a page's three tries, as production's 40 s
@@ -367,7 +369,7 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 	}
 	withTimeout := func(options *testServerOptions) { options.githubRequestTimeout = diagnosticsTimeout }
 	stopped := func(options *testServerOptions) {
-		options.githubRequestTimeout, options.resultsHistoryDeadline = githubapp.RequestTimeout, stoppedDeadline
+		options.githubRequestTimeout, options.resultsGitHubDeadline = githubapp.RequestTimeout, stoppedDeadline
 	}
 	compares := func(base string) func(*http.Request, string) bool {
 		return func(r *http.Request, key string) bool {
@@ -872,6 +874,32 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 		t.Parallel()
 		recheckAfterAnotherCompletion(t, appKey)
 	})
+}
+
+// TestARecordedResultsReadThroughEndsAtItsGitHubDeadline: a result recorded at a commit that heads
+// no pull request Dispatch holds reads GitHub through for that commit's pull requests
+// (readThroughPullRequests), and GitHub never answers that read, on a server whose GitHub client
+// keeps production's bound of one call and whose GitHub deadline is stoppedDeadline, as the rows of
+// TestEachNotKnownAnswerNamesItsCause in which GitHub never answers one route. The deadline cuts
+// the one try in flight and no other starts, so the record answers before that bound, where three
+// tries would hold it past the client's.
+func TestARecordedResultsReadThroughEndsAtItsGitHubDeadline(t *testing.T) {
+	t.Parallel()
+	rig := newDiagnosticsRig(t, fixtureAppPEM(t), "GDM", func(options *testServerOptions) {
+		options.githubRequestTimeout, options.resultsGitHubDeadline = githubapp.RequestTimeout, stoppedDeadline
+	})
+	rig.upload(t, parityBeforeMergeCheck)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	holdUntilGivenUp(t, rig, func(_ *http.Request, key string) bool { return key == pulls })
+	began := time.Now()
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	if took := time.Since(began); took >= githubapp.RequestTimeout {
+		t.Errorf("the record answered %s after it began, not before %s, one try's bound of the commit's pull requests, "+
+			"which the read-through's GitHub deadline (%s) comes before", took.Round(time.Millisecond), githubapp.RequestTimeout, stoppedDeadline)
+	}
+	if asked := rig.github.snapshot()[pulls]; asked != 1 {
+		t.Errorf("the read-through asked GitHub for the commit's pull requests %d times, want 1: no try starts past its deadline", asked)
+	}
 }
 
 // recheckAfterAnotherCompletion: read B, a writer's, has taken its bases and its mark of the claims

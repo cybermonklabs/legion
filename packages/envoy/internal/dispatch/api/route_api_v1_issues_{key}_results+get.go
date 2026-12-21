@@ -209,15 +209,23 @@ var _ = declareRoute(routeDecl{
 		"250 commits at most (GET /repos/{owner}/{repo}/pulls/{number}/commits), so a list that long is whole only where " +
 		"the pull request counts as many commits (GET /repos/{owner}/{repo}/pulls/{number}). Where it counts more, Dispatch reads " +
 		"the history through the comparison of the pull request's base and head commits " +
-		"(GET /repos/{owner}/{repo}/compare/{base}...{head}), 250 commits a page, and takes it only where each page counts " +
+		"(GET /repos/{owner}/{repo}/compare/{base}...{head}), 250 commits a page: its first page, whose count of the pull " +
+		"request's commits fixes how many pages follow, and then every page after it side by side, each a GitHub call of " +
+		"the read's own (below), laid out in page order. It takes the history only where each page counts " +
 		"the pull request's commits, the commits it reads are that many and end at its head, and every listed commit is " +
 		"among them. It reads at most 10,000 commits of one history (delivery's maxHistoryCommits): a comparison that " +
 		"counts more is not read past its first page. A history the read cannot take whole leaves the pull request's " +
 		"attribution incomplete, never credited from the cut list. One that does not add up for an open pull request, or " +
 		"that GitHub fails to return, is read again by a later read; one that does not add up for a pull request no longer " +
-		"open, and one past the bound, is refused for good. A read's history reads stop " +
-		countWord(wholeDurationUnits(resultsHistoryTimeout, time.Second)) + " seconds after the read starts to wait for " +
-		"its results slot (resultsHistoryTimeout), and a history stopped there is incomplete for the rest of the request. " +
+		"open, and one past the bound, is refused for good. Every GitHub call a read makes, the mint of an installation " +
+		"token it waits on among them, ends " + countWord(wholeDurationUnits(resultsGitHubTimeout, time.Second)) +
+		" seconds after the read starts to wait for its results slot (resultsGitHubTimeout): a try under way then is cut, " +
+		"a wait between tries ends, and no try starts after it, whatever each call's own timeout and tries add up to. " +
+		"The read itself goes on: each dependency a call it cut leaves unread reads not known, the error of its cause " +
+		"line (below) holding the results read's GitHub deadline passed, a history stopped there is incomplete for the " +
+		"rest of the request, and nothing cut is refused for good, so a later read asks again. So a read whose GitHub " +
+		"never answers still answers inside the client's bound, while a whole history, whose pages after the first are " +
+		"read side by side, is read far inside the deadline. " +
 		"A Dispatch process keeps at most " + countWord(resultsCallPoolSize) + " GitHub calls of its results reads in " +
 		"flight, one pool that the reads of its API and of its merge bot's gate share. Each GitHub call a read makes " +
 		"for its comparison, a page of a commit's pull requests, of a pull request or of its history, a branch or holds " +
@@ -317,7 +325,7 @@ var _ = declareRoute(routeDecl{
 		"earlier_log_id (the other request's log_id, an intake's delivery id or a reconcile pass's id, and " +
 		"none for a row judged incomplete because it held no whole-read marker), its time as earlier_at and its error " +
 		"as earlier_error. A " +
-		"history the read's deadline stopped also writes dispatch: a results read's history read stopped at " +
+		"history the read's GitHub deadline stopped also writes dispatch: a results read's history read stopped at " +
 		"the results history deadline, with log_id, the pull request and its head, the calls it made, the " +
 		"comparison's pages left, the time its calls waited on GitHub and the time the read waited for its " +
 		"results slot.\n\n" +

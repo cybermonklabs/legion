@@ -178,13 +178,14 @@ func askGitHub[Answer any](ctx context.Context, ask func(context.Context) (Answe
 type gitHubDeadlineKey struct{}
 
 // WithGitHubDeadline is ctx carrying stop as the deadline of its GitHub calls, a delivery value as
-// the call slots are (WithCallSlots), which the api's results computation installs: once stop ends,
-// every GitHub call a read on ctx makes ends with it, with an error naming stop's cause
-// (GitHubCall). A page's try in flight is cut, the wait before its retry ends and no try starts
-// after it (askGitHubPage); so does a one-call read (askGitHub), a wait for a call slot, and the
-// mint of an installation token a read waits on (mintToken, readCommitPulls). ctx itself goes on,
-// so the read's database reads and writes run after stop, and the read takes each call stop ended
-// for a GitHub read that failed now: none of them is refused for good, and a later read asks again.
+// the call slots are (WithCallSlots), which the api's results computation and a recorded result's
+// read-through install: once stop ends, every GitHub call a read on ctx makes ends with it, with an
+// error naming stop's cause (GitHubCall). A page's try in flight is cut, the wait before its retry
+// ends and no try starts after it (askGitHubPage); so does a one-call read (askGitHub), a wait for a
+// call slot, and the mint of an installation token a read waits on (mintToken, readCommitPulls). ctx
+// itself goes on, so the read's database reads and writes run after stop, and the read takes each
+// call stop ended for a GitHub read that failed now: none of them is refused for good, and a later
+// read asks again.
 func WithGitHubDeadline(ctx, stop context.Context) context.Context {
 	return context.WithValue(ctx, gitHubDeadlineKey{}, stop)
 }

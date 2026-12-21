@@ -3613,7 +3613,8 @@ func RepositoryUnreadable(err error) bool {
 // change nothing stored.
 //
 // It reads its histories in turn, with no request's memo (ReadCommitPulls), each under the history
-// deadline ctx carries (WithHistoryDeadline, api's readThroughPullRequests), and a stored whole
+// deadline ctx carries (WithHistoryDeadline), and every GitHub call under the GitHub deadline ctx
+// carries (WithGitHubDeadline), both of api's readThroughPullRequests, and a stored whole
 // read stands in for a history as on the results path (storedHistoryKeys). A whole history it
 // validates fills the process's memo, as a writer's read does (CommitHistories).
 //

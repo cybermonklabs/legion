@@ -1178,7 +1178,7 @@ export function hungCauseProblems(
 
 // --- the history read --------------------------------------------------------------------------
 
-/** `resultsHistoryTimeout` (api/server_results_state.go): how long a results read's GitHub calls
+/** `resultsGitHubTimeout` (api/server_results_state.go): how long a results read's GitHub calls
  *  may run from the start of its wait for a results slot, its history reads among them. */
 const historyDeadlineMs = 40_000;
 /** What a history walk must leave of that deadline: a walk stopped at it is a failing answer, so

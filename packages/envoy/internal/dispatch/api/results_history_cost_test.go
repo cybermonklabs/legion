@@ -26,7 +26,7 @@ import (
 
 // results_history_cost_test.go holds what a pull request's whole history costs a results read: the
 // histories one computation reads side by side on its call slots (delivery.WithCallSlots), the
-// results history deadline (startResultsComputation), the process's memo of whole histories
+// results read's GitHub deadline (startResultsComputation), the process's memo of whole histories
 // (delivery.CommitHistories), and the stored whole read that stands in for a history.
 
 // historyPull is one pull request of parityRepo whose history historyGitHub serves: open, from the
@@ -441,19 +441,20 @@ func (r *historyRig) beside(t *testing.T) *historyRig {
 // historyClockStart is where the server's clock of a row that moves it starts.
 var historyClockStart = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-// testHistoryDeadline is the results history deadline of a row's server that holds a history past
-// it, which the row reaches by moving the server's clock (testServerOptions.resultsHistoryDeadline).
+// testHistoryDeadline is the results read's GitHub deadline of a row's server that holds a history
+// past it, which the row reaches by moving the server's clock
+// (testServerOptions.resultsGitHubDeadline).
 const testHistoryDeadline = 30 * time.Second
 
-// onTheClock is the options of a server on clock, whose results history deadline is
+// onTheClock is the options of a server on clock, whose results read's GitHub deadline is
 // testHistoryDeadline and whose results computations hold slots call slots, its default where 0.
 func onTheClock(clock *clocktest.Fake, slots int) func(*testServerOptions) {
 	return func(options *testServerOptions) {
-		options.clock, options.resultsHistoryDeadline, options.resultsCallSlots = clock, testHistoryDeadline, slots
+		options.clock, options.resultsGitHubDeadline, options.resultsCallSlots = clock, testHistoryDeadline, slots
 	}
 }
 
-// historyStopLines is each line logged holds of a history read the results history deadline
+// historyStopLines is each line logged holds of a history read the results read's GitHub deadline
 // stopped (historyStopMessage).
 func historyStopLines(logged *logBuffer) []string {
 	var lines []string
@@ -474,8 +475,8 @@ func wantHistoryStops(t *testing.T, logged *logBuffer, count int) []string {
 		t.Fatalf("the server logged %d lines of a history read the deadline stopped, want %d:\n%s", len(lines), count, strings.Join(lines, "\n"))
 	}
 	for _, line := range lines {
-		if !strings.Contains(line, errResultsHistoryDeadline.Error()) {
-			t.Errorf("the line %q does not name the deadline's cause, %q", line, errResultsHistoryDeadline)
+		if !strings.Contains(line, errResultsGitHubDeadline.Error()) {
+			t.Errorf("the line %q does not name the deadline's cause, %q", line, errResultsGitHubDeadline)
 		}
 	}
 	return lines
@@ -620,8 +621,8 @@ func sideBySidePass(index int) string {
 // and the calls in flight at once never pass the computation's cap (resultsReadCallCap), also where
 // eight result commits each list the three, whose histories the read then reads once each. The
 // control is a computation of a cap of one call: one call is in flight at once, the first
-// comparison holds it, and the histories stop at the results history deadline, each writing its
-// line with the deadline's cause, so the read answers not known.
+// comparison holds it, and the histories stop at the results read's GitHub deadline, each writing
+// its line with the deadline's cause, so the read answers not known.
 func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -686,7 +687,7 @@ func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 		if testwait.Holds(time.Second, testwait.Poll, func() bool { return rig.histories.mostInFlight() > 1 }) {
 			t.Errorf("another call of the read reached GitHub while the one call slot was held")
 		}
-		awaitArmedAt(t, clock, "the results history deadline", historyClockStart.Add(testHistoryDeadline))
+		awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
 		clock.Advance(testHistoryDeadline)
 		read := rig.finish(t, testwait.Receive(t, "the read the deadline stopped", response), discoveryWriter, "the read")
 		rig.wantStands(t, read, "k1", sideBySidePass(0), notKnownResult)
@@ -708,9 +709,9 @@ var sizedPageBytes = []int{1_347_317,
 // sizedHead is the head of the sized history (TestASizedHistoryAnswersInsideTheBound).
 const sizedHead = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 
-// sizedHistoryDeadline is the results history deadline of the sized history's server, and
+// sizedHistoryDeadline is the results read's GitHub deadline of the sized history's server, and
 // sizedPageLatency how late its stand-in answers each call of that history: production's 40 s
-// (resultsHistoryTimeout) against the 1.37 s of GitHub's slowest page of #10241's comparison, scaled
+// (resultsGitHubTimeout) against the 1.37 s of GitHub's slowest page of #10241's comparison, scaled
 // to a deadline a row can wait out that still leaves the side-by-side read room under the race
 // detector.
 const (
@@ -722,17 +723,17 @@ const (
 // whose head is in its own repository and whose links, title, body, branch and commits name no held
 // issue, so no stronger source and no early stop decides it, its comparison served in the 28 pages
 // of the bytes of #10241's (sizedPageBytes), page 1 naming 19 files. Each of the history's 32 calls
-// is answered sizedPageLatency late against a results history deadline of sizedHistoryDeadline, so
-// a walk of them one after another passes the deadline, where the read's 6 rounds (the commit
-// list's 3 pages, the pull request, the comparison's page 1 and then its 27 other pages side by
-// side) end far inside it. The read answers with no stop at the deadline, reads the 28 pages of the
-// comparison, inside maxHistoryCommits' 40, with the 27 after page 1 under way at once within the
-// computation's cap, and its request line counts 3 + 1 + 28 history calls: the commit list's pages,
-// the read of the pull request and the comparison's pages.
+// is answered sizedPageLatency late against a results read's GitHub deadline of
+// sizedHistoryDeadline, so a walk of them one after another passes the deadline, where the read's 6
+// rounds (the commit list's 3 pages, the pull request, the comparison's page 1 and then its 27
+// other pages side by side) end far inside it. The read answers with no stop at the deadline, reads
+// the 28 pages of the comparison, inside maxHistoryCommits' 40, with the 27 after page 1 under way
+// at once within the computation's cap, and its request line counts 3 + 1 + 28 history calls: the
+// commit list's pages, the read of the pull request and the comparison's pages.
 func TestASizedHistoryAnswersInsideTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newHistoryRig(t, fixtureAppPEM(t), "SIZ", func(options *testServerOptions) {
-		options.resultsHistoryDeadline = sizedHistoryDeadline
+		options.resultsGitHubDeadline = sizedHistoryDeadline
 	})
 	storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
@@ -744,7 +745,7 @@ func TestASizedHistoryAnswersInsideTheBound(t *testing.T) {
 	before := len(accessLines(t, rig.logged))
 	read, _ := rig.read(t, discoveryWriter, "the read of the sized history")
 	if stops := historyStopLines(rig.logged); len(stops) != 0 {
-		t.Errorf("the sized history stopped at the results history deadline:\n%s", strings.Join(stops, "\n"))
+		t.Errorf("the sized history stopped at the results read's GitHub deadline:\n%s", strings.Join(stops, "\n"))
 	}
 	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
 	made := rig.histories.snapshot()
@@ -809,8 +810,8 @@ func TestTheHistoryMemoAnswersEveryCredentialAlike(t *testing.T) {
 
 // TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile: a writer's read of a result commit
 // GitHub names an unannounced pull request for, of 300 commits whose tenth trailers the issue, whose
-// comparison GitHub holds past the results history deadline: the history stops there, writing its
-// line, the read answers the result not known, and the writer stores the row incomplete and
+// comparison GitHub holds past the results read's GitHub deadline: the history stops there, writing
+// its line, the read answers the result not known, and the writer stores the row incomplete and
 // unread. The delivery reconcile's refresh, under no such deadline, reads the history whole and
 // stores the row with its marker and keys, and the next read answers from that row with no call of
 // the history.
@@ -825,7 +826,7 @@ func TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile(t *testing.T) 
 	rig.histories.holdComparisons(62)
 	response := rig.start(t, t.Context(), discoveryWriter)
 	rig.histories.awaitHeld(t, 1)
-	awaitArmedAt(t, clock, "the results history deadline", historyClockStart.Add(testHistoryDeadline))
+	awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
 	clock.Advance(testHistoryDeadline)
 	read := rig.finish(t, testwait.Receive(t, "the read the deadline stopped", response), discoveryWriter, "the read the deadline stopped")
 	rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
@@ -849,7 +850,7 @@ func TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile(t *testing.T) 
 }
 
 // TestASlotWaitShortensTheHistoryDeadline: a writer's read that waits for a results slot first,
-// every slot of the process taken, arms its history deadline as it starts to wait. The wait takes
+// every slot of the process taken, arms its GitHub deadline as it starts to wait. The wait takes
 // 10 s of the server's clock. Its history read, held at GitHub, then stops once the clock is 20 s
 // past the moment it started, the deadline less the wait, and its line names the wait.
 func TestASlotWaitShortensTheHistoryDeadline(t *testing.T) {
@@ -876,7 +877,7 @@ func TestASlotWaitShortensTheHistoryDeadline(t *testing.T) {
 		}
 	})
 	response := rig.start(t, t.Context(), discoveryWriter)
-	awaitArmedAt(t, clock, "the results history deadline", historyClockStart.Add(testHistoryDeadline))
+	awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
 	clock.Advance(wait)
 	<-rig.served.resultsReads
 	rig.histories.awaitHeld(t, 1)
@@ -891,7 +892,7 @@ func TestASlotWaitShortensTheHistoryDeadline(t *testing.T) {
 
 // TestARecordedResultsHistoryReadStopsAtItsDeadline: a result recorded at the head of a pull request
 // of 300 commits Dispatch holds no row of reads it through (readThroughPullRequests), whose
-// comparison GitHub holds past the read-through's history deadline: the record answers once the
+// comparison GitHub holds past the read-through's GitHub deadline: the record answers once the
 // deadline passes, and leaves the pull request's row incomplete and unread for the reconcile.
 func TestARecordedResultsHistoryReadStopsAtItsDeadline(t *testing.T) {
 	t.Parallel()
@@ -910,7 +911,7 @@ func TestARecordedResultsHistoryReadStopsAtItsDeadline(t *testing.T) {
 		recorded <- response
 	}()
 	rig.histories.awaitHeld(t, 1)
-	awaitArmedAt(t, clock, "the read-through's history deadline", historyClockStart.Add(testHistoryDeadline))
+	awaitArmedAt(t, clock, "the read-through's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
 	clock.Advance(testHistoryDeadline)
 	if response := testwait.Receive(t, "the record's answer", recorded); response.Code != http.StatusCreated {
 		t.Fatalf("record k1's pass: status=%d body=%s", response.Code, response.Body.String())
