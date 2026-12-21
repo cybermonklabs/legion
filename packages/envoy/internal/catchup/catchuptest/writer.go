@@ -4,6 +4,7 @@ package catchuptest
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -582,6 +583,42 @@ func (w *Writer) DeadLetterRecord(r listenerwire.CatchupDeadLetterRecord) uint64
 func (w *Writer) Notification(subject string, data []byte) uint64 {
 	w.t.Helper()
 	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// OwnerRetirementRequest stores data, a retirement request of fan-out's format, on partition's
+// retirement request subject of ENVOY_NOTIFICATIONS (native.RetirementRequestSubject) as the
+// partition's owner stores one, under its copy fence: the store expects the last sequence of the
+// partition's fence subject (native.CopyFenceSubject) that the writer read, 0 while no owner has
+// claimed the partition, so the stream refuses it once another owner has moved the fence. It
+// returns the sequence the stream stored it at.
+func (w *Writer) OwnerRetirementRequest(partition uint64, data []byte) uint64 {
+	w.t.Helper()
+	fence := native.CopyFenceSubject(partition)
+	var fenceSeq uint64
+	switch msg, err := w.client().LastBySubject(testnats.Context(w.t), bus.Stream, fence); {
+	case errors.Is(err, bus.ErrNoMessage):
+	case err != nil:
+		w.t.Fatalf("read the copy fence %s: %v", fence, err)
+	default:
+		fenceSeq = msg.Sequence
+	}
+	header := natsgo.Header{}
+	header.Set(native.HeaderNatsExpectedLastSubjectSequence, strconv.FormatUint(fenceSeq, 10))
+	header.Set(native.HeaderNatsExpectedLastSubjectSequenceSubject, fence)
+	msg := &natsgo.Msg{Subject: native.RetirementRequestSubject(partition), Header: header, Data: data}
+	for {
+		ack, err := w.js.PublishMsg(testnats.Context(w.t), msg)
+		// A replicated stream answers 10164 to a write fenced on a subject that a write acknowledged
+		// just before is still being applied on, whatever the fence holds: the fence has not moved.
+		var refused *jetstream.APIError
+		if errors.As(err, &refused) && refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+			continue
+		}
+		if err != nil {
+			w.t.Fatalf("store on %s under the copy fence %s at %d: %v", msg.Subject, fence, fenceSeq, err)
+		}
+		return ack.Sequence
+	}
 }
 
 // NotificationUnderID stores data on subject of ENVOY_NOTIFICATIONS under the Nats-Msg-Id msgID,

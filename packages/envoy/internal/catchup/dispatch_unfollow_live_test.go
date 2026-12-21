@@ -99,34 +99,17 @@ func again(request listenerwire.CatchupDispatchUnfollowRequest) listenerwire.Cat
 }
 
 // send sends body as Dispatch's request, with a reply under Dispatch's reply prefix, and decodes its
-// answer.
+// answer. A removal the replica will not answer fails the test as soon as the case's log says so
+// (answerOf).
 func (d *dispatchCase) send(body []byte) listenerwire.CatchupDispatchUnfollowAnswer {
 	d.t.Helper()
-	got := testwait.Receive(d.t, "the answer to Dispatch's removal", d.sendAsync(body))
-	if got.err != nil {
-		d.t.Fatalf("Dispatch's removal: %v", got.err)
-	}
-	return got.answer
+	return answerOf(d.t, d.logs, dispatchEndpoint(d.t), d.sendAsync(body))
 }
 
 // sendAsync is send off the test's goroutine.
 func (d *dispatchCase) sendAsync(body []byte) <-chan asked[listenerwire.CatchupDispatchUnfollowAnswer] {
 	d.t.Helper()
-	subject, ctx := dispatchEndpoint(d.t), testnats.Context(d.t)
-	out := make(chan asked[listenerwire.CatchupDispatchUnfollowAnswer], 1)
-	go func() {
-		msg, err := d.dispatch.RequestWithContext(ctx, subject, body)
-		if err != nil {
-			out <- asked[listenerwire.CatchupDispatchUnfollowAnswer]{err: err}
-			return
-		}
-		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowAnswer](msg.Data)
-		if err != nil {
-			err = fmt.Errorf("the answer %q does not decode: %w", msg.Data, err)
-		}
-		out <- asked[listenerwire.CatchupDispatchUnfollowAnswer]{answer: answer, err: err}
-	}()
-	return out
+	return requestAsync[listenerwire.CatchupDispatchUnfollowAnswer](d.t, d.dispatch, dispatchEndpoint(d.t), body)
 }
 
 // remove sends request and decodes its answer.
@@ -610,7 +593,7 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 	head, last := d.r.writer.Head(c.sid, c.ctx), d.bucketLast()
 	subject := dispatchEndpoint(t)
 	body := encode(t, removal(rigSession, newChangeID(), alphaTopic))
-	mark := d.a.mark(t)
+	mark := d.r.mark(d.a)
 	kind := listenerwire.CatchupDispatchKind
 	drops := []sent{{kind, subject, "_INBOX.dispatch-test"}}
 	if err := d.r.operator.PublishMsg(&natsgo.Msg{Subject: subject, Reply: drops[0].reply, Data: body}); err != nil {
@@ -625,7 +608,7 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 	}
 	drops = append(drops, sent{kind, subject, ""})
 	replies := repliesOf(drops)
-	requireDropped(t, d.logs, d.a, mark, func(subject string) bool {
+	requireDropped(t, d.r, d.logs, mark, func(subject string) bool {
 		return replies[subject] || strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
 	}, drops...)
 	if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != head.Revision || !following(t, c, alphaTopic) {

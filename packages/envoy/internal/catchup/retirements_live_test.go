@@ -33,9 +33,8 @@ func TestTheServiceCommitsEquivalentOwnerRetirementRequestsOnce(t *testing.T) {
 	c.registered(alphaTopic)
 	head := r.writer.Head(c.sid, c.ctx)
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: head.Revision}
-	subject := native.RetirementRequestSubject(0)
-	r.writer.Notification(subject, encode(t, request))
-	last := r.writer.Notification(subject, []byte(fmt.Sprintf("{\n \"revision\": %d, \"ctx\": %q, \"v\": 2, \"sid\": %q, \"term\": 7\n}", head.Revision, c.ctx, c.sid)))
+	r.writer.OwnerRetirementRequest(0, encode(t, request))
+	last := r.writer.OwnerRetirementRequest(0, []byte(fmt.Sprintf("{\n \"revision\": %d, \"ctx\": %q, \"v\": 2, \"sid\": %q, \"term\": 7\n}", head.Revision, c.ctx, c.sid)))
 	retired := testwait.Until(t, "the owner request to commit a retired head", func() (uint64, bool) {
 		value := r.writer.Head(c.sid, c.ctx)
 		return value.Revision, value.Value != nil && value.Value.Status == listenerwire.CatchupStatusRetired
@@ -193,10 +192,11 @@ func retiredBy(t *testing.T, r *rig, c *contextClient, request listenerwire.Catc
 	return head
 }
 
-// A request of fan-out's format through catchup-retirements takes effect only on the head revision
-// it names: the request that names the head key's current revision commits the retirement, whose
-// record lands before the request is acknowledged; the request that names a revision a follow then
-// replaced takes no effect, the follow stays in force, and the request is acknowledged.
+// A request of fan-out's format, stored under the owner's copy fence, through catchup-retirements
+// takes effect only on the head revision it names: the request that names the head key's current
+// revision commits the retirement, whose record lands before the request is acknowledged; the
+// request that names a revision a follow then replaced takes no effect, the follow stays in force,
+// and the request is acknowledged.
 func TestAnOwnerRetirementRequestCommitsOnlyOnTheRevisionItNames(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -208,10 +208,9 @@ func TestAnOwnerRetirementRequestCommitsOnlyOnTheRevisionItNames(t *testing.T) {
 	before := r.writer.Head(replaced.sid, replaced.ctx).Revision
 	replaced.followed(betaTopic)
 	followed := r.writer.Head(replaced.sid, replaced.ctx)
-	subject := native.RetirementRequestSubject(0)
-	stale := r.writer.Notification(subject, encode(t, listenerwire.CatchupOwnerRetirementRequest{SessionID: replaced.sid, ContextID: replaced.ctx, Term: 7, Revision: before}))
+	stale := r.writer.OwnerRetirementRequest(0, encode(t, listenerwire.CatchupOwnerRetirementRequest{SessionID: replaced.sid, ContextID: replaced.ctx, Term: 7, Revision: before}))
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: named.sid, ContextID: named.ctx, Term: 7, Revision: r.writer.Head(named.sid, named.ctx).Revision}
-	current := r.writer.Notification(subject, encode(t, request))
+	current := r.writer.OwnerRetirementRequest(0, encode(t, request))
 	acks.answered(t, "the request that names a replaced revision", stale, 0)
 	acked := acks.acknowledged(t, "the request that names the current revision to be acknowledged", current)
 	head := retiredBy(t, r, named, request)
@@ -265,7 +264,7 @@ func TestAnOwnerRetirementRequestStoppedBeforeItsAcknowledgementRetiresOnce(t *t
 	armedSubject.Store(subject)
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: r.writer.Head(c.sid, c.ctx).Revision}
 	armed.Store(&request)
-	seq := r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+	seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
 	revision := testwait.Receive(t, "the owner's retirement to commit", committed)
 	if early := acks.of(seq, "+ACK"); len(early) != 0 {
 		t.Fatalf("the request was acknowledged %+v before its retirement's landing wait", early)
@@ -306,7 +305,7 @@ func TestAnOwnerRetirementRequestWhoseRecordCannotLandIsNakedUntilItLands(t *tes
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: r.writer.Head(c.sid, c.ctx).Revision}
 	waits := landingWaitsOf(t, a, "retirement")
 	pauseHeadSource(t, r, 1)
-	seq := r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+	seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
 	committed := testwait.Until(t, "the owner's retirement to commit", func() (uint64, bool) {
 		h := r.writer.Head(c.sid, c.ctx)
 		return h.Revision, h.Value != nil && h.Value.Change.ID == catchup.OwnerRetirementChange(request)
@@ -350,10 +349,9 @@ func TestAnUndecodableOwnerRetirementRequestIsTerminatedAndTheNextIsServed(t *te
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	before := counter(t, a.service, catchup.UndecodableRetirementsSeries)
-	subject := native.RetirementRequestSubject(0)
-	undecodable := r.writer.Notification(subject, []byte("not a retirement request"))
+	undecodable := r.writer.OwnerRetirementRequest(0, []byte("not a retirement request"))
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: r.writer.Head(c.sid, c.ctx).Revision}
-	valid := r.writer.Notification(subject, encode(t, request))
+	valid := r.writer.OwnerRetirementRequest(0, encode(t, request))
 	// A replica that holds the undecodable request tells the server every third of the durable's
 	// AckWait that it is in progress, so an answer other than its termination ends this wait long
 	// before the test's deadline.

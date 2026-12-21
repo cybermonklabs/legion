@@ -211,10 +211,10 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 // owners' retirement requests through, the built program reports an error that names the durable.
 // Missing, it waits for the durable, starting: /healthz answers 200 and /readyz 503, and the body
 // names the durable as the store it waits for. Differing, here in its MaxDeliver, it logs an error
-// line that names the durable and exits 1. The program reads every other store before the durable,
-// and the test made each of them, so each case is judged at the first starting body that names a
-// store (namesAStore): a program that waits naming something else, or that waits on the differing
-// durable instead of refusing it, fails there and not when the wait gives up.
+// line that names the durable and exits 1. The test made every other store, so each case is judged
+// at the first starting body past the program's connections (connecting): a program that waits
+// naming something else, or that waits on the differing durable instead of refusing it, fails there
+// and not when the wait gives up.
 func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
@@ -225,11 +225,10 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 		catchuptest.Create(t, cluster, store)
 	}
 	durable := "durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream
-	stores := storeNames()
 
 	missing := startProgram(t, binary, catchuptest.Environ(t, cluster))
-	waiting, running := missing.waitHealth(t, name+" to name a store it waits for, or to leave its start", func(health listenerwire.Health) bool {
-		return health.Status != listenerwire.HealthStarting || namesAStore(health.Error, stores)
+	waiting, running := missing.waitHealth(t, name+" to report a body past its connections", func(health listenerwire.Health) bool {
+		return !connecting(health)
 	})
 	if !running || waiting.Status != listenerwire.HealthStarting || !strings.Contains(waiting.Error, durable) {
 		t.Fatalf("%s without the %s ended or reports %+v, logging:\n%s\nwant it starting and naming the durable", name, durable, waiting, missing.Output.String())
@@ -248,8 +247,9 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 		t.Fatalf("make the %s with MaxDeliver 5: %v", durable, err)
 	}
 	differs := startProgram(t, binary, catchuptest.Environ(t, cluster))
-	if refusing, running := differs.waitHealth(t, name+" on a differing durable to end, to report it is healthy, or to name a store it waits for", func(health listenerwire.Health) bool {
-		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && namesAStore(health.Error, stores)
+	// A refused start reports unhealthy, then degraded while it stops, before the process ends.
+	if refusing, running := differs.waitHealth(t, name+" on a differing durable to end, to report it is healthy, or to report a starting body past its connections", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && !connecting(health)
 	}); running {
 		t.Fatalf("%s on a %s with MaxDeliver 5 reports %+v, logging:\n%s\nwant it to refuse its start", name, durable, refusing, differs.Output.String())
 	}
@@ -400,19 +400,20 @@ func errorNames(t *testing.T, logged string, settings ...string) bool {
 	return ok
 }
 
-// storeNames are the names the program's health gives the stores it reads: each stream of
-// catchuptest.Stores by its name, and each bucket by the bucket's, its stream's name after KV_.
-func storeNames() []string {
-	var names []string
-	for _, store := range catchuptest.Stores() {
-		names = append(names, strings.TrimPrefix(store.Name(), "KV_"))
-	}
-	return names
+// connectingErrors are the errors of the starting bodies the program reports before it reads its
+// first store: the body it holds before its start begins, and its wait for each of its three
+// connections to NATS.
+var connectingErrors = []string{
+	"the catch-up service has not started",
+	"waiting for the answering connection to NATS",
+	"waiting for the storage connection to NATS",
+	"waiting for the pinned connection to NATS",
 }
 
-// namesAStore reports whether text names one of stores (storeNames).
-func namesAStore(text string, stores []string) bool {
-	return slices.ContainsFunc(stores, func(store string) bool { return strings.Contains(text, store) })
+// connecting reports whether health is a starting body the program reports before it reads its
+// first store (connectingErrors).
+func connecting(health listenerwire.Health) bool {
+	return health.Status == listenerwire.HealthStarting && slices.Contains(connectingErrors, health.Error)
 }
 
 // encoded is v as the catch-up codec writes it (listenerwire.EncodeCatchup), for a failure's text,
