@@ -11,6 +11,7 @@ import (
 
 // The expected rewrite wording is written independently of the event tree visitor.
 func TestEventWalkExpectsRewriteOriginal(t *testing.T) {
+	t.Parallel()
 	response := httptest.NewRecorder()
 	response.Body.WriteString(`{"type":"ask.rewriting","payload":{"rewrite":{"original":{"body":"Original **question**","options":[{"label":"Ship *it*","description":"Today"}]}}}}`)
 	path := storedTextPath{steps: []string{"payload"}, entry: storedTextField{form: treeEventEnvelope}}
@@ -31,6 +32,7 @@ func TestEventWalkExpectsRewriteOriginal(t *testing.T) {
 // Each seeded event type has its own expectation, including types whose payload has no stored
 // text. The inputs include misleading fields so an overly broad reason or body rule also fails.
 func TestEventWalkExpectsEachSeededEventType(t *testing.T) {
+	t.Parallel()
 	tree := func(text string, mode pmdoc.DisplayMode) json.RawMessage {
 		return sameShape(t, pmdoc.DisplayJSON(text, mode))
 	}
