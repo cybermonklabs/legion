@@ -833,7 +833,7 @@ GROUPS = [
         "TestAReleaseArmsNoBackstopForARoleAWakeIsBringingBack",
         "TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself",
         "TestAReleasedClaimKeepsItsRoleUntilItEndsOrMoves",
-        "TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays",
+        "TestAReleasedCleanPodsWakeTaskCarriesWorkspaceText",
         "TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce",
         "TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits",
         "TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged",
