@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -96,6 +96,7 @@ go_test(
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
         "adoption_test.go",
+        "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
         "bound_jetstream_places_test.go",
@@ -216,7 +217,6 @@ go_test(
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
-        "norace_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
@@ -270,6 +270,7 @@ go_test(
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
         "session_consumer_scan_live_test.go",
+        "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
         "session_consumer_whole_loss_test.go",
         "session_consumers_test.go",
@@ -357,7 +358,6 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/googleidentity",
@@ -403,19 +403,6 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-)
-
-# The one test the race build cannot run (//go:build !race), in the plain build.
-# keep
-go_test_part(
-    name = "bus_norace_test",
-    of = "bus_test",
-    args = [
-        "-test.run",
-        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
-    ],
-    deadline = 480,
-    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

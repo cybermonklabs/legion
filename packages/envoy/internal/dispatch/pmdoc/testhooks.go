@@ -79,6 +79,41 @@ func ManifestAsOfForTest(version int) ([]byte, error) {
 	return encoded, nil
 }
 
+// WaitingCopySchemaForTest is the manifest SchemaJSON serves with a type named name, a copy of the
+// one type the installed manifest makes wait on a person (WaitingTypes: ask, in the shipped one),
+// waiting on a person in its place and a parent of reading where the manifest declares reading,
+// and the copied type waiting on nobody. A code path that finds the blocks that wait on a person by
+// a type name it holds, rather than through the installed manifest (WaitingTypes,
+// TypeWaitsOnPerson), finds the wrong block under it. After UseManifestForTest the two manifests
+// differ, since SchemaJSON still serves the one before it, and a waiting type the served manifest
+// does not declare is an error. It takes the waiting type from WaitingTypes and writes
+// WaitsOnPerson without reading it, so compileManifest stays the one place that reads the
+// property. It lives here, and not in pmdoctest, for the reason ManifestAsOfForTest does.
+func WaitingCopySchemaForTest(name string) (BlockSchema, error) {
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		return BlockSchema{}, fmt.Errorf("decode the manifest SchemaJSON serves: %w", err)
+	}
+	waiting := WaitingTypes()
+	if len(waiting) != 1 {
+		return BlockSchema{}, fmt.Errorf("the installed manifest makes %d types wait on a person, want exactly one", len(waiting))
+	}
+	at := slices.IndexFunc(value.Types, func(typ BlockTypeSchema) bool { return typ.Name == waiting[0] })
+	if at < 0 {
+		return BlockSchema{}, fmt.Errorf("the manifest SchemaJSON serves declares no type %q, which the installed manifest makes wait on a person", waiting[0])
+	}
+	copied := value.Types[at]
+	copied.Name, copied.WaitsOnPerson = name, true
+	value.Types[at].WaitsOnPerson = false
+	for index := range value.Types {
+		if value.Types[index].Name == readingType {
+			value.Types[index].Parents = append(value.Types[index].Parents, name)
+		}
+	}
+	value.Types = append(value.Types, copied)
+	return value, nil
+}
+
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {

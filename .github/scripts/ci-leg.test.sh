@@ -313,6 +313,15 @@ case "$command" in
       exit 8
     fi
     [ -z "$source" ] || cp "$source" "$bep"
+    # The kernel's out-of-memory killer ending a process while the run lasts, as when it kills the
+    # compiler rules_go's builder runs: each count the step reads rises by STUB_OOM_KILLS.
+    if [ -n "${STUB_OOM_KILLS:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
+      for counts in "${CI_LEG_VMSTAT:-}" "${CI_LEG_MEMORY_EVENTS:-}"; do
+        [ -f "$counts" ] || continue
+        awk -v n="$STUB_OOM_KILLS" '$1 == "oom_kill" { $2 += n } { print }' "$counts" > "$counts.new"
+        mv "$counts.new" "$counts"
+      done
+    fi
     exit "$status"
     ;;
   run)
@@ -484,7 +493,10 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
+    CI_LEG_VMSTAT CI_LEG_MEMORY_EVENTS STUB_OOM_KILLS
+  # No case runs the real planted kill (sudo systemd-run): a case that reads the counts names its own.
+  export CI_LEG_OOM_CONTROL=:
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -1175,6 +1187,74 @@ check "verdict asks the reader about exactly the part" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
+
+new_case "the ordinary run records the kernel's out-of-memory kill counts before and after Bazel"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+# A machine's /proc/vmstat and a job cgroup's memory.events, each with its oom_kill line. The
+# planted kill raises each by 1, as the kernel's killer does when it ends the planted process, and
+# exits 137, the SIGKILL that reaches the step through sudo and timeout; the stand-in Bazel raises
+# each by 1 again while it runs, as when the kernel kills a compiler.
+printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
+printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
+raise="for counts in $temp/vmstat $temp/memory.events; do awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' \"\$counts\" > \"\$counts.new\" && mv \"\$counts.new\" \"\$counts\"; done; exit 137"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL="$raise"
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "logs the planted kill's effect on each count, and the userspace killers' state" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: a planted out-of-memory kill moved the counts: machine 3 to 4, job cgroup 0 to 1; a count it did not raise by 1 reads as unread; userspace killers: systemd-oomd [a-z]*, earlyoom [a-z]*$")"
+check "records each count before and after the run, and that the planted kill ran" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":1,"after":2},"control":"ran"}')"
+check "logs both counts" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine 4 to 5, job cgroup 1 to 2$")"
+
+new_case "a count the planted kill ran and did not raise by 1 reads as unread, since it is blind"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
+printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
+# The planted kill lands outside the job cgroup, as a systemd scope does: only the machine count sees it.
+raise="awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' $temp/vmstat > $temp/vmstat.new && mv $temp/vmstat.new $temp/vmstat; exit 137"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL="$raise"
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records the count the planted kill did not raise as unread before the run" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":null,"after":1},"control":"ran"}')"
+check "logs it as unreadable" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine 4 to 5, job cgroup unreadable$")"
+
+new_case "where the planted kill cannot run, as in a job container, the counts are used as read and marked unproven"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
+printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL='exit 1'
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "logs that the planted kill did not run, and that the counts are unproven" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the planted out-of-memory kill did not run (exit 1), so the counts are used as read, unproven; userspace killers: systemd-oomd [a-z]*, earlyoom [a-z]*$")"
+check "records the counts as read, and that the planted kill did not run" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":1},"control":"not_run (exit 1)"}')"
+
+new_case "an out-of-memory count the step cannot read is recorded as unreadable, never as 0"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+printf '%s\n' 'pgfault 99' > "$temp/vmstat"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/no-such-memory.events" STUB_OOM_KILLS=1
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records a count with no oom_kill line, and one in no file, as null" \
+  "$(is "$(jq -c '{vmstat, cgroup}' "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":null,"after":null},"cgroup":{"before":null,"after":null}}')"
+check "logs each as unreadable" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine unreadable, job cgroup unreadable$")"
 
 new_case "the ordinary run reports predicted and actual test work and wall time"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].predicted_test_seconds = 12.5'
@@ -2568,6 +2648,8 @@ check "queries the failed targets' own tags and local attribute" \
 check "runs merge-bot-check failed-targets on the verdict, under the frozen rc" \
   "$(is "$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
 check "with the rules it read" "$(is "$([[ $calls == *"--rules $temp/leg-failed-work/rules.jsonl"* ]] && echo yes)" yes)"
+check "with the out-of-memory counts the ordinary run recorded" \
+  "$(is "$([[ $calls == *"--oom-kills $temp/leg/ordinary/oom-kills.json"* ]] && echo yes)" yes)"
 check "into the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
 rm "$temp/leg/ordinary/verdict.json"
 leg failed-targets test-arm64 3
