@@ -14,6 +14,15 @@ It records the caller and request timing without logging token or cookie values,
 See “Field names in the order write emits them” in [`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) for the meaning of each field.
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
+A request that sent GitHub any call of a pull request's history read (its commit list's pages, its read of the pull request and its comparison's pages, all of caller kind `commit_history`) also writes `github_history_calls`, the number of those calls among `github_calls`, right after `github_calls`.
+The line of a request that sent none leaves the field out.
+A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields.
+So does a result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) that reads GitHub for the pull requests of its commit; Delivery's lines of that read name it as `read_id` (below).
+Each line a results read writes of a read that failed carries the same `log_id`, so `log_id` finds the request a line was written for and never another's.
+Those lines are `dispatch: a results read answers not known for a read that failed`, at INFO, one for each failed read the request's not-known answers rest on, with the checks it served and the error; `dispatch: a results read's history read stopped at the results history deadline`; and the lines Delivery writes on that request of a pull request attributed without its whole history.
+Delivery's line of a pull request attributed without its whole history also names the read it is part of as `read_id`: a request's `log_id`, an intake's delivery id or a reconcile pass's id, which the pull request's stored row keeps while it stays incomplete.
+A not-known line whose failure is an earlier read's also names that read: its id as `earlier_log_id` (another request's `log_id`, an intake's delivery id or a reconcile pass's id, left out where that read named none), its time as `earlier_at` and its error as `earlier_error`.
+
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line; the doc comment of `accesslog.Member` says which fields it carries and when it writes none.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
 

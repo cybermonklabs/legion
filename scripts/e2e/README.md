@@ -157,7 +157,7 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [results-many-heads.sh](docs/results-many-heads.md)
 
-### [results-many-heads-history.sh](docs/results-many-heads.md#results-many-heads-historysh)
+### [results-many-heads-history.sh](docs/results-many-heads-history.md#results-many-heads-historysh)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 

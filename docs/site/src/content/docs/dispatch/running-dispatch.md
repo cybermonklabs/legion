@@ -747,8 +747,11 @@ its first reading, and after GitHub no longer has the repository it read before.
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
   reads), `webhook_intake` (the delivery intakes), `results` (the results read, whichever route
-  reads it), `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading`
-  (the reading itself) and `other` (a call no part of Dispatch names, which none makes).
+  reads it), `commit_history` (a pull request's history read: its commit list, its read of the
+  pull request and its comparison, whichever of the parts here asked for it, so those calls count
+  here and not under that part), `proxy` (the GitHub proxy), `api` (every other route of the API),
+  `rate_reading` (the reading itself) and `other` (a call no part of Dispatch names, which none
+  makes).
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never

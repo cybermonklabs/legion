@@ -25,7 +25,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
+  The memo of whole pull request histories (`delivery.CommitHistories`) is such a cache filled from GitHub, not Postgres: every request and pass of its process shares it, and it holds only the histories a writer's read validated whole, never a read under way, failed or cut.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
+
+- Dispatch credits a pull request to an issue from its whole commit history: where GitHub's list of the pull request's commits stops at the newest 250, it reads the history through GitHub's comparison of the base and head, and a history it cannot read whole leaves the credit incomplete (`internal/dispatch/delivery/commit_history.go`).
+  A stored attribution carries the marker of the whole read that wrote it (`attribution_whole_read_at` on `pull_request_heads` and `delivery_pull_requests`), as the record of a commit's answered pull requests does (`commit_pull_reads.answered_whole_at`), and a trigger clears each marker on a write that changes what it marks and names no marker, an older build's included.
+  A head row of a source a history can change that holds no marker is unproven: no read of the issue it credits trusts that credit until a whole read proves it.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

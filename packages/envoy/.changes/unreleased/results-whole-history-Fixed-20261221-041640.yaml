@@ -1,0 +1,35 @@
+kind: Fixed
+body: |-
+  Dispatch credits a pull request to an issue from its whole commit history. GitHub lists only a
+  pull request's newest 250 commits (`GET /repos/{owner}/{repo}/pulls/{number}/commits`), and
+  Dispatch used to take that cut list as the whole history: a trailer in the newest commits could
+  credit the pull request to one issue while an older commit named another. Where the list holds
+  250 commits and the pull request counts more, Dispatch now reads the history through GitHub's
+  comparison of its base and head, 250 commits a page, up to 10,000 commits, and takes it only
+  where the counts add up and the history ends at the head. A history it cannot read whole leaves
+  the pull request's credit incomplete, so a results read answers each check it could change not
+  known (`read_failed`), never with the cut list's credit. Each call of a history read counts under
+  the caller kind `commit_history` in the rate reading and in
+  `envoy_dispatch_github_requests_total`, and a request's access-log line counts its history calls
+  as `github_history_calls`.
+
+  A credit a commit history could change is trusted only where a whole read stored it: migration
+  `20261220230601` marks each credit a whole read stores (`attribution_whole_read_at`) and takes
+  trust from every open or merged head row of such a source that holds no mark, rows an older build
+  writes while a release rolls included. A results read that names no commit reads each such head
+  and merge of its issues again, once and side by side; where that read does not prove the credit,
+  the head reads `unknown` for `read_failed` and the issue's merges there read unread. The delivery
+  reconcile reads those rows again, 50 a pass.
+
+  A results read keeps inside the client's bound: its history reads stop 40 s after it starts to
+  wait for its results slot, one computation keeps at most 8 GitHub calls in flight and reads the
+  histories it needs side by side, each process keeps a memo of the whole histories its writers'
+  reads validated, and a stored row a whole history read proved at the pull request's head and base
+  branch stands in for that history on every process.
+
+  Each not-known answer of a results read now names its causes: the read writes one Info line,
+  `dispatch: a results read answers not known for a read that failed`, for each failed read the
+  answer rests on, with the request's `log_id`, which the request's access-log line also carries.
+time: 2026-12-21T04:16:40Z
+custom:
+    Issue: results-whole-history

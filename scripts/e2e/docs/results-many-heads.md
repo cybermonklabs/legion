@@ -14,7 +14,7 @@
 
 - `results-many-heads-history.sh`
 
-  the history cells of `results-many-heads.sh` alone (["The history cells"](#the-history-cells))
+  the history cells of `results-many-heads.sh` alone ([its own document](./results-many-heads-history.md))
 
 ```sh
 # On a GitHub-hosted runner, the way it runs (scripts/e2e/docs/github-hosted-runner.md):
@@ -140,6 +140,8 @@ Every cell starts cold: the cell's database is dropped and copied again from the
 
 The driver, `results-many-heads.ts`, seeds it once, on the baseline server, through Dispatch's routes and the normalized `pull_request` envelopes, as `verification-results.ts` seeds its cases; `results-many-heads-fixture.ts` is its one definition, and every name and commit in it is synthetic.
 The head migrates each copy forward as it boots, as a release that rolls over the baseline's database does.
+That migration takes trust from each open or merged row the baseline stored complete with a source a commit history can change, the six open pull requests of the two linked repositories among them: their branches, titles, bodies and commits name no issue, so the baseline stores each complete and credited to nobody.
+So in every head cell a read finds each of those six heads incomplete at its result commit and reads that commit's pull requests through once, as it reads through any head a read left incomplete, and the GitHub requests a ten-head cell records (`<read>.github-requests.json`) hold those six reads, which the baseline's do not.
 
 - The issue's project resolves to `acme/many-heads-own`.
 
@@ -355,16 +357,13 @@ The diagnostics judge (`diagnosticsProblems` in `results-many-heads-answers.ts`)
 It assumes three things of the server's format, all in `diagnosticFields` and the judge itself, the one place they are written:
 
 - the read's request line (the access line of its route and path) and every line of its request carry the request's id as `log_id`;
+
 - a cause line, a line at Info or above with that `log_id` other than the request line, names each check it makes not known among its values, and the planted read's repository and its commit, pull request number or branch;
+
 - a cause that rests on an earlier read carries that read's id as `earlier_log_id`, and a line at Info or above of the earlier read names the same id: the earlier request's `log_id`, or the intake's delivery id.
 
 A not-known check is one whose pass reads `unknown`, one with a result that does, or one whose CI the read left unread.
 A read whose answer is not known nowhere fails, since its planted failure reached no answer.
-
-## results-many-heads-history.sh
-
-It runs `results-many-heads.sh` with `RESULTS_MANY_HEADS_CELLS=c9*`, so the hosted runner runs the history cells apart from the whole matrix, and takes every other input of it.
-Its row of `.github/e2e-scripts.json` gives it 50 minutes: three builds and the packed client, about 10 minutes cold on a hosted runner, two seeds, about 4, and 32 cells of 15 to 90 seconds each, about 12, twice over.
 
 ## What it keeps
 
