@@ -1,0 +1,56 @@
+# The instruction counter a test runs its own binary under (packages/envoy/internal/insncounttest;
+# bazel/tools/defs.bzl's qemu_counter tool): Debian bookworm's qemu-user 7.2, which the qemu
+# repository unpacks from packages.lock.json here (bazel/deb's deb_package), and the insnwin plugin,
+# built from insnwin.c against QEMU v7.2.0's plugin header (@qemu_plugin_header).
+
+exports_files(["packages.lock.json"])
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The qemu-user of the host's own architecture, which runs a test binary built for it.
+alias(
+    name = "qemu",
+    actual = select({
+        "@platforms//cpu:aarch64": "@qemu//:qemu-aarch64",
+        "@platforms//cpu:x86_64": "@qemu//:qemu-x86_64",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+# The plugin, which build-insnwin.sh builds with the repository's C toolchain (the one rules_go's
+# cgo and race builds use) and then loads into the fetched qemu-user, which refuses a plugin whose
+# QEMU_PLUGIN_VERSION it does not support: so the build fails when the header's plugin API does not
+# match that qemu, and no other plugin stands in. A remote test's pod runs the same script, which
+# also holds insnwin.c's pin. qemu's whole unpacked tree (@qemu//:files) is an input, not only the
+# wrapper :qemu names: the action's key then holds qemu's bytes, so another qemu builds and checks
+# the plugin again, and the sandbox holds the binary and libraries the script runs. :qemu names the
+# tree's directory.
+genrule(
+    name = "insnwin",
+    srcs = [
+        "build-insnwin.sh",
+        "insnwin.c",
+        ":qemu",
+        "@qemu//:files",
+        "@qemu_plugin_header//:qemu-plugin.h",
+    ],
+    outs = ["libinsnwin.so"],
+    cmd = " ".join([
+        "bash $(location build-insnwin.sh)",
+        "--source $(location insnwin.c)",
+        "--header $(location @qemu_plugin_header//:qemu-plugin.h)",
+        "--qemu-root \"$$(dirname \"$$(dirname $(execpath :qemu))\")/root\"",
+        "--cc $(CC)",
+        "--out $@",
+        "-- $(CC_FLAGS)",
+    ]),
+    toolchains = [
+        "@bazel_tools//tools/cpp:cc_flags",
+        "@bazel_tools//tools/cpp:current_cc_toolchain",
+    ],
+    visibility = ["//visibility:public"],
+)
