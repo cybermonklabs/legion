@@ -123,7 +123,8 @@ It runs the check with every proxy and package index pointed at a closed port an
 
 ## The full-tree Gazelle check
 
-The Bazel test `//:gazelle_test` runs Gazelle in diff mode over every Go package of the tree, which it holds as its data, so a test leg runs it on every change.
+The Bazel test `//:gazelle_test` runs Gazelle in diff mode over every Go package of the tree, which it holds as its data, so a change to any file of the tree reaches it.
+It runs in the sandbox, in a copy of its data made a git repository of the paths the checkout tracks (the `source_tree_tracked` tool), so Bazel reuses its result until a file of the tree or a tracked path changes, and a tracked file its data lack fails it.
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails the test and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.

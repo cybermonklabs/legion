@@ -127,6 +127,19 @@ TOOLS = {
     # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
+    # source_tree, the tree made a git repository whose index holds the paths the checkout's git
+    # index tracks (@tracked_files, bazel/tracked_files.bzl), with their modes and links, and one
+    # commit of it (fixed author and date; bazel/tools/tracked-tree.sh): git ls-files, git grep and
+    # an attribute pathspec read there what they read in the checkout, a declared file git does
+    # not track is untracked, and a tracked path the target does not declare fails the test. For a
+    # check over every file git tracks, which declares //:tree.
+    "source_tree_tracked": struct(
+        env = {"LEGION_SOURCE_TREE": "tracked"},
+        files = {
+            "LEGION_TRACKED_FILES": "@tracked_files//:tracked",
+            "LEGION_TRACKED_TREE_TOOL": "//bazel/tools:tracked-tree.sh",
+        },
+    ),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
@@ -306,14 +319,16 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     tools first on PATH and sets their variables before the run.
     src is a file of this package; data, every file it reads; args, its arguments. checkout,
     parts and deadline_variable are harness_test's: run the checkout's copy of src from the
-    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that makes src
-    list its parts, each one call of src; and the variable each part reads its deadline from. A
-    tool's own repository is not copied: harness.sh copies the main tree alone. A requires-docker
-    harness names its images (with_tools_test), with tools = [] where it runs no tool."""
+    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox), or, with a source_tree
+    tool, from the tree of the declared files that with-tools.sh makes, in the sandbox; the flag
+    that makes src list its parts, each one call of src; and the variable each part reads its
+    deadline from. A tool's own repository is not copied: harness.sh copies the main tree alone. A
+    requires-docker harness names its images (with_tools_test), with tools = [] where it runs no
+    tool."""
     if checkout and parts:
         fail("%s: checkout and parts are two runners; a harness takes one" % name)
-    if checkout and "no-sandbox" not in tags:
-        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    if checkout and "no-sandbox" not in tags and not [tool for tool in tools if tool.startswith("source_tree")]:
+        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox, or a source_tree tool to run in the tree of its declared files" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:

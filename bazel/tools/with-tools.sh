@@ -78,6 +78,13 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
       git add -A
       git commit -q --no-verify -m 'the declared files'
     ) || { echo "with-tools.sh: could not make the source tree a git repository" >&2; exit 2; }
+  elif [ "$LEGION_SOURCE_TREE" = tracked ]; then
+    # The source_tree_tracked tool: the same tree as a git repository whose index holds the paths
+    # the checkout's git index tracks, with their modes and links, and one commit of it
+    # (tracked-tree.sh says how), for a check over every file git tracks. It fails here, before
+    # the test, where the tree lacks a file git tracks.
+    bash "${LEGION_TRACKED_TREE_TOOL:?source_tree_tracked names its program in LEGION_TRACKED_TREE_TOOL}" \
+      "${LEGION_TRACKED_FILES:?source_tree_tracked names the tracked paths in LEGION_TRACKED_FILES}" "$tree"
   fi
 fi
 

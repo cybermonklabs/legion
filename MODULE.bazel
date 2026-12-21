@@ -775,6 +775,14 @@ dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-
 
 dispatch_readme_revisions(name = "dispatch_readme_revisions")
 
+# The paths the checkout's git index tracks, with their modes and link targets
+# (bazel/tracked_files.bzl), which the source_tree_tracked tool (bazel/tools/defs.bzl) makes the
+# index of a test's declared tree, so a check over every tracked file runs in the sandbox. Bazel
+# fetches it again when the index changes.
+tracked_files = use_repo_rule("//bazel:tracked_files.bzl", "tracked_files")
+
+tracked_files(name = "tracked_files")
+
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
 # links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
 deb_package(

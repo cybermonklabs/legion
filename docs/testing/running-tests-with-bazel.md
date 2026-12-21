@@ -185,6 +185,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
 
+- `source_tree_tracked` is `source_tree` with the tree made a git repository whose index holds the paths the checkout's git index tracks, with their modes and symbolic links, and one commit of it, for a check over every file git tracks (the private-name, plugin-name and kept-for-one-release checks, the quality-class census, the CI images check's tree mode, the Gazelle diff), which declares `//:tree`.
+  The paths come from `@tracked_files` (`bazel/tracked_files.bzl`), a repository Bazel fetches again when the index changes, which holds each tracked path, its mode and a link's target, and no object id, so a change that leaves the tracked paths as they were leaves the key as it was.
+  `bazel/tools/tracked-tree.sh` restores each link the copy followed, puts a tracked file a `.gitignore` ignores in the index as the checkout's index holds it, leaves each declared file git does not track untracked, and fails the test before it runs when the tree lacks a tracked file, naming it, so `git ls-files`, `git grep` and an attribute pathspec read in the tree what they read in the checkout.
+
 - `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 

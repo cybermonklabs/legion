@@ -159,7 +159,12 @@ _WALK_CHECKS = {
     },
 }
 
-# Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
+# Checks that also ask git which files the checkout tracks (`git ls-files`, `git grep`, HEAD's
+# tree), each run in the tree of its declared files, //:tree, made a git repository whose index
+# holds the paths the checkout's index tracks (the source_tree_tracked tool, bazel/tools/defs.bzl),
+# in the sandbox: git answers there as in the checkout, and a tracked file //:tree lacks fails the
+# test, so the check covers every file the checkout's does, and Bazel reuses its result until a
+# file of the tree or a tracked path changes.
 # An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
 _CHECKOUT_CHECKS = {
     # "Check no current file names the pre-split Oh My Pi plugin"
@@ -391,27 +396,29 @@ def tree_checks_targets():
         )
 
     for name, command in _CHECKOUT_CHECKS.items():
-        harness_test(
+        tool_harness_test(
             name = name,
             src = command[0],
             args = command[1:],
             checkout = True,
             data = ["//:tree"],
-            tags = ["no-sandbox"],
+            tools = ["source_tree_tracked"],
         )
 
     # Job test-arm64: "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by
     # digest", the tree mode, which makes no network read and reads .github/ci-images.yaml with the
-    # declared PyYAML; it asks git about the checkout, as the checks above do. The package mode is
-    # check_ci_images_package (families/images.bzl).
+    # declared PyYAML; it asks git which files the checkout tracks, in the tracked tree the checks
+    # above run in. The package mode is check_ci_images_package (families/images.bzl).
     tool_harness_test(
         name = "check_ci_images_tree",
         src = "check-ci-images.sh",
         args = ["tree"],
         checkout = True,
         data = ["//:tree"],
-        tags = ["no-sandbox"],
-        tools = ["pyyaml"],
+        tools = [
+            "pyyaml",
+            "source_tree_tracked",
+        ],
     )
 
     # Job test-arm64: "Check the Azure CLI lock pins requirements.in's versions and records its
@@ -429,14 +436,15 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check no file names the private deployment repository, company or internal
     # host", over every file git tracks, with the rules the script spells alone
-    # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
-    harness_test(
+    # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list. It runs in the tracked
+    # tree the checks above run in.
+    tool_harness_test(
         name = "check_private_names",
         src = "check-private-names.sh",
         checkout = True,
         data = ["//:tree"],
         env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
-        tags = ["no-sandbox"],
+        tools = ["source_tree_tracked"],
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
