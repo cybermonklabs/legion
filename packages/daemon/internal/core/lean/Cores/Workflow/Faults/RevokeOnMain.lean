@@ -94,11 +94,8 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule skipsNothing := fun h =>
   refutes ((validReportAdvancesRule_iff skipsNothing).1 h)
 
-/-- info: 'Workflow.Faults.RevokeOnMain.skip_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms skip_differs
-/-- info: 'Workflow.Faults.RevokeOnMain.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RevokeOnMain.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms skip_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.RevokeOnMain

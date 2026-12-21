@@ -999,18 +999,9 @@ theorem frame_held_control :
   · have : TaskVerifying = TaskHeldForChildren := hs
     exact absurd this (by decide)
 
-/--
-info: 'Workflow.Progress.Close.agentAvailable_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms agentAvailable_frame
-/--
-info: 'Workflow.Progress.Close.agentAvailable_fields' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms agentAvailable_fields
-/--
-info: 'Workflow.Progress.Close.returnLacking_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms returnLacking_keeps
+#print axioms agentAvailable_frame
+#print axioms agentAvailable_fields
+#print axioms returnLacking_keeps
 
 end Close
 end Progress

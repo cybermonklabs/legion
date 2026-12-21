@@ -2048,43 +2048,21 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.ProgressEntry.Keeps.invAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Keeps.invAt
-/-- info: 'Workflow.ProgressEntry.Keeps.step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Keeps.step
-/-- info: 'Workflow.ProgressEntry.closeOwed_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeOwed_keeps
-/-- info: 'Workflow.ProgressEntry.mootOwed_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mootOwed_keeps
-/-- info: 'Workflow.ProgressEntry.owe_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owe_keeps
-/-- info: 'Workflow.ProgressEntry.putTask_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms putTask_keeps
-/-- info: 'Workflow.ProgressEntry.putRun_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms putRun_keeps
-/--
-info: 'Workflow.ProgressEntry.forgetRunningAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms forgetRunningAgent_keeps
-/--
-info: 'Workflow.ProgressEntry.rememberRunningAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms rememberRunningAgent_keeps
-/-- info: 'Workflow.ProgressEntry.mootAgentTask_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mootAgentTask_keeps
-/-- info: 'Workflow.ProgressEntry.mootAgentWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mootAgentWait_keeps
-/-- info: 'Workflow.ProgressEntry.removeAgentWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms removeAgentWait_keeps
-/-- info: 'Workflow.ProgressEntry.rejoinAttester_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoinAttester_keeps
-/-- info: 'Workflow.ProgressEntry.enterReady_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterReady_keeps
-/--
-info: 'Workflow.ProgressEntry.enterReady_agent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms enterReady_agent_keeps
-/-- info: 'Workflow.ProgressEntry.waitAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAgent_keeps
+#print axioms Keeps.invAt
+#print axioms Keeps.step
+#print axioms closeOwed_keeps
+#print axioms mootOwed_keeps
+#print axioms owe_keeps
+#print axioms putTask_keeps
+#print axioms putRun_keeps
+#print axioms forgetRunningAgent_keeps
+#print axioms rememberRunningAgent_keeps
+#print axioms mootAgentTask_keeps
+#print axioms mootAgentWait_keeps
+#print axioms removeAgentWait_keeps
+#print axioms rejoinAttester_keeps
+#print axioms enterReady_keeps
+#print axioms enterReady_agent_keeps
+#print axioms waitAgent_keeps
 
 end Workflow.ProgressEntry

@@ -45,6 +45,16 @@ func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
 }
 
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
+	return e.transitionReporting(ctx, tx, s, trigger, target, handoff, pr, reason, nil)
+}
+
+// transitionReporting is transition for the move of a join, reports being its steps' phases rows
+// in place order: its start tells the report of each of them in place of the report of handoff
+// alone (moveReport), a hold of that start keeps each (holdForChildren, holdBeforeRetro), and the
+// architect is told the end of each step in place of the one the move ends (endNotices); nil
+// reports is transition itself. The join's move is its one caller with reports (settleJoin).
+func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow,
+	pr *record.PullRequest, reason string, reports []record.PhaseRow) error {
 	// The row comes from the table of the task's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk). issue and w are s's issue and walk, read again from s
 	// after the move writes s below, and at is the phase s's task stands at before the move
@@ -85,8 +95,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if handoff.StepTask == w.Task && handoff.StepPlace > 0 {
 		attesting = attesting || len(s.plan.AttestedInputs(w.Task, handoff.StepPlace)) > 0
 	}
+	for _, report := range reports {
+		if report.StepTask == w.Task && report.StepPlace > 0 && len(s.plan.AttestedInputs(w.Task, report.StepPlace)) > 0 {
+			attesting = true
+		}
+	}
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
-		return e.returnAttested(ctx, tx, s, trigger, handoff)
+		return e.returnAttested(ctx, tx, s, trigger, handoff, reports)
 	}
 	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
@@ -228,7 +243,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in
 	// awaiting_children is what follows the step, not how it ended (holdForChildren).
 	if len(open) > 0 {
-		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended,
+		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended, reports,
 			withChangeReasons(withCarried("", carried), changing))
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
@@ -242,7 +257,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
+		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended, reports)
 	}
 	// A merge whose close waits stands the issue in verifying, where no role works and nothing
 	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
@@ -316,9 +331,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(w)),
+		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(w)),
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
-		notice: notice}); err != nil {
+		notices: endNotices(notice, w, from, reports)}); err != nil {
 		return err
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the

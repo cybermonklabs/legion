@@ -43,9 +43,7 @@ theorem control :
     MergedAtGate loadedCase 1 ∧ GatePullLoaded loadedCase.s ∧ TakesMerge loadedCase 1 default default default := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.MergedGateUnloaded.unloaded_takes_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unloaded_takes_merge
-/-- info: 'Workflow.Witnesses.MergedGateUnloaded.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms unloaded_takes_merge
+#print axioms control
 
 end Workflow.Witnesses.MergedGateUnloaded

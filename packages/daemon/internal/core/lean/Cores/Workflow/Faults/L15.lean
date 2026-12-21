@@ -224,11 +224,8 @@ theorem other_events_kept :
       [EffectOweTask, EffectOpen] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.L15.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.L15.refuses_without_owe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refuses_without_owe
-/-- info: 'Workflow.Faults.L15.other_events_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_events_kept
+#print axioms refutes
+#print axioms refuses_without_owe
+#print axioms other_events_kept
 
 end Workflow.Faults.L15

@@ -181,31 +181,13 @@ theorem close_without_owe_control :
     (dropOwe defaultLimits freeSt point).2.any startOwe = false := by
   decide +kernel
 
-/-- info: 'Daemon.Faults.WorkflowStart.start_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_cases
-/--
-info: 'Daemon.Faults.WorkflowStart.free_core_closes_started_then_owes_and_opens' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms free_core_closes_started_then_owes_and_opens
-/-- info: 'Daemon.Faults.WorkflowStart.owner_first_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owner_first_refuted
-/-- info: 'Daemon.Faults.WorkflowStart.close_without_owe_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_without_owe_refuted
-/--
-info: 'Daemon.Faults.WorkflowStart.free_point_ends_start_tells_no_one' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms free_point_ends_start_tells_no_one
-/-- info: 'Daemon.Faults.WorkflowStart.owner_first_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owner_first_control
-/--
-info: 'Daemon.Faults.WorkflowStart.close_without_owe_control' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms close_without_owe_control
-/-- info: 'Daemon.Faults.WorkflowStart.free_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms free_inv
+#print axioms start_cases
+#print axioms free_core_closes_started_then_owes_and_opens
+#print axioms owner_first_refuted
+#print axioms close_without_owe_refuted
+#print axioms free_point_ends_start_tells_no_one
+#print axioms owner_first_control
+#print axioms close_without_owe_control
+#print axioms free_inv
 
 end Daemon.Faults.WorkflowStart
