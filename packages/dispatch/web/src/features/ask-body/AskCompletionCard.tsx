@@ -449,7 +449,9 @@ function AnsweredAsk({
           )}
           <AskRecordContext
             {...{ approvalState, ask, documentLink, framed, inBlock, palette }}
-            notice={<OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />}
+            notice={
+              <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
+            }
             place="answered"
           />
           <AskEditHistory
