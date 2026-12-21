@@ -27,7 +27,12 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskDeclines,
+  answerAskHandOns,
+  answerAskSnoozes,
+} from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markAskThreadsSeededByAnInFlightInbox, useEventFeed } from "../../api/event-feed";
@@ -83,7 +88,6 @@ import { startInboxRowRead } from "./inbox-row-reads";
 import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { artifactQueryOptions, EARLY_READ_GRACE_MS, FIRST_DRAW_WAIT_MS } from "./PaneDocument";
-import { PLACED_TEST_HOOK } from "./placed-test-hook";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -3843,6 +3847,12 @@ async function earlyDecision(container: HTMLElement): Promise<HTMLElement> {
   });
 }
 
+/** Decision `askId`'s footer once a block of its document holds it: a block of the live editor,
+ *  or of a retired document's current text. */
+function placedFooter(askId: string): string {
+  return `[data-dispatch-ask-footer] [data-inbox-decision-footer="${askId}"]`;
+}
+
 /** The answer box of a decision's hosted card, by the name it has in either mode. */
 const ANSWER_BOX = { name: /^(Your answer|Ask a question back)$/ };
 
@@ -4098,9 +4108,7 @@ test("placement moves the early footer under its block: one card, the same answe
     act(() => box.setSelectionRange(5, 7));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
-    );
+    await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     expect(screen.getByRole("textbox", ANSWER_BOX)).toBe(box);
     expect(box.value).toBe("Ship it after the fix");
@@ -4216,9 +4224,7 @@ async function placeDecision(
 ): Promise<void> {
   await waitFor(() => expect(runtime.connections).toHaveLength(1));
   act(() => runtime.sync());
-  await waitFor(() =>
-    expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${askId}"]`)).not.toBeNull()
-  );
+  await waitFor(() => expect(view.container.querySelector(placedFooter(askId))).not.toBeNull());
   await act(async () => {});
 }
 
@@ -4379,9 +4385,7 @@ test("a decision far below its section's heading is placed with its heading at t
     await earlyDecision(view.container);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
-    );
+    await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     const scroller = screen.getByTestId("inbox-pane-scroller");
     await waitFor(() => expect(scroller.scrollTop).toBe(1800));
     const card = view.container.querySelector(
@@ -4512,9 +4516,7 @@ test("in a column that keeps a band clear at its top, a decision card taller tha
     await earlyDecision(view.container);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
-    );
+    await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     const scroller = screen.getByTestId("inbox-pane-scroller");
     await waitFor(() => expect(scroller.scrollTop).toBe(2000 - band));
   } finally {
@@ -4819,7 +4821,7 @@ test("a decision in a retired document is placed at its block in the document's 
     await act(async () => held.resolve(retiredText(`# Plan\n\n${SHIP_IT_BLOCK}`)));
     const placed = await waitFor(() => {
       const host = view.container.querySelector<HTMLElement>(
-        `[data-inbox-retired-context] [data-block-id="ship_it"] [${PLACED_TEST_HOOK}="${ask.id}"]`
+        `[data-inbox-retired-context] [data-block-id="ship_it"] [data-inbox-decision-footer="${ask.id}"]`
       );
       if (host === null) throw new Error("the decision is not placed in the current text");
       return host;
@@ -4874,7 +4876,7 @@ async function withRetiredText<T>(markdown: string, look: (placed: HTMLElement) 
   try {
     const block = await waitFor(() => {
       const placed = view.container.querySelector<HTMLElement>(
-        `[data-inbox-retired-context] [data-block-id="ship_it"]:has([${PLACED_TEST_HOOK}="${ask.id}"])`
+        `[data-inbox-retired-context] [data-block-id="ship_it"]:has([data-inbox-decision-footer="${ask.id}"])`
       );
       if (placed === null) throw new Error("the decision is not placed in the current text");
       return placed;
@@ -5216,7 +5218,7 @@ function renderDecisions(
       await waitFor(() => expect(pane.runtime.connections).toHaveLength(1));
       act(() => pane.runtime.sync());
       await waitFor(() =>
-        expect(container.querySelector(`[${PLACED_TEST_HOOK}="${first.ask.id}"]`)).not.toBeNull()
+        expect(container.querySelector(placedFooter(first.ask.id))).not.toBeNull()
       );
       await waitFor(() =>
         expect(decisions.every(({ ask }) => drawnIn(ask.block_id ?? "").rows.length > 1)).toBe(true)
@@ -5284,13 +5286,11 @@ test("a placed decision's footer stays in its block while another decision of th
     // Left behind, the footer is no longer the open's: its tags keep the value they were built
     // with, since nothing draws it again.
     expect(blockOf("ship_it").hasAttribute("data-inbox-decision")).toBe(false);
-    expect(
-      blockOf("ship_it").querySelector(`[data-inbox-decision-footer], [${PLACED_TEST_HOOK}]`)
-    ).toBeNull();
+    expect(blockOf("ship_it").querySelector("[data-inbox-decision-footer]")).toBeNull();
 
     await pane.select(ship);
     await waitFor(() =>
-      expect(blockOf("ship_it").querySelector(`[${PLACED_TEST_HOOK}="${ship.id}"]`)).not.toBeNull()
+      expect(blockOf("ship_it").querySelector(placedFooter(ship.id))).not.toBeNull()
     );
     expect(keeps("ship_it", shipIt)).toBe(true);
     expect(keeps("hold_it", holdIt)).toBe(true);
@@ -6894,7 +6894,7 @@ test("a decision whose readiness says retired only past the open's target leaves
 
     await act(async () => held.resolve(readinessOf(retired("writable"))));
     await tick(100);
-    const placedSelector = `[data-inbox-retired-context] [data-block-id="ship_it"] [${PLACED_TEST_HOOK}="${ask.id}"]`;
+    const placedSelector = `[data-inbox-retired-context] [data-block-id="ship_it"] [data-inbox-decision-footer="${ask.id}"]`;
     await onRealTurns(
       () => view.container.querySelector(placedSelector) !== null,
       "the decision placed in the current text"
@@ -7127,13 +7127,13 @@ test("a decision footer whose place in its block another ask's footer takes is r
       editor.root.append(construct(askNodeOf(SHIP_IT_BLOCK)).dom);
     });
     await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${older.id}"]`)).not.toBeNull()
+      expect(view.container.querySelector(placedFooter(older.id))).not.toBeNull()
     );
     expect(readers(older.id)).toBeGreaterThan(0);
 
     rerender(newer);
     await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${newer.id}"]`)).not.toBeNull()
+      expect(view.container.querySelector(placedFooter(newer.id))).not.toBeNull()
     );
     const slot = view.container.querySelector(
       '[data-dispatch-ask-block="ship_it"] [data-dispatch-ask-footer]'
@@ -7350,9 +7350,7 @@ test("a Reply row on a decision draws the same readiness-gated early footer and 
     const box = await within(early).findByRole("textbox", ANSWER_BOX);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
-    );
+    await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     expect(screen.getByRole("textbox", ANSWER_BOX)).toBe(box);
     expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1);
   } finally {
@@ -7560,9 +7558,7 @@ test("an answer still out in the early footer stays there through placement, and
     await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
-    );
+    await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(box);
     await act(async () => {
@@ -7580,6 +7576,70 @@ test("an answer still out in the early footer stays there through placement, and
     expect(view.container.querySelectorAll("[data-ask-card]")).toHaveLength(1);
   } finally {
     view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A decision block's own card reads its document again once the server has recorded its answer
+// (`ProofDocument`), and a decline's own write refreshes only the reads of the ask's owner, so the
+// footer the pane moves into the selected decision's block reads the document again itself.
+test("a decline in the selected decision's footer under its block reads its document again, as its block's own card does", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  // As the server hands a declined ask back: resolved, with its resolution.
+  const decline = answerAskDeclines().mockResolvedValue({
+    ...ask,
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-10-12T02:00:00Z",
+      dispatch_words: "The person chose not to answer this question.",
+      kind: "declined",
+      reason: "",
+    },
+    state: "resolved",
+  });
+  // The decline's refresh reads the document, its blocks and its owner's asks again.
+  getArtifact.mockResolvedValue(document());
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const issueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const { answered, client, runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (seeded) => seedDocument(seeded, document()),
+  });
+  const invalidateQueries = spyOn(client, "invalidateQueries");
+  try {
+    await earlyDecision(view.container);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    const footer = await waitFor(() => {
+      const placed = view.container.querySelector<HTMLElement>(placedFooter(ask.id));
+      if (placed === null) throw new Error("the decision's footer is not placed under its block");
+      return placed;
+    });
+    const user = userEvent.setup();
+    await user.click(within(footer).getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+    await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+    expect(decline).toHaveBeenCalledTimes(1);
+    // The refresh's reads land before the stubs go, so none reaches the network.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey)).toContainEqual([
+      "artifact",
+      "artifact-1",
+    ]);
+  } finally {
+    view.unmount();
+    decline.mockRestore();
+    blocks.mockRestore();
+    issueAsks.mockRestore();
+    invalidateQueries.mockRestore();
     readiness.mockRestore();
     asks.mockRestore();
   }
@@ -7627,9 +7687,7 @@ test("a decision whose card the section's placement already shows, cut by the co
     await earlyDecision(view.container);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}="${ask.id}"]`)).not.toBeNull()
-    );
+    await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     const scroller = screen.getByTestId("inbox-pane-scroller");
     await waitFor(() => expect(scroller.scrollTop).toBe(1000));
     // The placement writes the column only while it holds it, with the browser's own anchoring
@@ -7671,7 +7729,7 @@ test("a retired decision's current text is placed only once its early form's fir
     await waitFor(() =>
       expect(
         view.container.querySelector(
-          `[data-inbox-retired-context] [${PLACED_TEST_HOOK}="${ask.id}"]`
+          `[data-inbox-retired-context] [data-inbox-decision-footer="${ask.id}"]`
         )
       ).not.toBeNull()
     );
@@ -7719,7 +7777,7 @@ test("a far decision in a retired document is placed with its card in the column
     await waitFor(() =>
       expect(
         view.container.querySelector(
-          `[data-inbox-retired-context] [${PLACED_TEST_HOOK}="${ask.id}"]`
+          `[data-inbox-retired-context] [data-inbox-decision-footer="${ask.id}"]`
         )
       ).not.toBeNull()
     );

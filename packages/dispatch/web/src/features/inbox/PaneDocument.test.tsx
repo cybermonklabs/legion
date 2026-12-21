@@ -35,7 +35,6 @@ import {
   EARLY_READ_GRACE_MS,
   type PaneThread,
 } from "./PaneDocument";
-import { PLACED_TEST_HOOK } from "./placed-test-hook";
 import { ThreadPane } from "./ThreadPane";
 
 /**
@@ -408,10 +407,11 @@ test("a successful document places the already drawn thread without replacing it
     expect(screen.getByText("Agreed; keep the lease.")).toBe(turn);
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     expect(view.container.querySelector("[data-inbox-thread-quote]")).toBeNull();
-    expect(view.container.querySelector(`[${PLACED_TEST_HOOK}]`)).toHaveAttribute(
-      PLACED_TEST_HOOK,
-      "comment-1"
-    );
+    expect(
+      view.container.querySelector(
+        '[data-dispatch-thread-anchor="budget"] [data-inbox-thread="comment-1"]'
+      )
+    ).not.toBeNull();
   } finally {
     rendered?.view.unmount();
   }
@@ -837,6 +837,10 @@ function layOutThread(height: number): ThreadLayout {
   };
 }
 
+/** The thread's element once placed: the pane moves it whole into the holder it draws in the slot
+ *  its block's node view gives (`ThreadHost`), whether or not the thread's own read has answered. */
+const PLACED_THREAD = "[data-dispatch-thread-slot] > div > div";
+
 /** Builds the document, waits on real turns until it has placed the thread under its block, and
  *  lets the drawing passes that placement starts run. On a clock the row holds, the column's
  *  settle (`DOCUMENT_SETTLE_MS`), the timer between its draw and its document's build, is spent
@@ -846,7 +850,7 @@ async function placeThread(runtime: FakeDocumentRuntime, container: HTMLElement)
   await onRealTurns(() => runtime.connections.length === 1, "the document's one connection");
   act(() => runtime.sync());
   await onRealTurns(
-    () => container.querySelector(`[${PLACED_TEST_HOOK}]`) !== null,
+    () => container.querySelector(PLACED_THREAD) !== null,
     "the thread placed under its block"
   );
   for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
@@ -913,7 +917,7 @@ test.each(["the atomic move", "an insertion"] as const)(
       document.getSelection()?.setBaseAndExtent(words, 2, words, 8);
       const selected = document.getSelection()?.toString();
       await placeThread(runtime, view.container);
-      expect(view.container.querySelector(`[${PLACED_TEST_HOOK}]`)?.contains(words)).toBe(true);
+      expect(view.container.querySelector(PLACED_THREAD)?.contains(words)).toBe(true);
       const selection = document.getSelection();
       expect(selection?.anchorNode === words && selection.focusNode === words).toBe(true);
       expect(selection?.toString()).toBe(selected);
@@ -1777,11 +1781,11 @@ for (const { newest, order } of OPEN_ROWS) {
       },
       "D+": () =>
         drawDocumentOut(
-          () => view.container.querySelector(`[${PLACED_TEST_HOOK}]`) !== null,
+          () => view.container.querySelector(PLACED_THREAD) !== null,
           "the thread placed under its block"
         ),
       "D-": async () => {
-        if (view.container.querySelector(`[${PLACED_TEST_HOOK}]`) === null) {
+        if (view.container.querySelector(PLACED_THREAD) === null) {
           await act(async () => {
             documentRead.reject(new Error("the document is gone"));
             await documentRead.promise.catch(() => {});
@@ -2275,8 +2279,8 @@ test("a thread selected under another block of a document already drawn opens un
   getComment.mockImplementation(async (id) =>
     id === "comment-5" ? SECOND_THREAD_READ : THREAD_READ
   );
-  /** At the end of each commit since the reader selected the thread: where the column stood,
-   *  which block the thread's reply stood under, and which item the column marked placed. */
+  /** At the end of each commit since the reader selected the thread: where the column stood, and
+   *  which block the thread and its reply stood under. */
   let commits:
     | { anchor: string | undefined; placed: string | undefined; top: number }[]
     | undefined;
@@ -2294,8 +2298,10 @@ test("a thread selected under another block of a document already drawn opens un
             ?.closest("[data-dispatch-thread-anchor]")
             ?.getAttribute("data-dispatch-thread-anchor") ?? undefined,
         placed:
-          document.querySelector(`[${PLACED_TEST_HOOK}]`)?.getAttribute(PLACED_TEST_HOOK) ??
-          undefined,
+          document
+            .querySelector('[data-inbox-thread="comment-5"]')
+            ?.closest("[data-dispatch-thread-anchor]")
+            ?.getAttribute("data-dispatch-thread-anchor") ?? undefined,
         top: column.scrollTop,
       });
     }
@@ -2311,7 +2317,7 @@ test("a thread selected under another block of a document already drawn opens un
     expect(commits[0]?.top, "the commit that selects it").toBe(opensAt);
     for (const [index, commit] of commits.entries()) {
       if (commit.anchor !== undefined) expect(commit.anchor, `commit ${index}`).toBe("limits");
-      if (commit.placed === "comment-5") expect(commit.anchor, `commit ${index}`).toBe("limits");
+      if (commit.placed !== undefined) expect(commit.placed, `commit ${index}`).toBe("limits");
     }
     expect(scroller.scrollTop, "once its passes have run").toBe(opensAt);
   } finally {

@@ -8,7 +8,6 @@ import type { Browser, Request, TestInfo } from "@playwright/test";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { ArtifactText } from "../web/src/api/types";
-import { PLACED_TEST_HOOK } from "../web/src/features/inbox/placed-test-hook";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { TIMING_MARK } from "../web/src/lib/timing-contract";
 import { setInterests, setLiveSessions } from "./agents";
@@ -264,7 +263,7 @@ function earlyThread(pane: Locator, threadId: string): Locator {
 /** The thread placed under its block in the document. */
 function placedThread(pane: Locator, blockId: string, threadId: string): Locator {
   return pane.locator(
-    `[data-dispatch-thread-anchor="${blockId}"] [${PLACED_TEST_HOOK}="${threadId}"] [data-inbox-thread="${threadId}"]`
+    `[data-dispatch-thread-anchor="${blockId}"] [data-inbox-thread="${threadId}"]`
   );
 }
 
@@ -620,7 +619,9 @@ test("holding j from a placed thread over the threads of four more documents dra
     const first = order[0] ?? "";
     await selectThread(page, first);
     const pane = inboxPane(page);
-    await expect(pane.locator(`[${PLACED_TEST_HOOK}="${first}"]`)).toBeVisible();
+    await expect(
+      pane.locator(`[data-dispatch-thread-anchor] [data-inbox-thread="${first}"]`)
+    ).toBeVisible();
     // Rooms of the walked documents only: the first document's socket may reconnect across the
     // clock's jump.
     const walked = () => rooms().filter((room) => room !== byThread.get(first));
@@ -648,7 +649,9 @@ test("holding j from a placed thread over the threads of four more documents dra
     expect(walked()).toEqual([]);
     await page.clock.resume();
     const last = order.at(-1) ?? "";
-    await expect(pane.locator(`[${PLACED_TEST_HOOK}="${last}"]`)).toBeVisible();
+    await expect(
+      pane.locator(`[data-dispatch-thread-anchor] [data-inbox-thread="${last}"]`)
+    ).toBeVisible();
     expect(walked()).toEqual([byThread.get(last)]);
   } finally {
     await alice.close();
@@ -818,7 +821,15 @@ function earlyDecision(pane: Locator): Locator {
 
 /** The decision's footer placed in its block of the document. */
 function placedDecision(pane: Locator, blockId: string, askId: string): Locator {
-  return pane.locator(`[data-dispatch-ask-block="${blockId}"] [${PLACED_TEST_HOOK}="${askId}"]`);
+  return pane.locator(
+    `[data-dispatch-ask-block="${blockId}"] [data-inbox-decision-footer="${askId}"]`
+  );
+}
+
+/** The selected decision's footer, wherever a block holds it: in the live editor's block, or in
+ *  the block of a retired document's current text. */
+function anyPlacedDecision(pane: Locator): Locator {
+  return pane.locator("[data-dispatch-ask-footer] [data-inbox-decision-footer]");
 }
 
 /** Whether `element` stands wholly inside the column's visible box. */
@@ -1295,7 +1306,7 @@ async function openEarlyDecision(page: Page, seeded: DecisionFixture) {
   const pane = inboxPane(page);
   const early = earlyDecision(pane);
   await expect(early).toContainText(DECISION_QUESTION);
-  await expect(pane.locator(`[${PLACED_TEST_HOOK}]`)).toHaveCount(0);
+  await expect(anyPlacedDecision(pane)).toHaveCount(0);
   return { early, pane, release };
 }
 
@@ -1538,7 +1549,7 @@ for (const destination of ["same-document", "different-document"] as const) {
       const oldText = await computedSnapshot(text, 1);
       expect(text.snapshots[0].delivered).toBe(true);
       await expect(early.getByRole("button", { name: "Change answer", exact: true })).toBeVisible();
-      await expect(pane.locator(`[${PLACED_TEST_HOOK}]`)).toHaveCount(0);
+      await expect(anyPlacedDecision(pane)).toHaveCount(0);
       const oldTextData: ArtifactText = JSON.parse(oldText.body.toString());
       const olderAsk = oldTextData.asks?.find((ask) => ask.block_id === seeded.blockId);
       expect(olderAsk).toMatchObject({ selected: ["Ledger first"], state: "answered" });
@@ -1694,7 +1705,7 @@ for (const send of ["primary", "menu"] as const) {
       await expect(early).toContainText(body);
       const stored = await storedAskReply(seeded, body);
       expect((await getAsk(seeded.askId)).ask.state).toBe("open");
-      await expect(pane.locator(`[${PLACED_TEST_HOOK}]`)).toHaveCount(0);
+      await expect(anyPlacedDecision(pane)).toHaveCount(0);
       release();
       const placed = placedDecision(pane, seeded.blockId, seeded.askId);
       await expect(placed).toContainText(body);
@@ -1749,7 +1760,7 @@ test("early actions: settled-thread replies and header copies retain their targe
       if (!(field instanceof HTMLTextAreaElement)) throw new Error("the reply box is no textarea");
       field.setSelectionRange(2, 7, "backward");
     });
-    await expect(pane.locator(`[${PLACED_TEST_HOOK}]`)).toHaveCount(0);
+    await expect(anyPlacedDecision(pane)).toHaveCount(0);
     release();
     const placed = placedDecision(pane, seeded.blockId, seeded.askId);
     await expect(placed).toContainText(body);
@@ -1815,7 +1826,7 @@ test("early actions: Define and Rewrite execute while presentation is held and k
     const stored = (await getAsk(seeded.askId)).ask;
     expect(stored.state).toBe("open");
     expect(stored.rewrite).toMatchObject({ state: "rewritten" });
-    await expect(pane.locator(`[${PLACED_TEST_HOOK}]`)).toHaveCount(0);
+    await expect(anyPlacedDecision(pane)).toHaveCount(0);
     release();
     const placed = placedDecision(pane, seeded.blockId, seeded.askId);
     await expect(placed).toBeVisible();
@@ -1896,7 +1907,7 @@ test("early actions: the asker header copies its handles and removes only the ch
     const subscribers = await page.request.get(`/api/v1/issues/${seeded.issueKey}/subscribers`);
     expect(subscribers.ok()).toBe(true);
     expect(await subscribers.json()).toEqual([]);
-    await expect(pane.locator(`[${PLACED_TEST_HOOK}]`)).toHaveCount(0);
+    await expect(anyPlacedDecision(pane)).toHaveCount(0);
     await early.locator('[data-control="panel-trigger"]').click();
     await expect(header).toHaveCount(0);
     release();
@@ -2120,7 +2131,7 @@ async function seedRetiredDecision(
 /** The retired document's current text, drawn with no room, around the selected decision. */
 function retiredContext(pane: Locator, blockId: string, askId: string): Locator {
   return pane.locator(
-    `[data-inbox-retired-context] [data-block-id="${blockId}"] [${PLACED_TEST_HOOK}="${askId}"]`
+    `[data-inbox-retired-context] [data-block-id="${blockId}"] [data-inbox-decision-footer="${askId}"]`
   );
 }
 
@@ -3270,7 +3281,7 @@ async function openRetiredEarly(page: Page, seeded: DecisionFixture) {
   const early = earlyDecision(pane);
   await expect(early).toContainText("This document is retired.");
   await expect(early).toContainText(DECISION_QUESTION);
-  await expect(pane.locator(`[${PLACED_TEST_HOOK}]`)).toHaveCount(0);
+  await expect(anyPlacedDecision(pane)).toHaveCount(0);
   return { early, pane, release, rooms, sourceWrites };
 }
 
