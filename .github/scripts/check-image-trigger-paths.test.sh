@@ -2695,19 +2695,22 @@ run_check "$root"
 check "two targets whose data hold their builds' files pass" "$(is "$status" 0)"
 check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 files its build of docker/Dockerfile reads')"
 check "  the other's data left out of each target's" \
-  "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
+  "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image) except kind("go_module_proxy", labels(data, //docker:image)))')"
 
-echo "case: the Bazel pins, the step's runner, a harness's runners and a module tree's check are no input of the build"
+echo "case: the Bazel pins, the step's runner, a harness's runners and a module tree's sources are no input of the build"
 # A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
 # puts its src there), as every test holds the Bazel pins, a requires-docker image target holds
 # what runs its harness (harness.sh, with-tools.sh, the test Docker's setup script and the build
-# script), and a declared module tree the build reads as a named context brings the check its own
-# action runs: the query of the data leaves them out.
+# script), and a declared module tree the build reads as a named context is made from files its own
+# action reads (go.mod and go.sum files, the check it runs over the download): the query of the
+# data leaves them out, the trees by their rule kind.
 root=$(fixture image-target-runner)
 run_check "$root"
 check "passes" "$(is "$status" 0)"
-check "  the query leaves the pins, the runners and the module tree's check out of the data" \
-  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/tools:go-module-pinned.sh //bazel/sh:harness.sh //bazel/tools:with-tools.sh //.github/actions/setup-bazel:test-docker.sh //bazel/images:build-offline.sh)))')"
+check "  the query leaves the pins and the runners out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/sh:harness.sh //bazel/tools:with-tools.sh //.github/actions/setup-bazel:test-docker.sh //bazel/images:build-offline.sh)))')"
+check "  and the module trees out of the data it reads" \
+  "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //image:image) except kind("go_module_proxy", labels(data, //image:image)))')"
 
 echo "case: a requires-docker harness's own file is no input of the build"
 # A tool_harness_test of an image build names its harness among its args, after deadline.sh's

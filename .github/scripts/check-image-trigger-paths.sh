@@ -97,8 +97,9 @@
 #     deadline), nor what runs a requires-docker harness (bazel/sh/harness.sh,
 #     bazel/tools/with-tools.sh, the test Docker's setup script that with_tools_test puts in the
 #     data of a test with images, bazel/images/build-offline.sh, and the harness itself, a file
-#     the args name), nor the check that the action making a declared module tree runs over its
-#     download (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
+#     the args name), nor the files the action making a declared module tree reads (its go.mod and
+#     go.sum files and the check it runs over its download, bazel/go/module_proxy.bzl), a tree a
+#     build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
 #     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
@@ -239,12 +240,15 @@ WORKFLOWS = Path(".github/workflows")
 # harness.sh, which copies its runfiles into real files and runs the harness there, with-tools.sh,
 # which loads its images first (with_tools_test, under deadline_test), the test Docker's setup
 # script, which with_tools_test adds to the data of a test with images, and the build script its
-# harness runs. A declared module tree in its data (//packages/envoy:merge_window_image's
-# @go_module_proxy_go_licenses), which the build reads as a named context, brings the check the
-# action that makes the tree runs over its download: an input of that action, not of the build.
+# harness runs. A declared module tree in its data (a go_module_proxy target, such as
+# //packages/envoy:merge_window_image's @go_module_proxy_go_licenses), which the build reads as a
+# named context, is the input the build reads: the files the action that makes the tree reads (the
+# go.mod and go.sum files it downloads for, the check it runs over the download) are inputs of that
+# action, not of the build, so the data are read without the trees in them. A file such a tree is
+# made from that the build also reads (a go.mod it copies) is one the data must hold beside it.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
-MODULE_TREE_CHECK = "//bazel/tools:go-module-pinned.sh"
+MODULE_TREE_KIND = "go_module_proxy"
 HARNESS_RUNNERS = (
     "//bazel/sh:harness.sh",
     "//bazel/tools:with-tools.sh",
@@ -342,8 +346,8 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
     Bazel pins, the step's runner, what runs a requires-docker harness (HARNESS_RUNNERS, and the
-    harness, a file of the target's args other than its Dockerfile), a module tree's check and the
-    data of each other image target among them."""
+    harness, a file of the target's args other than its Dockerfile), the files a declared module
+    tree is made from (MODULE_TREE_KIND) and the data of each other image target among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -376,8 +380,9 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             )
             continue
         others = " ".join(sorted(labels - {label}))
-        data = f"labels(data, {label})" + (f" except set({others})" if others else "")
-        excluded = " ".join((PINS, RUNNER, MODULE_TREE_CHECK) + HARNESS_RUNNERS)
+        data = (f"labels(data, {label})" + (f" except set({others})" if others else "")
+                + f' except kind("{MODULE_TREE_KIND}", labels(data, {label}))')
+        excluded = " ".join((PINS, RUNNER) + HARNESS_RUNNERS)
         sources, error = bazel_query(
             f'kind("source file", deps({data})) except kind("source file", deps(set({excluded})))'
         )
