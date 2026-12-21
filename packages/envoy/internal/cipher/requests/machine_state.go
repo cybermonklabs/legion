@@ -1081,7 +1081,6 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	return req, err
 }
 
-// requestScope is the enrollment and session that may share a pending request or live grant.
 type requestScope struct {
 	enrollmentID string
 	session      Session
@@ -1298,11 +1297,14 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err != nil {
 		return Request{}, err
 	}
-	sameSession := scope.session.id()
-	index := slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
+	index := -1
+	if e.state == "pending" {
+		sameSession := scope.session.id()
+		index = slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
+	}
 	var refused error
 	var referredTo string
-	if e.state == "pending" && index >= 0 {
+	if index >= 0 {
 		kept := pending[index]
 		joins := slices.Equal(kept.Names, sorted) && (sameLifetime(kept.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && kept.Lifetime == nil))
 		if joins {
@@ -1462,7 +1464,7 @@ func fullPendingName(pending []pendingRequestRow, sorted []string) (string, stri
 // once the decision commits the request is no longer pending, so the end leaves the decision as
 // it is, and that request is neither kept nor ended.
 func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, scope requestScope, sorted []string) ([]pendingRequestRow, []endedRequest, error) {
-	pending, err := pendingRequests(ctx, tx, scope, sorted)
+	pending, err := pendingRequests(ctx, tx, scope, sorted, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1516,12 +1518,11 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, scop
 // is Create's, so a read, a transaction or a commit that fails answers the ask with that error and
 // logs no end.
 func (m *Machine) endBesideReusedGrant(ctx context.Context, scope requestScope, sorted []string, reused string) error {
-	pending, err := pendingRequests(ctx, m.Store.Pool, scope, sorted)
+	pending, err := pendingRequests(ctx, m.Store.Pool, scope, sorted, true)
 	if err != nil {
 		return err
 	}
-	sessionID := scope.session.id()
-	if !slices.ContainsFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sessionID && m.signedForAnotherBroker(p) }) {
+	if !slices.ContainsFunc(pending, m.signedForAnotherBroker) {
 		return nil
 	}
 	enrollmentID := scope.enrollmentID

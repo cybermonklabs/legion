@@ -1293,7 +1293,7 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 	}
 	for _, req := range result.PendingRequests {
 		fmt.Fprintf(stdout, "pending request: %s (session %s)\n  reason: %s\n",
-			idWords(c.baseURL, req.RequestID), words(selfSession(req.SessionID)), words(orDash(req.Reason)))
+			idWords(c.baseURL, req.RequestID), words(orDashPtr(req.SessionID)), words(orDash(req.Reason)))
 	}
 	for _, g := range result.Grants {
 		lifetime := "until this session ends"
@@ -1302,17 +1302,10 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "grant: %s (request %s, %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), lifetime)
 		if result.PendingRequests != nil {
-			fmt.Fprintf(stdout, "  session: %s\n  reason: %s\n", words(selfSession(g.SessionID)), words(orDash(g.Reason)))
+			fmt.Fprintf(stdout, "  session: %s\n  reason: %s\n", words(orDashPtr(g.SessionID)), words(orDash(g.Reason)))
 		}
 	}
 	return 0
-}
-
-func selfSession(sessionID *string) string {
-	if sessionID == nil {
-		return "-"
-	}
-	return orDash(*sessionID)
 }
 
 // ---------------------------------------------------------------------------

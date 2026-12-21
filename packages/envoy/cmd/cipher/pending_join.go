@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/pending_join.go
-//
-// The use form can wait on an existing request from the same session. It looks in this sign-in's
-// notes first, then in a broker refusal that identifies the session's pending request.
 package main
 
 import (

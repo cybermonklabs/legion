@@ -5,6 +5,7 @@
 package requests
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1746,9 +1747,9 @@ type pendingRequestRow struct {
 	RecordCreatedAt *time.Time
 }
 
-// pendingRequests returns every pending request of the enrollment for any name sorted names
-// shares whose deadline has not passed (requestBeforeDeadline), oldest first, with its names, its
-// lifetime and its credential-request record. Create holds every requested name's advisory lock
+// pendingRequests reads unexpired requests of the enrollment for any name in sorted, oldest
+// first. A grant reuse only needs the asking session's rows. Each row carries its names,
+// lifetime and credential-request record. Create holds every requested name's advisory lock
 // before it asks (lockPendingNames), so no other Create of the enrollment can pass the lookup and
 // open another record for one of those names, and one read sees every overlapping request there
 // is. endBesideReusedGrant first reads straight on the pool, under no lock, only to tell whether
@@ -1772,15 +1773,16 @@ type pendingRequestRow struct {
 // It reads every row and closes them before it returns: a caller that ends requests does so in
 // the same transaction, and a pgx transaction runs no statement while rows of its connection are
 // open.
-func pendingRequests(ctx context.Context, q querier, scope requestScope, sorted []string) ([]pendingRequestRow, error) {
+func pendingRequests(ctx context.Context, q querier, scope requestScope, sorted []string, sessionOnly bool) ([]pendingRequestRow, error) {
 	rows, err := q.Query(ctx, `select req.id, req.lifetime_seconds, array_agg(s.name order by s.name),
 			cr.body, cr.created_at, coalesce(nullif($3::text, ''), req.session_id, '')
 		from requests req join request_secrets s on s.request_id=req.id
 		left join credential_requests cr on cr.id = req.record_id
 		where req.enrollment_id=$1 and req.state='pending' and `+requestBeforeDeadline+` and exists (
 			select 1 from request_secrets matching where matching.request_id=req.id and matching.name = any($2)
-		) group by req.id, req.lifetime_seconds, req.created_at, cr.id, cr.body, cr.created_at order by req.created_at, req.id`,
-		scope.enrollmentID, sorted, scope.session.Enrollment)
+		) and (not $4::boolean or coalesce(nullif($3::text, ''), req.session_id, '')=$5)
+		group by req.id, req.lifetime_seconds, req.created_at, cr.id, cr.body, cr.created_at order by req.created_at, req.id`,
+		scope.enrollmentID, sorted, scope.session.Enrollment, sessionOnly, scope.session.id())
 	if err != nil {
 		return nil, err
 	}
@@ -1911,12 +1913,16 @@ func matchingRequests(ctx context.Context, q querier, query string, sorted []str
 // grants, which is the read of every request this statement exists to avoid.
 var reuseLookupQuery = liveGrantsLookup("")
 
-// successorLookupQuery is reuseLookupQuery for a successor request (CreateReplacing): only the
-// live grants that end later than $6, the grant it replaces, newest first. A grant that ends with
-// its session ends later than any that has an end, so it is no successor of one that ends with its
-// session too; neither is the replaced grant itself, nor an older grant that ends sooner.
 var successorLookupQuery = liveGrantsLookup(`
 	and coalesce(g.expires_at, 'infinity'::timestamptz) > (select coalesce(p.expires_at, 'infinity'::timestamptz) from grants p where p.id=$6)`)
+
+func (s requestScope) grantLookup(lifetime *int, named bool, replaces string) (string, []any) {
+	args := []any{s.enrollmentID, lifetime, named, s.session.Enrollment, s.session.id(), replaces}
+	if replaces == "" {
+		return reuseLookupQuery, args[:5]
+	}
+	return successorLookupQuery, args
+}
 
 // liveGrantsLookup is reuseLookupQuery's statement with more, a condition on the grant g, added to
 // its where clause.
@@ -2041,10 +2047,7 @@ func liveGrantsLookup(more string) string {
 // the fenced lookup found is not among them, so lockForInsert reads for the reuse again and that
 // candidate gets its chain check.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, scope requestScope, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, replaces string) (Request, bool, []liveMatch, error) {
-	query, args := reuseLookupQuery, []any{scope.enrollmentID, lifetime, named, scope.session.Enrollment, scope.session.id()}
-	if replaces != "" {
-		query, args = successorLookupQuery, append(args, replaces)
-	}
+	query, args := scope.grantLookup(lifetime, named, replaces)
 	read, err := matchingRequests(ctx, m.Store.Pool, query, sorted, args...)
 	if err != nil {
 		return Request{}, false, nil, err
@@ -2312,7 +2315,8 @@ func lockedForInsert(ctx context.Context, tx pgx.Tx, scope requestScope, sorted 
 	if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
 		return false, err
 	}
-	matches, err := matchingRequests(ctx, tx, successorLookupQuery, sorted, enrollmentID, lifetime, named, scope.session.Enrollment, scope.session.id(), replaces)
+	query, args := scope.grantLookup(lifetime, named, replaces)
+	matches, err := matchingRequests(ctx, tx, query, sorted, args...)
 	if err != nil {
 		return false, err
 	}
@@ -2380,10 +2384,7 @@ type Session struct {
 }
 
 func (s Session) id() string {
-	if s.Enrollment != "" {
-		return s.Enrollment
-	}
-	return s.Request
+	return cmp.Or(s.Enrollment, s.Request)
 }
 
 // PendingSummary is one credential-request record for GET /v1/pending: its id, kind, the plain

@@ -60,7 +60,6 @@ function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   );
 }
 
-/** The reason the requester gave, verbatim, so otherwise similar requests can be told apart. */
 function RequestReasonLine({ reason }: { reason: string }): ReactNode {
   return (
     <span className={`${textMutedOnCanvas} whitespace-pre-wrap [overflow-wrap:anywhere]`}>
@@ -246,25 +245,28 @@ export function CredentialRequestsSection({
         Credential requests
       </h2>
       <ul className="mt-2 space-y-2">
-        {requests.map((row) => (
-          <li key={row.record_id}>
-            {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
-            <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
-              {signInScopes(row) === null && (
-                <CredentialSessionLines
-                  agents={agents}
-                  isError={isError}
-                  isPending={isPending}
-                  refilling={refilling}
-                  session={row.session}
-                />
-              )}
-              {(row.kind === "agent_secret" || signInScopes(row) !== null) && (
-                <RequestReasonLine reason={row.reason} />
-              )}
-            </div>
-          </li>
-        ))}
+        {requests.map((row) => {
+          const isSignIn = signInScopes(row) !== null;
+          return (
+            <li key={row.record_id}>
+              {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
+              <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
+                {!isSignIn && (
+                  <CredentialSessionLines
+                    agents={agents}
+                    isError={isError}
+                    isPending={isPending}
+                    refilling={refilling}
+                    session={row.session}
+                  />
+                )}
+                {(row.kind === "agent_secret" || isSignIn) && (
+                  <RequestReasonLine reason={row.reason} />
+                )}
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
