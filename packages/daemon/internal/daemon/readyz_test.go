@@ -31,7 +31,7 @@ import (
 // That 200 is answered while the daemon's pool has no free connection, which is what proves the
 // route reads no database. The daemon's DSN gives its pool one connection (daemonDSN), the test's
 // own transaction holds an access exclusive lock on `claims` — a table the state projection reads
-// (source.State's EveryClaimOfProjectTx) — and a GET /legion/v1/state sent from a goroutine waits
+// (source.State's ShownClaimsTx) — and a GET /legion/v1/state sent from a goroutine waits
 // for that lock inside the transaction the route holds that connection with. That request waits
 // under replyContext, which sets it no span of its own, so until replySpare before the test
 // binary's deadline an answer before the readiness read is the daemon's and never the client giving

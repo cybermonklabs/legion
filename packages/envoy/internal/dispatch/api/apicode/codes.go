@@ -1243,4 +1243,11 @@ var (
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
 	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
+
+	// AnswersCursorStale refuses a read of a session's answers after a cursor the event log no
+	// longer holds (sessionanswers.ErrCursorStale): its event is gone or the id names another
+	// event, as it does once the log is reset, or the log's events after it reach back past the
+	// oldest window an answers read renders. The caller reads the whole list again, which answers
+	// a cursor of its own. The ?after= read is one a merge on main added after /api/v2's freeze.
+	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
 )

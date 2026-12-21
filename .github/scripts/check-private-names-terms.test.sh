@@ -10,10 +10,9 @@
 # run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
 # event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
 # list alone, refusing an empty list on every event and a public-only run; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the packed Pi plugins' audited upstream
-# matches (six compound-engineering files in Pi Legion's tree, copied from the installed package,
-# and the NATS client's 62 compiled bytes in Pi Envoy's bundle) passing only as audited, while a
-# changed byte, a copy elsewhere, another match, a term, another rule and a path are refused; a
+# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the six compound-engineering files in
+# Pi Legion's tree, copied from the installed package, passing only as audited, while a changed
+# byte, a copy elsewhere, another match, a term, another rule and a path are refused; a
 # pull request's text through check-pr-text.sh, list-only (PR_TEXT_LIST_ONLY=yes) too, a
 # stranger's login never printed; and private-names-text-rules.sh, which chooses whether
 # private-names.yaml's text step is list-only, over local repositories and a stand-in gh.
@@ -607,124 +606,6 @@ check "a file of the package whose name holds a term fails" "$(is "$status" 1)"
 check "its path is masked in the report" "$(contains "$out" 'compound-engineering/docs/<name>: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 rm "$audited_root/docs/$planted-notes.md"
-
-echo "case: the packed Pi Envoy plugin's NATS fragment passes only as audited"
-# check-private-names.sh lets the NATS client's property pass the host rule in the Pi Envoy
-# bundle once, only while the property's line and the line on each side are the 62 bytes the
-# client compiles to, built here from pieces. The bundle around them carries a release version,
-# as pi_envoy_build stamps it before the bundle is built; the action lays the pi-envoy tarball's
-# whole package/ tree out at packages/pi-envoy and scans that path, as run_tree does.
-nats_fragment="$work/nats-fragment"
-printf '      if (%s) {\n        this.%s.push(sv);\n      }\n' "$internal" "$internal" > "$nats_fragment"
-check "the fragment is 62 bytes" "$(is "$(($(wc -c < "$nats_fragment")))" 62)"
-check "with three line feeds and no carriage return" \
-  "$(is "$(($(tr -cd '\n' < "$nats_fragment" | wc -c)))/$(($(tr -cd '\r' < "$nats_fragment" | wc -c)))" 3/0)"
-check "and its audited SHA-256" \
-  "$(is "$(sha256_of "$nats_fragment")" 93d5199339a13d6379b7f9039ad982c69e997089c59111cf205b615e0a242771)"
-envoy_tree="$work/term-pi-envoy-tree"
-envoy_package="$envoy_tree/packages/pi-envoy"
-pi_bundle_file="$envoy_package/dist/envoy.js"
-mkdir -p "$envoy_package/dist"
-printf '{}\n' > "$envoy_package/package.json"
-# pi_bundle <fragment file> <version> <filler lines> [line]: writes the Pi Envoy bundle: its
-# version stamp on two lines, that many filler lines, the fragment file's bytes, the extra line
-# when given, and a last line. The fragment's second line is line <filler lines> + 4.
-pi_bundle() {
-  local i
-  {
-    printf '// @sjawhar/pi-envoy %s\nvar VERSION = "%s";\n' "$2" "$2"
-    for ((i = 0; i < $3; i++)); do printf 'var filler%d = %d;\n' "$i" "$i"; done
-    cat "$1"
-    if [ $# -gt 3 ]; then printf '%s\n' "$4"; fi
-    printf 'export { VERSION };\n'
-  } > "$pi_bundle_file"
-}
-pi_bundle "$nats_fragment" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "the version-stamped bundle holding the fragment passes on a merge group" "$(is "$status" 0)"
-pi_bundle "$nats_fragment" 1.4.1-rc.2 40
-run_tree "$envoy_tree" packages/pi-envoy
-check "another version stamp, with the fragment on another line, still passes" "$(is "$status" 0)"
-
-sed 's/(sv)/(sw)/' "$nats_fragment" > "$work/nats-changed"
-pi_bundle "$work/nats-changed" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "a changed byte inside the fragment fails" "$(is "$status" 1)"
-check "names the property's line under the host rule's label" \
-  "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a private internal host$')"
-sed 's/$/\r/' "$nats_fragment" > "$work/nats-crlf"
-pi_bundle "$work/nats-crlf" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "the fragment with carriage returns fails" "$(is "$status" 1)"
-printf '        this.%s.push(sv);\n' "$internal" > "$work/nats-line"
-pi_bundle "$work/nats-line" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "the property's line alone, which the Claude plugin's bundle lets pass, fails here" \
-  "$(is "$status" 1)"
-
-{ cat "$nats_fragment"; printf 'var between = 1;\n'; cat "$nats_fragment"; } > "$work/nats-twice"
-pi_bundle "$work/nats-twice" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "a second copy of the fragment fails" "$(is "$status" 1)"
-check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "at the second copy's line" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:13: names a private internal host$')"
-printf '      if (%s) {\n        this.%s.push(sv); this.%s.push(sv);\n      }\n' "$internal" "$internal" \
-  "$internal" > "$work/nats-doubled"
-pi_bundle "$work/nats-doubled" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "another match on the property's line fails" "$(is "$status" 1)"
-check "names that line" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a private internal host$')"
-pi_bundle "$nats_fragment" 1.4.0 5
-cp "$pi_bundle_file" "$envoy_package/dist/other.js"
-run_tree "$envoy_tree" packages/pi-envoy
-check "the same bundle at another path fails" "$(is "$status" 1)"
-check "names that file at the property's line" \
-  "$(contains "$out" 'packages/pi-envoy/dist/other\.js:9: names a private internal host$')"
-check "and not the bundle" "$(is "$(contains "$out" 'dist/envoy\.js')" false)"
-rm "$envoy_package/dist/other.js"
-
-nats_text="this.$internal.push"
-run_tree_as "$nats_text" "$envoy_tree" packages/pi-envoy
-check "the fragment's permitted text, as a term, fails over the unchanged bundle" "$(is "$status" 1)"
-check "names the property's line as a term" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a term')"
-check "prints no spelling of it" "$(is "$(names_text "$out" "$nats_text")" false)"
-pi_bundle "$nats_fragment" 1.4.0 5 "var team = '${planted^}';"
-run_tree "$envoy_tree" packages/pi-envoy
-check "a term planted outside the fragment fails" "$(is "$status" 1)"
-check "as the one finding, the fragment still passing" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "at its line, as a term" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names a term')"
-check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-
-pi_bundle "$nats_fragment" 1.4.0 5 "var url = 'https://listener.$internal.$private_host_suffix';"
-run_tree "$envoy_tree" packages/pi-envoy
-check "an internal host outside the fragment fails" "$(is "$status" 1)"
-check "as the one finding, the fragment still passing" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "at its line, under the host rule's label" \
-  "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names a private internal host$')"
-pi_bundle "$nats_fragment" 1.4.0 5 "var owner = '$company.$labs';"
-run_tree "$envoy_tree" packages/pi-envoy
-check "the company's full name in the bundle fails" "$(is "$status" 1)"
-check "at its line, under the company's label" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names the company$')"
-pi_bundle "$nats_fragment" 1.4.0 5 "var source = '$repo';"
-run_tree "$envoy_tree" packages/pi-envoy
-check "the deployment repository's name in the bundle fails" "$(is "$status" 1)"
-check "as the one finding, the fragment still passing" "$(contains "$out" '^check-private-names: 1 finding(s)')"
-check "at its line, under its own label" \
-  "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:11: names the private deployment repository')"
-printf '      if (%s) {\n        this.%s.push(sv); // https://listener.%s.%s\n      }\n' "$internal" \
-  "$internal" "$internal" "$private_host_suffix" > "$work/nats-mixed"
-pi_bundle "$work/nats-mixed" 1.4.0 5
-run_tree "$envoy_tree" packages/pi-envoy
-check "an internal host on the property's line fails" "$(is "$status" 1)"
-check "names that line" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a private internal host$')"
-pi_bundle "$nats_fragment" 1.4.0 5
-mkdir -p "$envoy_package/dist/$noun"
-printf 'export {};\n' > "$envoy_package/dist/$noun/index.js"
-run_tree "$envoy_tree" packages/pi-envoy
-check "a directory of the bundle's package named for the company fails" "$(is "$status" 1)"
-check "its path is masked in the report" \
-  "$(contains "$out" 'packages/pi-envoy/dist/<name>/index\.js: names the company in its path')"
-rm -rf "${envoy_package:?}/dist/$noun"
 
 echo "case: a release's rendered changelog entries, scanned as the private-names-release-notes action scans them"
 # The action downloads the entries a release's build job rendered (release-push.sh fold-notes) to

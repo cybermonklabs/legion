@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,18 +85,36 @@ type mergeBotMemberV2 struct {
 	Rank   mergeBotRankV2 `json:"rank"`
 }
 
-// mergeBotRankV2 is a member's or a left-out pull request's delivery rank
-// (mergewindow.DeliveryRank): known is false where its issue could not be read, and unread then
-// says what was not read; has_issue is false for a pull request with no Dispatch issue;
-// resolved_priority and board_rank retain recorded issue metadata, not ordering inputs.
+// mergeBotRankV2 is the delivery rank (mergewindow.DeliveryRank) of a member or a left-out pull
+// request. known is false where the issue could not be read, and unread says what was not read.
+// has_issue is false for a pull request with no Dispatch issue. resolved_priority and board_rank
+// retain issue metadata. ranked holds the ordering inputs for mergewindow.CompareRank, or null
+// if there is no issue, the inputs were not read or recorded, or the caller cannot see them.
 type mergeBotRankV2 struct {
-	Known            bool   `json:"known"`
-	Unread           string `json:"unread"`
-	HasIssue         bool   `json:"has_issue"`
-	IssueKey         string `json:"issue_key"`
-	Project          string `json:"project"`
-	ResolvedPriority *int   `json:"resolved_priority"`
-	BoardRank        string `json:"board_rank"`
+	Known            bool              `json:"known"`
+	Unread           string            `json:"unread"`
+	HasIssue         bool              `json:"has_issue"`
+	IssueKey         string            `json:"issue_key"`
+	Project          string            `json:"project"`
+	ResolvedPriority *int              `json:"resolved_priority"`
+	BoardRank        string            `json:"board_rank"`
+	Ranked           *mergeBotRankedV2 `json:"ranked"`
+}
+
+// mergeBotRankedV2 is a rank's ordering inputs (deliveryrank.Ranked): the issue's own rank and its
+// effective rank, the highest of its own and each rank it inherits.
+type mergeBotRankedV2 struct {
+	Own       mergeBotRankBaseV2 `json:"own"`
+	Effective mergeBotRankBaseV2 `json:"effective"`
+}
+
+// mergeBotRankBaseV2 is one issue's own rank (deliveryrank.Base): its key, its project, its board
+// rank and its creation time, which order it in that sequence.
+type mergeBotRankBaseV2 struct {
+	Issue     string    `json:"issue"`
+	Project   string    `json:"project"`
+	Board     string    `json:"board"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // mergeBotLeftOutV2 is one omitted pull request, its judged head, its delivery rank, and its
@@ -203,8 +222,8 @@ func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMem
 	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2Of(member.Rank, viewer)}
 }
 
-// mergeBotRankV2Of answers rank to viewer: whole where viewer sees what it names (mergeBotSees),
-// and otherwise only whether it is known and whether the pull request has a Dispatch issue.
+// mergeBotRankV2Of answers rank to viewer only where the issue is visible (mergeBotSees).
+// Only whether the rank is known and whether the pull request has an issue are always visible.
 func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeBotRankV2 {
 	if !mergeBotSees(viewer, rank) {
 		return mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
@@ -212,7 +231,22 @@ func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeB
 	return mergeBotRankV2{
 		Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
 		Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
+		Ranked: mergeBotRankedV2Of(rank, viewer),
 	}
+}
+
+// mergeBotRankedV2Of is rank's ordering inputs as viewer may read them: none for a rank with no
+// issue, not read, or recorded with none, and none where viewer does not see the project of the
+// issue that lends the effective rank, since its key and board rank are that issue's.
+func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mergeBotRankedV2 {
+	own, effective := rank.Ranked.Own, rank.Ranked.Effective
+	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !viewerReads(viewer, effective.Project) {
+		return nil
+	}
+	base := func(b deliveryrank.Base) mergeBotRankBaseV2 {
+		return mergeBotRankBaseV2{Issue: b.Issue, Project: b.Project, Board: b.Board, CreatedAt: b.CreatedAt.UTC()}
+	}
+	return &mergeBotRankedV2{Own: base(own), Effective: base(effective)}
 }
 
 // mergeBotSees reports whether viewer may read what rank names of a pull request's issue: a rank

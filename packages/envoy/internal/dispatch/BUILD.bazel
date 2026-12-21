@@ -103,6 +103,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+        "//packages/envoy/internal/dispatch/model/answercases:all_files",
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modelrun:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",

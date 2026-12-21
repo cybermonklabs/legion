@@ -1418,7 +1418,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `AGENT_SECRETS_MACHINE_AUDIENCE` | removes | The audience that identity is proved for. |
 | `AGENT_SECRETS_POOL_ACCOUNT` | removes | The account a pool identity is proved as. |
 | `AGENT_SECRETS_POOL_AUDIENCE` | removes | The audience a pool identity is proved for. |
-| `GIT_CONFIG_COUNT` | removes | Git configuration carried in the environment outranks every file a repository holds and can name a credential helper, so provisioning strips the same names from the git commands it runs. |
+| `GIT_CONFIG_COUNT` | removes | A pane has its own Git credentials; it does not inherit the daemon's numbered Git configuration. |
 | `GIT_CONFIG_KEY_*` | removes | The numbered keys that count names. |
 | `GIT_CONFIG_VALUE_*` | removes | The numbered values beside them. |
 | `GIT_CONFIG_PARAMETERS` | removes | The other form of the same thing. |
@@ -2261,15 +2261,18 @@ the workspace's registration with no files (`jj workspace add --sparse-patterns 
 bookmark, and the clone's git configuration. The checkout of the working copy (`jj sparse reset`
 in the new workspace) writes only that workspace and runs with the lock released; at most 16
 checkouts run at once, and a provision waiting on its repository's store lock holds no place
-among them. Right after `jj workspace add` registers a fresh workspace, before any later step of
+among them.
+If the issue has no local bookmark and origin has no issue branch, the workspace starts on the default branch without creating a local issue bookmark.
+
+Right after `jj workspace add` registers a fresh workspace, before any later step of
 the provision, `Provision` writes `.jj/legion-checkout` without following a link, and removes it
 once a `jj sparse reset` succeeds. A daemon stopped between the checkout's end and that removal
 leaves the marker on a whole workspace; the next launch provisions that workspace before its pane
 starts, and the provision removes the marker and nothing else, so no pane works beside a marker.
 A workspace whose provision failed or was cut short anywhere between that add and its checkout's
 end holds no sparse pattern and keeps that marker; no pane starts before `Provision` returns, so
-its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` where
-the stopped provision set it on the working-copy commit, renaming the directory aside to
+its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` if
+it points at the unfinished working-copy commit, renaming the directory aside to
 `<dir>.removing`, forgetting the workspace in the shared clone and removing its git worktree
 entry — logged as `workspace-reset` on Kubernetes), adds it again from nothing
 (`workspace-registration`), and, with the lock released, deletes `<dir>.removing` without

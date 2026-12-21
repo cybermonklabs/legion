@@ -145,6 +145,7 @@ func (r *readyWorkerRig) boot() { r.bootSession("ses-tester") }
 func (r *readyWorkerRig) bootSession(session string) {
 	r.t.Helper()
 	ctx := context.Background()
+	r.follow()
 	generation := r.claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: r.token, Generation: generation},
@@ -215,10 +216,22 @@ func (r *readyWorkerRig) run() {
 	if err := r.runner.RunOnce(context.Background()); err != nil {
 		r.t.Fatalf("run the outbox: %v", err)
 	}
+	r.follow()
 	r.machine.Wait()
 }
 
-func (r *readyWorkerRig) claim() supervise.Claim { return r.machine.Claim() }
+// follow takes the claim's machine the supervisor holds now: a stop retires the claim and the
+// supervisor evicts its machine, and a retry builds another (Supervisor.MachineOf).
+func (r *readyWorkerRig) follow() {
+	if machine, found := r.sup.Machine(r.token); found {
+		r.machine = machine
+	}
+}
+
+func (r *readyWorkerRig) claim() supervise.Claim {
+	r.follow()
+	return r.machine.Claim()
+}
 
 // noCompletedPhase reads the durable record, rather than just the pending task.
 func (r *readyWorkerRig) noCompletedPhase() {

@@ -28,12 +28,13 @@ _PACK_DATA = _PACKAGE + [
 _PACKS = ["//:bun_install_inputs"]
 
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
-# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
-# the daemon's prompts.
+# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, the
+# daemon's prompts, and the host-tools.sh the role takeover smoke sources.
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/pi-shared:test_support",
+    "//scripts/e2e/lib:host-tools.sh",
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 

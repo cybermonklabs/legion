@@ -49,6 +49,9 @@ it, and what it leaves of the task:
   `EngineWrite.engineMove` to place 1), and its run's start (`EngineWrite.startRun`, after its hand-off) leaves it idle,
   started, its run open (M3); otherwise it waits for its join at place 1 (`CloseAct.readyJoin`, `EngineWrite.readyJoin`:
   M5), whose answer (`EngineWrite.joinAnswer`) ends the wait and leaves its start owed to the fact.
+- `heldByVerifying_releases`: the verifying's end, after which the next `Settle`'s first pass (`releaseVerifying`)
+  finds no task verifying and gives the task back its wait: running, it waits for its attestation again; passed, for
+  nothing (`releasedTask`), and the passes after it rejoin or return it as the verifying held back.
 
 `engineMove_releases` is the engine's move to finished that M7's `closeHeld`, M8 and an acceptance at the line's end
 use.
@@ -804,6 +807,31 @@ info: 'Workflow.Progress.startReadyJoin_releases' depends on axioms: [propext, C
 info: 'Workflow.Progress.engineMove_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms engineMove_releases
+
+/-! ## The hold for a verifying -/
+
+/-- `heldByVerifying`: the verifying's end, after which the next `Settle`'s first pass (`releaseVerifying`, Go's
+`settle.go`) finds no task verifying and ends the wait of each task that waits for a verifying: it runs and waits for its
+attestation again, or passed and waits for nothing (`releasedTask`), so the passes after it read it as the verifying
+held back (LEGION's ruling (a)). -/
+theorem heldByVerifying_releases (C : Stepping) (hv : aTaskVerifies C.s.tasks = false) (j : Nat)
+    (hw : (C.s.tasks.getD j default).wait = WaitVerifying) :
+    (releaseVerifying C).s.tasks.getD j default = releasedTask (C.s.tasks.getD j default) ∧
+      ((releaseVerifying C).s.tasks.getD j default).wait ≠ WaitVerifying := by
+  have hj : j < C.s.tasks.length := by
+    refine Classical.byContradiction fun hj => ?_
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj)] at hw
+    exact absurd hw (by decide)
+  have he : (releaseVerifying C).s.tasks.getD j default = releasedTask (C.s.tasks.getD j default) := by
+    rw [releaseVerifying_eq, if_neg (show ¬ (aTaskVerifies C.s.tasks = true) by rw [hv]; decide)]
+    show (C.s.tasks.map releasedTask).getD j default = _
+    simp [List.getD_eq_getElem?_getD, hj]
+  exact ⟨he, by rw [he]; exact releasedTask_wait _⟩
+
+/--
+info: 'Workflow.Progress.heldByVerifying_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms heldByVerifying_releases
 
 end Progress
 end Workflow

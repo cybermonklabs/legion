@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    The daemon's start read waits for the GitHub consumer to apply every event the stream held when
+    the daemon started, for at most 30 minutes, before it reads any pull request from GitHub. A
+    daemon that was down left the events GitHub sent meanwhile on the stream, and a start read that
+    ran before they applied logged what they bring as recovered: on 19 December, 12 of the 14
+    `recovered_by_boot_read` lines were events still waiting after the INFRA daemon's crash loop.
+    Each `recovered_by_boot_read` line and the `boot_read_summary` line now carry
+    `backlog_caught_up`: a recovery with `true` is no event still waiting at the start, but one GitHub
+    never delivered or gave up redelivering, one the daemon gave up on or could not decode, or one
+    that arrived while its read ran. A start that reads anyway after 30 minutes logs `start read:
+    the GitHub backlog was not caught up; reading anyway` with the events still waiting.
+time: 2026-12-20T10:27:07Z
+custom:
+    Issue: INFRA-3663

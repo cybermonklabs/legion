@@ -142,8 +142,9 @@ type answerFilter struct {
 // newAnswerFilter clears the model's text before a reader sees it: every ASCII punctuation byte
 // of it is escaped, every span that may be a link is held until it is resolved, and every word
 // a renderer would link on its own is dropped, so the answer's links are the item frames and
-// nothing else. citations is keyed by href, the targets the model was given, and is read as it
-// stands at each link, so a hit a later search found is citable too.
+// nothing else. citations is keyed by the link targets the model was given, each hit's reference
+// number (writeItem), and is read as it stands at each link; a target it does not hold, such as a
+// number that names no hit of the seed, is a link the filter drops.
 func newAnswerFilter(citations map[string]Hit, emit func(Event) error) *answerFilter {
 	return &answerFilter{citations: citations, emit: emit, named: make(map[string]bool), opened: -1}
 }
@@ -526,7 +527,8 @@ func (f *answerFilter) bracket(b []byte, i int, final bool) (int, error) {
 // says once which hit the model linked. No byte of the target is ever emitted, but a time's
 // (timeLink): the link to a hit the model was given is the item frame, which carries that hit's
 // own href, and a text frame carries plain text. The target is matched against the citation set
-// exactly as the model wrote it, which is the safe side of a link the server would not pass on.
+// exactly as the model wrote it, a hit's reference number, which is the safe side of a link the
+// server would not pass on.
 //
 // A link to a hit the model was given is no change to count: the item frame carries it, so the
 // answer still links what it used. Neither is a time link passed on. Every other link, and every
