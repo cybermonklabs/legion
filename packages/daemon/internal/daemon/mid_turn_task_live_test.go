@@ -42,6 +42,7 @@ const (
 // pane's Remote Procedure Call (RPC) transcript and the daemon's log and store by event and
 // delivery ID. Neither a later run taking the card nor a write without a card can pass.
 func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
@@ -91,7 +92,9 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, launcher, home, profile)
 	r.rt.daemonURL = r.cfg.DaemonURL
 	r.rt.overlays = func(claim.Token) []string { return []string{overlay} }
-	r.usePaneEnvoy()
+	envoy := startPaneEnvoy(t, filepath.Dir(r.rt.paneLogs), r.notices)
+	r.cfg.EnvoyURL = envoy.url
+	r.rt.envoyURL, r.rt.natsURLs = envoy.listener, []string{envoy.natsURL}
 	r.daemon = newRecordingLog(r.log())
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -123,6 +126,7 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 	})
 	defer nextAnswer.let()
 	deliver := func(task string) (int, []byte) {
+		// Either carrier can start the first task from idle; only the newer task must use Envoy.
 		return r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
 	}
 	var toolID, original string
@@ -171,7 +175,7 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 		}
 		var seen []paneTask
 		if !testwait.Holds(midTurnPublishWindow, 50*time.Millisecond, func() bool {
-			seen = r.envoy.tasksTo(token)
+			seen = envoy.tasksTo(token)
 			for _, task := range seen {
 				if strings.Contains(task.Message, newer) && task.Status == http.StatusOK && !task.Duplicate && task.EventID != "" {
 					published = task
@@ -183,7 +187,7 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 			held := midTurnClaim(t, &r, token)
 			frames := readMidTurnFrames(t, rpcLog)
 			if d := held.Pending; held.State == supervise.StateWorking && held.Session == pane.Session && d != nil &&
-				d.Task == newer && d.ID != original && d.EventID == "" && d.DeliveredAt.IsZero() &&
+				d.Task == newer && d.ID != original && d.DeliveredAt.IsZero() && d.ConfirmedAt.IsZero() &&
 				midTurnBoundary(t, frames, toolID) == len(frames) && !midTurnSawPublish(seen, newer) {
 				fmt.Println(midTurnHeldFailure)
 			}
@@ -229,9 +233,17 @@ func TestANewerTaskIsTakenAndSettledInTheRunningPaneLive(t *testing.T) {
 			}
 			held := midTurnClaim(t, &r, token)
 			if d := held.Pending; held.Session == pane.Session && held.State == supervise.StateWorking && d != nil &&
-				d.ID == published.DeliveryID && d.EventID == published.EventID && !d.ConfirmedAt.IsZero() && !d.Ran {
+				d.ID == published.DeliveryID && !d.ConfirmedAt.IsZero() && !d.Ran {
+				// Only a successful Envoy send reaches this step. The prompt-only schema
+				// does not have event_id, but it must reach and fail the publish step above.
+				var eventID string
+				err := r.st.Pool().QueryRow(t.Context(), `select event_id from pending_task_deliveries
+					where claim_token = $1 and delivery_id = $2`, string(token), d.ID).Scan(&eventID)
+				if err != nil || eventID != published.EventID {
+					t.Fatalf("read confirmed delivery %s: event ID = %q, want %q (error: %v)", d.ID, eventID, published.EventID, err)
+				}
 				r.note("RPC line %d: tool result; line %d: message_end of envoy-message %s in that run; row %s is confirmed and has not run",
-					frames[from].line, frames[from+1+card].line, d.EventID, d.ID)
+					frames[from].line, frames[from+1+card].line, eventID, d.ID)
 				return true
 			}
 			return false
