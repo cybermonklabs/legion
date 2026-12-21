@@ -180,7 +180,8 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
   | 0, st => st
   | fuel + 1, st =>
     let next := settlePassGate gate st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRoundsGate gate fuel next
 
 /-- `settleAttestations` (`Step.lean`) over the gate `gate`. -/
@@ -402,10 +403,12 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1493-1496`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1675-1678`) over the gate `gate`: the release of the waits for a verifying first, then the
+attestation settle over `gate` and the passes after it. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate (releaseVerifying st))
+    none)))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1503-1518`) over the gate `gate`. -/
