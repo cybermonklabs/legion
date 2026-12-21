@@ -878,7 +878,7 @@ func TestActionsTokenRefusalNamesNoRouteThatReadsTheToken(t *testing.T) {
 // (actionsRunOf), is refused 401 ACTIONS_TOKEN_INVALID, naming the claim and never quoting its
 // value, and nothing is written. Each row is the token of the pull request's job of ci.yaml that
 // TestActionsTokenWritesTheResultOfItsCheckRun writes with, but for one claim: a commit that is not
-// 40 lowercase hex digits (sha, workflow_sha, job_workflow_sha); a run, an attempt or a check run
+// a whole Git commit ID (sha, workflow_sha, job_workflow_sha); a run, an attempt or a check run
 // that is not a positive decimal number a signed 64-bit integer holds, with no sign and no leading
 // zero (run_id, run_attempt, check_run_id); and each claim of the run that must be a non-empty
 // string, left out of the token (repository, workflow_ref, job_workflow_ref, ref, event_name,
