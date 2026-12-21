@@ -73,8 +73,27 @@ export LEAN_NUM_THREADS=4 PATH="$bundle/lean/bin:$PATH"
   cd "$project"
   lake --no-cache build "${targets[@]}"
 )
+
+# Lake's compile request and linker response files hold absolute paths and are
+# regenerated on a rebuild. Keep the trace hashes and outputs, but make their
+# diagnostic paths relative to the archive, so another runner can replay them.
+python3 - "$bundle" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+prefix = (str(root) + "/").encode()
+for trace in (root / "project/.lake/packages").rglob("*.trace"):
+    if ".lake/build/" in trace.relative_to(root).as_posix():
+        original = trace.read_bytes()
+        portable = original.replace(prefix, b"./")
+        if portable != original:
+            trace.write_bytes(portable)
+PY
+
 archive=$work/goose.tar.zst
 tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  --exclude='*.setup.json' --exclude='*.irsetup.json' --exclude='*.rsp' \
   -C "$bundle" -cf - . | zstd -q -T1 -3 -o "$archive"
 sha=$(sha256sum "$archive" | cut -d ' ' -f 1)
 registry=ghcr.io/cybermonklabs/legion/ci
