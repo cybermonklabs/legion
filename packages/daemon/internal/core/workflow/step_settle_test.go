@@ -93,6 +93,14 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 			task = e.Inputs.Task
 		case EffectTakeMerge:
 			task = e.Step.Task
+		case EffectBindApproval:
+			// Since S3 the settle's move of an approved review binds that approval, on the pull request
+			// the review's run read, or the task's own where no run is held: one of the issue's own.
+			task = e.Bind.Task
+			if !slices.ContainsFunc(s.Runs, func(r Run) bool { return r.Task == task && r.PullRequest == e.Bind.PullRequest }) &&
+				!slices.ContainsFunc(s.Tasks, func(t Task) bool { return t.ID == task && t.PullNumber == e.Bind.PullRequest }) {
+				faults = append(faults, "it bound an approval on a pull request no run or task of "+s.Issue+" names: "+encoded(e.Bind))
+			}
 		case EffectOpen:
 			if !ownSubject(e.Open.Subject) {
 				faults = append(faults, "it opened an obligation of another issue: "+e.Open.Subject)
