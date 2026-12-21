@@ -46,7 +46,7 @@ func resolveConnectionBudget(env settingValues, set roles.Set, sizes store.PoolS
 	if err := sizes.Check(set); err != nil {
 		return connectionBudget{}, err
 	}
-	perProcess := store.ConnectionsFor(set, sizes)
+	perProcess := store.ConnectionsPerProcess
 	// Compare by division so the product cannot wrap past the budget.
 	if processes > budget/perProcess {
 		product := new(big.Int).Mul(big.NewInt(int64(processes)), big.NewInt(int64(perProcess)))
