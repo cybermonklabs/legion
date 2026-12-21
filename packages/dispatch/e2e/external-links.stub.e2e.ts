@@ -18,7 +18,7 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("an unsafe stored external link is rendered as inert text @pr", async ({ page, scene }) => {
+test("an unsafe stored external link is rendered as inert text", async ({ page, scene }) => {
   await page.goto(`/issues/${scene.issue}`);
   // The issue's links are a row of the header's Details.
   await openIssueDetails(page);

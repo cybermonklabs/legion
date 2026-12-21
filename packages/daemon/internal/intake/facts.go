@@ -2320,8 +2320,20 @@ type GateRegistered struct {
 	RequestAsk              string
 	RequestWaitsOnAgent     bool
 	ReviewedBy              dispatch.Actor
-	Basis                   *record.GateBasis
-	ViewOf                  string
+	// OlderApproval is the person's approval of a version below the latest that a version-mode
+	// read found as the document's newest review (api's olderReview), or nil. Only a version-mode
+	// registration of a deployment that gates a step carries one, on a basis or with none,
+	// including a basis the workflow drops for a root out of the workflow; a hash-mode read
+	// carries its approval through ApprovedVersion (ReadApproval) instead. It is what the read
+	// found, not what the step keeps, which classify.KeptOlderApproval decides, also before the
+	// approval's live event arrives.
+	OlderApproval *record.PersonApproval
+	// OlderChanges is the mark of a person's changes request on a version below the latest,
+	// found as the newest review by that same read, or nil. A stored approval placed before it
+	// was answered by that request, so the step keeps none of it (classify.KeptOlderApproval).
+	OlderChanges *record.EventMark
+	Basis        *record.GateBasis
+	ViewOf       string
 	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
 	// hash-gate verdict, as DispatchArtifact's fields of the same names say: each nil or zero where
 	// the read found none.

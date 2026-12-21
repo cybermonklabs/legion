@@ -363,7 +363,8 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
-	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
+	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
+	t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	if len(l.task.Reruns) > 0 {
 		t.Reruns = slices.Clone(l.task.Reruns)
@@ -526,18 +527,37 @@ func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	return evidence
 }
 
+// LoadedRead is what the loader reads of a task's joined inputs joined, as the record holds them for
+// task: every input in key order (Task.JoinedInputs), and the inputs the read of the task's own head
+// compared, in key order and known, where the record names them under the read's digest
+// (record.ReadCompared): those beside the digest, or, for a digest-only read, the inputs its answer
+// found, where their digest is the read's. Either is known whatever the inputs the task needs when it
+// loads. Otherwise compared is nil and known false, and the loader reads the read by its digest at
+// load (readCompared).
+func LoadedRead(joined map[string]string, task string) (inputs, compared []workflow.Input, known bool) {
+	inputs = inputsOf(joined)
+	if c, ok := record.ReadCompared(joined, task); ok {
+		return inputs, inputsOf(c), true
+	}
+	return inputs, nil, false
+}
+
 // readCompared sets each task's ReadCompared and ReadComparedKnown from the record (the loader's
-// contract of the core's readStands): where the task's read:<task> is main's digest of the inputs an
-// ancestry read of its own head compares at load (record.ReadInputsDigest of
-// record.StoredPlan.ReadInputs over the generation's evidence), the read compared exactly those
-// inputs, so ReadCompared holds them in key order and ReadComparedKnown is true; otherwise, as for a
-// read that compared other inputs or a record with no such key, they are none and false. The record
-// keeps only the digest (record/attestations.go), so the loader compares it here, and the core
-// compares ReadCompared with the inputs the task needs at each point of the step.
+// contract of the core's readStands). A read whose compared inputs the record names under its digest
+// (LoadedRead) is known with them, so the core compares them with the inputs the task needs at each
+// point of the step, a pass of the settle that moved one of those inputs among them. Any other read
+// is known only where its digest is that of the inputs an ancestry read of its head compares at load
+// (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the generation's evidence): the read
+// compared exactly those inputs. Otherwise, as for a read that compared other inputs or a record with
+// no read, they are none and false.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
 		row, ok := stored.TaskOf(tasks[i].ID)
 		if !ok {
+			continue
+		}
+		if _, compared, known := LoadedRead(row.JoinedInputs, row.Task); known {
+			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = compared, true
 			continue
 		}
 		inputs, ready := stored.ReadInputs(row.Task, evidence)

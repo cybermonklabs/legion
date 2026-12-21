@@ -305,7 +305,7 @@ type PlanTask struct {
 	JoinAttempt    int
 	// Reruns is the places of the task's steps whose pass went stale with the approval of its own
 	// pull request, in line order, the first of which runs again in place while the task stands at
-	// its merge (INFRA-3570 S3; R13, R24): plan_tasks.reruns (migration 20261218232801), which the
+	// its merge (INFRA-3570 S3; R13, R24): plan_tasks.reruns (migration 20261221053235), which the
 	// workflow core alone writes (Store.SetTaskReruns). Nil for none.
 	Reruns     []int64
 	HoldReason HoldReason

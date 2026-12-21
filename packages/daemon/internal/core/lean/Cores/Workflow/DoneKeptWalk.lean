@@ -899,11 +899,15 @@ theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true))
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h
   simpa using h.1
 
-theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
-    KeepsPast a (settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' kp_step
   all_goals exact attests_of_guard (by assumption)
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
+    KeepsPast a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by
@@ -917,6 +921,8 @@ theorem KeepsPast.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
 
 /-- info: 'Workflow.KeepsPast.moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsPast.moveOn
+/-- info: 'Workflow.KeepsPast.settlePass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms KeepsPast.settlePass
 /-- info: 'Workflow.KeepsPast.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsPast.settleAttestations
 

@@ -72,7 +72,7 @@ type ReviewDecision struct {
 // (workflow.PullRequest.ResetWhy), and MergerTold the merger's told mark, `<status>@<head>`
 // (workflow.PullRequest.MergerTold). It stores no commit and no approver: Legion reads no earlier
 // approval, and no reset reads who approved. The store keeps it as the jsonb of
-// pull_requests.approval (migration 20261218232801), null for none, and a new generation clears it
+// pull_requests.approval (migration 20261221053235), null for none, and a new generation clears it
 // with the decision.
 type Approval struct {
 	Yes        bool   `json:"yes"`
