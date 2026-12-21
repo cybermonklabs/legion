@@ -22,33 +22,43 @@ import (
 
 // TestADeploymentRolesLateReportOfARemovedStep: two deployment roles of the type testing, linter and
 // checker, both run as phase step. Task t stands at its checker step (step 1). linter-2 worked t's
-// linter step 2 (entry 1, ended), and a plan version then took that step off t's line. Task m runs
-// its own linter step (the role's own claim, entry 2, open), so the linter runs a step at phase step
-// elsewhere. linter-2, still in its turn of t's step, sends a late pass through the completion route.
-// The core reads it on linter-2's own run of t (ownRunOn), not on m's newer linter run, so the step
-// worker is linter-2's and rule 9a refuses the report, unspent: 409 HANDOFF_NOT_CURRENT_STEP, t at its
-// checker step. (main reads m's run and answers HANDOFF_NOT_THE_STEPS_WORKER; legion-v30.25.4's route
-// answers HANDOFF_STALE_ENTRY.) The case where t's linter step still stands after its checker step is
-// rule 9a's own (report_place_route_test.go).
+// linter step 2 (entry 1, ended), and a plan version then took that step off t's line. linter-2,
+// still in its turn of t's step, sends a late pass through the completion route: a report of phase
+// step, the phase t stands in, so the route's late-run fence leaves it to the workflow core. The core
+// reads it on linter-2's own run of t (ownRunOn), and its worker check reads the linter's newest run,
+// as main's does (#11248):
+//   - Where m runs its own linter step (the role's own claim, entry 2, open), that run is the
+//     linter's newest, under another claim, and the core refuses the report 409
+//     HANDOFF_NOT_THE_STEPS_WORKER, its key unspent, t's own row untouched.
+//   - Where m's linter step runs no run yet, linter-2's own run of t is the linter's newest, the
+//     worker check passes it, and rule 9a refuses it, unspent: 409 HANDOFF_NOT_CURRENT_STEP, t at its
+//     checker step.
+//
+// legion-v30.25.4's route answers HANDOFF_STALE_ENTRY. A deployment role's completion carries no
+// report, so the route writes no handoff record to Dispatch. The case where t's linter step still
+// stands after its checker step is rule 9a's own (report_place_route_test.go).
 //
 // The controls: t's own checker reports t's step, and m's own linter reports m's step; each is taken
 // and moves its task.
 //
-// The fault it catches: the place-0 report read on the role's newest run of another task, whose
-// claim is not linter-2's.
+// The faults it catches: the place-0 report read on the role's newest run of another task, whose
+// claim is not linter-2's, and a worker check that reads linter-2's own run where another claim runs
+// the linter's newest.
 func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		removed  bool
+		mRuns    bool
 		from     string
 		wantCode int
 		refusal  string
 		moved    string
 	}{
-		{name: "removed: linter-2's late report", removed: true, from: "linter-2", wantCode: http.StatusConflict,
-			refusal: "HANDOFF_NOT_CURRENT_STEP"},
-		{name: "control: t's own checker reports t's step", removed: true, from: "checker", wantCode: http.StatusOK, moved: "t"},
-		{name: "control: m's own linter reports m's step", removed: true, from: "linter", wantCode: http.StatusOK, moved: "m"},
+		{name: "removed: linter-2's late report, m's linter running the linter's newest run", mRuns: true, from: "linter-2",
+			wantCode: http.StatusConflict, refusal: "HANDOFF_NOT_THE_STEPS_WORKER"},
+		{name: "removed: linter-2's late report, its own run the linter's newest", mRuns: false, from: "linter-2",
+			wantCode: http.StatusConflict, refusal: "HANDOFF_NOT_CURRENT_STEP"},
+		{name: "control: t's own checker reports t's step", mRuns: true, from: "checker", wantCode: http.StatusOK, moved: "t"},
+		{name: "control: m's own linter reports m's step", mRuns: true, from: "linter", wantCode: http.StatusOK, moved: "m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const key = "LEGION-208"
@@ -126,14 +136,13 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 				if err := start(tt.ID, "t", 2, "linter", second, 1, false); err != nil {
 					return err
 				}
-				if err := start(m.ID, "m", 1, "linter", mWorker.token, 2, true); err != nil {
-					return err
+				if tc.mRuns {
+					if err := start(m.ID, "m", 1, "linter", mWorker.token, 2, true); err != nil {
+						return err
+					}
 				}
 				if err := start(tt.ID, "t", 1, "checker", checker.token, 1, true); err != nil {
 					return err
-				}
-				if !tc.removed {
-					return nil
 				}
 				// The plan version: t's linter step leaves its line; t's checker step is its one step.
 				_, err = tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key)
@@ -159,6 +168,7 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 			}
 			before := map[string]string{"t": taskOf("t"), "m": taskOf("m")}
 			from := map[string]liveClaim{"linter-2": reporter, "checker": checker, "linter": mWorker}[tc.from]
+			written := lrWritten(t, h)
 			resp := h.complete(HandoffCompleteRequest{GrantID: from.grant(t), Summary: "clean", Verdict: "pass", Commit: headSHA})
 			after := map[string]string{"t": taskOf("t"), "m": taskOf("m")}
 			if resp.Code != tc.wantCode {
@@ -172,18 +182,28 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 					t.Errorf("%s moved from %q to %q: no report of its step was taken", id, before[id], after[id])
 				}
 			}
+			if got := lrWritten(t, h) - written; got != 0 {
+				t.Errorf("the report wrote %d handoff records to Dispatch, want none: a deployment role's completion carries no report", got)
+			}
 			if tc.refusal == "" {
 				return
 			}
 			body := resp.Body.String()
-			for _, w := range []string{`"code":"` + tc.refusal + `"`,
-				"the linter's completion is not of the run of step 1 of task t of " + key + ", where the task stands; this completion changed nothing"} {
+			words := "the linter's completion is not of the run of step 1 of task t of " + key + ", where the task stands; this completion changed nothing"
+			if tc.refusal == "HANDOFF_NOT_THE_STEPS_WORKER" {
+				words = string(second) + " is a claim of the linter of " + key + ", and " + string(mWorker.token) +
+					" works its step: only that claim's completion reports the step; this completion changed nothing"
+			}
+			for _, w := range []string{`"code":"` + tc.refusal + `"`, words} {
 				if !strings.Contains(body, w) {
 					t.Errorf("the refusal = %s, want it to say %q", body, w)
 				}
 			}
 			if keys := completionKeys(t, h, key); len(keys) != 0 {
-				t.Errorf("completion keys = %q, want none: rule 9a's refusal leaves the key unspent", keys)
+				t.Errorf("completion keys = %q, want none: the core's refusal leaves the key unspent", keys)
+			}
+			if row, held := lrRow(t, h, key, "linter", "t", 0); held && row.Completed() {
+				t.Errorf("t's own (t, 0, linter) row = %+v, want it untouched: the core's refusal records nothing", row)
 			}
 		})
 	}
