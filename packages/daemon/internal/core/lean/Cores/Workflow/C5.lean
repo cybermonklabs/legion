@@ -2606,6 +2606,7 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
   all_goals first
     | (unfold MergeEntered
        intro hd
+       obtain ⟨hr, ha⟩ := hrep hd
        exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
     | (refine ⟨lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default), by assumption, ?_⟩
        obtain ⟨hr, ha⟩ := hrep (by assumption)
