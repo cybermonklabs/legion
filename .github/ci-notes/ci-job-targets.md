@@ -52,9 +52,9 @@ No route selects `ci-inner` tests directly: their wrappers run them.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
 A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, `pr-title`, which checks no text and runs no lint that decides, and `ci-ok`, and skips `targets`, `build` and the test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`. A label added to or removed from a draft starts the same run as a draft's push: one group holds every run of a head, so a label run that skipped its jobs would cancel the push run and post skipped checks that GitHub counts as passes.
-A pull request that is not a draft runs the cheap checks on each push and on each label added or removed: `gate`, `targets` and `pr-title`, and `build` and the test jobs where [the gate](#the-pull-request-gate) decides `check`; the merge queue or a train runs every required test again before the merge.
+A pull request that is not a draft runs the cheap checks on each push and on each label added or removed: `gate`, `targets` and `pr-title`, and `build` and the test jobs where [the gate](#the-pull-request-gate) decides `check`; the merge bot's staging run of each group, or a train, runs every required test again before the merge (a merge group does so only after a rollback to GitHub's merge queue).
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
-The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
+The push trigger names the merge bot's branches alone (below): the bot's staging, or GitHub's merge queue after a rollback, tests a tree before it merges, so a push to main starts no run.
 The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check, and is not a member's squash whose `Train-Run: <run id>` and `Train-Member: #<pull request> <member head sha>` trailers name a passing group-route run of `ci.yaml` that merged that member head (`.github/scripts/main-bypass-check.sh`).
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
@@ -63,7 +63,7 @@ An off-main dispatch must name a work job or `two-builds-previous`, unless it is
 The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: each staging's `automation/merge-bot/<UUIDv7>/<n>`.
 ci-route.sh routes such a push as `group` and refuses a push of any other branch; the bot binds the push run on its own branch, so it starts and cancels no run.
 The run follows the group route's rules, but for a re-run: `private-names` runs on its first attempt alone, ci-ok refuses its re-run attempts (the bot reads attempt 1 alone), its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
-The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
+After a rollback to GitHub's merge queue, its merge group on `gh-readonly-queue/main/` arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
@@ -73,7 +73,7 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 
 A pull request's run of ci.yaml runs the cheap checks on every event of a head that is not a draft, and no approval starts or holds any of them: `gate`, `targets` ([the pull-request selection](#the-pull-request-selection)), `pr-title` with its text check and [the lint that decides](ci-job-lint.md#lint-that-decides), `build` of the targets the change reaches, and the reached fast tests in the `test-arm64`, `test-x86_64` and `test-browser` legs, all under the shared [remote cache](ci-caches.md#the-remote-cache).
 Its `ci-ok` passes only where each of them passed.
-The merge bot's staging run of each group, or the train, runs every required test once more on the tree it lands (a merge group does so only after a rollback to GitHub's merge queue), among them the slow and external tests the pull request left out, so a failure of one of those shows there first.
+The merge bot's staging run of each group, or the train (a merge group only after a rollback to GitHub's merge queue), runs every required test once more on the tree it lands, among them the slow and external tests the pull request left out, so a failure of one of those shows there first.
 `private-names` runs on no pull_request run, and `.github/workflows/private-names.yaml` scans a pull request's head instead ([private names](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request)).
 The merge window's hold is dispatch://INFRA-7964/spec#b-r-ci-gate, whose label `merge-window:held` Dispatch writes and whose switch it holds: while it stands, a run starts no build and no test and posts no passing plain `ci-ok`.
 

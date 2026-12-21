@@ -908,7 +908,7 @@ cmd_ordinary() {
   esac
   # A pull request's legs run the reached fast tests alone: targets.py's pull_request route leaves
   # out each test whose timeout is long or eternal and each external one, and these filters hold
-  # Bazel to the same rule, so the merge group or the train runs those once.
+  # Bazel to the same rule, so the merge bot's staging or the train runs those once.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
   local fast=()
   if fast_only; then

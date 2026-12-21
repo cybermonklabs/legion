@@ -13,7 +13,7 @@
 #                 timeout is short or moderate and that are not tagged external, and the reached
 #                 targets `build` builds. gate, pr-title and ci-ok start; targets, build and every
 #                 test job too unless the pull request is a draft, build and the test jobs only
-#                 where the gate decided check. The merge group or the train runs the rest.
+#                 where the gate decided check. The merge bot's staging or the train runs the rest.
 #   group         a merge_group event; a push of a refs/heads/automation/merge-bot/ branch, the
 #                 merge bot's staging, which ci.yaml's push trigger admits alone; or a
 #                 workflow_dispatch of a refs/heads/force-march/ ref that sjawhar or
