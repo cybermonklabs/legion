@@ -266,6 +266,59 @@ func TestANamedAttestationOrdersWritesByTimeThenAttemptThenEntry(t *testing.T) {
 	}
 }
 
+// earlierAttestationRead is the statement with which every Dispatch before the pull request's
+// fields lists an issue's attestations, copied from main's readAttestations at a181b884
+// (workflowstore/attestations.go:178-191). The release of the task block IDs adds filters to it,
+// never a kind.
+const earlierAttestationRead = `
+	select n.id, n.attributes, written.who, written.at
+	from workflow_tuples t
+	join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+	cross join lateral (
+		select v.who, v.at from workflow_tuples v
+		where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value' and v.asserted
+		order by v.seq desc
+		limit 1
+	) written
+	where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of'
+		and t.from_kind = 'attestation' and t.asserted
+		and ($2::text is null or n.id = $2)`
+
+// A Dispatch rolled back below the pull request's fields reads with its own statement, which lists
+// the attestation that names no pull request and neither of the two that name one: a linked pull
+// request's verdict never reads there as a verdict without a pull request, which a reader would
+// count for the task's own. This build's read, the control, lists all three.
+func TestAnEarlierDispatchListsNoAttestationThatNamesAPullRequest(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	legacy := testerOfA(uuid.NewString())
+	gadgets, widgets := legacy, legacy
+	gadgets.PullRequest, gadgets.ReadHead = &StepPullRequest{Repo: "acme/gadgets", Number: 42}, commitOf("d")
+	widgets.PullRequest, widgets.ReadHead = &StepPullRequest{Repo: "acme/widgets", Number: 42}, commitOf("e")
+	for i, write := range []AttestationWrite{legacy, gadgets, widgets} {
+		putAttestation(t, pool, write, minute(i))
+	}
+	if read := issueAttestations(t, pool, "LEG-1"); len(read) != 3 {
+		t.Fatalf("this build lists %d attestations (%+v), want the one without a pull request and both named ones", len(read), read)
+	}
+	rows, err := pool.Query(context.Background(), earlierAttestationRead, "LEG-1", nil)
+	if err != nil {
+		t.Fatalf("the earlier build's read: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id string
+		var attributes, writer []byte
+		var at time.Time
+		err := row.Scan(&id, &attributes, &writer, &at)
+		return id, err
+	})
+	if err != nil {
+		t.Fatalf("the earlier build's read: %v", err)
+	}
+	if want := []string{attestationOf(legacy, minute(0)).ID}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("the earlier build lists %v, want only the attestation that names no pull request, %v", ids, want)
+	}
+}
+
 // Each field of an attestation is held to its form, and a write outside it is refused naming the
 // field and writes nothing; the same write in its form lands, which is the control.
 func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {
@@ -286,6 +339,8 @@ func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {
 		{"read_head", func(w *AttestationWrite) { w.ReadHead = strings.ToUpper(commitOf("c")) }},
 		{"verdict", func(w *AttestationWrite) { w.Verdict = "approved" }},
 		{"report", func(w *AttestationWrite) { w.Report = "rec-c" }},
+		{"pull_request", func(w *AttestationWrite) { w.PullRequest = &StepPullRequest{Repo: "acme/widgets", Number: -1} }},
+		{"repo", func(w *AttestationWrite) { w.PullRequest = &StepPullRequest{Repo: "acme", Number: 12} }},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			write := testerOfA(uuid.NewString())

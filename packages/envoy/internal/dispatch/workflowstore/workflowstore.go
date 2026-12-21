@@ -45,15 +45,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds and the supertags of the three nodes this store writes, a step's run, a plan and an
+// The kinds and the supertags of the nodes this store writes, a step's run, a plan and an
 // attestation, and the kinds of the nodes their relations reach: the issue each is part of and the
-// handoff a run reported.
+// handoff a run reported. An attestation that names a pull request is a node of
+// KindPullRequestAttestation, and one that names none a node of KindAttestation: every earlier
+// Dispatch reads only KindAttestation, so a build rolled back below the pull request's fields lists
+// none of the named ones, rather than each as a verdict without a pull request.
 const (
-	KindStep        = "step"
-	KindPlan        = "plan"
-	KindAttestation = "attestation"
-	KindIssue       = "issue"
-	KindHandoff     = "handoff"
+	KindStep                   = "step"
+	KindPlan                   = "plan"
+	KindAttestation            = "attestation"
+	KindPullRequestAttestation = "pull_request_attestation"
+	KindIssue                  = "issue"
+	KindHandoff                = "handoff"
 )
 
 // RoleAcceptance is the role of a run that accepts a task's work: the daemon's run of the
