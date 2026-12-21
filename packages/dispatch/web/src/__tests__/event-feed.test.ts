@@ -42,7 +42,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
-import { owesRefresh, refreshQueries } from "../api/query-refresh";
+import { owesRefresh, ownQuery, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
@@ -56,6 +56,7 @@ import {
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
+import { quietConsoleError } from "./act-warnings";
 import { jump, onFakeClock } from "./fake-clock";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -2395,6 +2396,56 @@ test("a batch of twenty live events walks the query cache as often as a batch of
   const twenty = await cacheWalksOfABatch(20);
   expect(one.refreshed).toBe(true);
   expect(twenty).toEqual(one);
+});
+
+// A batch's refresh can throw partway, as an owner's listener that fails does, and the page reports
+// it as a timer's error. The batch still hands over the debts its events heard, so no read stays
+// owed an event's refresh, which the Inbox reads as its answer superseded, until the next batch.
+test("a batch whose refresh throws still drops the debts its events heard", async () => {
+  const client = new QueryClient();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  client.setQueryData(["issue", "CORE-1"], "answer");
+  client.setQueryData(["issues", "project", "CORE"], "answer");
+  const owner = ownQuery(client, ["issue", "CORE-1"], () => {
+    throw new Error("the owner's listener failed");
+  });
+  const reported: string[] = [];
+  const onError = (event: ErrorEvent) => reported.push(event.message);
+  window.addEventListener("error", onError);
+  const logged = quietConsoleError();
+  const hook = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const listing = client
+      .getQueryCache()
+      .find({ exact: true, queryKey: ["issues", "project", "CORE"] });
+    if (listing === undefined) throw new Error("the listing was not cached");
+    const incoming = eventsByType["issue.pull_request_closed"];
+    await onFakeClock(async () => {
+      act(() => onEvent(String(incoming.id), incoming));
+      expect(owesRefresh(client, listing)).toBe(true);
+      await jump(BATCH_WINDOW_MS);
+    });
+    expect(reported).toEqual(["the owner's listener failed"]);
+    expect(owesRefresh(client, listing)).toBe(false);
+  } finally {
+    owner.stop();
+    hook.unmount();
+    logged.mockRestore();
+    window.removeEventListener("error", onError);
+    subscription.mockRestore();
+    client.clear();
+  }
 });
 
 // Each ownerless type this build knows is read, so none offers the reload a type of a later

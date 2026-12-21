@@ -2640,10 +2640,12 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 }
 
 /**
- * The readiness reads of one document's decision blocks (`decisionReadinessQuery`, which the
- * Inbox's early form of a decision draws from) that an event can change: a retirement moves the
- * admission they answer, a version moves a block's node, and an event of an ask on a block moves
- * that node's attributes and the ask it serves.
+ * The readiness reads of decision blocks (`decisionReadinessQuery`, which the Inbox's early form of
+ * a decision draws from) that an event can change: a retirement moves the admission one
+ * document's reads answer, a version moves a block's node, and an event of an ask on a block moves
+ * that node's attributes and the ask it serves. An issue's close or reopen moves the admission of
+ * its documents' reads, read-only while it is closed; a readiness read holds no issue, so every
+ * one is refreshed.
  */
 function blockReadinessTargets(event: DispatchEvent): RefreshTarget[] {
   let document: string | undefined;
@@ -2660,6 +2662,14 @@ function blockReadinessTargets(event: DispatchEvent): RefreshTarget[] {
     case "ask.anchor_refreshed":
       document = event.payload.block_artifact?.id;
       break;
+    case "issue.closed":
+      return [{ queryKey: ["block-readiness"] }];
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return changes === undefined || changes.has("status") || changes.has("closed_at")
+        ? [{ queryKey: ["block-readiness"] }]
+        : [];
+    }
   }
   return document === undefined ? [] : [{ queryKey: ["block-readiness", document] }];
 }
