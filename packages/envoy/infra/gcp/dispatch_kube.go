@@ -200,7 +200,9 @@ func sleepPreStop(seconds int) *corev1.LifecycleArgs {
 
 // Keep the app's apply wait and its startup probes on the same settings. The proxy is a native
 // sidecar: its startup probe must pass before envoy-dispatch starts. The app allows 30 minutes
-// because it migrates the database before listening.
+// because it migrates the database before listening. That migration builds no index on a table
+// larger than 64 MiB: it records the build, and a background job of the serving pods builds it
+// once they serve.
 const (
 	dispatchProxyStartupPeriodSeconds  = 1
 	dispatchProxyStartupTimeoutSeconds = 5
@@ -1174,7 +1176,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,
 	// so a hung proxy is restarted rather than leaving the pod unready for ever. The kubelet probes
 	// from the pod's own node, which the app's NetworkPolicy does not fence. The proxy gets 60
-	// startup attempts; envoy-dispatch gets 30 minutes to migrate before liveness takes over.
+	// startup attempts; envoy-dispatch gets 30 minutes to migrate, which builds no index on a table
+	// larger than 64 MiB, before liveness takes over.
 	// The app Deployment's Create and Update timeouts cover both windows and the old pod's grace
 	// (dispatchAppAwaitSeconds).
 	proxyStartup := &corev1.ProbeArgs{

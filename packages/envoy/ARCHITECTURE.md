@@ -35,6 +35,10 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.
 
+- The release path builds no index on a table larger than 64 MiB: the store's migration runner records the build as owed, and a leased background job of the serving deployment builds it (`internal/dispatch/store/README.md`, "Background index builds").
+  The runner cancels that job's build or drop only where it blocks a relation lock the runner waits for, so a long build goes on across a release that does not need its table.
+  Every build's overdue check reports an index any build declared (`index_build_declarations`), so a roll back to an earlier build still reports an index only a later build declared.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
