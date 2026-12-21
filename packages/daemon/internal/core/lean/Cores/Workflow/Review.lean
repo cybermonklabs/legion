@@ -470,6 +470,16 @@ def markStuckMergeState (st : Stepping) (row : Row) (r : Round) : Stepping × Bo
     else
       ({ st with s.rows := putRow st.s.rows { row with decision := d } }, true)
 
+/-- Recording a merge-state finding writes only the selected review decision. -/
+theorem markStuckMergeState_frame (st : Stepping) (row : Row) (r : Round) :
+    { (markStuckMergeState st row r).1 with s.rows := st.s.rows, s.linked := st.s.linked } = st := by
+  cases st
+  simp only [markStuckMergeState]
+  try dsimp only
+  split
+  · rfl
+  · split <;> rfl
+
 def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
   let (marked, fresh) := markStuckMergeState st row r
   if !fresh then return marked
