@@ -7,7 +7,9 @@ body: |-
   snapshot, stores the count and acknowledges the marks it read in one transaction, then, when
   the count changed, tells the open pages through the live socket's new `backlink_count` view; a
   count equal to the one stored acknowledges its marks and stores and tells nothing. No save waits
-  for a count. A frame that waits for a page's read in flight sends no read while the page is
+  for a count. A process's worker counts a marked issue once its oldest mark is 250 ms old, so a
+  writer's page reads the issue before the count runs beside that read, and a burst of writes to
+  one issue is counted once. A frame that waits for a page's read in flight sends no read while the page is
   hidden, and the page reads at most once when it is shown again.
   A stored read checks a database-local catalog-row stamp first and the full catalog fingerprint
   only on a stamp mismatch; the definition identity and each count pass use the full fingerprint.
