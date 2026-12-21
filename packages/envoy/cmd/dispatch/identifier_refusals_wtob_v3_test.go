@@ -1603,3 +1603,145 @@ func identifierRedactedKey(key string) string {
 	}
 	return key
 }
+
+// ---- WB-45: B's commit refusals state a SHA-256 repository's 64 digits ----
+
+// identifierWB45Routes are the step commit writes whose refusal of a value that is no commit W and
+// B print with their own rule words (workflowstore/write.go:441 at W, :591 at B).
+var identifierWB45Routes = []identifierWToBRouteKey{
+	{http.MethodPut, "/api/v1/issues/{key}/steps/{id}/commit-set"}, {http.MethodPut, "/api/v2/issues/{key}/steps/{id}/commit-set"},
+}
+
+// wtobWB45WWords is W's commitRule (workflowstore/write.go:44 at W). wtobWB45BWords is B's,
+// commitid.Words, which 2d7ace91a9 (#10204) makes contracts.CommitIDRule
+// (internal/contracts/generated.go:694 at B e510ed74); it is held here as a value, so that a change
+// of B's words fails the entry rather than moving it.
+const (
+	wtobWB45WWords = "40 lowercase hexadecimal digits"
+	wtobWB45BWords = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+)
+
+// wtobWB45Refused is the field of a commit-set body that W and B each refuse as no commit, and its
+// value: the first of start_commit and end_commit that is set and is not 40 lowercase hex digits
+// on W, nor 40 or 64 on B. It is false where the two would refuse different fields, or none.
+func wtobWB45Refused(body []byte) (field, value string, ok bool) {
+	var in map[string]any
+	if json.Unmarshal(body, &in) != nil {
+		return "", "", false
+	}
+	hex := func(s string, n int) bool {
+		return len(s) == n && strings.Trim(s, "0123456789abcdef") == ""
+	}
+	first := func(commit func(string) bool) (string, string) {
+		for _, name := range []string{"start_commit", "end_commit"} {
+			if v, _ := in[name].(string); v != "" && !commit(v) {
+				return name, v
+			}
+		}
+		return "", ""
+	}
+	field, value = first(func(s string) bool { return hex(s, 40) })
+	bField, _ := first(func(s string) bool { return hex(s, 40) || hex(s, 64) })
+	return field, value, field != "" && field == bField
+}
+
+// wtobWB45Text is the refusal of field's value, quoted, under a side's rule words.
+func wtobWB45Text(field, quoted, words string) string {
+	return field + " " + quoted + " is not a commit: " + words
+}
+
+// wtobWB45Swapped is right, B's refusal text of field, with B's rule words written as W's, where
+// left is W's exact text for value and right B's: the same value as %q writes it, or, in a W-to-H
+// comparison where the value holds a lone CR, the words the head names such a value by, which the
+// case's own permission then judges.
+func wtobWB45Swapped(mode identifierComparisonMode, field, value, left, right string) (string, error) {
+	if left != wtobWB45Text(field, strconv.Quote(value), wtobWB45WWords) {
+		return "", fmt.Errorf("WB-45 requires W's refusal of %s to be W's text, ending in W's rule words %q", field, wtobWB45WWords)
+	}
+	shown := strconv.Quote(value)
+	if mode == compareWToH && r4StringHoldsLoneCR(value) {
+		shown = strconv.Quote(r4LoneCRWords)
+	}
+	if right != wtobWB45Text(field, shown, wtobWB45BWords) {
+		return "", fmt.Errorf("WB-45 requires B's refusal of %s to be B's text, W's with W's rule words written as B's %q", field, wtobWB45BWords)
+	}
+	return wtobWB45Text(field, shown, wtobWB45WWords), nil
+}
+
+// wtobWB45Answer permits B's 400 STEP_INPUT refusal of a commit-set value that is no commit to
+// state B's rule words where W's states W's, and nothing else: the error is W's with those words
+// alone changed, in W-to-B B's body is W's bytes with them changed and its Content-Length W's plus
+// their difference, and the copy a fresh key stores holds the same change in its JSON and bytes.
+func wtobWB45Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Shape != wtobShapeRefusal || c.Origin != wtobReplayNone && c.Origin != wtobReplayFresh || !wtobOnRoutes(c, identifierWB45Routes) ||
+		c.W.Status != http.StatusBadRequest || c.B.Status != http.StatusBadRequest {
+		return nil
+	}
+	field, value, ok := wtobWB45Refused(c.Request.Body)
+	if !ok {
+		return nil
+	}
+	errorOf := func(v any) (map[string]any, string) {
+		obj, _ := v.(map[string]any)
+		text, _ := obj["error"].(string)
+		return obj, text
+	}
+	rule := wtobRule("WB-45")
+	rule.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		_, lText := errorOf(left)
+		r, rText := errorOf(right)
+		swapped, err := wtobWB45Swapped(cfg.Mode, field, value, lText, rText)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		r = maps.Clone(r)
+		r["error"] = swapped
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$.error", Kind: "compat", Source: "WB-45"})
+		return left, r, false, nil
+	}
+	if c.Mode == compareWToB {
+		delta := len(wtobWB45BWords) - len(wtobWB45WWords)
+		rule.WireCheck = func(left, right identifierObservedAnswer, _ *identifierComparisonResult) error {
+			want := bytes.Replace(left.Body, []byte(wtobWB45WWords), []byte(wtobWB45BWords), 1)
+			if bytes.Count(left.Body, []byte(wtobWB45WWords)) != 1 || !bytes.Equal(right.Body, want) {
+				return fmt.Errorf("WB-45 requires B's %d-byte refusal to be W's %d bytes with W's rule words written as B's, %d bytes longer", len(right.Body), len(left.Body), delta)
+			}
+			return nil
+		}
+		rule.HeaderChecks["Content-Length"] = wtobHeader("WB-45", "Content-Length", []string{strconv.Itoa(len(c.W.Body))}, []string{strconv.Itoa(len(c.W.Body) + delta)})
+	}
+	out.Answer = append(out.Answer, rule)
+	key, _, b, ok := wtobKeyRows(c)
+	if !ok || c.Origin != wtobReplayFresh || b["response"] == nil {
+		return nil
+	}
+	at := wtobKeyPath(key, "response")
+	stored := wtobRule("WB-45")
+	stored.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		lStored, lOK := left.(map[string]any)
+		rStored, rOK := right.(map[string]any)
+		if !lOK || !rOK {
+			return nil, nil, false, fmt.Errorf("WB-45 stored answers must be decoded on both sides, got left=%T right=%T", left, right)
+		}
+		_, lText := errorOf(lStored["json"])
+		rJSON, rText := errorOf(rStored["json"])
+		swapped, err := wtobWB45Swapped(cfg.Mode, field, value, lText, rText)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("stored answer: %w", err)
+		}
+		raw, isRaw := rStored["raw"].(identifierRawJSONBytes)
+		if !isRaw || bytes.Count(raw, []byte(wtobWB45BWords)) != 1 {
+			return nil, nil, false, fmt.Errorf("WB-45 requires B's stored answer as JSON bytes that state B's rule words once")
+		}
+		rJSON = maps.Clone(rJSON)
+		rJSON["error"] = swapped
+		newRight := maps.Clone(rStored)
+		newRight["json"], newRight["raw"] = rJSON, identifierRawJSONBytes(bytes.Replace(raw, []byte(wtobWB45BWords), []byte(wtobWB45WWords), 1))
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "compat", Source: "WB-45"})
+		return lStored, newRight, false, nil
+	}
+	out.Paths = append(out.Paths, identifierWToBPathRule{At: at, Rule: stored})
+	return nil
+}
+
+func wtobWB45Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
