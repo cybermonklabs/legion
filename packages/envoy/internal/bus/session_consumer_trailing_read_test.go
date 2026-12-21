@@ -115,7 +115,7 @@ func TestARestartKeepsAConsumerWhoseNextSequenceIsPastOnlyATrailingRead(t *testi
 // again until a read catches it up (pastStreamEnd). A restart that took the trailing reads as the
 // stream's end would repair the consumer at the stream's first sequence, and the session would be
 // handed again the two messages it acked before the one it awaits.
-func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t *testing.T) {
+func TestARestartResetsAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)
 	const session = "ses_trailing_awaiting"
@@ -125,7 +125,7 @@ func TestARestartCreatesAConsumerAwaitingAnAckAtItsFloorPastOnlyATrailingRead(t 
 	setTrailingReads(consumers, trailingFor)
 	start := restartAtFloor(t, consumers, session)
 	if start.StartSeq != stored[2] || start.Clamped {
-		t.Errorf("RestartAtFloor of a consumer awaiting an ack on %d = %+v; want it created again at %d, not clamped", stored[2], start, stored[2])
+		t.Errorf("RestartAtFloor of a consumer awaiting an ack on %d = %+v; want it reset at %d, not clamped", stored[2], start, stored[2])
 	}
 	pull := pullSession(t, consumers, session)
 	requireNext(t, pull, stored[2],

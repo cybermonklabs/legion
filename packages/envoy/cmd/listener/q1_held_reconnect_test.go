@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -74,13 +73,13 @@ const (
 // every wait of the test is for a fact, within the test's deadline (testwait), and the hub's hold
 // is the only forcing. No client or store a registration's path uses carries a bound of the
 // test's (heldReconnectRig): the listener's main client, its session consumers' client and its
-// interest and session stores keep the product's request waits, clocks and start guards, and the
-// routes and the consumer calls arm their bounds on the machine's clock, as a deployed listener
-// does. So a registration still waiting at the end of its budget, for the session's lock or for the
-// hub's return, answers 503 and counts. The test asserts no time: each trial logs how long after
-// each send the listener's connections were up again (awaitConnections), at nats.go's first
-// reconnect attempt after the restore, which a client of one server makes one reconnect wait
-// after its drop (connect.go's ReconnectWait, one second).
+// interest, session and known-session stores keep the product's request waits, clocks and start
+// guards, and the routes and the consumer calls arm their bounds on the machine's clock, as a
+// deployed listener does. So a registration still waiting at the end of its budget, for the
+// session's lock or for the hub's return, answers 503 and counts. The test asserts no time: each
+// trial logs how long after each send the listener's connections were up again
+// (awaitConnections), at nats.go's first reconnect attempt after the restore, which a client of
+// one server makes one reconnect wait after its drop (connect.go's ReconnectWait, one second).
 //
 // It prints, at its end, at column one on standard output (not through t.Logf, whose lines go test
 // indents), each line once: the count of the 960 first registrations of its 30 trials that
@@ -188,9 +187,13 @@ type heldRegistration struct {
 // listener's NATS connections through a hold (testnats.ReplyHold), and with no bound of the test's
 // on any client or store a registration's path uses. Its main client and its session consumers'
 // client are connected with no option but the stream's replica count, so their request waits,
-// clocks and start guards are the product's. Its interest and session stores take the harness's
-// stores (newListenerDeliveryHarnessAt) on the machine's clock, with the harness's waits to the
-// shared give-up put back to the product's (a request wait of zero keeps it). Its routes arm their
+// clocks and start guards are the product's. Its interest and session stores are the harness's on
+// the machine's clock, opened with no request wait of the harness's
+// (newListenerDeliveryHarnessOnProductWaits), so each keeps its own. Its known-session store is
+// opened on the main client as the listener's main opens it, with no option on its clock or its
+// waits, and main's hooks move it with that client's connection events; the rig waits until it
+// serves, so each registration makes the store's admission read and record write
+// (subscribeHandler, answerRegistration) that a deployed listener's does. Its routes arm their
 // bounds on budgets, the machine's clock, and its consumer calls on the machine's clock too, as no
 // holdRouteBounds puts them on a fake.
 func heldReconnectRig(t *testing.T, budgets clock.Clock) (*sessionConsumerRig, *testnats.ReplyHold, *bus.Client) {
@@ -201,7 +204,23 @@ func heldReconnectRig(t *testing.T, budgets clock.Clock) (*sessionConsumerRig, *
 		t.Fatalf("connect the listener through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	harness := newListenerDeliveryHarnessAt(t, client, time.Now, []store.OpenOption{store.WithRequestWait(0)}, session.WithSessionRequestWait(0))
+	harness := newListenerDeliveryHarnessOnProductWaits(t, client, time.Now)
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+		session.WithKnownSessionLogger(harness.config.logger.Slog()),
+		session.WithKnownSessionTouches(knownTouchSessions(harness.sessions, "test-machine")),
+		session.WithKnownSessionCounters(newProductionCheckCounters(harness.metrics).knownSessions()))
+	if err != nil {
+		t.Fatalf("open the known-session store through the hold: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+	// Opened, not WaitForCacheReady, which answers at once while the bucket is not open: an open
+	// the store's own retry makes after a first attempt that ran out of its wait is waited for too.
+	testwait.Until(t, "the known-session store to serve its first read of the bucket (the last read is whether it did)", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
+	client.AddDisconnectHook(known.Disconnected)
+	client.AddReconnectHook(knownSessionMoveHook(known, harness.config.logger))
 	delivery, err := connectSessionDelivery([]string{hold.URL()},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
 		client, harness.config.logger)
@@ -211,7 +230,7 @@ func heldReconnectRig(t *testing.T, budgets clock.Clock) (*sessionConsumerRig, *
 	t.Cleanup(delivery.close)
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config, clock: budgets}
+	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, known: known, consumers: delivery, delivery: &harness.config, clock: budgets}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux}, hold, client

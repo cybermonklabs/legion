@@ -191,7 +191,7 @@ func (s *SessionConsumers) fenceOwns(sessionID string, info *jetstream.ConsumerI
 	if err := consumernames.OwnsFamily(consumernames.SessionFamily, sessionID, info); err != nil {
 		s.logger.Warn("bus: the fence of a session refused a consumer its record names that is not the session's own; nothing is sent to it",
 			slog.String("session_id", sessionID), slog.String("consumer", info.Name), slog.String("error", err.Error()))
-		return err
+		return s.freshAnswer(sessionID, err)
 	}
 	return nil
 }

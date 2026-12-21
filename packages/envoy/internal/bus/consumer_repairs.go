@@ -451,7 +451,7 @@ func (run *repairRun) failed(cause, err error) (SessionConsumerStart, bool, erro
 
 // repairCalls are the consumer calls of the fixed mode's repair of consumer name of sessionID under
 // its claim (consumerRepairs): the info read, with the past-end judgement atFloor makes against a
-// stream read joined before it (pastStreamEnd); the delete by name, which leaves startSeq pending
+// stream read joined before it (judgeEnd); the delete by name, which leaves startSeq pending
 // until a create at it is confirmed, reports the loss passedOver counted once the delete landed,
 // and reads back one whose answer did not come (reportUnansweredDelete); and the create at
 // startSeq, which create clamps to the stream's first sequence for a start past the end, or at the
@@ -469,17 +469,11 @@ func (s *SessionConsumers) repairCalls(sessionID, name string, filters []string,
 			if err != nil {
 				return nil, false, err
 			}
-			state, err := stream.wait(ctx)
+			_, judged, err = s.judgeEnd(ctx, sessionID, info, stream)
 			if err != nil {
 				return nil, false, err
 			}
-			next := ackFloor(info) + 1
-			read, past, err := s.pastStreamEnd(ctx, sessionID, state, next)
-			judged = nil
-			if err == nil && past {
-				judged = &judgedEnd{seq: next, read: read}
-			}
-			return info, past, err
+			return info, judged != nil, nil
 		},
 		delete: func(ctx context.Context) error {
 			s.setPendingStart(name, startSeq)

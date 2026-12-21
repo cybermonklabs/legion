@@ -65,14 +65,29 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 }
 
 // The known-session writes answer the loss; the next request reads their landed
-// record. Reaper reads and deletes fail only that pass, and its next pass continues.
+// record. Reaper reads and deletes fail only that pass, and its next pass continues. A
+// registration's write (RecordRegistrationWithin) whose reply the drop lost reads the bucket's
+// leader, which answers while the connection is down that it is reconnecting, so the write answers
+// ErrPrincipalUnrecorded over that read's failure, an answer the registration route sends again;
+// the write sent again once the connection is back (RecordRegistrationAgainWithin) is refused at
+// the admission's revision, reads the leader naming its principal, and answers ErrRecordStands
+// beside ErrRecordWrittenSince, leaving the record the lost write landed.
+//
+// The controls of the registration's write: RecordRegistrationWithin answering the write's failure
+// with no read of the leader (readAfterFailedWrite) answers the loss alone, and
+// RecordRegistrationAgainWithin with no read of the leader after its refused compare-and-swap
+// answers ErrPrincipalUnrecorded.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"clearPrincipal", "writeWithin create", "writeWithin keep update", "writeWithin admission update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
+	for _, name := range []string{"clearPrincipal", "writeWithin create", "writeWithin keep update", "writeWithin admission update", "RecordRegistrationWithin", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newSessionLossRig(t)
 			const sessionID = "ses_caller_loss"
+			if name == "RecordRegistrationWithin" {
+				loseRegistrationWrite(t, r, sessionID)
+				return
+			}
 			if name == "clearPrincipal" || name == "writeWithin create" || name == "writeWithin keep update" || name == "writeWithin admission update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
 				known.StopWatch() // Only the caller under test reads or writes this bucket now.
@@ -189,6 +204,38 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				t.Fatalf("next caller: %v", err)
 			}
 		})
+	}
+}
+
+// loseRegistrationWrite loses the reply of a registration's compare-and-swap of sessionID's record
+// with its connection and requires the recovery the registration route makes of it: the write's
+// own read of the bucket's leader (RecordRegistrationWithin), and the write the route sends again
+// for an answer the loss left unsettled (RecordRegistrationAgainWithin) once the connection is back.
+func loseRegistrationWrite(t *testing.T, r *sessionLossRig, sessionID string) {
+	known := openKnownOn(t, r.client.Connection(), time.Now)
+	known.StopWatch() // Only the caller under test reads or writes this bucket now.
+	record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first"}, Principal: "service-one", PrincipalRecorded: true}
+	if err := register(t, known, record); err != nil {
+		t.Fatal(err)
+	}
+	admission, err := known.AdmitRegistration(r.ctx, sessionID, record.Principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Topics = []string{"notifications.next"}
+	err = r.lose(t, "$KV."+bus.KnownSessionBucket+"."+sessionID, func() error {
+		return known.RecordRegistrationWithin(r.ctx, admission, record)
+	})
+	if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, bus.ErrReconnecting) || errors.Is(err, ErrRecordStands) {
+		t.Fatalf("the registration's write whose reply the drop lost answered %v; want ErrPrincipalUnrecorded over its leader read's reconnecting answer", err)
+	}
+	err = known.RecordRegistrationAgainWithin(r.ctx, r.ctx, admission, record)
+	if !errors.Is(err, ErrRecordStands) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrPrincipalUnrecorded) {
+		t.Fatalf("the registration's write sent again answered %v; want ErrRecordStands beside ErrRecordWrittenSince", err)
+	}
+	got, found, err := known.Read(r.ctx, sessionID)
+	if err != nil || !found || len(got.Topics) != 1 || got.Topics[0] != "notifications.next" || !got.PrincipalRecorded || got.Principal != record.Principal {
+		t.Fatalf("the record after the lost write and the write sent again: %+v, %t, %v; want the lost write's topics and its principal recorded", got, found, err)
 	}
 }
 
