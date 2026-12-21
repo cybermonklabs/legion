@@ -530,3 +530,54 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 		t.Fatalf("the incomplete first rollup prevented the later page from being written: %q, %v", head, err)
 	}
 }
+
+func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	const member = 900
+	r, fake := newReadinessTestReconcile(t)
+	pull := func(n int, base string) map[string]any {
+		p := readinessTestPull("UNKNOWN", base)
+		p["number"], p["headRefName"], p["headRefOid"] = n, fmt.Sprintf("branch-%d", n), fmt.Sprintf("head-%d", n)
+		p["baseRef"] = map[string]any{"target": map[string]any{"oid": base}}
+		return p
+	}
+	seedWindowHead(t, ctx, r.pool, repo, member, "main")
+	fake.pulls = []map[string]any{pull(member, "base")}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+		values ($1, gen_random_uuid(), gen_random_uuid(), 'base', $2::jsonb, '[]', 'passed')`,
+		repo, `[{"number":900,"head":"head-900"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+		select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1,$2::integer) n on conflict do nothing`,
+		repo, windowRepairReads+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_invalidated_at)
+		select $1, n, 'head-' || n, jsonb_build_object('head','head-' || n,'read_at',now() - interval '1 minute'), now()
+		from generate_series(1,$2::integer) n on conflict (repo, number) do update
+		set github_readiness=excluded.github_readiness, github_readiness_invalidated_at=excluded.github_readiness_invalidated_at`,
+		repo, windowRepairReads+1); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= windowRepairReads+1; n++ {
+		fake.direct[n] = pull(n, "base-2")
+	}
+	fake.direct[member] = pull(member, "base-2")
+	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{repo},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	push := windowBodyEnvelope(t, "staging-base", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
+	if _, err := in.route(ctx, nil, push); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var base string
+	if err := r.pool.QueryRow(ctx, `select github_readiness->>'base' from pull_request_window_facts
+		where repo=$1 and number=$2`, repo, member).Scan(&base); err != nil || base != "base-2" {
+		t.Fatalf("the staging member waited behind older repairs: base %q, %v", base, err)
+	}
+}
