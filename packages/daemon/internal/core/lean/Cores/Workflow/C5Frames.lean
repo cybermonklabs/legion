@@ -119,7 +119,7 @@ theorem stalePlaces_testing {s : State} {t : Task} {testing : Bool} {p : Int64} 
     simp only [List.mem_filter] at h ⊢
     refine ⟨placesFrom_mono ?_ _ _ _ h.1, h.2⟩
     intro step hs
-    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.true_and] at hs ⊢
+    simp only [typedStaleStep, Bool.and_eq_true, Bool.or_eq_true, Bool.true_and] at hs ⊢
     obtain ⟨h1, h2⟩ := hs
     refine ⟨h1, ?_⟩
     rcases h2 with h2 | ⟨-, h3⟩
@@ -228,8 +228,8 @@ def DirectReportPlaceCandidate (s : State) (r : Report) (task : String) (place :
 
 def reportEvidence (s : State) (r : Report) : List Attestation :=
   if Case.current s r && s.attests then
-    ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r
-      (Case.current s r) (Case.late s r)).1).foldl putAttestation s.evidence
+    ((attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+      (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).1).foldl putAttestation s.evidence
   else s.evidence
 
 def ExistingFailedAttestedPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
@@ -261,12 +261,10 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
     (place = source.«at» + 1 ∨
       (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 
-/-- A task that runs and waits for its attestation, or for a verifying whose end a `Settle` releases first
-(`releaseVerifying`, LEGION's ruling (a)), can move on to the place after its own. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
-      (target.wait = WaitAttestation ∨ target.wait = WaitVerifying) ∧ place = target.«at» + 1
+      target.wait = WaitAttestation ∧ place = target.«at» + 1
 
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 
@@ -338,10 +336,9 @@ theorem rerunEntry_of_linked {s : State} {t : Task} {p : Int64} (h : Linked s t)
   · exact ⟨o, ho, hid, Or.inr hp⟩
 
 /-- S3 (INFRA-3570 spec v109, R27; the plan's 1.4 row 3; LEGION, 2026-12-17 23:31Z, points 1-3): the widened
-`pull_request` event (`cause` not `""`) settles the round of the task it names (`roundAfter`), after the review's own
-move (`reviewOn`'s return at the merge, which may return the task's failed inputs, the task among them), and the
-round's settle may move that task again from wherever the review put it: on, back to a return target, or its step
-again. So the event may enter the task it names at any place of its line. A moot still needs its cause in the step's
+`pull_request` event (`cause` not `""`) updates the task's pull request facts and may settle its recorded completion
+(`roundAfter`). A GitHub review does neither. Settlement can enter the affected task at its next place or its return
+target, or retry its step. An obligation can be mooted only when its cause is recorded in the step's
 own effects (an owe, an `await_agent` or a `take_merge` of that task, place and role, or the merge-base cause), and that
 per-effect cause is what keeps each moot tied to an entry this step made. The restatement INFRA-6532 S3's owner
 approved on 2026-12-18. -/

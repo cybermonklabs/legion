@@ -7,8 +7,8 @@ import Cores.Workflow.Witnesses.Round
 `stuckRound` is the copy's without its check of the told mark (the line
 `if !answered && d.stuck.contains word then return st`), which is the rule before N2 for every cause but the merge
 state, and `settleRound` reaches it. On an undecided round already told for its head and cause (`undecided@h2` on the
-reviewer's row), settled at a review that is not the reviewer's answer, the planted settle tells the owner a second
-review-stuck notice.
+reviewer's row), settled after GitHub's merge state is read, the planted settle tells the owner a second review-stuck
+notice.
 
 - `refutes`: `SettleTellsOnce` refuses this settle (G3; INFRA-3570 spec v109, R27, "A stuck round": "Legion tells the
   owner once for each head and cause"; N2).
@@ -64,14 +64,16 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      let told := tellRejection st t row r.other
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
       if reviewRerun t then
         return rerunPassed told ti (rolePlace t Reviewer) worked
       return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       st := clearReruns st ti
     return returnWork st ti 0 carried r.body ended worked
@@ -92,10 +94,10 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
 /-- The reviewer's decision: none, the round already told undecided at `h2`. -/
 def told : ReviewDecision := { (default : ReviewDecision) with stuck := ["undecided@h2"] }
 
-/-- Task `a` at its review, the reviewer completed at `h2` with no decision, told undecided at `h2`. -/
-def state : Stepping := stepping (withRow (at_ 2 1 MergeStateClean) told)
+def row : Row := { Workflow.Witnesses.Round.reviewRow told with completed := 200 }
 
-def row : Row := reviewRow told
+/-- Task `a` at its review, the reviewer completed at `h2` with no decision, told undecided at `h2`. -/
+def state : Stepping := stepping { at_ 2 1 MergeStateClean with rows := [row] }
 
 /-- The round of `state` on `row`. -/
 def round : Round := reviewRound state.s (state.s.tasks.getD 0 default) row 300
@@ -106,7 +108,7 @@ theorem fires :
     round.outcome = .roundStuck ∧ round.cause = .stuckUndecided ∧ row.decision.stuck.contains (stuckWord round) = true ∧
     (if round.other > 0 then (state.s.linked.getD (round.other - 1) default).decision.stuck
      else (rowAt state.s.rows row.task row.place row.role).decision.stuck).contains (stuckWord round) = true ∧
-    ((settleRound state 0 row byOtherReview 300 default default default).effects.drop state.effects.length).any
+    ((settleRound state 0 row byMergeState 300 default default default).effects.drop state.effects.length).any
       (fun f => f.kind == EffectNotice) = true := by
   decide +kernel
 
@@ -114,14 +116,17 @@ theorem fires :
 theorem refutes : ¬ SettleTellsOnce settleRound := fun h => by
   obtain ⟨h1, h2, h3, h4, h5⟩ := fires
   obtain ⟨f, hf, hk⟩ := List.any_eq_true.mp h5
-  exact h state 0 row byOtherReview 300 default default default h1
+  exact h state 0 row byMergeState 300 default default default h1
     (fun hc => absurd (h2.symm.trans hc : StuckCause.stuckUndecided = .stuckMergeState) (by decide))
     (by decide) h3 h4 f hf (by simpa using hk)
 
-theorem control : SettleTellsOnce Workflow.settleRound := settleRound_tells_once
+theorem control :
+    SettleTellsOnce (fun st ti r by_ at_ c n w => Workflow.settleRound st ti r by_ at_ c n w 0) :=
+  settleRound_tells_once
 
 /-- The control on the same round: the copy adds no effect. -/
-theorem control_here : (Workflow.settleRound state 0 row byOtherReview 300 default default default).effects = [] := by
+theorem control_here :
+    (Workflow.settleRound state 0 row byMergeState 300 default default default 0).effects = [] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.RoundToldTwice.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
