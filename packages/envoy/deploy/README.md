@@ -212,10 +212,11 @@ its standard output. Its Compose reads give up after 60 s, by name; `scripts/up-
 by a person at a terminal, nothing unattended calls it, and its Compose calls have no time limit.
 
 `compose/.env` owns `ENVOY_IMAGE_TAG` for the deployer. It saves a healthy deployment as
-`<revision>@sha256:<digest>` in that setting, so later Compose starts use the same image even if
-the commit tag or `latest` moves. Ordinary tags still work: if the file names just the promoted
-revision, the deployer leaves that deployment in place. An inherited `ENVOY_IMAGE_TAG` does not
-override the file for the deployer. It writes `ENVOY_IMAGE_TAG` and its schema record
+`<revision>@sha256:<digest>` in that setting. Later Compose starts use the same image even if the
+commit tag or `latest` moves, unless `ENVOY_IMAGE_TAG` from the shell overrides the file. If the
+file names just the promoted revision, the deployer leaves it in place: that tag stays mutable
+until the next successful auto-deploy saves a pin. The deployer itself ignores an inherited
+`ENVOY_IMAGE_TAG`. It writes that setting and its schema record
 `ENVOY_IMAGE_SCHEMA` through a staging file beside the env file, `compose/.env.stage.XXXXXX`
 (mode 0600), renamed over it; the deployer removes that file when it exits, and a deployer killed
 by SIGKILL, which it cannot see, leaves it, under a name git ignores. The deployer sweeps such files

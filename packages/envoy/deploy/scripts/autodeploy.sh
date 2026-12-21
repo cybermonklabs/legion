@@ -464,13 +464,15 @@ newest_published_main() {
   # and moves it only for commits whose tree was tested by a passing CI run.
   # Read the digest and revision of the same index in one response. The revision is not a
   # pull reference: an off-main build can overwrite that commit's tag.
+  # Put the annotation first: older Buildx treats templates starting with `{{.Manifest` as
+  # requests for its human-readable report.
   if ! latest=$(timeout 60 docker buildx imagetools inspect \
-    --format '{{.Manifest.Digest}}@{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' "$IMAGE:latest" 2>/dev/null); then
+    --format '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}@{{.Manifest.Digest}}' "$IMAGE:latest" 2>/dev/null); then
     log "could not read latest image" >&3
     return 1
   fi
-  latest_digest=${latest%%@*}
-  latest_sha=${latest#*@}
+  latest_sha=${latest%@*}
+  latest_digest=${latest##*@}
   if [[ -z "$latest_sha" ]]; then
     log "latest image has no readable revision annotation" >&3
     return 1
@@ -482,7 +484,7 @@ newest_published_main() {
   # Verify the revision is on main's history.
   while IFS= read -r sha; do
     if [[ "$sha" == "$latest_sha" ]]; then
-      printf '%s@%s\n' "$latest_sha" "$latest_digest"
+      printf '%s\n' "$latest"
       return 0
     fi
   done < <(jj -R "$REPO" log -r 'ancestors(main@origin, 30)' --no-graph -T 'commit_id ++ "\n"')

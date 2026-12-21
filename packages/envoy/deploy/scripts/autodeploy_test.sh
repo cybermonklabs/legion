@@ -168,9 +168,14 @@ case "$1" in
       '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}')
         printf '%s' "$revision"
         ;;
-      '{{.Manifest.Digest}}@{{index .Manifest.Annotations "org.opencontainers.image.revision"}}')
+      '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}@{{.Manifest.Digest}}')
         digest=$(jq -r '.digest // ""' "$mf") || exit 1
-        printf '%s@%s' "$digest" "$revision"
+        printf '%s@%s' "$revision" "$digest"
+        ;;
+      '{{.Manifest'*)
+        # Older Buildx emits its text report, not template values, for this prefix.
+        digest=$(jq -r '.digest // ""' "$mf") || exit 1
+        printf 'Name: %s\nMediaType: application/vnd.oci.image.index.v1+json\nDigest: %s\n\nManifests:\n' "$6" "$digest"
         ;;
       *) exit 1 ;;
     esac
@@ -223,6 +228,11 @@ case "$1" in
     esac
     printf '%s\n' "$*" >>"$AUTODEPLOY_TEST_LOG"
     if [[ -n "${AUTODEPLOY_TEST_REGISTRY_LOG:-}" && (" $* " == *" pull "* || " $* " == *" up "*) ]]; then
+      if ! { [[ $# == 8 && "$6" == pull && "$7" == -q && "$8" == dispatch ]] ||
+             [[ $# == 9 && "$6" == up && "$7" == -d && "$8" == --no-deps && "$9" == dispatch ]]; }; then
+        printf 'unexpected Dispatch pull or start: %s\n' "$*" >&2
+        exit 1
+      fi
       # Ask real Compose which image this command selects, then resolve that reference in the
       # fake registry: the mutable SHA tag and the promoted digest select different manifests.
       image_config=$("$AUTODEPLOY_TEST_REAL_DOCKER" "${@:1:5}" config --format json) || exit 1
@@ -1181,6 +1191,15 @@ if [[ -s "$log" || -s "$argv" ]] || ! grep -qx 'ENVOY_IMAGE_TAG=new-image' "$com
   fail 'a deployed tag already matching the promoted revision was not a no-op'
 fi
 printf 'PASS: an ordinary deployed tag matching the promoted revision is left as-is\n'
+
+fresh_env
+with_line ENVOY_IMAGE_TAG "ENVOY_IMAGE_TAG=new-image@$candidate_digest"
+: >"$registry_log"
+output=$(AUTODEPLOY_TEST_REGISTRY_LOG="$registry_log" AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once) ||
+  fail "deployer exited $? with the same revision but a different digest"
+[[ $(<"$registry_log") == "$expected" && $(compose_dispatch_image) == "$promoted_image" ]] ||
+  fail 'deployer did not replace the different digest for the same revision'
+printf 'PASS: the same revision with a different pinned digest is replaced by the promoted image\n'
 
 previous_digest=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 previous_ref="old-image@$previous_digest"
