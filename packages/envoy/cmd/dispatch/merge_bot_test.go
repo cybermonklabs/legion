@@ -1,17 +1,23 @@
 package main
 
 import (
+	"io"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
@@ -58,6 +64,51 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 	if group, held, err := records.LastGroup(t.Context(), "acme/gadgets"); err != nil || held {
 		t.Fatalf("the bot recorded %+v (%t, %v) for acme/gadgets, which is off; want nothing", group, held, err)
+	}
+}
+
+func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const appID = 4242
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
+		(repo,default_branch,base_sha,required_checks,merge_queue,github_readiness_complete_at)
+		values($1,'main','base','{merge-window}',true,clock_timestamp())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int64
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/app" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		reads.Add(1)
+		_, _ = io.WriteString(w, `{"id":4242,"slug":"native-writer"}`)
+	}})
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.native-writer", PEM: pem}, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := mergeWindowEvaluator(bootConfig{}, pool, client, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil)
+	p := mergewindow.PullRequest{Number: 7, Head: "head", BaseRef: "main"}
+	mergewindowtest.SetGitHubInputs(&p, "base")
+	p.GitHubReadiness.Rules.Required = []string{mergewindow.CheckRunName}
+	for range 2 {
+		s, err := e.Load(t.Context(), repo, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{appID, appID + 1} {
+			p.GitHubReadiness.Rules.Checks.CheckApps[mergewindow.CheckRunName] = []int64{id}
+			if got := mergewindow.GitHubAdmission(p, "base", s.Producer); got.Ready != (id == appID) {
+				t.Fatalf("App %d, producer %+v: readiness %+v", id, s.Producer, got)
+			}
+		}
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("the client read its GitHub App %d times, want 1", got)
 	}
 }
 
