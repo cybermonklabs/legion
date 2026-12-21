@@ -779,6 +779,7 @@ go_library(
         "search_records_read.go",
         "search_records_sweep.go",
         "search_request.go",
+        "seed_events.go",
         "server.go",
         "server_comments_state.go",
         "server_delivery_state.go",

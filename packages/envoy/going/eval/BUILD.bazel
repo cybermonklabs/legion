@@ -38,6 +38,7 @@ go_library(
 go_test(
     name = "eval_test",
     srcs = [
+        "check_test.go",
         "grade_test.go",
         "render_test.go",
         "tasks_test.go",
@@ -48,6 +49,7 @@ go_test(
         "//packages/contracts:fixtures/shown-values.json",  # keep
     ],
     embed = [":eval"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/dispatch/auth",
@@ -65,11 +67,4 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    ["seed.json"],
-    visibility = ["//packages/envoy/going/agent:__pkg__"],
 )
