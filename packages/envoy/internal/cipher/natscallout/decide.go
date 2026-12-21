@@ -6,21 +6,19 @@
 // CONNECT's token field and, in its signature field, a proof of the key the token is bound to over
 // the server's own per-connection nonce (ciphertoken.VerifyConnectionProof); it is answered with
 // its own delivery channel and nothing of another session's (natsgrant.Session), and refused while
-// Dispatch holds the person its token names (decideSession). A service sends user "service"
-// (natscred.ServiceUser), or user "stepdown" (natscred.StepDownUser) for its account's stepdown
-// entry, and its platform identity token as the password: a projected Kubernetes ServiceAccount
-// token or a VM's Google identity token, which the broker already verifies for its own callers;
-// it is answered with its kind's grant, for the entry BROKER_NATS_SERVICES lists its account under
-// for the user it sent (config.ParseNATSServices, config.NATSService.Users), so one account named
-// in a stepdown entry and in an entry of another kind holds one of the two grants on each
-// connection. The operator's entry is also asked for by the hold's census user and by each store
-// account's operator user, each admitted only while the writer hold is held (decideOperator).
-// ClickHouse's NATS reader, Redpanda Connect, sends user "clickhouse" (natscred.ClickHouseUser)
-// and, as the password, a NATS user JWT that the issuer BROKER_NATS_CLICKHOUSE_ISSUER names signed,
-// a bearer as a service's platform token is; it is answered with natsgrant.ClickHouse
-// (decideClickHouse). Every other connection is refused. Each user is placed in the account that
-// BROKER_NATS_ACCOUNT names, unless the layout step its server's tags name places it elsewhere
-// (requestLayout), and the hold's census user always in the system account.
+// Dispatch holds the person its token names (decideSession). A service sends the CONNECT user
+// for its profile (config.NATSService.Users) and its platform token as the password: a projected
+// Kubernetes ServiceAccount token or, where the profile allows, a VM's Google identity token.
+// The broker verifies that token and answers with the one grant whose entry in
+// BROKER_NATS_SERVICES matches the verified account and the requested user. The operator's entry
+// is also asked for by the hold's census user and by each store account's operator user, each
+// admitted only while the writer hold is held (decideOperator). ClickHouse's NATS reader, Redpanda
+// Connect, sends user "clickhouse" (natscred.ClickHouseUser) and, as the password, a NATS user JWT
+// that the issuer BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as a service's platform
+// token is; it is answered with natsgrant.ClickHouse (decideClickHouse). Every other connection is
+// refused. Each user is placed in the account that BROKER_NATS_ACCOUNT names, unless the layout
+// step its server's tags name places it elsewhere (requestLayout), and the hold's census user
+// always in the system account.
 //
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
@@ -114,7 +112,7 @@ type Request struct {
 	// Token and Sig are the CONNECT's token and signature fields: a session's access token
 	// and its proof, which nats.go sends base64url-encoded.
 	Token, Sig string
-	// User and Password are the CONNECT's user and password: a service's user, one that
+	// User and Password are the CONNECT's user and password: a service's profile user, one that
 	// natscred.IsServiceUser takes, and its platform identity token; or natscred.ClickHouseUser and
 	// ClickHouse's user JWT.
 	User, Password string
@@ -204,8 +202,8 @@ const (
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user (natscred.IsServiceUser) and password, ClickHouse's user,
-// natscred.ClickHouseUser, and password, or none of them.
+// a service's profile user (natscred.IsServiceUser) and password, ClickHouse's user and password,
+// or none of them.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
@@ -279,6 +277,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSCaptureRead:
+		return natsgrant.CaptureRead()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -568,19 +568,13 @@ const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClo
 
 // decideService is the answer to a service's request from a server whose layout step is layout's:
 // the grant of the entry of services whose account the platform token names and that the CONNECT
-// user req sent asks for (config.NATSService.Users), natscred.StepDownUser for a stepdown entry,
-// natscred.ServiceUser for every other, and the operator's held users for the operator's entry.
-// One account may be named in a stepdown entry and in an entry of another kind, and each
-// connection is answered one entry's grant, never both; a token whose account has no entry for
-// the user sent is refused service_not_listed, whatever other entry its account has. The entry is
-// picked by the account and the user before the token's issuer is judged, so the two entries of
-// one account may name different issuers: the entry picked takes a Kubernetes token only from an
-// issuer it names (oidc.NamesIssuer), an edge listener's and the operator's as every other's,
-// since the same account name in another cluster is another ServiceAccount, and a token of
-// another issuer is refused as one whose account has no entry for the user sent. A
-// proof-frontier entry admits only a verified Kubernetes ServiceAccount, an account of the pod
-// provider's kind (boot.IsPodKind). Each user but the operator entry's (decideOperator) is placed
-// where layout places its kind's entry.
+// user req sent asks for (config.NATSService.Users), the operator's held users for the operator's
+// entry among them. A token whose account has no entry for the user sent is refused
+// service_not_listed, whatever other entry its account has. The entry is picked by account and user
+// before the token's issuer is judged: the same account name in another cluster is a different
+// ServiceAccount, and each entry can name its own issuers (oidc.NamesIssuer). A proof-frontier or
+// capture-read entry admits only a verified Kubernetes ServiceAccount (boot.IsPodKind). Each user
+// but the operator entry's (decideOperator) is placed where layout places its kind's entry.
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
@@ -605,7 +599,8 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			break
 		}
 	}
-	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) || (entry.Kind == config.NATSProofFrontier && !boot.IsPodKind(caller.Account.Kind)) {
+	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
+		(entry.Kind.RequiresKubernetes() && !boot.IsPodKind(caller.Account.Kind)) {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User

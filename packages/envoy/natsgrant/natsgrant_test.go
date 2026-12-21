@@ -931,6 +931,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		// The hold's census reader's prefix is under the root from its start.
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
@@ -1357,6 +1358,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Topology()":          natsgrant.Topology(),
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
+		"CaptureRead()":       natsgrant.CaptureRead(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
