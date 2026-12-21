@@ -862,6 +862,99 @@ type identifierListenerProxy struct {
 	// on the send itself.
 	sends      []identifierListenerSend
 	sendChange chan struct{}
+	// holds are the send holds a case armed, by target session (HoldSends).
+	holds map[string]*identifierSendHold
+}
+
+// identifierSendHold keeps each send to one session from the listener until the case that armed
+// it releases it; reached records that a send arrived while it held.
+type identifierSendHold struct {
+	release chan struct{}
+	once    sync.Once
+	reached atomic.Bool
+}
+
+// HoldSends holds every send to session at the proxy, before it reaches the listener, until the
+// returned release runs: a case arms it before a request whose delivery runs detached from the
+// request, and releases it once it has read that request's answer, so the delivery's send and the
+// rows it writes always come after the answer. Release reports whether a send had arrived and
+// waited; a second call releases nothing more.
+func (lp *identifierListenerProxy) HoldSends(session string) (release func() (held bool)) {
+	hold := &identifierSendHold{release: make(chan struct{})}
+	lp.mu.Lock()
+	if lp.holds == nil {
+		lp.holds = map[string]*identifierSendHold{}
+	}
+	lp.holds[session] = hold
+	lp.mu.Unlock()
+	return func() bool {
+		hold.once.Do(func() {
+			lp.mu.Lock()
+			if lp.holds[session] == hold {
+				delete(lp.holds, session)
+			}
+			lp.mu.Unlock()
+			close(hold.release)
+		})
+		return hold.reached.Load()
+	}
+}
+
+// heldSend is the hold armed for sends to target, nil where none is, marking that a send arrived.
+func (lp *identifierListenerProxy) heldSend(target string) *identifierSendHold {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	hold := lp.holds[target]
+	if hold != nil {
+		hold.reached.Store(true)
+	}
+	return hold
+}
+
+// TestIdentifierListenerProxyHoldsASendUntilReleased holds the proxy's send hold: a send to the held
+// session reaches the listener only after the release, which then reports it held, while a send to
+// another session passes at once; a hold no send reached reports none.
+func TestIdentifierListenerProxyHoldsASendUntilReleased(t *testing.T) {
+	var reached atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		_, _ = io.WriteString(w, `{"status":"sent"}`)
+	}))
+	t.Cleanup(upstream.Close)
+	proxy := startIdentifierListenerProxy(t, upstream.URL)
+	client := &http.Client{Timeout: 10 * time.Second}
+	send := func(session string) <-chan int {
+		done := make(chan int, 1)
+		go func() {
+			resp, err := client.Post(proxy.URL()+"/v1/messages/send", "application/json", strings.NewReader(`{"target_session":"`+session+`"}`))
+			if err != nil {
+				done <- 0
+				return
+			}
+			_ = resp.Body.Close()
+			done <- resp.StatusCode
+		}()
+		return done
+	}
+	release := proxy.HoldSends("ses-held")
+	held := send("ses-held")
+	if status := <-send("ses-other"); status != http.StatusOK || reached.Load() != 1 {
+		t.Fatalf("a send to another session must pass at once: status=%d reached=%d", status, reached.Load())
+	}
+	select {
+	case status := <-held:
+		t.Fatalf("the held send answered %d before its release", status)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !release() {
+		t.Error("the release must report the send it held")
+	}
+	if status := <-held; status != http.StatusOK || reached.Load() != 2 {
+		t.Fatalf("the held send must reach the listener after its release: status=%d reached=%d", status, reached.Load())
+	}
+	if proxy.HoldSends("ses-idle")() {
+		t.Error("a hold no send reached must report none")
+	}
 }
 
 // identifierListenerSend is a send the listener answered: the session its body targets, and the
@@ -960,6 +1053,16 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 			}
 			rec.WriteHeader(http.StatusBadGateway)
 			return
+		}
+		if send != nil {
+			if hold := lp.heldSend(send.Target); hold != nil {
+				select {
+				case <-hold.release:
+				case <-r.Context().Done():
+					rec.status = 0
+					return
+				}
+			}
 		}
 		rp.ServeHTTP(rec, r)
 		lp.mu.Lock()
