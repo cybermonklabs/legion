@@ -18,8 +18,8 @@ namespace Workflow.Faults.HeldFailureEndsPassed
 
 open Workflow Workflow.Witnesses.MergedFailureEvidence Workflow.MergedNeverBack
 
-/-- The body of the copy's settle loop (`settleAttestations`) before the fix: the settle's move ends the run as
-`endingOf` reads it. -/
+/-- The body of the copy's settle loop (`settlePass`) before the fix: the settle's move ends the run as `endingOf`
+reads it. -/
 def oldSettleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -49,10 +49,23 @@ def oldSettleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep S
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)
 
-/-- The settle of the attestations with `oldSettleBody`. -/
-def oldSettle (st : Stepping) : Stepping :=
+/-- A pass of the settle of the attestations with `oldSettleBody`. -/
+def oldPass (st : Stepping) : Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (oldSettleBody (finishAttested st).s))
+
+/-- The copy's loop (`settleRounds`) over `oldPass`. -/
+def oldRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := oldPass st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    else oldRounds fuel next
+
+/-- The settle of the attestations with `oldSettleBody`: the copy's settle (`settleAttestations`), its pass repeated,
+with that pass's body replaced. -/
+def oldSettle (st : Stepping) : Stepping :=
+  oldRounds (st.s.tasks.length + 1) st
 
 /-- The copy's `step`, but a taken report settles with `oldSettle` (`report_afterTaken`: the copy settles
 `afterTaken`). -/

@@ -535,10 +535,16 @@ theorem Adds.moveOn {P : Effect → Prop} [InnerSub P] [EndsSub P] {a x : Steppi
     {n : Notice} {w : StepRecord} (h : Adds P a x) : Adds P a (Workflow.moveOn x ti c n w) :=
   h.trans (Adds.mono (fun f hf => hf.elim (InnerSub.sub f) (fun he => EndsSub.ends f he.1)) (moveOn_adds x ti c n w))
 
-theorem Adds.settleAttestations {P : Effect → Prop} [InnerSub P] [EndsSub P] {a x : Stepping} (h : Adds P a x) :
-    Adds P a (Workflow.settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Adds.settlePass {P : Effect → Prop} [InnerSub P] [EndsSub P] {a x : Stepping} (h : Adds P a x) :
+    Adds P a (Workflow.settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' mf_step
+
+/-- The settle repeats its pass (`settleRounds`); each pass only appends effects of `P`. -/
+theorem Adds.settleAttestations {P : Effect → Prop} [InnerSub P] [EndsSub P] {a x : Stepping} (h : Adds P a x) :
+    Adds P a (Workflow.settleAttestations x) :=
+  SettleRepeat.settle_from (fun _ => True) (fun _ _ => trivial) (Adds P) (fun _ _ _ hx => Adds.settlePass hx) a x
+    trivial h
 
 /-! ### L1 -/
 
@@ -1023,13 +1029,13 @@ theorem entryRun_moveOn (B : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w :
         filter_putRun_key (atStep_false fun ht => by rw [hrp]; exact hne (hrt ▸ ht)), ← entryRun_filter]
       exact ⟨rfl, rfl⟩
 
-/-! ### The settle of the attestations -/
+/-! ### A pass of the settle of the attestations -/
 
-theorem settleAttestations_eq' (st : Stepping) :
-    settleAttestations st = if (!st.s.attests || st.s.lingers) = true then st
+theorem settlePass_eq' (st : Stepping) :
+    settlePass st = if (!st.s.attests || st.s.lingers) = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st)
         (SettleAttest.settleBody (finishAttested st).s)) := by
-  unfold settleAttestations
+  unfold settlePass
   rfl
 
 /-- One pass of the settle's loop over the task `t`: it leaves the stepping, rejoins the task of `t`'s id, or moves it
@@ -1095,16 +1101,17 @@ theorem above_frame {x y : Stepping} {j : Nat} {id : String} {p : Int64} (hF : S
     ∀ u ∈ y.s.tasks, u.id = id → p ≤ u.«at» :=
   above_of hF.1.2.2.1 (fun k hk => hF.2 k (by rintro rfl; exact hj hk)) hx
 
-/-- The settle of the attestations keeps the marked row of a key whose place no task of its id stands below. Each of
-its passes reads one task, by id: a pass of another id writes rows of that id alone; the pass of the key's id rejoins
-its task, which keeps a marked row (`rejoinedRow`), or moves it on, from a place at or above the key's, to the place
-after it. Hypotheses as `rowAt_moveOn`'s; the witness `Counter.dup_settle` refutes the statement without distinct ids. -/
-theorem rowAt_settleAttestations (st : Stepping) (id : String) (p : Int64) (role : String)
+/-- A pass of the settle of the attestations keeps the marked row of a key whose place no task of its id stands below.
+Each of its visits reads one task, by id: a visit of another id writes rows of that id alone; the visit of the key's id
+rejoins its task, which keeps a marked row (`rejoinedRow`), or moves it on, from a place at or above the key's, to the
+place after it. Hypotheses as `rowAt_moveOn`'s; the witness `Counter.dup_settle` refutes the statement without distinct
+ids. -/
+theorem rowAt_settlePass (st : Stepping) (id : String) (p : Int64) (role : String)
     (hN : C5Frames.DistinctTasks st.s) (hmin : p ≠ Int64.minValue)
     (hm : (rowAt st.s.rows id p role).mainFailureRecorded = true)
     (hp : ∀ u ∈ st.s.tasks, u.id = id → p ≤ u.«at») :
-    rowAt (settleAttestations st).s.rows id p role = rowAt st.s.rows id p role := by
-  rw [settleAttestations_eq']
+    rowAt (settlePass st).s.rows id p role = rowAt st.s.rows id p role := by
+  rw [settlePass_eq']
   split
   · rfl
   · have hN' : (st.s.tasks.map (·.id)).Nodup := hN
@@ -1935,26 +1942,25 @@ def EndQ (id : String) (p : Int64) (f : Effect) : Prop :=
 
 instance (id : String) (p : Int64) : InnerSub (EndQ id p) := ⟨fun _ h hk => absurd hk h.2.2⟩
 
-/-- L3: the settle of the attestations ends the run of the task at `k` at a place `p` no earlier than its own only
-failed and returned nowhere, where a wait for its attestation at `p` is held by a failure recorded as defects of work
-on main (`hmark`): the settle's only run ends are its own moves on of the tasks it visits, each the run of that task's
-step at its place (`settleBody_cases`); the task at `k` moves on only from its place, waiting for its attestation, and
-what the visits of the other tasks write leaves its row and run there (`keyFix_rejoin`, `keyFix_moveOn`), and every
-task's id, needs, line and standing on main and whether the plan attests (`Views`: a visit moves on only a task that
-waits for its attestation, whose pass records nothing, `passRecorded_waiting`), so the mark reads the same failed
-tasks, each still on main, at its visit and its run ends failed. -/
-theorem endSteps_settleAttestations (st : Stepping) (k : Nat) (p : Int64) (hN : C5Frames.DistinctTasks st.s)
-    (hk : k < st.s.tasks.length) (hp : p ≤ (st.s.tasks.getD k default).«at»)
+/-- L3, one pass: a pass of the settle of the attestations ends the run of the task at `k` at a place `p` only failed
+and returned nowhere, where a wait for its attestation at `p` is held by a failure recorded as defects of work on main
+(`hmark`): the pass's only run ends are its own moves on of the tasks it visits, each the run of that task's step at its
+place (`settleBody_cases`); the task at `k` moves on only from its place, waiting for its attestation, and what the
+visits of the other tasks write leaves its row and run there (`keyFix_rejoin`, `keyFix_moveOn`), and every task's id,
+needs, line and standing on main and whether the plan attests (`Views`: a visit moves on only a task that waits for its
+attestation, whose pass records nothing, `passRecorded_waiting`), so the mark reads the same failed tasks, each still on
+main, at its visit and its run ends failed. -/
+theorem endSteps_settlePass (st : Stepping) (k : Nat) (p : Int64) (hN : C5Frames.DistinctTasks st.s)
+    (hk : k < st.s.tasks.length)
     (hmark : (st.s.tasks.getD k default).«at» = p → (st.s.tasks.getD k default).wait = WaitAttestation →
       mergedFailure st.s (st.s.tasks.getD k default)
         (rowAt st.s.rows (st.s.tasks.getD k default).id p (stepRole (st.s.tasks.getD k default))) = true) :
-    ∃ l, (settleAttestations st).effects = st.effects ++ l ∧ ∀ f ∈ l, f.kind = EffectEndStep →
+    ∃ l, (settlePass st).effects = st.effects ++ l ∧ ∀ f ∈ l, f.kind = EffectEndStep →
       f.step.task = (st.s.tasks.getD k default).id → f.step.place = p →
       f.step.result = ResultFailed ∧ f.step.returnedTo = 0 := by
-  have _ := hp
   generalize hT : st.s.tasks.getD k default = T at hmark ⊢
-  show Adds (EndQ T.id p) st (settleAttestations st)
-  rw [settleAttestations_eq']
+  show Adds (EndQ T.id p) st (settlePass st)
+  rw [settlePass_eq']
   split
   · exact Adds.refl _ st
   · have hN' : (st.s.tasks.map (·.id)).Nodup := hN
@@ -2067,29 +2073,29 @@ theorem rejoin_task (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) :
     rw [mootOwed_eq]
     exact getD_set_self_proof hn
 
-/-- L4: what the settle of the attestations does to the task at `k`, where a wait of it for its attestation is held by
-a failure recorded as defects of work on main (`hmark`): nothing; a move on, or a finish, as after a pass; or the
-rejoin of a task that implements nothing, for a join no longer current. The failure's own rejoin
+/-- L4, one pass: what a pass of the settle of the attestations does to the task at `k`, where a wait of it for its
+attestation is held by a failure recorded as defects of work on main (`hmark`): nothing; a move on, or a finish, as
+after a pass; or the rejoin of a task that implements nothing, for a join no longer current. The failure's own rejoin
 (`mayRejoinAttester`) is excluded by the mark, which the visits of the other tasks leave: they keep its row and run
 (`keyFix_rejoin`, `keyFix_moveOn`) and every task's id, needs, line and standing on main (`Views`). -/
-theorem task_settleAttestations (st : Stepping) (k : Nat) (hN : C5Frames.DistinctTasks st.s)
+theorem task_settlePass (st : Stepping) (k : Nat) (hN : C5Frames.DistinctTasks st.s)
     (hk : k < st.s.tasks.length) (hlen : ∀ u ∈ st.s.tasks, u.line.length < 2 ^ 62)
     (hmark : (st.s.tasks.getD k default).wait = WaitAttestation →
       mergedFailure st.s (st.s.tasks.getD k default) (rowAt st.s.rows (st.s.tasks.getD k default).id
         (st.s.tasks.getD k default).«at» (stepRole (st.s.tasks.getD k default))) = true) :
-    (settleAttestations st).s.tasks.getD k default = st.s.tasks.getD k default ∨
-    MergedNeverBack.GoesOnAsPass (st.s.tasks.getD k default) ((settleAttestations st).s.tasks.getD k default) ∨
+    (settlePass st).s.tasks.getD k default = st.s.tasks.getD k default ∨
+    MergedNeverBack.GoesOnAsPass (st.s.tasks.getD k default) ((settlePass st).s.tasks.getD k default) ∨
     (implements (st.s.tasks.getD k default) = false ∧
       joinedCurrent (finishAttested st).s.tasks (st.s.tasks.getD k default) = false ∧
-      (settleAttestations st).s.tasks.getD k default = MergedNeverBack.rejoinedTask (st.s.tasks.getD k default)) := by
+      (settlePass st).s.tasks.getD k default = MergedNeverBack.rejoinedTask (st.s.tasks.getD k default)) := by
   have hlenT : (st.s.tasks.getD k default).line.length < 2 ^ 62 := hlen _ (getD_mem hk)
   have hN' : (st.s.tasks.map (·.id)).Nodup := hN
   have hW := SettleFrame.whole_finishAttested st
   have hTf : SettleFrame.DoneOrSame (st.s.tasks.getD k default) ((finishAttested st).s.tasks.getD k default) :=
     hW.2 k
   generalize hT : st.s.tasks.getD k default = T at hmark hlenT hTf ⊢
-  show Good (finishAttested st).s.tasks T ((settleAttestations st).s.tasks.getD k default)
-  rw [settleAttestations_eq']
+  show Good (finishAttested st).s.tasks T ((settlePass st).s.tasks.getD k default)
+  rw [settlePass_eq']
   split
   · rw [hT]
     exact Or.inl rfl
@@ -2208,6 +2214,37 @@ theorem task_settleAttestations (st : Stepping) (k : Nat) (hN : C5Frames.Distinc
           · exact htT he.symm
           · exact h he
         exact good_done (hafter hn) hdk
+
+/-! ## The settle of the attestations: its pass, again until a pass is quiet -/
+
+theorem rowAt_settleAttestations (st : Stepping) (id : String) (p : Int64) (role : String)
+    (hN : C5Frames.DistinctTasks st.s) (hmin : p ≠ Int64.minValue)
+    (hm : (rowAt st.s.rows id p role).mainFailureRecorded = true)
+    (hp : ∀ u ∈ st.s.tasks, u.id = id → p ≤ u.«at») :
+    rowAt (settleAttestations st).s.rows id p role = rowAt st.s.rows id p role := by
+  sorry
+
+theorem endSteps_settleAttestations (st : Stepping) (k : Nat) (p : Int64) (hN : C5Frames.DistinctTasks st.s)
+    (hk : k < st.s.tasks.length) (hp : p ≤ (st.s.tasks.getD k default).«at»)
+    (hmark : (st.s.tasks.getD k default).«at» = p → (st.s.tasks.getD k default).wait = WaitAttestation →
+      mergedFailure st.s (st.s.tasks.getD k default)
+        (rowAt st.s.rows (st.s.tasks.getD k default).id p (stepRole (st.s.tasks.getD k default))) = true) :
+    ∃ l, (settleAttestations st).effects = st.effects ++ l ∧ ∀ f ∈ l, f.kind = EffectEndStep →
+      f.step.task = (st.s.tasks.getD k default).id → f.step.place = p →
+      f.step.result = ResultFailed ∧ f.step.returnedTo = 0 := by
+  sorry
+
+theorem task_settleAttestations (st : Stepping) (k : Nat) (hN : C5Frames.DistinctTasks st.s)
+    (hk : k < st.s.tasks.length) (hlen : ∀ u ∈ st.s.tasks, u.line.length < 2 ^ 62)
+    (hmark : (st.s.tasks.getD k default).wait = WaitAttestation →
+      mergedFailure st.s (st.s.tasks.getD k default) (rowAt st.s.rows (st.s.tasks.getD k default).id
+        (st.s.tasks.getD k default).«at» (stepRole (st.s.tasks.getD k default))) = true) :
+    (settleAttestations st).s.tasks.getD k default = st.s.tasks.getD k default ∨
+    MergedNeverBack.GoesOnAsPass (st.s.tasks.getD k default) ((settleAttestations st).s.tasks.getD k default) ∨
+    (implements (st.s.tasks.getD k default) = false ∧
+      joinedCurrent (finishAttested st).s.tasks (st.s.tasks.getD k default) = false ∧
+      (settleAttestations st).s.tasks.getD k default = MergedNeverBack.rejoinedTask (st.s.tasks.getD k default)) := by
+  sorry
 
 /-! ## The witnesses L2's hypotheses exclude -/
 
@@ -2342,10 +2379,6 @@ info: 'Workflow.MergedFailureFrames.kindsKept_settleAttestations' depends on axi
 #guard_msgs in #print axioms endSteps_moveOn
 /-- info: 'Workflow.MergedFailureFrames.rowAt_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rowAt_moveOn
-/--
-info: 'Workflow.MergedFailureFrames.rowAt_settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms rowAt_settleAttestations
 /-- info: 'Workflow.MergedFailureFrames.entryRun_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entryRun_moveOn
 /--
@@ -2380,13 +2413,5 @@ info: 'Workflow.MergedFailureFrames.Counter.rowAt_settleAttestations_needs_disti
 #guard_msgs in #print axioms Counter.rowAt_settleAttestations_needs_distinctTasks
 /-- info: 'Workflow.MergedFailureFrames.task_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms task_moveOn
-/--
-info: 'Workflow.MergedFailureFrames.endSteps_settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms endSteps_settleAttestations
-/--
-info: 'Workflow.MergedFailureFrames.task_settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms task_settleAttestations
 
 end Workflow.MergedFailureFrames

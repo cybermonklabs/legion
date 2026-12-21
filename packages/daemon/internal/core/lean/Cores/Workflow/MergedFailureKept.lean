@@ -421,9 +421,13 @@ theorem Ev.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Step
   ok_unfold [Workflow.moveOn]
   repeat' ev_step
 
-theorem Ev.settleAttestations {x : Stepping} (h : Ev e x) : Ev e (Workflow.settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Ev.settlePass {x : Stepping} (h : Ev e x) : Ev e (Workflow.settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' ev_step
+
+/-- The settle repeats its pass (`settleRounds`), each of which keeps `Ev`. -/
+theorem Ev.settleAttestations {x : Stepping} (h : Ev e x) : Ev e (Workflow.settleAttestations x) :=
+  SettleRepeat.settle_inv (Ev e) (fun _ hx => Ev.settlePass hx) x h
 
 end Functions
 
