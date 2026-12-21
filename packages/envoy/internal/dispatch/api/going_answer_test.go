@@ -79,7 +79,7 @@ type liveGoingRead struct {
 func openLiveGoingStream(t *testing.T, server *httptest.Server, id, login string) *liveGoingStream {
 	t.Helper()
 	ctx := t.Context()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/going/requests/"+id+"/stream", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/going-requests/"+id+"/stream", nil)
 	if err != nil {
 		t.Fatalf("build the stream request: %v", err)
 	}
@@ -366,14 +366,14 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 	question := map[string]any{"words": "how many runs does one key make?"}
 	const key = "going-one-key-one-run"
 
-	first := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", question, "alice", key)
+	first := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", question, "alice", key)
 	if first.Code != http.StatusCreated || replayed(first) {
 		t.Fatalf("the first ask: status=%d replayed=%v body=%s, want a 201 that ran", first.Code, replayed(first), first.Body.String())
 	}
 	run := decodeBody[askedRun](t, first)
 	frames := rig.awaitTerminal(t, run.ID)
 
-	repeat := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", question, "alice", key)
+	repeat := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", question, "alice", key)
 	if repeat.Code != first.Code || repeat.Body.String() != first.Body.String() || !replayed(repeat) {
 		t.Fatalf("the repeat: %d %s replayed=%v, want the first answer %d %s replayed",
 			repeat.Code, repeat.Body.String(), replayed(repeat), first.Code, first.Body.String())

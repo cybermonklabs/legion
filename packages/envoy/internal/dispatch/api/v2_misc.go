@@ -428,16 +428,6 @@ func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))
 }
 
-// createGoingRequestV2 answers POST /api/v2/going-requests: the question POST
-// /api/v1/going/requests records and answers (createGoingRequestFrom).
-func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
-	if !ok {
-		return
-	}
-	s.createGoingRequestFrom(w, r, caller, v2Body[createGoingRequestInput](r))
-}
-
 // usersV2Query is GET /api/v2/users's query: one page.
 type usersV2Query struct {
 	pageQuery

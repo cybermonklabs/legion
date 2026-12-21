@@ -146,19 +146,19 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 		kind, id, agent string
 		want            fields
 	}{
-		{"a person through POST /api/v1/going/requests", "/api/v1/going/requests",
+		{"a person who asks a question", "/api/v2/going-requests",
 			accesslog.KindUser, "ada@example.com", "Mozilla/5.0 (X11; Linux x86_64)",
 			fields{"answerer", "user", "ada@example.com", "Mozilla/5.0 (X11; Linux x86_64)"}},
 		{"an agent session through POST /api/v2/going-requests", "/api/v2/going-requests",
 			accesslog.KindSession, "session-0123456789abcdef", "pi-envoy/1.4.0",
 			fields{"answerer", "session", "session-0123456789abcdef", "pi-envoy/1.4.0"}},
-		{"a caller nothing noted, with no User-Agent", "/api/v1/going/requests",
+		{"a caller nothing noted, with no User-Agent", "/api/v2/going-requests",
 			"", "", "",
 			fields{"answerer", "anonymous", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", "/api/v2/going-requests",
 			accesslog.KindSession, long, long,
 			fields{"answerer", "session", accesslog.Clip(long), accesslog.Clip(long)}},
-		{"a caller id and a User-Agent that are not UTF-8", "/api/v1/going/requests",
+		{"a caller id and a User-Agent that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindUser, latin1, latin1,
 			fields{"answerer", "user", keptLatin1, keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", "/api/v2/going-requests",
@@ -210,7 +210,7 @@ func TestTheZeroOriginIsNotValid(t *testing.T) {
 		"FromRoute of /api/v1/search":         served(request(http.MethodGet, "/api/v1/search", ""), "", "", fromRoute(searchorigin.V1Search)),
 		"FromRoute of /api/v1/search/results": served(request(http.MethodGet, "/api/v1/search/results", ""), "", "", fromRoute(searchorigin.V1SearchResults)),
 		"FromRoute of /api/v2/search-results": served(request(http.MethodGet, "/api/v2/search-results", ""), "", "", fromRoute(searchorigin.V2SearchResults)),
-		"ForAnswerRun":                        served(request(http.MethodPost, "/api/v1/going/requests", ""), "", "", searchorigin.ForAnswerRun),
+		"ForAnswerRun":                        served(request(http.MethodPost, "/api/v2/going-requests", ""), "", "", searchorigin.ForAnswerRun),
 	} {
 		if !origin.Valid() {
 			t.Errorf("%s for an anonymous caller with no User-Agent is not valid", name)

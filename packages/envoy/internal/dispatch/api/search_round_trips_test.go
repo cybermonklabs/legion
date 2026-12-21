@@ -120,7 +120,7 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "ENGINE", "Outbox latency", "")
 	drainSearchItems(t, context.Background(), database)
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
-	origin := searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil))
+	origin := searchorigin.ForAnswerRun(httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil))
 	response, err := served.runSearch(ctx, origin, searchParameters{
 		text: "outbox latency", limit: searchDefaultLimit, keywordsOnly: true,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer,

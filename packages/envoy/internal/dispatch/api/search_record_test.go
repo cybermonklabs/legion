@@ -287,8 +287,7 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 	return kinds, ids
 }
 
-// askAs asks a question through path (POST /api/v1/going/requests or POST
-// /api/v2/going-requests) as the person login, sending agent as its User-Agent, and fails t unless
+// askAs asks a question as the person login, sending agent as its User-Agent, and fails t unless
 // the run is recorded.
 func askAs(t *testing.T, handler http.Handler, path, login, agent string, body any) {
 	t.Helper()
@@ -475,7 +474,7 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 		searchorigin.V1SearchResults.String(): route(searchorigin.V1SearchResults, "pi-envoy/1.4.0 (entry-v1-search-results)"),
 		searchorigin.V2SearchResults.String(): route(searchorigin.V2SearchResults, "codex-envoy/1.4.0 (entry-v2-search-results)"),
 		searchorigin.AnswererSource: func(t *testing.T) []storedSearchRecord {
-			askAs(t, handler, "/api/v1/going/requests", "alice", asker, map[string]any{"words": question, "project": "ENTRY"})
+			askAs(t, handler, "/api/v2/going-requests", "alice", asker, map[string]any{"words": question, "project": "ENTRY"})
 			// What each search answered is read once the run is over.
 			served.detached.Wait()
 			var wants []storedSearchRecord
@@ -797,7 +796,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 
 	long := threeByte(2 * contracts.SearchQueryMax)
-	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", agent)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
@@ -939,7 +938,7 @@ func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
 		t.Fatalf("the User-Agent %q is valid UTF-8; the test needs one that is not", agent)
 	}
 	id := searchIDOf(t, "a search whose User-Agent is not UTF-8", serveSearch(handler, searchAs("/api/v1/search?q=heron", "alice", agent)))
-	askAs(t, handler, "/api/v1/going/requests", "bob", agent, map[string]any{"words": "when do the herons nest?", "project": "HERON"})
+	askAs(t, handler, "/api/v2/going-requests", "bob", agent, map[string]any{"words": "when do the herons nest?", "project": "HERON"})
 	served.detached.Wait()
 	for _, record := range []storedSearchRecord{
 		oneSearchRecord(t, database, "id = $1::uuid", id),
@@ -972,7 +971,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 	if routed := searchRecordsWhere(t, database, "source = $1", searchorigin.V1Search.String()); len(routed) != 0 {
 		t.Errorf("the refused route search stored %d records, want none: %+v", len(routed), routed)
 	}
-	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
 	for _, row := range []struct{ name, start, rest string }{
 		{"a byte that is not UTF-8", "heron", "\xe9"},
@@ -998,8 +997,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 }
 
 // Each search of an answer run is the answerer's: source answerer, with the caller and the client
-// of the request that asked the question, whichever version of the route asked it, each question
-// asked with a User-Agent of its own.
+// of the request that asked the question, each question asked with a User-Agent of its own.
 func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{
@@ -1009,18 +1007,18 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
 	seedGoingProject(t, handler, "ASKER")
 	for _, row := range []struct {
-		path, login, agent, question, searched string
+		login, agent, question, searched string
 	}{
-		{"/api/v1/going/requests", "alice", "Mozilla/5.0 (X11; Linux x86_64)", "when do the pelicans arrive?", "pelican arrival"},
-		{"/api/v2/going-requests", "bob", "pi-envoy/1.4.0", "when do the pelicans leave?", "pelican departure"},
+		{"alice", "Mozilla/5.0 (X11; Linux x86_64)", "when do the pelicans arrive?", "pelican arrival"},
+		{"bob", "pi-envoy/1.4.0", "when do the pelicans leave?", "pelican departure"},
 	} {
-		t.Run(row.path, func(t *testing.T) {
+		t.Run(row.login, func(t *testing.T) {
 			before := time.Now()
-			askAs(t, handler, row.path, row.login, row.agent, map[string]any{"words": row.question, "project": "ASKER"})
+			askAs(t, handler, "/api/v2/going-requests", row.login, row.agent, map[string]any{"words": row.question, "project": "ASKER"})
 			served.detached.Wait()
 			after := time.Now()
 			record := oneSearchRecord(t, database, "words = $1", row.searched)
-			requireSearchRecordFields(t, "the run's search asked through "+row.path, record,
+			requireSearchRecordFields(t, "the run's search asked by "+row.login, record,
 				answerer.wantRecord(row.login, row.agent, "ASKER", row.searched), before, after)
 		})
 	}
@@ -1190,7 +1188,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 
 	const overdueAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
 	before = time.Now()
-	askAs(t, handler, "/api/v1/going/requests", "alice", overdueAgent, map[string]any{"words": question})
+	askAs(t, handler, "/api/v2/going-requests", "alice", overdueAgent, map[string]any{"words": question})
 	testwait.Receive(t, "the answerer's embedding to start", overdue)
 	deadline.pass()
 	overdueRecord := recordOf(t, "lighthouse overdue")
@@ -1853,7 +1851,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	ask := func(t *testing.T, question, words, agent, status string) {
 		t.Helper()
 		before := time.Now()
-		askAs(t, handler, "/api/v1/going/requests", "alice", agent, map[string]any{"words": question})
+		askAs(t, handler, "/api/v2/going-requests", "alice", agent, map[string]any{"words": question})
 		served.detached.Wait()
 		after := time.Now()
 		record := oneSearchRecord(t, database, "words = $1", words)

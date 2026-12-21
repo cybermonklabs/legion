@@ -1965,7 +1965,7 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 // statement ran and would have been noted.
 func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	t.Parallel()
-	const goingRoute = "/api/v1/going/requests"
+	const goingRoute = "/api/v2/going-requests"
 	logged, logger := serverLog()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	issue := createInteractionIssue(t, handler, "GOING", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")

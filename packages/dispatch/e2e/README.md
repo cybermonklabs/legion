@@ -358,6 +358,10 @@ With the stand-in model the stand-in must get each press's call within 1,000 ms 
 Run it from this package with `bun run build:contracts && bun run build:web && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
 `e2e/model-aid-latency-lib.ts` holds the parts another latency file of a model aid reuses: the page's stamps of one press (`armPress`, `pressEnded`), read at each animation frame from before the press, where text in a hidden element or one of no size is not shown; the p50 and p90 of the shown presses (`figuresOf`); the table it prints (`reportFigures`); the bars a row missed (`barsMissed`); and the control's hold (`delayWordReads`).
 
+For the command bar, set `DISPATCH_E2E_MODELS=fake` to run `e2e/going-agent-answer.e2e.ts` and `e2e/going-answer.e2e.ts` with the stand-in model. Leave it unset for the row that shows search still works without an answering model.
+
+For `e2e/bar-latency.e2e.ts`, set `DISPATCH_E2E_MODELS=real` and supply the five `DISPATCH_COMMAND_BAR_MODEL_*` settings. Use Chromium with one worker and no retries. The six-second delivery hold must make the first word miss the same 5,000 ms limit as the unheld row. The control test passes only after it sees that assertion fail. The test also reports the keypress and burst measurements.
+
 The ask card's 25 pictures (check e9277b51) are one row of
 `e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
 project: `bun run e2e -- --project=ask-card-pictures`. It seeds the demo's

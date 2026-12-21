@@ -13,6 +13,10 @@ import {
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
+const CARD_FIRST_WORD_BAR_MS = 5_000;
+
+test.describe.configure({ retries: 0 });
+
 const watch = {
   failed: { selector: '[data-testid="going-answer"][data-state="failed"]' },
   whole: '[data-testid="going-answer"][data-state="ended"]',
@@ -80,7 +84,10 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
     const press = await pressEnded(page, 35_000);
     await reportFigures(info, "six-second delivery hold", figuresOf([press]));
     expect(press.outcome).toBe("shown");
-    if (press.outcome === "shown") expect(press.firstWordMs).toBeGreaterThan(6_000);
+    if (press.outcome === "shown") {
+      expect(press.firstWordMs).toBeGreaterThan(6_000);
+      expect(() => expect(press.firstWordMs).toBeLessThanOrEqual(CARD_FIRST_WORD_BAR_MS)).toThrow();
+    }
   } finally {
     await session.close();
   }
@@ -127,7 +134,7 @@ test("the card's first word with the real model, twenty questions", async ({ bro
     await reportFigures(info, "card first words", figures);
     expect(figures.failed).toBe(0);
     expect(figures.shown).toBeGreaterThan(0);
-    expect(figures.firstWord.p90).toBeLessThanOrEqual(5_000);
+    expect(figures.firstWord.p90).toBeLessThanOrEqual(CARD_FIRST_WORD_BAR_MS);
     expect(figures.shown + replaced).toBe(questions.length);
   } finally {
     await session.close();
@@ -191,7 +198,14 @@ test("a burst of three questions in ten seconds, four times", async ({ browser }
       const presses = await Promise.all(
         pages.map((page, index) => askAtLastKey(page, questions[index] ?? ""))
       );
-      await reportFigures(info, `burst ${burst}`, figuresOf(presses));
+      const replacements = await Promise.all(
+        pages.map((page) => page.getByTestId("going-answer-replaced").count())
+      );
+      await reportFigures(
+        info,
+        `burst ${burst} (${replacements.filter(Boolean).length} replaced)`,
+        figuresOf(presses.filter((_, index) => !replacements[index]))
+      );
       const submitted = presses.flatMap((press) =>
         press.outcome === "shown" ? [press.pressedAt] : []
       );

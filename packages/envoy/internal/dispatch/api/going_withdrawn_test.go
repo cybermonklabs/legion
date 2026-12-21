@@ -270,7 +270,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	testcleanup.Add(t, release)
 
 	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	served := make(chan struct{})
 	go func() {

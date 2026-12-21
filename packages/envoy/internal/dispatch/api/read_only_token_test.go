@@ -587,7 +587,7 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	const (
 		unclassed = asOfCallerRow
 		unknown   = "GET /api/v1/limits"
-		unnoted   = "GET /api/v1/going/requests/{id}/stream"
+		unnoted   = "GET /api/v1/going/capability"
 		write     = "POST /api/v1/issues/{key}/comments"
 	)
 	changes := []struct {
@@ -596,7 +596,9 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	}{
 		{"a GET route stating no class", routeChange{unclassed, func(route *routeDecl) { route.Read = readEntry{} }}},
 		{"a class that is no class", routeChange{unknown, func(route *routeDecl) { route.Read.Writes = readWrites(99) }}},
-		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *routeDecl) { route.Read.WriteNote = "" }}},
+		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *routeDecl) {
+			route.Read = readEntry{Writes: readWritesState, AsOf: asOfNoHistory}
+		}}},
 		{"a write stating a class", routeChange{write, func(route *routeDecl) { route.Read = readEntry{Writes: readWritesNothing} }}},
 	}
 	refused := func(t *testing.T, refusal, route string) {

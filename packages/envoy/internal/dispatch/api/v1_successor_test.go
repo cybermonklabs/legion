@@ -10,8 +10,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/going"
 )
 
 // successorLinkOf is a Link value naming target as the successor-version.
@@ -201,38 +199,31 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 	}
 }
 
-// The successor's writer forwards Flush: the v1 event stream flushes its head and every frame to
-// the connection through it, and its Link is on the head it flushed.
+// A handler may flush before writing a status or body. The wrapper must set its Link and
+// forward that first flush, so the link is present on the header the client actually receives.
 func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
-	rig := newGoingRoutesRig(t, nil)
-	ctx := context.Background()
-	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who flushes this?")
-	if err != nil {
-		t.Fatalf("record the run: %v", err)
-	}
-	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("Everybody.")); err != nil {
-		t.Fatalf("append a frame: %v", err)
-	}
-	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.End(1, 0)); err != nil {
-		t.Fatalf("end the run: %v", err)
-	}
+	handler := linkSuccessor(apiRoute{Successor: successorIs(http.MethodGet, "/widgets/{id}/stream")},
+		func(w http.ResponseWriter, _ *http.Request) {
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Fatalf("flush through successor writer: %v", err)
+			}
+			if _, err := w.Write([]byte("data: {}\n\n")); err != nil {
+				t.Fatalf("write through successor writer: %v", err)
+			}
+		})
 
-	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
-	request.Header.Set("X-Dispatch-User", "alice")
-	rig.handler.ServeHTTP(sink, request)
-	// ServeHTTP has returned on this goroutine, and Flush sends on the buffered channel, when it
-	// has room, before it returns, so the handler's first flush is already there to read.
-	select {
-	case <-sink.flushed:
-	default:
-		t.Fatal("the stream returned without flushing the connection through the /api/v1 wrapper")
+	sink := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/widgets/demo/stream", nil)
+	request.SetPathValue("id", "demo")
+	handler(sink, request)
+	if !sink.Flushed {
+		t.Fatal("the successor writer did not flush the connection")
 	}
-	if !strings.Contains(sink.text(), `data: {"text":"Everybody."}`) {
-		t.Errorf("the stream wrote %q, want its frame", sink.text())
+	if got := sink.Body.String(); got != "data: {}\n\n" {
+		t.Errorf("the stream wrote %q, want its frame", got)
 	}
-	if got, want := sink.header.Values("Link"), []string{successorLinkOf("/api/v2/going-requests/" + run.ID + "/stream")}; !slices.Equal(got, want) {
+	if got, want := sink.Result().Header.Values("Link"), []string{successorLinkOf("/api/v2/widgets/demo/stream")}; !slices.Equal(got, want) {
 		t.Errorf("the stream's head carries Link %q, want %q", got, want)
 	}
 }

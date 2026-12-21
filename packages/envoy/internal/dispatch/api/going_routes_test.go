@@ -124,7 +124,7 @@ func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 // ask asks one question as login, answering the route's response.
 func (rig goingRoutesRig) ask(t *testing.T, login string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", body, login)
+	return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", body, login)
 }
 
 // askedRun is the run a POST answers, which is the row the record stored.
@@ -139,7 +139,7 @@ type askedRun struct {
 // stream reads one run's stream as login, resuming after lastEventID when it is not empty.
 func (rig goingRoutesRig) stream(t *testing.T, id, login, lastEventID string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+id+"/stream", nil)
 	if login != "" {
 		request.Header.Set("X-Dispatch-User", login)
 	}
@@ -155,13 +155,13 @@ func (rig goingRoutesRig) stream(t *testing.T, id, login, lastEventID string) *h
 // behind it asks one: a person's own dsp_ token, and the deployment's shared token.
 func (rig goingRoutesRig) askUnder(t *testing.T, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return agentRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", body, token)
+	return agentRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", body, token)
 }
 
 // streamUnder reads one run's stream under a bearer token.
 func (rig goingRoutesRig) streamUnder(t *testing.T, id, token string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+id+"/stream", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	rig.handler.ServeHTTP(response, request)
@@ -514,7 +514,7 @@ func TestAProjectScopedCallerAsksAnotherProjectAndEveryProject(t *testing.T) {
 		{"its own project", brokerTestProject},
 	} {
 		t.Run(asked.name, func(t *testing.T) {
-			response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/going/requests", token, map[string]any{
+			response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/going-requests", token, map[string]any{
 				"words": "what is going on in " + asked.name + "?", "project": asked.project,
 			}))
 			if response.Code != http.StatusCreated {
@@ -689,7 +689,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 
 	// A reader holding frame 2, polling for whatever comes after it.
 	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set("Last-Event-ID", "2")
 	served := make(chan struct{})
@@ -1138,9 +1138,8 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	// The mark every route's handler runs under (server.Register), held here so the test can
 	// run the settle's statement on it.
 	marked := poolguard.WithTransactionTracking(context.Background())
-	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v1/going/requests",
-		strings.NewReader(`{"words":"who holds the connection?"}`))
-	request.Header.Set("Content-Type", "application/json")
+	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v2/going-requests", nil)
+	request = withDecodedV2(request, &v2Request{bodyRead: true, body: createGoingRequestInput{Words: "who holds the connection?"}})
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	rig.server.createGoingRequest(response, request)
@@ -1176,7 +1175,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}
 	rig := newGoingRoutesRig(t, answerer)
-	signedIn := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	signedIn := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	signedIn.Header.Set("X-Dispatch-User", "alice")
 	actor, human, err := rig.server.optionalActor(signedIn)
 	if err != nil {
@@ -1186,9 +1185,8 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 
-	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v1/going/requests",
-		strings.NewReader(`{"words":"who answers a run nothing can detach?"}`))
-	request.Header.Set("Content-Type", "application/json")
+	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v2/going-requests", nil)
+	request = withDecodedV2(request, &v2Request{bodyRead: true, body: createGoingRequestInput{Words: "who answers a run nothing can detach?"}})
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	rig.server.createGoingRequest(response, request)

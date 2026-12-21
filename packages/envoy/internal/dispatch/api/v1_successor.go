@@ -347,9 +347,7 @@ func (w *successorWriter) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-// ReadFrom, Flush and Hijack are forwarded as typedWriter forwards them (response_compression.go):
-// the v1 event stream
-// (GET /api/v1/going/requests/{id}/stream) flushes, and a file's bytes are copied with ReadFrom.
+// ReadFrom, Flush and Hijack are forwarded as typedWriter forwards them (response_compression.go).
 // ReadFrom and Flush each set the Link first, since each can be the moment the answer's head goes
 // out; Hijack sets none, since past the upgrade the connection's bytes are the handler's frames,
 // not an answer.

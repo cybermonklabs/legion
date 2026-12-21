@@ -473,7 +473,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		t.Fatalf("the requirement's second constrained_by answers the far end %+v, want her constraint at author", pointed.To)
 	}
 	run := decodeBody[askedRun](t, created("her run of the command bar", dispatchRequest(t, rig.handler, http.MethodPost,
-		"/api/v1/going/requests", map[string]any{"words": hiddenRunWords}, alice), http.StatusCreated))
+		"/api/v2/going-requests", map[string]any{"words": hiddenRunWords}, alice), http.StatusCreated))
 	runWindowAhead(t, rig.database, run.ID)
 	comment := decodeBody[writtenRecord](t, created("a comment under her run's header", requestForRun(t, rig.handler, http.MethodPost,
 		"/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": runCommentBody}, alice, run.ID), http.StatusCreated)).ID

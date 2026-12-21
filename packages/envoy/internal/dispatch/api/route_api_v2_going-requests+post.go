@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
 			"stream carries the error frame %s.", contracts.GoingRunWindow, contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
-		Handler:  s.createGoingRequestV2,
+		Handler:  s.createGoingRequest,
 		Resource: "going-requests", Kind: kindCollection, Key: "{id}",
 		// project is optional in the body, so a question may belong to no project: a collection
 		// of no one project's, which stands at the top level (R1.2 of dispatch://INFRA-2946/spec).

@@ -101,8 +101,6 @@ GET /api/v1/events/log
 GET /api/v1/github/app-installation/{owner}/{repo}
 GET /api/v1/going/capability
 GET /api/v1/going/catalogue
-POST /api/v1/going/requests
-GET /api/v1/going/requests/{id}/stream
 GET /api/v1/handoffs/{id}
 GET /api/v1/inbox
 GET /api/v1/issues

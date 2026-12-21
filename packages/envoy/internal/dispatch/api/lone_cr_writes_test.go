@@ -522,7 +522,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},
 		{"POST /api/v1/issues/{key}/constraints: standard", "/api/v1", constraintStandard},
 		{"POST /api/v1/issues/{key}/constraints: measurement", "/api/v1", constraintMeasurement},
-		{"POST /api/v1/going/requests: words", "/api/v1/going/requests", goingWords},
 		{"POST /api/v2/going-requests: words", "/api/v2/going-requests", goingWords},
 	} {
 		t.Run(entry.name, func(t *testing.T) { entry.write(t, entry.at) })

@@ -45,7 +45,7 @@ func writeNodeModelNodes(t *testing.T, rig reasoningRig) nodeModelNodes {
 	}, false, http.StatusCreated))
 	nodes.constraint = decodeBody[constraintRead](t, postTrees(t, rig.handler, "/api/v1/issues/"+rig.issue+"/constraints",
 		map[string]any{"standard": "RFC **9110**", "reference": "section 9.2.2"}, false, http.StatusCreated))
-	nodes.run = decodeBody[goingRequest](t, postTrees(t, rig.handler, "/api/v1/going/requests",
+	nodes.run = decodeBody[goingRequest](t, postTrees(t, rig.handler, "/api/v2/going-requests",
 		map[string]any{"words": "Which **risk** comes first?"}, false, http.StatusCreated))
 	return nodes
 }
@@ -245,19 +245,18 @@ func TestTheLensCataloguesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 }
 
 // A run of the command bar is an interaction node whose text is the words of its question. The
-// POST of either version answers those words beside their display tree when, and only when, the
+// POST answers those words beside their display tree when, and only when, the
 // request holds `Dispatch-Trees: 1`, and stores the tree behind its commit either way.
 func TestAGoingQuestionsWordsCarryTheirTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	for _, route := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
-		asked := "Which **risk** comes first at " + route + "?"
-		answer := postTrees(t, handler, route, map[string]any{"words": asked}, true, http.StatusCreated)
-		requireTextTrees(t, "POST "+route, answer, "", []writtenText{{"words", asked}}, nil)
-		unasked := "And *which* comes next at " + route + "?"
-		requireNoTrees(t, "POST "+route, postTrees(t, handler, route, map[string]any{"words": unasked}, false, http.StatusCreated))
-		for _, words := range []string{asked, unasked} {
-			requireStoredTree(t, database, "the words of a question asked at "+route, words)
-		}
+	const route = "/api/v2/going-requests"
+	asked := "Which **risk** comes first?"
+	answer := postTrees(t, handler, route, map[string]any{"words": asked}, true, http.StatusCreated)
+	requireTextTrees(t, "POST "+route, answer, "", []writtenText{{"words", asked}}, nil)
+	unasked := "And *which* comes next?"
+	requireNoTrees(t, "POST "+route, postTrees(t, handler, route, map[string]any{"words": unasked}, false, http.StatusCreated))
+	for _, words := range []string{asked, unasked} {
+		requireStoredTree(t, database, "the words of a question asked at "+route, words)
 	}
 }

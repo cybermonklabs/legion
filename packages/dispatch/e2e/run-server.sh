@@ -337,15 +337,10 @@ fi
 # script changes directory below), and the server gets no stand-in, so Rewrite and Define call the
 # caller's model. That holds for an anthropic group, whose key file is its credential; an azure
 # group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
-# server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
-# e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
-# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
-# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
-# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
-# its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
-# script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
-# Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
-# server no group, so it calls no model.
+# server refuses it at boot. Otherwise FAKE_MODEL_PORT supplies the stand-in for Rewrite and
+# Define, except in real command bar runs. DISPATCH_TEST_MODEL_URL applies to every model group
+# in the server, so a run that uses a real command bar endpoint cannot use that stand-in.
+# The Rewrite and Define tests script the stand-in's stand-in-rewrite-define deployment.
 #
 # With the stand-in, the server also ends a Define at 10s (DISPATCH_TEST_DEFINE_BOUND, under the
 # same DISPATCH_TEST_HOOKS=1) in place of its own 150 s (api.DefineBound,

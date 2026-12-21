@@ -201,7 +201,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		countBefore[who.name], _ = personNode(who)
 	}
 
-	asked := alice.request(t, handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": words}, "")
+	asked := alice.request(t, handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words}, "")
 	if asked.Code != http.StatusCreated {
 		t.Fatalf("ask under alice's personal token: status=%d body=%s", asked.Code, asked.Body.String())
 	}
@@ -340,8 +340,8 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		"body": "Bob's comment for alice's run.", "actor": map[string]any{"kind": "session", "id": "bob-agent"},
 	}, run)
 	for name, stream := range map[string]*httptest.ResponseRecorder{
-		"a run nobody holds": bob.request(t, handler, http.MethodGet, "/api/v1/going/requests/"+nobodysID+"/stream", nil, ""),
-		"alice's run":        bob.request(t, handler, http.MethodGet, "/api/v1/going/requests/"+run+"/stream", nil, ""),
+		"a run nobody holds": bob.request(t, handler, http.MethodGet, "/api/v2/going-requests/"+nobodysID+"/stream", nil, ""),
+		"alice's run":        bob.request(t, handler, http.MethodGet, "/api/v2/going-requests/"+run+"/stream", nil, ""),
 	} {
 		t.Logf("%s's comment under alice's run: status=%d body=%s; the stream of %s to him: status=%d body=%s",
 			bob.name, refused.Code, refused.Body.String(), name, stream.Code, stream.Body.String())

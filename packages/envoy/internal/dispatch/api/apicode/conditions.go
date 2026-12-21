@@ -38,6 +38,7 @@ var (
 	SessionGroupMissing      = Condition{"session group missing"}
 	NearCopyCheckMissing     = Condition{"near-copy check missing"}
 	GoingRequestMissing      = Condition{"going request missing"}
+	GoingCancelReasonInvalid = Condition{"going cancel reason invalid"}
 	BlockMissing             = Condition{"block missing"}
 	VersionMissing           = Condition{"version missing"}
 	DeliveryMissing          = Condition{"delivery missing"}

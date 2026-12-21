@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,23 +31,35 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 	rig := newGoingRoutesRig(t, held)
 	t.Cleanup(func() { close(held.release) })
 	asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", map[string]string{"words": "When do pelicans arrive?"}, "alice")
-	run := decodeBody[askedRun](t, requireStatus(t, asked, http.StatusCreated))
+	run := decodeBody[askedRun](t, wantStatus(t, "create the answer", asked, http.StatusCreated))
 	select {
 	case <-held.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Dispatch did not start the answerer")
 	}
 	cancelPath := "/api/v2/going-requests/" + run.ID + "/cancel"
-	body := map[string]string{"reason": reason}
+	var body any
+	if reason != "" {
+		body = map[string]string{"reason": reason}
+	}
 	if tryOther {
-		requireStatus(t, dispatchRequest(t, rig.handler, http.MethodPost, cancelPath, body, "bob"), http.StatusNotFound)
+		refused := wantStatus(t, "Bob cancels Alice's answer", dispatchRequest(t, rig.handler, http.MethodPost, cancelPath, body, "bob"), http.StatusNotFound)
+		missing := wantStatus(t, "Bob cancels a missing answer", dispatchRequest(t, rig.handler, http.MethodPost,
+			"/api/v2/going-requests/00000000-0000-4000-8000-000000000000/cancel", body, "bob"), http.StatusNotFound)
+		if refused.Body.String() != missing.Body.String() {
+			t.Fatalf("another person's answer was distinguishable from a missing answer: %s vs %s", refused.Body, missing.Body)
+		}
 		select {
 		case err := <-held.stopped:
 			t.Fatalf("another person's cancel stopped the model: %v", err)
 		default:
 		}
 	}
-	requireStatus(t, dispatchRequest(t, rig.handler, http.MethodPost, cancelPath, body, "alice"), http.StatusOK)
+	response := wantStatus(t, "Alice cancels her answer", dispatchRequest(t, rig.handler, http.MethodPost, cancelPath, body, "alice"), http.StatusOK)
+	cancelled := decodeBody[goingCancellation](t, response)
+	if cancelled.ID != run.ID || cancelled.CancelledAt.IsZero() {
+		t.Fatalf("cancel answered %+v, want the run %s and its cancellation time", cancelled, run.ID)
+	}
 	select {
 	case err := <-held.stopped:
 		if err == nil || err.Error() != code {
@@ -58,9 +69,10 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 		t.Fatal("cancel did not reach the running model within one second")
 	}
 	stream := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil, "alice")
-	requireStatus(t, stream, http.StatusOK)
-	if !strings.Contains(stream.Body.String(), `"code":"`+code+`"`) {
-		t.Fatalf("stream did not end with %s: %s", code, stream.Body.String())
+	wantStatus(t, "read Alice's cancelled answer", stream, http.StatusOK)
+	frames := streamedFrames(t, stream.Body.String())
+	if len(frames) != 1 || frames[0].Sequence != 1 || frames[0].Name != "error" || frames[0].Data["code"] != code {
+		t.Fatalf("stream frames = %+v, want one terminal error frame with code %s", frames, code)
 	}
 }
 
@@ -69,9 +81,33 @@ func TestANewQuestionCancelsTheCardBefore(t *testing.T) {
 }
 
 func TestACancelledCardStopsItsModelCallWithinOneSecond(t *testing.T) {
-	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", false)
+	assertGoingCancel(t, "", "ANSWER_STOPPED", false)
 }
 
 func TestOnlyTheAskerCancelsACard(t *testing.T) {
 	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", true)
+}
+
+func TestGoingRequestsAreOnlyMountedInV2(t *testing.T) {
+	routes := map[string]bool{}
+	for _, route := range (&server{}).routes() {
+		routes[route.Method+" "+route.Pattern] = true
+	}
+	for _, route := range []string{
+		"POST /api/v2/going-requests",
+		"GET /api/v2/going-requests/{id}/stream",
+		"POST /api/v2/going-requests/{id}/cancel",
+	} {
+		if !routes[route] {
+			t.Errorf("%s is not mounted", route)
+		}
+	}
+	for _, route := range []string{
+		"POST /api/v1/going/requests",
+		"GET /api/v1/going/requests/{id}/stream",
+	} {
+		if routes[route] {
+			t.Errorf("%s is still mounted", route)
+		}
+	}
 }

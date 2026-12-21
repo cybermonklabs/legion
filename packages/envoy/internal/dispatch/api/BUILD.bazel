@@ -375,8 +375,6 @@ go_library(
         "route_api_v1_github_~test_authority+get.go",
         "route_api_v1_going_capability+get.go",
         "route_api_v1_going_catalogue+get.go",
-        "route_api_v1_going_requests+post.go",
-        "route_api_v1_going_requests_{id}_stream+get.go",
         "route_api_v1_handoffs_{id}+get.go",
         "route_api_v1_inbox+get.go",
         "route_api_v1_issues+get.go",

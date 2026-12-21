@@ -99,29 +99,7 @@ type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
-// createGoingRequest answers POST /api/v1/going/requests: the question createGoingRequestFrom
-// records and answers, for the asker goingAsker admits, its body read off the request.
-//
-// A credential that names one project asks of any project, and of every project at once. Such a
-// credential is answered 404 PROJECT_NOT_FOUND, before anything is recorded, for a project that
-// does not exist and for a private project that it does not name (errProjectNotFound).
-func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
-	if !ok {
-		return
-	}
-	var input createGoingRequestInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.createGoingRequestFrom(w, r, caller, input)
-}
-
-// goingAsker is who asks a question of either version of the route, as optionalActor resolved
-// them, credential and all, or false once it has written the refusal of a caller that may not
-// ask. The record holds the asker as a row holds an actor (model.Actor.Recorded), and the run
-// keeps the credential for its searches (createGoingRequestFrom).
+// goingAsker resolves the credential that will own the run and authorize its searches.
 func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	// The caller's own credential names the writer: this route takes no `actor`, so a question
 	// is recorded for whoever asked it - the person at the browser, the session a broker-issued
@@ -146,9 +124,8 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 	return caller, true
 }
 
-// createGoingRequestFrom records the question input asks for caller and starts its answer, the
-// write both versions of the route make once each has read its body. It answers the stored run,
-// whose id addresses the stream, as soon as the row is committed, and the answer itself runs
+// createGoingRequest records the question and answers with the stored run, whose id addresses
+// the stream, as soon as the row is committed. The answer itself runs
 // behind it on s.detached, which shutdown waits for (server.detached): a run takes
 // contracts.GoingRunWindow, which is far too long to hold an answer for.
 //
@@ -161,7 +138,12 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 // run's error frame instead of answering it (startGoingRun), so a caller learns that from the
 // stream, where every other failure of a run is reported, rather than from a status of the
 // route's own.
-func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
+func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
+	caller, ok := s.goingAsker(w, r)
+	if !ok {
+		return
+	}
+	input := v2Body[createGoingRequestInput](r)
 	// The words are the run's text, which a person's page shows the first line of, so they are read
 	// with line feeds alone (pmdoc.LineFeeds), as a comment's body is, before they are trimmed and
 	// counted.
@@ -409,17 +391,8 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 	}
 }
 
-// streamGoingAnswer writes one run's answer as server-sent events: GET
-// /api/v1/going/requests/{id}/stream and GET /api/v2/going-requests/{id}/stream. It serves the
-// record and not the process that took the POST, so the stream of a run this pod never ran is the
-// same stream, and a reader that drops resumes from the frame it holds (Last-Event-ID).
-//
-// A run past its ends_at by goingRunEndingGrace with no terminal frame stored is ended by this
-// reader, with the deadline's error, and the stream ends on whatever terminal frame that write
-// answers (endGoingRun settles which one). That is how a stream ends when the pod that took the
-// POST is gone: nothing else stores that run's ending until the sweep reaches it
-// (sweepGoingRequests, once a maintenance pass). A run given a post that has since been deleted is
-// written goingWithdrawal's frame and nothing else.
+// readCallersGoingRequest gives the same refusal for malformed ids, missing requests and
+// requests asked by another credential.
 func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -447,6 +420,9 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 	return request, true
 }
 
+// streamGoingAnswer writes stored server-sent events so any pod can serve the stream and a
+// reader can resume from Last-Event-ID. When a run missed its deadline without an ending, the
+// reader stores the error ending. A withdrawn answer yields only its withdrawal frame.
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	request, ok := s.readCallersGoingRequest(w, r)
 	if !ok {

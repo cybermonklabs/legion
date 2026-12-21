@@ -104,7 +104,6 @@ var goingMutatingRoutesWithNoTool = []string{
 	// writes nothing, so no tool of the catalogue performs it.
 	"POST /api/v1/delivery-rank",
 	"POST /api/v1/delivery/session-groups",
-	"POST /api/v1/going/requests",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
 	// turning it into a lens and its risks (spec requirement r-premortem-nodes), so the
 	// loop that proposes operations on the graph must never propose it, and goingToolRoutes gives
