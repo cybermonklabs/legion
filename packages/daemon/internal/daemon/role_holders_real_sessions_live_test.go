@@ -422,11 +422,6 @@ func (r *rhrRun) seed() {
 	}); err != nil {
 		t.Fatalf("record the task the U tester's start left pending: %v", err)
 	}
-	// A short operator prompt for every pane: nothing here reads a role prompt, and a short one
-	// keeps 58 Oh My Pi processes light.
-	for _, token := range r.paneTokens() {
-		writePrompt(t, r.cfg, token)
-	}
 }
 
 // writeProfile writes the profile every pane shares: one stand-in provider per claim, one model

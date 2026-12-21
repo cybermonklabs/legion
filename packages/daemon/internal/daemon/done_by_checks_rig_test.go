@@ -388,7 +388,6 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	}); err != nil {
 		t.Fatalf("record the reviewer's unfinished launch on %s: %v", r.key, err)
 	}
-	writePrompt(t, r.cfg, reviewer)
 }
 
 // childFiled files child in Dispatch under the walk's issue, as a person files one: a todo issue
@@ -2041,6 +2040,5 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
 		t.Fatalf("record the preceding tester of %s: %v", r.key, err)
 	}
-	writePrompt(t, r.cfg, tester)
 	return failure
 }

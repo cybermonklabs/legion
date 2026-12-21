@@ -1242,7 +1242,6 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 			Token: token, Project: project, Tree: issue, Issue: issue, Role: role,
 			Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
 		})
-		writePrompt(t, cfg, token)
 		unfinished[token] = role
 	}
 	rt := fake.NewRuntime()
@@ -1316,7 +1315,6 @@ func TestTheStateNamesALaunchHeldForItsFailedLaunchesOnItsClaimAndNotAmongTheWak
 		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RolePlanner,
 		Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(), LaunchFailureTimes: failures,
 	})
-	writePrompt(t, cfg, token)
 	rt := fake.NewRuntime()
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 

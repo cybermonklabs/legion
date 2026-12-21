@@ -367,7 +367,6 @@ func (r *stepRecordsRig) seedArchitect() {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
 	}
-	writePrompt(t, r.cfg, architect)
 }
 
 // boot starts the whole daemon on the store as it stands, over a fake runtime of its own. Every

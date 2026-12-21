@@ -264,7 +264,7 @@ func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *su
 	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
 		State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
 	}

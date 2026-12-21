@@ -31,7 +31,7 @@ func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, l
 	if _, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect,
 		State: state, Session: "ses_sub", Generation: launch, SuspendedBy: by,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the sub-architect's claim: %v", err)
 	}
 }

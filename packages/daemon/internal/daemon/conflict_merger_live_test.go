@@ -143,7 +143,7 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 // landed merge forward asks it for nothing, so nothing wakes it (step 5 reads that no
 // merge-forward message named it). Every other role is started by the
 // daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
-// merger by merging. The seed supplies prompt overrides for the architect, implementer and reviewer.
+// merger by merging.
 func (r *conflictMergerLive) seed() {
 	t := r.t
 	t.Helper()
@@ -178,9 +178,6 @@ func (r *conflictMergerLive) seed() {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
 	r.admitReleased(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleReviewer} {
-		writePrompt(t, r.cfg, r.token(role))
-	}
 	r.note("seeded: %s in accepting on pull request #%d at %s, base %s requiring [%s], %s passed there; its architect mid-launch, and its reviewer's claim released at launch 1 with session ses_reviewer kept",
 		r.key, r.number, mergerAcceptedHead, conflictBase, conflictRequiredCheck, conflictRequiredCheck)
 }

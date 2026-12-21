@@ -319,7 +319,6 @@ func (r *providerErrorLive) seed() {
 		}); err != nil {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
-		writePrompt(t, r.cfg, token)
 	}
 	r.note("seeded %s (%s, %s), %s (%s, %s) and %s (%s, %s), each with its worker mid-launch holding the task "+
 		"its phase's start left pending, which is the state admission's repair of a slotted worker passes over",

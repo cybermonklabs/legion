@@ -95,7 +95,6 @@ type testSupervisor struct {
 	store    *store.Store
 	mu       sync.Mutex
 	machines map[claim.Token]*supervise.Machine
-	prompts  map[claim.Token]string
 	// stepErr is what the step read answers instead of the store's record, for a test about a
 	// refused read (refuseStep); nil while the store answers.
 	stepErr error
@@ -144,7 +143,7 @@ func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, bool, error) {
 	if hook := s.once(&s.beforeCreate); hook != nil {
 		hook()
 	}
@@ -163,7 +162,6 @@ func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, roleProm
 		return nil, false, err
 	}
 	s.machines[c.Token] = m
-	s.prompts[c.Token] = rolePrompt
 	return m, true, nil
 }
 
@@ -363,7 +361,6 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		},
 		store:    st,
 		machines: map[claim.Token]*supervise.Machine{},
-		prompts:  map[claim.Token]string{},
 	}
 	readied := &[]supervise.Claim{}
 	reported, reportedContextErr := &[]capabilities.Report{}, &[]error{}
@@ -514,7 +511,7 @@ func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Toke
 	}
 	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		h.t.Fatalf("create %s: %v", token, err)
 	}

@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The daemon API fixture of entry 20261221132812 (`spawn-prompt-removed`): the operator's spawn
+  route (`POST /legion/v1/operator/claims`) takes no `prompt`, and refuses a body that carries one
+  with `400`. No answer, schema field or other route moves.
+time: 2026-12-21T13:28:39Z
+custom:
+  Issue: INFRA-3570

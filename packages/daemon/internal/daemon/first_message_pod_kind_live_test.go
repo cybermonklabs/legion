@@ -232,7 +232,6 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	writePrompt(t, r.cfg, token)
 }
 
 func firstMessagePodClaim(t *testing.T, r *rig, token claim.Token) supervise.Claim {

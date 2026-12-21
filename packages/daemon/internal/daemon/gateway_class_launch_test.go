@@ -147,7 +147,7 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 		r.t.Fatal(err)
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims",
-		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true)
+		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect}, true)
 	if status != http.StatusInternalServerError || !strings.Contains(string(body), errMarkRefused.Error()) {
 		r.t.Fatalf("spawn = %d %s, want the launch's failure on the refused mark", status, body)
 	}

@@ -697,7 +697,6 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("record the unfinished launch of %s's own architect: %v", child, err)
 		}
-		writePrompt(t, r.cfg, own)
 		r.restart()
 		architect := r.workerOf(child, claim.RoleArchitect)
 		r.publishReview(number, "APPROVED")
@@ -784,7 +783,6 @@ func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *test
 	}); err != nil {
 		t.Fatalf("record the unfinished launch of %s's own architect: %v", child, err)
 	}
-	writePrompt(t, r.cfg, own)
 	r.restart()
 	architect := r.workerOf(child, claim.RoleArchitect)
 	r.publishReview(number, "APPROVED")

@@ -239,7 +239,7 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
-			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer}))
 			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
 				if got := spec.Secrets["NATS_NKEY_SEED"]; got != paneSeed {
 					t.Errorf("the %s launch's NATS_NKEY_SEED secret is %q, want the pane seed", kind, got)
@@ -270,7 +270,7 @@ func TestNoLaunchCarriesTheDaemonSeed(t *testing.T) {
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
-			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer}))
 			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
 				if got := spec.Secrets["NATS_NKEY_SEED"]; got != paneSeed {
 					t.Errorf("the %s launch's NATS_NKEY_SEED secret is %q, want the pane seed", kind, got)

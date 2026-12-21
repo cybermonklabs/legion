@@ -281,7 +281,6 @@ func (r *retroLive) seedRoot(key, rank string) {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
 	}
-	writePrompt(t, r.cfg, architect)
 }
 
 // run is one step of the proof: it prints `== name`, then `ok name` or `FAIL name at <assertion>`.

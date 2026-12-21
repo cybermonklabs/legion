@@ -182,9 +182,6 @@ func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...superv
 		Priority: own, Resolved: record.Resolved{Known: true, Priority: resolved, From: priority.from}}, claims...)
 	r.board.place(key, "in_progress", priority.from, true)
 	r.board.prioritize(key, priority)
-	for _, c := range claims {
-		writePrompt(r.t, r.cfg, c.Token)
-	}
 	return key
 }
 
@@ -794,7 +791,6 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 		if _, err := r.st.AdmitClaim(context.Background(), c); err != nil {
 			r.t.Fatalf("seed the running child's %s: %v", role, err)
 		}
-		writePrompt(r.t, r.cfg, c.Token)
 	}
 	return child
 }

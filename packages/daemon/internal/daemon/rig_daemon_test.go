@@ -456,8 +456,7 @@ func (r *rigDaemon) wantStackedMerge(commit string) {
 // holds no row of that issue: a sibling a rebuilt case names by its key alone, which stands done
 // in a tree of its own, handed to no one, so the boot starts no work for it and it holds up no
 // tree of the world. Its architect's claim is a launch a previous daemon began and
-// never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
-// so each launch carries the label's own prompt.
+// never recorded, which the boot relaunches.
 func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()

@@ -24,9 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// putUnfinished stores a launch the previous daemon began and never recorded, on issue, with the
-// role prompt its relaunch reads, and returns its claim and the boot token its generation-1 process
-// holds.
+// putUnfinished stores a launch the previous daemon began and never recorded, on issue, and
+// returns its claim and the boot token its generation-1 process holds.
 func putUnfinished(t *testing.T, cfg config.Config, issue string, role claim.Role) (claim.Token, string) {
 	t.Helper()
 	project, _ := claim.ProjectToken(cfg.Project)
@@ -36,7 +35,6 @@ func putUnfinished(t *testing.T, cfg config.Config, issue string, role claim.Rol
 		Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken),
 	})
-	writePrompt(t, cfg, token)
 	return token, bootToken
 }
 

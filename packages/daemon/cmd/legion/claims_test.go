@@ -91,7 +91,7 @@ func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, boo
 	return m, ok
 }
 
-func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, bool, error) {
+func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
@@ -523,8 +523,7 @@ func (d *operatorDaemon) ready(token legionclaim.Token) {
 // spawnArgs is a valid spawn of the root architect of LEGION-208.
 func (d *operatorDaemon) spawnArgs(extra ...string) []string {
 	args := append([]string{"spawn"}, d.reach()...)
-	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect",
-		"--prompt-file", writeFile(d.t, "architect.md", "Reply ready and wait.\n"))
+	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect")
 	return append(args, extra...)
 }
 
@@ -553,9 +552,9 @@ func wantOperatorRequest(t *testing.T, seen seenRequest, method, path string) {
 	}
 }
 
-// The spawn: the claim named by its tree, issue, and role, the role prompt read from its file and
-// sent as it is, the first task with it, the operator's bearer on the request — and the claim the
-// daemon answered, printed on one line.
+// The spawn: the claim named by its tree, issue, and role, the first task with it and no member
+// beside them (the strict decode refuses a prompt of the caller's own), the operator's bearer on
+// the request — and the claim the daemon answered, printed on one line.
 func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -566,9 +565,7 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims")
 	var sent api.SpawnRequest
 	decodeStrict(t, seen.body, &sent)
-	want := api.SpawnRequest{
-		Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect, Prompt: "Reply ready and wait.\n", Task: "Say hello.",
-	}
+	want := api.SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleArchitect, Task: "Say hello."}
 	if sent != want {
 		t.Fatalf("spawn sent %+v, want %+v", sent, want)
 	}
@@ -580,24 +577,6 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	}
 	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 1 0 - - - -\n"; out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
-	}
-}
-
-// Omitting --prompt-file selects the daemon-composed role prompt. A caller must not send an empty
-// prompt override, because an absent override is what lets a resumed claim use the same composed
-// role parts.
-func TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-
-	args := append([]string{"spawn"}, d.reach()...)
-	args = append(args, "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect")
-	d.succeed(args...)
-
-	var sent map[string]any
-	decodeStrict(t, d.lastOperatorRequest().body, &sent)
-	if _, ok := sent["prompt"]; ok {
-		t.Fatalf("spawn sent prompt override %q, want no prompt member", sent["prompt"])
 	}
 }
 
@@ -648,7 +627,7 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 	d.succeed(d.spawnArgs()...)
 	d.ready(architectClaim)
 	d.succeed(append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))...)
+		"--role", "implementer")...)
 	const workerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 
 	for _, step := range []struct {
@@ -794,7 +773,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 		t.Fatalf("spawn whose every launch the runtime refused exited %d, want 1", code)
 	}
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+		"--role", "implementer")
 	d.succeed(worker...)
 	before := len(d.operatorRequests())
 
@@ -840,7 +819,7 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	d := newOperatorDaemon(t)
 	d.succeed(d.spawnArgs()...)
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+		"--role", "implementer")
 	d.succeed(worker...)
 	d.ready(architectClaim)
 
@@ -865,7 +844,7 @@ func TestClaimsListFiltersByIssue(t *testing.T) {
 	d := newOperatorDaemon(t)
 	d.succeed(d.spawnArgs()...)
 	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+		"--role", "implementer")
 	d.succeed(worker...)
 	out := d.succeed(append([]string{"list", "--json", "--issue", "LEGION-209"}, d.reach()...)...)
 	seen := d.lastOperatorRequest()
@@ -1072,8 +1051,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 			name: "a spawn the daemon cannot name",
 			args: func(d *operatorDaemon) []string {
 				args := append([]string{"spawn"}, d.reach()...)
-				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
-					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
+				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller")
 			},
 			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`,
 		},
@@ -1221,9 +1199,8 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 			return path
 		},
 	}
-	prompt := writeFile(t, "prompt.md", "Reply ready and wait.")
 	for _, sub := range [][]string{
-		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", prompt},
+		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect"},
 		{"deliver", "--claim", string(architectClaim), "--task", "Review the plan."},
 		{"suspend", "--claim", string(architectClaim)},
 		{"resume", "--claim", string(architectClaim)},
@@ -1258,18 +1235,21 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	}
 }
 
-// The role prompt is a file too: one that cannot be read fails the spawn naming the path.
-func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
+// No flag replaces the role prompt the daemon composes: --prompt-file, in either of its forms, is a
+// usage error that names that composition, and it reaches no daemon. The file it names is readable,
+// so the refusal is for the flag, not for the file.
+func TestClaimsSpawnRefusesAPromptFileNamingTheComposedPrompt(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
-	absent := filepath.Join(t.TempDir(), "absent.md")
-	args := append(append([]string{"spawn"}, d.reach()...),
-		"--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", absent)
+	prompt := writeFile(t, "architect.md", "Reply ready and wait.\n")
+	for _, flag := range [][]string{{"--prompt-file", prompt}, {"--prompt-file=" + prompt}} {
+		args := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect")
 
-	code, out, errb := d.claims(args...)
+		code, out, errb := d.claims(append(args, flag...)...)
 
-	if code != 1 || out != "" || !strings.HasPrefix(errb, "legion claims spawn: ") || !strings.Contains(errb, absent) {
-		t.Fatalf("exit %d, stdout %q, stderr %q; want 1 naming %s", code, out, errb, absent)
+		if code != 2 || out != "" || !strings.HasPrefix(errb, "legion claims spawn: --prompt-file ") || !strings.Contains(errb, "composes") {
+			t.Fatalf("spawn %q: exit %d, stdout %q, stderr %q; want 2 naming the role prompt the daemon composes", flag, code, out, errb)
+		}
 	}
 	d.wantNothingReached()
 }

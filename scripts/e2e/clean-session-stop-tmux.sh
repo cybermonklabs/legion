@@ -592,8 +592,7 @@ clean_stop_recorded() {
 # spawn_claim ISSUE ROLE launches one claim of the run's tree and prints its token.
 spawn_claim() {
   local spawned
-  spawned=$(legion claims spawn --json --tree "$tree" --issue "$1" --role "$2" \
-    --prompt-file "$work/role-prompt.md" 2>>"$evidence/logs/legion-cli.log") ||
+  spawned=$(legion claims spawn --json --tree "$tree" --issue "$1" --role "$2" 2>>"$evidence/logs/legion-cli.log") ||
     return 1
   printf '%s\n' "$spawned" >"$evidence/answers/spawn-$1-$2.json"
   jq -er .token <<<"$spawned"
@@ -871,10 +870,6 @@ runtime:
       XDG_CACHE_HOME: "$state_dir/home/.cache"
       XDG_DATA_HOME: "$state_dir/home/.local/share"
       XDG_STATE_HOME: "$state_dir/home/.local/state"
-EOF
-cat >"$work/role-prompt.md" <<'EOF'
-You are a role in a Legion proof of the daemon's clean session stop. You have no work to do. Reply
-to every message with the single word `ready`, run no tools, and wait.
 EOF
 # The Claude Code pane's own model route, written before the claim exists: the daemon makes the
 # claim's Claude Code directory only if it is missing, and Claude Code reads settings.json there.

@@ -65,7 +65,6 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 		t.Fatalf("record %s's implementer as the daemon suspended it: %v", other.key, err)
 	}
 	st.Close()
-	writePrompt(t, b.cfg, other.implementer)
 	for _, r := range []*replayRow{failing, other} {
 		r.pull.open()
 		r.pull.arm()

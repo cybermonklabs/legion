@@ -323,7 +323,6 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 			tree_epoch, plugin_contract, failure) values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11)`,
 			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
 			supervise.HashBootToken("interrupted-"+string(token)), contract, failure)
-		writePrompt(t, r.cfg, token)
 		r.keepSessionFile(key, session)
 	}
 }

@@ -66,7 +66,7 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

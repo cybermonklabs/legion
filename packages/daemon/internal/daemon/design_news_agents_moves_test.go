@@ -438,7 +438,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 		role := map[claim.Agent]claim.Role{"p": "checker", "q": "critic"}[agent]
 		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: role, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
-			GivenEntry: 1}, "")
+			GivenEntry: 1})
 		if err != nil {
 			t.Fatalf("create the claim of %s: %v", agent, err)
 		}

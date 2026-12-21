@@ -129,7 +129,7 @@ func runningArchitect(t *testing.T, pool *store.Pool, records record.Store, sup 
 	if _, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
 		Role: claim.RoleArchitect, State: supervise.StateWorking,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the running architect claim of %s: %v", key, err)
 	}
 }

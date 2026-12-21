@@ -57,10 +57,6 @@
 // no claim token): for each the proof starts an Oh My Pi process the way the launches start one,
 // `omp --mode rpc --append-system-prompt <file>`, with the file holding the composition the
 // composer gives, reads it back from that process alike, and the last step names that departure.
-//
-// This proof writes no role prompt file of its own. An operator's prompt file below the state
-// directory is a launch's whole role prompt (specs.rolePromptPaths), so a seed that wrote one would
-// launch every pane on that literal and the composed prompts would reach no process at all.
 package daemon
 
 import (
@@ -348,11 +344,6 @@ func (r *rolePromptRuleLive) overrides() overrides {
 // over (workflow.StartFor, the delivery's StillWorked); neither architect's holds one: the repair
 // weighs a root's architect claim (admit's owedEntryRoles) but never a child's. No child has a
 // planner's claim or a phases row, so that repair owes it nothing.
-//
-// No role prompt file is written below the state directory. Such a file is an operator's own
-// prompt, and a launch that finds one gives the pane that file and nothing else
-// (specs.rolePromptPaths), so writing one would leave the composed role prompts out of every
-// process this proof reads.
 func (r *rolePromptRuleLive) seed() {
 	t := r.t
 	t.Helper()

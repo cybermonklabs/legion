@@ -543,7 +543,6 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p, Tree: issue.Key, Issue: issue.Key, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
 		t.Fatal(err)
 	}
-	writePrompt(t, r.cfg, token)
 	r.board.note("seeded %s at %s through the daemon's store, with no slot", issue.Key, at)
 }
 

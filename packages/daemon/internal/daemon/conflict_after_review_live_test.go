@@ -51,7 +51,6 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	writePrompt(t, r.cfg, r.token(claim.RoleArchitect))
 	r.bootLogged()
 	var reviewer *liveClaimant
 

@@ -2582,7 +2582,7 @@ GROUPS = [
         "TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut",
         "TestRunExitsAtOnceWhenPostgresRefusesThePassword",
         "TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine",
-        "TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven",
+        "TestRunLaunchesWithTheComposedPromptInstructionsAndSecrets",
         "TestRunReadoptsEveryClaimWithALiveLocatorOnRestart",
         "TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword",
         "TestRunRefusesToBootWithoutTheNotificationStream",

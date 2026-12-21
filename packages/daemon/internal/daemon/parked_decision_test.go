@@ -582,7 +582,7 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 		t.Fatalf("claim token: %v", err)
 	}
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect,
-		State: supervise.StateQueued}, "")
+		State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the architect claim: %v", err)
 	}

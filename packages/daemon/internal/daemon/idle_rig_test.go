@@ -543,7 +543,6 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 	}); err != nil {
 		r.t.Fatalf("record the suspended implementer of %s: %v", key, err)
 	}
-	writePrompt(r.t, r.cfg, token)
 	return idleRigIssue{name: name, key: key, tree: tree, pod: sandbox.SandboxName(token), role: claim.RoleImplementer}
 }
 

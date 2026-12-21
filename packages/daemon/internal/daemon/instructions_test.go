@@ -140,7 +140,7 @@ func (r *composingRuntime) prompt(token claim.Token) string {
 
 // worker is a spawn of role on issue, a child of the tree architect() opens.
 func worker(issue string, role claim.Role) api.SpawnRequest {
-	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role, Prompt: "Reply ready and wait."}
+	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role}
 }
 
 // recordTree records key as an issue of cfg's project before its daemon boots, so the operator's

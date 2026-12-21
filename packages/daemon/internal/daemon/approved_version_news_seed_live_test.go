@@ -147,8 +147,7 @@ func entryRefusal(name string, entry, given int64) string {
 // commit runs the hooks its writes register (seedTransact), as a fact the daemon applies writes
 // them. Each member is recorded in its tree, in its phase, holding an admission slot, on an open
 // pull request unless it stands in admitted, and its tree's lifecycle is opened under the
-// workflow. Every role's prompt is on disk, as the daemon's own launch writes it, so a launch the
-// run makes later starts too.
+// workflow.
 // Where the schema holds the told record, each member in a phase with work takes a holder row
 // written by hand and checked against the row the start path writes for it (seedHolderRow): a
 // difference fails the run in setup, and the FAIL line names the issue, the field and both values.
@@ -189,11 +188,6 @@ func (r *versionNewsLive) seed() {
 		tree := r.trees[name]
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, tree.root().key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", tree.root().key, err)
-		}
-		for _, member := range tree.members {
-			for _, role := range claim.Roles {
-				writePrompt(t, r.cfg, r.token(member.key, role))
-			}
 		}
 		if told && slices.ContainsFunc(tree.members, func(member *versionNewsIssue) bool { return member.phase != phase.Admitted }) {
 			r.note("tree %s: each member in a phase with work took %s, in a row written by hand and the same as the row the daemon's start path writes "+

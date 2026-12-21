@@ -251,13 +251,6 @@ func (r *heldMergeCloseLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the unfinished launch of %s's implementer: %v", running.key, err)
 	}
-	// A child that runs again under the daemon code of a negative control launches roles the seed
-	// never launched, each of which needs its prompt on disk, as the daemon's own launch writes it.
-	for _, c := range r.children() {
-		for _, role := range claim.Roles {
-			writePrompt(t, r.cfg, r.childToken(c, role))
-		}
-	}
 	r.board.verify(r.entry.key, r.entry.verification(), r.afterMerge(r.entry, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
 	r.board.verify(r.closes.key, r.closes.verification(), r.afterMerge(r.closes, dispatch.PassStandsYes, ""))
 	r.board.verify(r.waits.key, r.waits.verification(), r.afterMerge(r.waits, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))

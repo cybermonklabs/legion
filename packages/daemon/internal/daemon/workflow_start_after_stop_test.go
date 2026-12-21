@@ -332,7 +332,6 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		// stopped (recordtest.LineRole, TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase).
 		kept := stoppableWorker(cfg, project, implementer, root, root, claim.RoleImplementer, phase.Retro)
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Retro), kept)
-		writePrompt(t, cfg, implementer)
 		d := startDaemon(t, cfg, o)
 
 		before := stopTheWorker(t, pool, rt, d, root, implementer)
@@ -358,7 +357,6 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		}
 		kept := stoppableWorker(cfg, project, implementer, root, root, claim.RoleImplementer, phase.Implementing)
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Implementing), kept)
-		writePrompt(t, cfg, implementer)
 		d := startDaemon(t, cfg, o)
 
 		before := stopTheWorker(t, pool, rt, d, root, implementer)
@@ -394,7 +392,6 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, other, other, phase.Admitted))
 		kept := stoppableWorker(cfg, project, implementer, root, member, claim.RoleImplementer, phase.Implementing)
 		seedSlottedMember(t, cfg.PostgresDSN, startedAgainIssue(cfg, member, root, phase.Implementing), kept)
-		writePrompt(t, cfg, implementer)
 		d := startDaemon(t, cfg, o)
 
 		before := stopTheWorker(t, pool, rt, d, member, implementer)
@@ -484,7 +481,6 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 				kept := stoppableWorker(cfg, project, tester, root, root, claim.RoleTester, phase.Testing)
 				kept.Pending.Ran = tc.ran
 				seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Testing), kept)
-				writePrompt(t, cfg, tester)
 				seedMergeablePullRequest(t, pool, root)
 				d := startDaemon(t, cfg, o)
 

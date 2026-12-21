@@ -202,7 +202,6 @@ func (r *subArchitectLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	writePrompt(t, r.cfg, architect)
 	r.note("seeded: %s in planning on its admission slot (cap %d), its design gate approved, its lifecycle open, its architect's launch unfinished",
 		r.tree, subArchitectCap)
 }

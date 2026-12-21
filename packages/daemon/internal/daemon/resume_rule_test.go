@@ -74,7 +74,7 @@ func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role cla
 	t.Helper()
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -287,7 +287,7 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	}
 	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByUnknown,
-		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}, ""); err != nil {
+		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}); err != nil {
 		t.Fatalf("create the pre-0038 suspended %s: %v", role, err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
@@ -615,7 +615,6 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
 		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
 			State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")})
-	writePrompt(t, cfg, implementer)
 	hostWorkspace(t, cfg.StateDir, "acme/widgets", root)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})

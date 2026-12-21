@@ -291,7 +291,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
 		}
-		writePrompt(t, r.cfg, own)
 		r.restart()
 		childImpl := r.workerOf(child, claim.RoleImplementer)
 		r.publishReview(number, "CHANGES_REQUESTED")

@@ -152,13 +152,13 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 	var all, firstWorkers []claim.Token
 	for tree := 1; tree <= 14; tree++ {
 		issue := fmt.Sprintf("LEGION-%d", tree)
-		all = append(all, d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}))
+		all = append(all, d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect}))
 		workers := 1
 		if tree <= 8 {
 			workers = 2
 		}
 		for _, role := range workerRoles[:workers] {
-			all = append(all, d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, Prompt: "Reply ready and wait."}))
+			all = append(all, d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role}))
 		}
 		firstWorkers = append(firstWorkers, all[len(all)-workers])
 	}
@@ -425,7 +425,6 @@ func TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch(t *testing.T
 				Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 				Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 			})
-			writePrompt(t, cfg, token)
 			rt := newStallingRuntime(t, fake.NewRuntime(), tc.ignoresContext)
 			rt.stalling.Store(true)
 			o := fakeRuntime(rt, &built{})
@@ -603,7 +602,7 @@ func TestRunEndsAnOperatorSpawnInFlightWithTheDrainAndNamesIt(t *testing.T) {
 	o.stopBudget = 3 * time.Second
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	rt.stalling.Store(true)
-	body, err := json.Marshal(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	body, err := json.Marshal(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +658,7 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect})
 	readyClaim(t, d, rt.Runtime, token)
 	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
 	select {
@@ -730,7 +729,7 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	supervising := <-machines
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect})
 	readyClaim(t, d, rt, token)
 
 	asked := time.Now()
@@ -848,10 +847,10 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	rec := &built{}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
-	suspended := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	suspended := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect})
 	readyClaim(t, d, rt.Runtime, suspended)
 	decided := dialShim(t, rec.address, lastLaunch(t, rt.Runtime, suspended).BootToken)
-	other := d.spawn(api.SpawnRequest{Tree: "LEGION-10", Issue: "LEGION-10", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	other := d.spawn(api.SpawnRequest{Tree: "LEGION-10", Issue: "LEGION-10", Role: claim.RoleArchitect})
 	otherToken := lastLaunch(t, rt.Runtime, other).BootToken
 	say := filepath.Join(t.TempDir(), "say")
 	shimLog := runShim(t, rec.address, otherToken, say)
@@ -993,8 +992,8 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 		hadConn: map[claim.Token]bool{}}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
-	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
-	worker := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-10", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
+	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect})
+	worker := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-10", Role: claim.RoleImplementer})
 	for _, token := range []claim.Token{root, worker} {
 		readyClaim(t, d, rt.Runtime, token)
 		dialShim(t, rec.address, lastLaunch(t, rt.Runtime, token).BootToken)
@@ -1059,7 +1058,6 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RolePlanner,
 		State: supervise.StateQueued, BootTokenHash: supervise.HashBootToken(bootToken),
 	})
-	writePrompt(t, cfg, token)
 	rt := &bootReconcileStall{stallingRuntime: newStallingRuntime(t, fake.NewRuntime(), false), reconciling: make(chan struct{}, 1)}
 	rec := &built{}
 	o := fakeRuntime(rt, rec)

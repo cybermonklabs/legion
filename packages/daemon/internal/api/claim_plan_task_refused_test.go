@@ -23,7 +23,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	}
 	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -93,7 +93,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 				}
 			}
 			wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-208", Issue: key,
-				Role: claim.RoleImplementer, Prompt: "role prompt", PlanTask: tc.planTask}), http.StatusConflict,
+				Role: claim.RoleImplementer, PlanTask: tc.planTask}), http.StatusConflict,
 				"spawn refused: "+tc.want+". This request launched no agent and sent no task.")
 
 			for token, was := range before {

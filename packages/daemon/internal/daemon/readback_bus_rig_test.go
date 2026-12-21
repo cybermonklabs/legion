@@ -131,7 +131,6 @@ func (r *busRig) architectClaim(key string) {
 	}); err != nil {
 		r.t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
 	}
-	writePrompt(r.t, r.cfg, token)
 }
 
 // registerArchitect brings key's relaunched architect claim to ready, as its pane's shim and its

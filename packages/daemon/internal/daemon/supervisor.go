@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -387,11 +385,9 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
-// Create stores a new claim, queued, and supervises it. An explicit operator prompt is kept
-// under the state directory as a test override; ordinary claims have no override and the specs
-// composer supplies their role prompt parts. A claim the daemon already supervises is returned as
-// it is.
-func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+// Create stores a new claim, queued, and supervises it. A claim the daemon already supervises is
+// returned as it is.
+func (s *supervisor) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing, ok := s.supervisedMember(c.Token); ok {
@@ -399,15 +395,6 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	}
 	if s.stopped {
 		return nil, false, errors.New("the daemon is stopping")
-	}
-	if rolePrompt != "" {
-		path := rolePromptPath(s.stateDir, c.Token)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
-		}
-		if err := os.WriteFile(path, []byte(rolePrompt), 0o600); err != nil {
-			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
-		}
 	}
 	bound, err := s.deps.Store.AdmitClaim(ctx, c)
 	if err != nil {

@@ -77,7 +77,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"})
 	if err != nil {
 		t.Fatalf("create the claim of key a: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	// The tester's own claim of an earlier version of the plan records the round too, and its ask
 	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
 	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
 	before := record.OutboxRow{ID: 61, Issue: issue.Key, Kind: record.OutboxKindUpdateAsk, NextAt: time.Now(),

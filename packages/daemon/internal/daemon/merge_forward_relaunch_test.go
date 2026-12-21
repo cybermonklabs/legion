@@ -332,7 +332,7 @@ func failedWithTheAsk(t *testing.T, at phase.Phase, asked record.MergeForward, a
 	token := mustClaimToken(t, "LEGION-208", ask.Role)
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: ask.Role, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
-		Failure: "launch failures ran out", Session: "ses-" + string(ask.Role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
+		Failure: "launch failures ran out", Session: "ses-" + string(ask.Role), SessionFile: t.TempDir() + "/session.jsonl"})
 	if err != nil {
 		t.Fatalf("create the failed %s's claim: %v", ask.Role, err)
 	}
@@ -529,7 +529,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
-		Failure: "deaths with work outstanding ran out", Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
+		Failure: "deaths with work outstanding ran out", Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"})
 	if err != nil {
 		t.Fatalf("create the failed merger's claim: %v", err)
 	}

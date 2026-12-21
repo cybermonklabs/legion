@@ -60,7 +60,7 @@ func (h *harness) launchController() (claim.Token, string) {
 	token := claim.ControllerToken(testProject)
 	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		h.t.Fatalf("create %s: %v", token, err)
 	}

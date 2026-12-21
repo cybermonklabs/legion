@@ -121,7 +121,6 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 		"ref": "refs/heads/" + childPull.Branch, "object": map[string]string{"sha": childPull.HeadSHA},
 	}
 	p.github.mu.Unlock()
-	writePrompt(t, p.cfg, mergeRun.Claim)
 	p.note("seeded: %s merging on open pull request #%d at %s under %s; no close result is seeded",
 		p.child, p.childPR, parentWaitsChildHead, p.key)
 	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), controllerTicks: make(chan time.Time)}

@@ -4914,7 +4914,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			machine, _, err = r.supervisor.Create(ctx, supervise.Claim{
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
-			}, "")
+			})
 			if err != nil {
 				return fmt.Errorf("create claim %s: %w", token, err)
 			}

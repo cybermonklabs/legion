@@ -537,7 +537,6 @@ func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
 	}
-	writePrompt(t, r.cfg, architect)
 }
 
 // deploymentPlanOf is the text of a plan.md with one task a, whose steps attribute names steps and
@@ -911,7 +910,6 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 			tree_epoch, plugin_contract) values ($1, $2, $3, $3, $4, 1, $5, $6, 'launching', 0, 0, 0, 0, $7, 1, 1, $8)`,
 			string(token), r.project, key, string(role), kept.id, kept.file, supervise.HashBootToken("interrupted-"+string(token)),
 			api.OwnerPlanContract)
-		writePrompt(t, r.cfg, token)
 	}
 	return sessions
 }

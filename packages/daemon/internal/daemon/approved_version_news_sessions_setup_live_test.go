@@ -230,8 +230,7 @@ func sessionsAwait(t *testing.T, what string, within time.Duration, ready func()
 // phase start, as every started child's is, which raises no entry. The start's row is taken off
 // the outbox (takeStart), and so are the other rows a child's first phase start queued
 // (takeFirstPhase), and the claim is written as that start leaves it (seedClaim), once the
-// lifecycles are open. No role prompt file is written below the state directory: such a file is
-// a launch's whole prompt (specs.rolePromptPaths), and the composed prompts would reach no pane.
+// lifecycles are open.
 //
 // A row the seed writes by hand that differs from the row the start path writes fails the run's
 // harness here, after the transaction commits, naming the row, the field and both values. The

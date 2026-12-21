@@ -59,7 +59,7 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	go func() {
 		_, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 			Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner"}, "")
+			SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner"})
 		created <- err
 	}()
 	// Create holds the supervisor's lock from its start to its end, so once a backend of this
@@ -174,7 +174,7 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 	}{{tester, claim.RoleTester, "ses_taken"}, {reviewer, claim.RoleReviewer, "ses_own"}} {
 		if _, _, err := sup.Create(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 			Issue: "LEGION-208", Role: c.role, Generation: 1, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByOperator, Session: c.session}, ""); err != nil {
+			SuspendedBy: supervise.SuspendedByOperator, Session: c.session}); err != nil {
 			t.Fatalf("create %s recording %s: %v", c.token, c.session, err)
 		}
 	}
@@ -211,7 +211,7 @@ func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
 	}
 	if _, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 		Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByOperator, Session: "ses-planner"}, ""); err != nil {
+		SuspendedBy: supervise.SuspendedByOperator, Session: "ses-planner"}); err != nil {
 		t.Fatalf("create the planner: %v", err)
 	}
 	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})

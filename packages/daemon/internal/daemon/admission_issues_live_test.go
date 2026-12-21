@@ -258,7 +258,6 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
 		}
-		writePrompt(t, r.cfg, architect)
 	}
 	r.note("seeded: %s at admitted with its gate approved and %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
 		r.root, r.childOne, r.childTwo, r.accepting, r.acceptingPR, admissionIssuesHead, admissionIssuesCheck, admissionIssuesCap)

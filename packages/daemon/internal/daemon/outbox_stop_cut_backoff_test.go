@@ -34,7 +34,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	rt.InPod = true
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
 	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
 	// The first try is refused, so the launch backs off before its second.

@@ -414,9 +414,8 @@ func waveConfig(t *testing.T) config.Config {
 
 // waveClaims stores claims of cfg's project on role, one per issue of its own, as the previous
 // daemon left them: build fills in what the wave is made of, and the token, project, tree, issue
-// and role are the store's to keep consistent. Each claim's role prompt is written, so every
-// launch of the wave has one to read. One store session admits them all; putClaim's own migration
-// per claim would be forty migrations.
+// and role are the store's to keep consistent. One store session admits them all; putClaim's own
+// migration per claim would be forty migrations.
 func waveClaims(t *testing.T, cfg config.Config, role claim.Role, build func(i int, token claim.Token) supervise.Claim) []claim.Token {
 	t.Helper()
 	return waveClaimsOf(t, cfg, role, waveSize, build)
@@ -467,7 +466,6 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", token, err)
 		}
-		writePrompt(t, cfg, token)
 		tokens = append(tokens, token)
 	}
 	return tokens
@@ -493,7 +491,6 @@ func waveWorkers(t *testing.T, cfg config.Config, count int) []claim.Token {
 		c := unfinishedLaunch(t, waveSize+i)
 		c.Token, c.Project, c.Tree, c.Issue, c.Role = token, project, issue, issue, claim.RoleImplementer
 		putClaim(t, cfg, c)
-		writePrompt(t, cfg, token)
 		tokens = append(tokens, token)
 	}
 	return tokens
@@ -1175,12 +1172,10 @@ func TestAnOperatorsResumeAndTheControllersOwnWakeNeverWait(t *testing.T) {
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
 		Session: "ses_suspended", SessionFile: "/sessions/suspended.jsonl", PluginContract: api.DaemonAPIVersion(),
 	})
-	writePrompt(t, cfg, suspended)
 	controller := claim.ControllerToken(project)
 	putClaim(t, cfg, supervise.Claim{
 		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateRetired,
 	})
-	writePrompt(t, cfg, controller)
 
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)

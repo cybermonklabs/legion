@@ -365,7 +365,7 @@ func (r *heldTaskRig) put(issue record.Issue) {
 func (r *heldTaskRig) launchArchitect() {
 	r.t.Helper()
 	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
-		Issue: heldTaskRoot, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+		Issue: heldTaskRoot, Role: claim.RoleArchitect, State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)
 	}

@@ -587,9 +587,6 @@ func (f *lookIDFixture) seedImplementing() {
 	}); err != nil {
 		t.Fatalf("record the implementer's unfinished launch: %v", err)
 	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		writePrompt(t, f.cfg, f.token(role))
-	}
 }
 
 // seedRootImplementing records a root fixture's tree, the root alone, as liveIssueProof's
@@ -628,7 +625,6 @@ func (f *lookIDFixture) seedTwinRoot(twin string, number int) {
 		f.t.Fatalf("open the lifecycle of %s: %v", twin, err)
 	}
 	f.serve(twin, number, lookIDHead)
-	f.prompts(twin)
 }
 
 // seedTwinChild records twin, a second child of the root, done on no merged pull request, so no
@@ -644,7 +640,6 @@ func (f *lookIDFixture) seedTwinChild(twin string) {
 		Project: f.cfg.Project, Title: f.issues[twin].title, Phase: phase.Done, Generation: 1, Status: "done",
 		DispatchStatus: "done", Rank: "O", LastDispatchSeq: 1,
 	})
-	f.prompts(twin)
 }
 
 // runsImplementerThenTester gives the project the default steps `implementer tester`, and at the
@@ -681,19 +676,6 @@ func (f *lookIDFixture) runsImplementerThenTester() {
 		_, err := tx.Exec(context.Background(), `update plan_steps set agent = role where issue = $1 and generation = 1 and agent_key = ''`, f.key)
 		return err
 	})
-}
-
-// prompts writes the role prompt of every role of key, as the daemon's own launch writes it: a
-// run that starts again launches roles the seed never launched.
-func (f *lookIDFixture) prompts(key string) {
-	f.t.Helper()
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(f.project, key, role)
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		writePrompt(f.t, f.cfg, token)
-	}
 }
 
 // boot starts the whole daemon on the store as it stands, as liveIssueProof.boot does, with the
@@ -1642,7 +1624,6 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 	}); err != nil {
 		t.Fatalf("record the implementer's suspended claim: %v", err)
 	}
-	writePrompt(t, f.cfg, implementer)
 	return opened
 }
 
@@ -2741,7 +2722,6 @@ func (r *lookIDLive) pendingRecorded(f *lookIDFixture, wake time.Time) {
 func (f *lookIDFixture) rerun(key string) {
 	f.t.Helper()
 	before := f.issue(key).Generation
-	f.prompts(key)
 	f.awaitMoved(f.move(key, "todo"))
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, key+" to run again at its next generation", func() bool {
 		return f.issue(key).Generation > before

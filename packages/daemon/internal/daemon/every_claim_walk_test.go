@@ -282,7 +282,7 @@ func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role cl
 	token := secondAgentToken(t, issue, role)
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -409,7 +409,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownM, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	ownM, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create own claim: %v", err)
 	}
@@ -417,7 +417,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 		t.Fatalf("retire own claim: %v", err)
 	}
 	second := secondAgentToken(t, child, claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+	if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create second claim: %v", err)
 	}
 	removals := 0
@@ -460,7 +460,7 @@ func retireUnstartedReachesSecondClaim(t *testing.T) {
 	machines := make(map[claim.Token]*supervise.Machine, 2)
 	for _, token := range []claim.Token{own, second} {
 		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+			Role: claim.RoleImplementer, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatalf("create the claim %s: %v", token, err)
 		}
@@ -624,7 +624,7 @@ func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
 	sup := rig.runner.supervisor
 	own := mustClaimToken(t, copyIssue.Key, claim.RoleImplementer)
 	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: copyIssue.Tree, Issue: copyIssue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+		Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the own claim %s: %v", own, err)
 	}
 	const branch = "legion/LEGION-208.b"

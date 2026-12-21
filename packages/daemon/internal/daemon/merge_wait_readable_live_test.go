@@ -255,11 +255,6 @@ func (r *mergeWaitReadableLive) seed() {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", key, err)
 		}
-		// Every role a move of these issues could launch needs its prompt on disk, as the daemon's
-		// own launch writes it: step 5's request for changes starts an implementer.
-		for _, role := range claim.Roles {
-			writePrompt(t, r.cfg, r.token(key, role))
-		}
 		if key == r.closed {
 			continue
 		}

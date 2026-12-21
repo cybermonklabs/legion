@@ -1058,9 +1058,6 @@ func (r *loadRig) seedRecords() {
 	// The state directory is a short directory of its own: the worker stream's unix socket is
 	// bound under it, and a socket path is bounded at 108 bytes (shortTempDir).
 	r.home, r.stateDir = shortTempDir(t), shortTempDir(t)
-	if err := os.MkdirAll(filepath.Join(r.stateDir, "prompts"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
@@ -1187,9 +1184,6 @@ func (r *loadRig) seedRecords() {
 			ID: "seeded-start-" + i.key, Task: "Plan it.", Generation: 1, Phase: phase.Planning, QueuedAt: time.Now(),
 		}); err != nil {
 			t.Fatalf("record the start of %s left pending: %v", token, err)
-		}
-		if err := os.WriteFile(filepath.Join(r.stateDir, "prompts", string(token)+".md"), []byte("Plan it."), 0o600); err != nil {
-			t.Fatal(err)
 		}
 	}
 	r.note("seeded %d records, %d slots and %d claims in %s", len(r.seed.byKey)-2*r.seed.shape.unrecorded, slot, claims,

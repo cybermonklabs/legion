@@ -38,7 +38,7 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	const foreignIssue = "OTHERPROJECT-5"
 	// The launch reads the issue's repository from Dispatch, so Dispatch holds the issue.
 	r.board.place(foreignIssue, "todo", "", false)
-	foreign := r.d.spawn(api.SpawnRequest{Tree: foreignIssue, Issue: foreignIssue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	foreign := r.d.spawn(api.SpawnRequest{Tree: foreignIssue, Issue: foreignIssue, Role: claim.RoleArchitect})
 	testwait.Eventually(t, "the spawn of another project's issue to launch", func() bool { return len(r.rt.launchesOf(foreign)) == 1 })
 	launched := r.claim(foreign)
 	session := "ses-other-project"
@@ -64,7 +64,7 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	// While paused, a spawn of another project's issue is refused and launches nothing.
 	launches := len(r.rt.launches())
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims",
-		api.SpawnRequest{Tree: "OTHERPROJECT-6", Issue: "OTHERPROJECT-6", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true)
+		api.SpawnRequest{Tree: "OTHERPROJECT-6", Issue: "OTHERPROJECT-6", Role: claim.RoleArchitect}, true)
 	var refusal struct {
 		Code string `json:"code"`
 	}

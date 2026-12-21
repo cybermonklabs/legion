@@ -1111,7 +1111,6 @@ Those instructions require the recorded head, base and range, and distinguish re
 They also require coordination of shared writes and preservation of other roles' work.
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
 Where the issue's repository holds a role file whose front matter says `mode: replace`, that file takes the place of the configured file too: the launch keeps only the `Working with Legion` section of the role's default composition, then the repository's file.
-If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.
 This setting does not change sub-owner prompts or plan validation.
 

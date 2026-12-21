@@ -67,7 +67,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	seedStepWorker(t, pool, key, role, worker)
 	for _, token := range []claim.Token{worker, other} {
 		m, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
-			State: supervise.StateQueued}, "")
+			State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}

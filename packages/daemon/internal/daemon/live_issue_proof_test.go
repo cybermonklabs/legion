@@ -123,17 +123,12 @@ func (p *liveIssueProof) seedImplementing(head string) {
 	}); err != nil {
 		t.Fatalf("record the implementer's unfinished launch: %v", err)
 	}
-	// Every role the proof launches needs its prompt on disk, as the daemon's own launch writes it.
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		writePrompt(t, p.cfg, p.token(role))
-	}
 }
 
 // seedGatedRoot records the issue as seedImplementing does, on an open pull request at head, as a
 // root whose children run: its design gate is approved, in the store and on the board, so a child
 // under it starts its phases; and its architect's claim is a launch a previous daemon began and
-// never recorded, which the boot relaunches, with its prompt on disk as the daemon's own launch
-// writes it.
+// never recorded, which the boot relaunches.
 func (p *liveIssueProof) seedGatedRoot(head string) {
 	t := p.t
 	t.Helper()
@@ -153,7 +148,6 @@ func (p *liveIssueProof) seedGatedRoot(head string) {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	writePrompt(t, p.cfg, architect)
 }
 
 // write runs body in one transaction against the daemon's own database, failing the test with what

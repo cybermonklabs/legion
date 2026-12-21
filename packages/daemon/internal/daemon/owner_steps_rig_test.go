@@ -168,7 +168,6 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
 	}
-	writePrompt(t, r.cfg, architect)
 }
 
 // title is the walk's issue's title.

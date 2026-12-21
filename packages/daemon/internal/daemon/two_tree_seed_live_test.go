@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,9 +91,6 @@ func (r *lateCompletionLive) seedWithRelease(build twoTreeBuild) {
 	}
 	if err := os.Remove(input); err != nil {
 		t.Fatal(err)
-	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
-		writePrompt(t, r.cfg, r.token(role))
 	}
 	r.note("release-owned seed ref=%s commit=%s archive-tree=%s source-sha256=%s binary-sha256=%s; architect and implementer queued and initial project pause committed through native store APIs, no H migrations or seeded boot credentials",
 		build.Ref, build.Commit, build.Tree, build.Digests["seed-source"], build.Digests["seed-binary"])

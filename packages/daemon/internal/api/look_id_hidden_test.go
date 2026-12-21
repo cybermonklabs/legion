@@ -502,9 +502,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 			search: func(t *testing.T) {
 				// Refusal when spawning an already-existing claim carrying a pending look task.
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
-					return f.h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
-						Tree: hiddenCheckRoot, Issue: hiddenCheckChild, Role: claim.RoleTester, Prompt: "prompt",
-					})
+					return f.h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: hiddenCheckRoot, Issue: hiddenCheckChild, Role: claim.RoleTester})
 				})
 			},
 		},

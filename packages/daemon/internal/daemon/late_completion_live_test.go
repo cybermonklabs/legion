@@ -580,9 +580,6 @@ func (r *lateCompletionLive) seed() {
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
-		writePrompt(t, r.cfg, r.token(role))
-	}
 	r.note("seeded %s in %s on pull request #%d at head %s (mergeable, clean); architect and implementer queued through the workflow start path, with no seeded boot credentials",
 		r.key, phase.Implementing, r.number, r.head)
 }

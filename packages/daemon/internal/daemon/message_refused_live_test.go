@@ -177,13 +177,12 @@ func (p *refusalProof) heldSupervisor() *supervisor {
 }
 
 // seedArchitect records the root's architect mid-launch, as seed records the merger
-// (admitLaunching), with the claim's prompt written and no task pending, since an architect's start
-// leaves none (busy_relaunch_live_test.go's seed records its architect the same way): the boot
-// launches it again, and its session holds the architect's role the notice goes to.
+// (admitLaunching), with no task pending, since an architect's start leaves none
+// (busy_relaunch_live_test.go's seed records its architect the same way): the boot launches it
+// again, and its session holds the architect's role the notice goes to.
 func (p *refusalProof) seedArchitect() {
-	t := p.t
-	t.Helper()
-	writePrompt(t, p.cfg, p.admitLaunching(p.key, claim.RoleArchitect))
+	p.t.Helper()
+	p.admitLaunching(p.key, claim.RoleArchitect)
 	p.note("seeded %s's architect %s mid-launch, with no task pending", p.key, p.architect)
 }
 

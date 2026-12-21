@@ -42,7 +42,7 @@ import (
 )
 
 func architect() api.SpawnRequest {
-	return api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}
+	return api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect}
 }
 
 // Everything the daemon refuses on is refused before it touches the store, naming the key the
@@ -193,11 +193,11 @@ func TestRunBuildsTheRuntimeOverTheWorkerStream(t *testing.T) {
 }
 
 // Every launch the daemon asks for carries what a pane needs and the claim does not: the role
-// prompt the operator gave, the claim's addressing, the operator's deployment instructions as
-// boot wrote them, the Envoy bearer as a secret, and the repository the issue's record names —
-// none here, a daemon with no workflow, so the runtime makes the issue's own directory its
-// workspace.
-func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) {
+// prompt the daemon composed for the role, from the parts boot snapshotted below its state
+// directory, the claim's addressing, the operator's deployment instructions as boot wrote them, the
+// Envoy bearer as a secret, and the repository the issue's record names — none here, a daemon with
+// no workflow, so the runtime makes the issue's own directory its workspace.
+func TestRunLaunchesWithTheComposedPromptInstructionsAndSecrets(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.InstructionsPath = filepath.Join(t.TempDir(), "instructions.md")
@@ -226,14 +226,21 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if spec.Prompt.DeploymentInstructionsPath != materialized {
 		t.Errorf("the launch reads instructions from %q, want %q", spec.Prompt.DeploymentInstructionsPath, materialized)
 	}
-	if len(spec.Prompt.RolePromptPaths) != 1 {
-		t.Fatalf("role prompts = %v, want one", spec.Prompt.RolePromptPaths)
+	shipped := t.TempDir()
+	composer, err := prompts.New(shipped)
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	if prompt, err := os.ReadFile(spec.Prompt.RolePromptPaths[0]); err != nil || string(prompt) != "Reply ready and wait." {
-		t.Errorf("the role prompt file holds %q (%v), want the operator's prompt", prompt, err)
+	composed, err := composer.Compose(claim.RoleArchitect, true)
+	if err != nil {
+		t.Fatalf("compose the root architect's prompt: %v", err)
 	}
-	if !strings.HasPrefix(spec.Prompt.RolePromptPaths[0], cfg.StateDir+string(filepath.Separator)) {
-		t.Errorf("the role prompt %s is outside the state directory", spec.Prompt.RolePromptPaths[0])
+	want := make([]string, len(composed.RolePromptPaths))
+	for i, path := range composed.RolePromptPaths {
+		want[i] = filepath.Join(cfg.StateDir, strings.TrimPrefix(path, shipped))
+	}
+	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
+		t.Errorf("role prompts = %q, want the root architect's composed parts below the state directory, %q", spec.Prompt.RolePromptPaths, want)
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	if want := "`notifications.role." + string(token) + "`"; !strings.Contains(spec.Prompt.Addressing, want) {
@@ -284,7 +291,7 @@ func TestAnOwnersLaunchReadsThePlanGuidanceCopy(t *testing.T) {
 	}
 
 	owner := lastLaunch(t, rt, d.spawn(architect()))
-	worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+	worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer}))
 
 	if want := filepath.Join(cfg.StateDir, "plan-guidance.md"); owner.Prompt.PlanGuidancePath != want {
 		t.Errorf("the architect's launch reads the plan guidance from %q, want boot's copy %q", owner.Prompt.PlanGuidancePath, want)
@@ -338,7 +345,7 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 			d := startDaemon(t, cfg, o)
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
-			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer}))
 			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
 				got, carried := spec.Secrets["NATS_NKEY_SEED"]
 				if carried != (tc.want != "") || got != tc.want {
@@ -754,7 +761,6 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 				Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RolePlanner,
 				Generation: 1, State: tc.state, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 			})
-			writePrompt(t, cfg, token)
 			rt := fake.NewRuntime()
 
 			d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
@@ -830,7 +836,6 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RolePlanner,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 	})
-	writePrompt(t, cfg, token)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := fake.NewRuntime()
 	logs := &syncBuffer{}
@@ -877,7 +882,6 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken), CapabilityHash: oldCapability[:],
 		PluginContract: api.DaemonAPIVersion(),
 	})
-	writePrompt(t, cfg, token)
 	rt := fake.NewRuntime()
 	rt.FailReconcileOrphans(errors.New("tmux list-panes timed out"))
 	var record built
@@ -913,9 +917,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 		c := d.claim(token)
 		return c.State == "launch_uncertain" && c.Locator == nil
 	})
-	status, body = d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
-		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
-	}, true)
+	status, body = d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer}, true)
 	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
 		t.Fatalf("operator spawn while the old pane is uncertain = %d %s, want a named 409", status, body)
 	}
@@ -934,9 +936,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 	if c := restarted.claim(token); c.State != "launch_uncertain" || c.Locator != nil {
 		t.Fatalf("claim after a second failed boot reconciliation = %+v, want persisted launch_uncertain with no locator", c)
 	}
-	status, body = restarted.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
-		Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer, Prompt: "Retry the launch.",
-	}, true)
+	status, body = restarted.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer}, true)
 	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
 		t.Fatalf("operator spawn after a second failed reconciliation = %d %s, want a named 409", status, body)
 	}
@@ -1043,7 +1043,6 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 		Token: unfinished, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 	})
-	writePrompt(t, cfg, unfinished)
 	rt := &reconcileHold{Runtime: fake.NewRuntime()}
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
@@ -1467,17 +1466,6 @@ func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 	}
 }
 
-func writePrompt(t *testing.T, cfg config.Config, token claim.Token) {
-	t.Helper()
-	path := filepath.Join(cfg.StateDir, "prompts", string(token)+".md")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("make the prompts directory: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("Plan it."), 0o600); err != nil {
-		t.Fatalf("write the role prompt: %v", err)
-	}
-}
-
 func writeFile(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -1665,7 +1653,7 @@ func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testin
 	t.Cleanup(held.open)
 	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester", Generation: 3}, "")
+		Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester", Generation: 3})
 	if err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}

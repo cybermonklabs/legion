@@ -238,7 +238,6 @@ func TestAnOperatorsStopOfASlottedWorkerHolds(t *testing.T) {
 			PluginContract: api.DaemonAPIVersion(), Locator: workingPane(implementer),
 			Pending: &supervise.Delivery{ID: "outbox:11", Task: "Carry on implementing.", Generation: 1, Phase: phase.Implementing,
 				QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}})
-	writePrompt(t, cfg, implementer)
 	d := startDaemon(t, cfg, o)
 
 	// The passes before the stop write the working implementer nothing, so what the passes after
@@ -345,7 +344,6 @@ func seedWaitingTester(t *testing.T, cfg config.Config, project, root, key, rank
 			PluginContract: api.DaemonAPIVersion(), Locator: workingPane(tester)},
 		record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 			Task: "Test the change.", NeedsSlot: true})
-	writePrompt(t, cfg, tester)
 }
 
 // A stop ends the start its issue was still owed. An issue waiting for an admission slot holds

@@ -285,7 +285,6 @@ func seedUnfinishedLaunches(t *testing.T, cfg config.Config, issues ...string) [
 			Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: claim.RoleReviewer,
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		})
-		writePrompt(t, cfg, token)
 		tokens[i] = token
 	}
 	return tokens

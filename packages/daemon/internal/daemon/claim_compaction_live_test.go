@@ -409,7 +409,7 @@ func startTask(role claim.Role) string {
 	return "Say the word START-" + strings.ToUpper(string(role)) + " and nothing else."
 }
 
-// seedClaim records one claim of issue in state, with the prompt file every launch reads.
+// seedClaim records one claim of issue in state.
 func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
 	t := r.t
 	t.Helper()
@@ -421,7 +421,6 @@ func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role 
 	}); err != nil {
 		t.Fatalf("record the claim %s: %v", token, err)
 	}
-	writePrompt(t, r.cfg, token)
 }
 
 // ---- the steps -----------------------------------------------------------------------------------

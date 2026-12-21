@@ -617,7 +617,7 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
 	machine, _, err := sup.Create(r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-key-committed-owner",
-		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
+		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()})
 	if err != nil {
 		t.Fatal(err)
 	}

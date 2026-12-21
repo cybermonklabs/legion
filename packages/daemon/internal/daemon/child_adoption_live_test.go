@@ -241,7 +241,6 @@ func (r *childAdoptionLive) seedTrees() {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	writePrompt(t, r.cfg, architect)
 }
 
 // childAdoptionArchitect is T's architect session as its agent holds it: the session its

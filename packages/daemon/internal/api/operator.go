@@ -32,8 +32,8 @@ import (
 // invalidOperatorToken is every operator route's one refusal.
 const invalidOperatorToken = "Invalid operator token"
 
-// SpawnRequest is the operator's spawn: the claim on Role of Issue, in the tree Tree roots.
-// Prompt is an optional test override; without it the daemon composes the role prompt itself.
+// SpawnRequest is the operator's spawn: the claim on Role of Issue, in the tree Tree roots, which
+// launches on the role prompt the daemon composes for it.
 // Task, when set, is its first delivery, queued before the agent is ready and sent once it is.
 // PlanTask, when set, names the task of the issue's plan whose step of Role the claim works, which
 // a request needs where two or more open runs are Role's (workerToken). One on an issue with no
@@ -43,7 +43,6 @@ type SpawnRequest struct {
 	Tree     string     `json:"tree"`
 	Issue    string     `json:"issue"`
 	Role     claim.Role `json:"role"`
-	Prompt   string     `json:"prompt,omitempty"`
 	Task     string     `json:"task,omitempty"`
 	PlanTask string     `json:"planTask,omitempty"`
 }
@@ -153,7 +152,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m, created, err := s.supervisor.Create(ctx, c, req.Prompt)
+	m, created, err := s.supervisor.Create(ctx, c)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return

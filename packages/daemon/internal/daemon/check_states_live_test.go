@@ -297,8 +297,7 @@ func (r *statesProof) setUpDispatch() {
 
 // seed records each issue as the daemon would hold it while its tester works: a root handed to
 // Legion, in testing, on an open pull request, holding its tree's admission slot with its lifecycle
-// open, and a role prompt file of its tester, its implementer and its reviewer. The daemon holds
-// the check states of an issue it records alone (workflow's checkState).
+// open. The daemon holds the check states of an issue it records alone (workflow's checkState).
 func (r *statesProof) seed() {
 	t := r.t
 	t.Helper()
@@ -343,13 +342,6 @@ func (r *statesProof) seed() {
 	for _, issue := range all {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", issue.key, err)
-		}
-		for _, role := range []claim.Role{claim.RoleTester, claim.RoleImplementer, claim.RoleReviewer} {
-			token, err := claim.NewToken(r.project, issue.key, role)
-			if err != nil {
-				t.Fatal(err)
-			}
-			writePrompt(t, r.cfg, token)
 		}
 	}
 	r.note("seeded the daemon's record of %d issues, each in testing on its open pull request", len(all))

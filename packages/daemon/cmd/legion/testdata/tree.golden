@@ -8,7 +8,7 @@ legion claims list	--config string	--issue string	--json bool	--operator-token-f
 legion claims release-names	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims resume	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims retry	--claim string	--config string	--failed bool	--fresh-session bool	--json bool	--operator-token-file string	--port int	--wait duration
-legion claims spawn	--config string	--issue string	--json bool	--operator-token-file string	--port int	--prompt-file string	--role string	--task string	--tree string	--wait duration
+legion claims spawn	--config string	--issue string	--json bool	--operator-token-file string	--port int	--role string	--task string	--tree string	--wait duration
 legion claims stop	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims suspend	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claude-bridge	hidden

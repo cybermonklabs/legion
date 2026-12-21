@@ -4,17 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
@@ -428,16 +429,15 @@ func quotedOrNone(value string) string {
 	return strconv.Quote(value)
 }
 
-// claimsSpawn creates the claim on --role of --issue, in the tree --tree roots, and launches it.
-// --prompt-file is an optional operator override; omitted, the daemon composes the role's shared
-// and Go-specific parts, or, for a role of the deployment, its prompt_file with the headless part
-// and worker-common.md. --task is its first delivery, sent once the agent is ready.
+// claimsSpawn creates the claim on --role of --issue, in the tree --tree roots, and launches it on
+// the role prompt the daemon composes for it. --task is its first delivery, sent once the agent is
+// ready.
 func claimsSpawn(c *claimsCall) action {
 	tree := c.flags.String("tree", "", "issue key of the tree's root (required)")
 	issue := c.flags.String("issue", "", "issue key the claim is on (required)")
 	role := c.flags.String("role", "", "role the claim holds on the issue (required)")
-	promptFile := c.flags.String("prompt-file", "", "file holding an operator role-prompt override")
 	task := c.flags.String("task", "", "the claim's first task, sent once its agent is ready")
+	c.cmd.SetFlagErrorFunc(refusePromptFile)
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("tree", "issue", "role"); !ok {
 			return code
@@ -446,19 +446,22 @@ func claimsSpawn(c *claimsCall) action {
 		if !ok {
 			return 1
 		}
-		prompt := ""
-		if *promptFile != "" {
-			body, err := os.ReadFile(*promptFile)
-			if err != nil {
-				fmt.Fprintf(c.stderr, "%s: read the role prompt: %v\n", c.name(), err)
-				return 1
-			}
-			prompt = string(body)
-		}
 		return c.send(ctx, op, http.MethodPost, "", api.SpawnRequest{
-			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role), Prompt: prompt, Task: *task,
+			Tree: *tree, Issue: *issue, Role: legionclaim.Role(*role), Task: *task,
 		}, printClaim)
 	}
+}
+
+// refusePromptFile is spawn's flag error: --prompt-file is told why no flag replaces the role
+// prompt, which an operator who reads only "unknown flag" would go looking for under another name,
+// and every other flag error is the usage error it is for every command.
+func refusePromptFile(_ *cobra.Command, err error) error {
+	var unknown *pflag.NotExistError
+	if errors.As(err, &unknown) && unknown.GetSpecifiedName() == "prompt-file" {
+		err = errors.New("--prompt-file is refused: the daemon composes every claim's role prompt, from Legion's role parts, " +
+			"the issue's plan and the repository's .legion/roles, and no flag replaces it")
+	}
+	return usageError{err}
 }
 
 // claimsDeliver gives --claim the task --task.

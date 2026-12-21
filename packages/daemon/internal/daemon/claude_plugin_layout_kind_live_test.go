@@ -370,7 +370,6 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			r.t.Fatalf("record the suspended implementer of %s: %v", issue, err)
 		}
 	}
-	writePrompt(r.t, r.cfg, token)
 	r.board.place(issue, "in_progress", "", true)
 	return token
 }

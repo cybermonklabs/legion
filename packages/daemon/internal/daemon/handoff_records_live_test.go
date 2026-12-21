@@ -293,7 +293,6 @@ func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 		}); err != nil {
 			t.Fatalf("record the %s's unfinished launch on %s: %v", s.role, s.key, err)
 		}
-		writePrompt(t, r.cfg, token)
 	}
 }
 

@@ -514,7 +514,6 @@ func (r *rig) seed(seeds ...rigSeed) {
 		}); err != nil {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
-		writePrompt(t, r.cfg, token)
 		r.note("seeded %s (%s, %s), its claim %s mid-launch with its start's task pending", s.issue, s.phase, s.role, token)
 	}
 }

@@ -361,7 +361,6 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 			Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
 			t.Fatalf("record the task %s's implementer start left pending: %v", key, err)
 		}
-		writePrompt(t, b.cfg, r.implementer)
 	}
 	b.board.show(key, status)
 	b.board.sequence(key, rank, 1)

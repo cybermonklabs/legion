@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -33,8 +32,7 @@ import (
 
 var _ supervise.Specs = specs{}
 
-// specs builds the part of every launch the claim does not carry. An operator may retain a
-// one-off prompt under the state directory as a test override; otherwise the Go daemon
+// specs builds the part of every launch the claim does not carry. The Go daemon
 // composes the shipped role parts for one of Legion's roles, and for a role of the deployment or
 // of the issue's plan its own prompt between the shared pod and common guidance,
 // plus its own role-specific instructions. The repository is the
@@ -208,11 +206,6 @@ type specs struct {
 	// (runtime.PodWorkspaceReader); under any other, tmux's among them, and in a test whose specs
 	// literal leaves it out, it is nil, and a launch reads and carries no head.
 	mergedHeads func(ctx context.Context, issue string) ([]string, error)
-}
-
-// rolePromptPath is where a claim's role prompt is kept for every launch of it.
-func rolePromptPath(stateDir string, token claim.Token) string {
-	return filepath.Join(stateDir, "prompts", string(token)+".md")
 }
 
 // ownersOf is the owner accounts app, the GitHub App role acts as, is installed on (appOwners),
@@ -994,9 +987,8 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 }
 
 // rolePromptPaths is the role prompt of c, whose role resolved to resolved (resolveClaimRole), as
-// mode, the mode of its repository's role file (repositoryRole), says. It keeps an explicit
-// operator prompt as a narrow test override, which replaces the prompt alone. Every ordinary claim
-// uses role prompts below the daemon's state directory: Legion's roles the parts boot snapshotted
+// mode, the mode of its repository's role file (repositoryRole), says. Every claim uses role
+// prompts below the daemon's state directory: Legion's roles the parts boot snapshotted
 // (prompts.New), composed for it (prompts.Composer.Compose), and a built-in step role that
 // `role_prompt_files` configures the daemon's copy of that file in place of its job text
 // (prompts.Composer.ComposeStepWithPrompt); a role the plan of c's issue defines the claim's own
@@ -1011,47 +1003,29 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 // role, until a version of the plan changes it. A role nobody defines is refused, naming the issue
 // and the role, with no prompt.
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
-	switch resolved.source {
-	case stepplan.SourceLegion:
-		return s.overridden(c, func() ([]string, error) {
-			compose := s.prompts.Compose
-			if mode == prompts.Replace {
-				compose = s.prompts.WorkingWithLegion
-			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
-			}
-			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
-			return parts.RolePromptPaths, err
-		})
-	case stepplan.SourcePlan:
-		return s.overridden(c, func() ([]string, error) {
-			file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
-			if err != nil {
-				return nil, err
-			}
-			return s.prompts.ComposeStep(file).RolePromptPaths, nil
-		})
-	case stepplan.SourceDeployment:
-		return s.overridden(c, func() ([]string, error) {
-			return s.prompts.ComposeStep(config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
-		})
-	}
-	return nil, fmt.Errorf("the role prompt of %s: neither the deployment nor the plan of %s defines the role %s", c.Token, c.Issue, c.Role)
-}
-
-// overridden is the operator's prompt kept for c under the state directory (rolePromptPath),
-// where one is, and compose's answer otherwise, which needs the prompt bundle boot constructed.
-func (s specs) overridden(c supervise.Claim, compose func() ([]string, error)) ([]string, error) {
-	override := rolePromptPath(s.stateDir, c.Token)
-	if _, err := os.Stat(override); err == nil {
-		return []string{override}, nil
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("the role prompt of %s: %w", c.Token, err)
-	}
 	if s.prompts == nil {
 		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	return compose()
+	switch resolved.source {
+	case stepplan.SourceLegion:
+		compose := s.prompts.Compose
+		if mode == prompts.Replace {
+			compose = s.prompts.WorkingWithLegion
+		} else if _, configured := s.rolePromptFiles[c.Role]; configured {
+			return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
+		}
+		parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		return parts.RolePromptPaths, err
+	case stepplan.SourcePlan:
+		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
+		if err != nil {
+			return nil, err
+		}
+		return s.prompts.ComposeStep(file).RolePromptPaths, nil
+	case stepplan.SourceDeployment:
+		return s.prompts.ComposeStep(config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
+	}
+	return nil, fmt.Errorf("the role prompt of %s: neither the deployment nor the plan of %s defines the role %s", c.Token, c.Issue, c.Role)
 }
 
 // AddressingFragment is addressingFragment for a claim whose owner is its tree's architect, a pane

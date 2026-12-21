@@ -377,7 +377,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		rig := newOneStartRig(t)
 		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"})
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}
@@ -431,7 +431,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		rig := newOneStartRig(t)
 		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"})
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}
@@ -1095,7 +1095,7 @@ func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
 			// Ask the supervisor directly so the outbox's earlier check cannot decide this test.
 			spawn := func(task string, token claim.Token, role claim.Role, at phase.Phase) (*supervise.Machine, error) {
 				m, _, err := rig.sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion",
-					Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: role, State: supervise.StateQueued}, "")
+					Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: role, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatalf("create claim for %s: %v", task, err)
 				}

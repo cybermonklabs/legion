@@ -121,7 +121,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 		t.Fatal(err)
 	}
 	if rig.machine, _, err = sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: "CAPTURE-1",
-		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}, ""); err != nil {
+		Issue: "CAPTURE-1", Role: claim.RoleReviewer, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
 	rig.conn = fake.NewConn()

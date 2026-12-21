@@ -1377,8 +1377,7 @@ func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // with its lifecycle under the workflow, no design gate registered and no pull request. Its
 // architect's claim is a launch a previous daemon began and never recorded, which the boot
 // relaunches. So each issue's plan is given before its work starts, the one moment a first plan is
-// taken (workflow's beforeItsWork). The stop of its task also finds a task to stop. Every role's
-// prompt is an operator's short prompt file (writePrompt): nothing here reads a prompt.
+// taken (workflow's beforeItsWork). The stop of its task also finds a task to stop.
 func (r *stepModelsLive) seed() {
 	t := r.t
 	t.Helper()
@@ -1402,9 +1401,6 @@ func (r *stepModelsLive) seed() {
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		}); err != nil {
 			t.Fatalf("record the architect's unfinished launch on %s: %v", issue.key, err)
-		}
-		for _, token := range []claim.Token{issue.architect, issue.implementer, issue.tester} {
-			writePrompt(t, r.cfg, token)
 		}
 	}
 }
