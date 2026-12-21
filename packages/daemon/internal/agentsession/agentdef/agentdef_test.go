@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 
@@ -265,11 +266,24 @@ func TestParseFrontMatter(t *testing.T) {
 	}
 }
 
-func TestModelReadsItsTokenFileOnEachCall(t *testing.T) {
+func TestTheModelTokenIsReadOnceUntilItsFileChanges(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
+	active, replacement := filepath.Join(dir, "one"), filepath.Join(dir, "two")
+	for _, path := range []string{active, replacement} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := filepath.Join(dir, "current")
+	if err := os.Symlink(active, current); err != nil {
+		t.Fatal(err)
+	}
 	token := filepath.Join(dir, "token")
-	if err := os.WriteFile(token, []byte("first\n"), 0o600); err != nil {
+	if err := os.Symlink(filepath.Join(current, "value"), token); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(active, "value"), []byte("first\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	deploy := Deployment{Providers: map[string]Provider{
@@ -292,22 +306,57 @@ func TestModelReadsItsTokenFileOnEachCall(t *testing.T) {
 	if e := deploy.Entry(Route{Provider: "gw", Model: "m"}); !e.Vision || e.ImageLimit != 20 || !e.RemoteCompaction || !e.ToolChanges {
 		t.Errorf("the model's entry %+v", e)
 	}
-	read := func() string {
-		got, err := model.Endpoint.Token(context.Background())
+	now := time.Now()
+	reads := 0
+	file := tokenFile{path: token, every: time.Second, now: func() time.Time { return now },
+		read: func(path string) ([]byte, error) { reads++; return os.ReadFile(path) },
+	}
+	if got, err := model.Endpoint.Token(t.Context()); got != "first" || err != nil {
+		t.Fatalf("model token = %q, %v; want first", got, err)
+	}
+	check := func(want string, count int) {
+		t.Helper()
+		got, err := file.get(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return got
+		if got != want || reads != count {
+			t.Fatalf("token %q read %d times; want %q read %d times", got, reads, want, count)
+		}
 	}
-	if got := read(); got != "first" {
-		t.Errorf("token %q; want first", got)
-	}
+	check("first", 1)
 	if err := os.WriteFile(token, []byte("second"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(); got != "second" {
-		t.Errorf("token after rotation %q; want second", got)
+	if err := os.Chtimes(token, now.Add(time.Second), now.Add(time.Second)); err != nil {
+		t.Fatal(err)
 	}
+	check("first", 1)
+	now = now.Add(time.Second)
+	check("second", 2)
+	now = now.Add(time.Second)
+	check("second", 2)
+	newFile := filepath.Join(replacement, "value")
+	if err := os.WriteFile(newFile, []byte("third!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "replacement")
+	if err := os.Symlink(replacement, link); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newFile, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	// A projected Secret swaps the directory link and leaves the token link unchanged.
+	if err := os.Rename(link, current); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	check("third!", 3)
 	if _, err := deploy.Model(Route{Provider: "elsewhere", Model: "m"}); err == nil {
 		t.Error("Model accepted a provider the deployment does not list")
 	}

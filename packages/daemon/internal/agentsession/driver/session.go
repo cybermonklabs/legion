@@ -26,6 +26,7 @@ const releaseBound = 5 * time.Second
 // needs to carry out its effects, rebuilt from the log on each acquire and dropped on release.
 type session struct {
 	d     *Driver
+	entry *entry
 	id    uuid.UUID
 	lease *lease
 	head  sessionlog.Head
@@ -99,7 +100,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	l := d.hold(ctx, sid, epoch)
 	defer l.end()
 	s := &session{
-		d: d, id: sid, lease: l,
+		d: d, entry: e, id: sid, lease: l,
 		planned:    map[core.CallID]event.ToolPlanned{},
 		replyCalls: map[core.CallID]event.Item{},
 		startedOn:  map[core.CallID]string{},
@@ -143,10 +144,10 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 			return stop(errLeaseLost)
 		}
 		if s.idle() {
-			if d.leave(e) {
+			if d.leave(e, s.fed) {
 				return nil
 			}
-			// leave took a kick that may name an event this loop has not read.
+			// A notice names work this loop has not read, or asks for a recovery read.
 			if err := s.catchUp(); err != nil {
 				return stop(err)
 			}
@@ -157,7 +158,10 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 			return nil
 		case <-l.lost:
 			return stop(errLeaseLost)
-		case <-e.kick:
+		case <-s.entry.kick:
+			if !d.wants(s.entry, s.fed) {
+				continue
+			}
 			if err := s.catchUp(); err != nil {
 				return stop(err)
 			}
@@ -401,7 +405,7 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliation, error) {
 	wait := 100 * time.Millisecond
 	for {
-		ex, err := s.d.cfg.Executor(s.ctx(), id)
+		ex, err := s.d.cfg.CurrentExecutor(s.ctx(), id)
 		if errors.Is(err, sessionlog.ErrNoExecutor) {
 			return executor.Reconciliation{Missing: calls}, nil
 		}

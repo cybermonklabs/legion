@@ -170,7 +170,7 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	registerHarnessConfig(cmd, nil, &flags)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarnessGateway(ctx, flags, cmd.InOrStdin(), stdout, logger); err != nil {
+		if err := runHarnessGateway(ctx, flags, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness gateway: %v\n", err)
 			return 1
 		}

@@ -149,7 +149,7 @@ func (s *session) runTool(call core.CallID) error {
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
 	}
-	return s.afterFailedRun(ex, call, runErr)
+	return s.afterFailedRun(call, runErr)
 }
 
 // afterFailedRun settles a Run whose failure says nothing of whether the call started, such as a
@@ -159,7 +159,7 @@ func (s *session) runTool(call core.CallID) error {
 // executor where each of the session's open calls on it stands, behind the Run in the session's
 // command slot: a call it holds runs or ran, and its result comes; one it does not hold is shown
 // to the model as one that may have run.
-func (s *session) afterFailedRun(ex executor.Commander, call core.CallID, runErr error) error {
+func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	s.d.cfg.Logger.Warn("driver: run failed; asking the executor where the open calls stand", "session", s.id, "call", call, "error", runErr)
 	open := []string{string(call)}
 	for _, c := range s.state.Calls {
@@ -167,7 +167,14 @@ func (s *session) afterFailedRun(ex executor.Commander, call core.CallID, runErr
 			open = append(open, string(c.ID))
 		}
 	}
-	rec, err := ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: open})
+	ex, err := s.d.cfg.CurrentExecutor(s.ctx(), s.workspace.ExecutorID)
+	var rec executor.Reconciliation
+	switch {
+	case errors.Is(err, sessionlog.ErrNoExecutor):
+		rec.Missing, err = open, nil
+	case err == nil:
+		rec, err = ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: open})
+	}
 	if err != nil {
 		return fmt.Errorf("reconcile the open calls after call %s's run failed (%v): %w", call, runErr, err)
 	}
@@ -263,7 +270,14 @@ func (s *session) killTool(call core.CallID) error {
 	}
 	ex, err := s.d.cfg.Executor(s.ctx(), id)
 	if err == nil {
-		err = ex.Kill(s.ctx(), executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch})
+		kill := executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
+		err = ex.Kill(s.ctx(), kill)
+		if s.ctx().Err() == nil && (errors.Is(err, executor.ErrUnauthorized) || errors.Is(err, executor.ErrUnreachable)) {
+			ex, err = s.d.cfg.CurrentExecutor(s.ctx(), id)
+			if err == nil {
+				err = ex.Kill(s.ctx(), kill)
+			}
+		}
 	}
 	if err != nil && !s.isLost(err) && s.ctx().Err() == nil {
 		s.d.cfg.Logger.Warn("driver: kill failed", "session", s.id, "call", call, "executor", id, "error", err)

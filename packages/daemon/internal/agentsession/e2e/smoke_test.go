@@ -1,14 +1,125 @@
 package e2e
 
 import (
+	"bytes"
+	binenc "encoding/binary"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		for _, role := range []string{"gateway", "driver"} {
+			t.Run(role, func(t *testing.T) {
+				r := newRig(t, m)
+				n, command := int32(1), role
+				if m == together {
+					command = "run"
+					if role == "driver" {
+						// In one process the gateway subscribes before the driver starts.
+						n++
+					}
+				}
+				dsn, blocked := holdListenerStartup(t, r.dsn, n)
+				r.proxyDSNFile = r.file("held-listener-dsn", dsn+"\n")
+				if command == "gateway" {
+					r.dsnFile = r.proxyDSNFile
+				}
+				p := r.spawn(command)
+				testwait.ReceiveWithin(t, 30*time.Second, "the listener's startup packet", "the proxy must intercept the Postgres subscription", blocked)
+				if m == together && role == "driver" {
+					r.waitListening(p, r.gatewayAddr)
+				}
+				if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				testwait.ReceiveWithin(t, 10*time.Second, "process exit", "SIGTERM must stop the blocked listener startup", p.exited)
+				if p.err != nil {
+					t.Fatalf("%s exited with %v on SIGTERM during listener startup:\n%s", p.role, p.err, tail(p.log))
+				}
+				if output := tail(p.log); strings.Contains(output, "legion harness "+command+":") {
+					t.Fatalf("%s printed a command error on SIGTERM:\n%s", p.role, output)
+				}
+			})
+		}
+	})
+}
+
+// Holding only the target LISTEN connection lets the process finish its other startup steps.
+func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan struct{}) {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid test database URL")
+	}
+	upstream := u.Host
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	u.Host = listener.Addr().String()
+	params := u.Query()
+	params.Set("sslmode", "disable")
+	u.RawQuery = params.Encode()
+	blocked := make(chan struct{})
+	var seen atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var size [4]byte
+				if _, err := io.ReadFull(conn, size[:]); err != nil {
+					return
+				}
+				n := binenc.BigEndian.Uint32(size[:])
+				if n < 8 || n > 10000 {
+					return
+				}
+				startup := make([]byte, n)
+				copy(startup, size[:])
+				if _, err := io.ReadFull(conn, startup[4:]); err != nil {
+					return
+				}
+				if bytes.Contains(startup, []byte("\x00application_name\x00legion harness listen\x00")) && seen.Add(1) == nth {
+					close(blocked)
+					_, _ = io.Copy(io.Discard, conn)
+					return
+				}
+				server, err := net.DialTimeout("tcp", upstream, time.Second)
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				if _, err := server.Write(startup); err != nil {
+					return
+				}
+				go func() {
+					_, _ = io.Copy(server, conn)
+					_ = server.Close()
+				}()
+				_, _ = io.Copy(conn, server)
+			}()
+		}
+	}()
+	return u.String(), blocked
+}
 
 // One turn of `legion harness run` against a real model through the model gateway, which a person
 // runs by hand and records in the pull request: the model runs a bash command and reports what it
