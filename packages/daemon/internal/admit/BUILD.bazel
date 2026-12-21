@@ -8,11 +8,12 @@ OPERATION_RACE_TESTS = [
     "TestConcurrentUnclassifiedLogsAreDeduplicated",
 ]
 
-# The test that asks the go command where the compiler left the record package's types
-# (testtypes.CompiledDependencies): it runs in admit_go_list_test, with the declared go and module
+# The tests that ask the go command where the compiler left the record package's types
+# (testtypes.CompiledDependencies): they run in admit_go_list_test, with the declared go and module
 # proxy in the tree of its declared files (source_tree) and no NATS.
 # keep
 GO_LIST_TESTS = [
+    "TestTheHeldReasonListIsWhatTheSourceDeclares",
     "TestTheMeasureAnswersEveryHeldReason",
 ]
 
@@ -237,7 +238,7 @@ go_test(
     embed = [":admit"],
     # Its pool is the target's nats_jetstream service (testnats), not the job's NATS, which is
     # core-only nats 2.15.1; its Postgres is still the job's (job_services), so it stays external.
-    # The row that runs the go command (go list -export) is admit_go_list_test's.
+    # The tests that run the go command (go list -export) are admit_go_list_test's.
     job_services = ["postgres"],
     services = ["nats_jetstream"],
     tags = ["x86_64"],  # keep

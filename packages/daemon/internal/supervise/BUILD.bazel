@@ -252,13 +252,14 @@ go_test(
     embed = [":supervise"],
     # The tests that read a claim back from a real store clone their databases from the target's
     # postgres service, a Postgres of its own, which gives them LEGION_TEST_PG_DSN (testpg). The
-    # outcome, stall-backstop and sealed-set tests type-check this package's, the stream's and the
-    # bridge's source against the types the declared go and module proxy report for them (go list
-    # -deps -export, testtypes.CompiledDependencies, and the source importer's go/build lookups),
-    # in the tree of the files declared here (source_tree, testcheckout): the sources of those three
-    # packages and of every package of this repository they import (outcome_go_srcs), and the
-    # workspace and module files (the go tool's //:go_work). It reads no server a job runs and no
-    # host go, so it runs in the sandbox under block-network and Bazel reuses its pass.
+    # outcome, stall-backstop and sealed-set tests type-check this package's source, and the outcome
+    # tests the runtime's, the stream's and the bridge's too, against the types the declared go and
+    # module proxy report for them (go list -deps -export, testtypes.CompiledDependencies, and the
+    # source importer's go/build lookups), in the tree of the files declared here (source_tree,
+    # testcheckout): the sources of this package, the stream and the bridge and of every package of
+    # this repository they import (outcome_go_srcs), and the workspace and module files (the go
+    # tool's //:go_work). It reads no server a job runs and no host go, so it runs in the sandbox
+    # under block-network and Bazel reuses its pass.
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
@@ -327,6 +328,7 @@ go_srcs(
         "//packages/daemon/internal/stream",
     ],
 )
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
