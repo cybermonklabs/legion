@@ -21,6 +21,10 @@
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
     },
+    "./read-once": {
+      "types": "./src/read-once.ts",
+      "bun": "./src/read-once.ts"
+    },
     "./pi-types": {
       "types": "./src/pi-types.ts",
       "bun": "./src/pi-types.ts"

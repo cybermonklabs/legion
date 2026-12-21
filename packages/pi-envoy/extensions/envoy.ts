@@ -7580,20 +7580,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  // Every entry of `session`'s file, the durable record its takes come from, read off the host's
+  // live session manager while the host is on that session; else why it cannot be read.
+  const answersRecord = (
+    session: string,
+    own: SessionContext["sessionManager"]
+  ): { readonly entries: readonly unknown[] } | { readonly unread: string } => {
+    const moved = "the host moved to another session while the request waited on the read";
+    try {
+      if (own.getSessionId() !== session) return { unread: moved };
+      const entries: unknown = own.getEntries();
+      return Array.isArray(entries) ? { entries } : { unread: moved };
+    } catch (error) {
+      return { unread: messageFor(error) };
+    }
+  };
+
   const takesUnread = new Set<string>();
   const answersTakes = (session: string, own: SessionContext["sessionManager"]): SessionTakes => {
     if (session === "") return NO_TAKES;
-    let entries: unknown;
-    let unread = "the host moved to another session while the request waited on the read";
-    try {
-      if (own.getSessionId() === session) entries = own.getEntries();
-      if (Array.isArray(entries)) {
-        const takes = sessionTakes(entries, session);
+    const record = answersRecord(session, own);
+    let unread: string;
+    if ("unread" in record) {
+      unread = record.unread;
+    } else {
+      try {
+        const takes = sessionTakes(record.entries, session);
         takesUnread.delete(session);
         return takes;
+      } catch (error) {
+        unread = messageFor(error);
       }
-    } catch (error) {
-      unread = messageFor(error);
     }
     if (!takesUnread.has(session)) {
       takesUnread.add(session);
@@ -7604,16 +7621,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return NO_TAKES;
   };
 
-  // Reads the session's record a slice at a time before `answersTakes` reads it
-  // (`readWrittenMessages`). An unreadable record is `answersTakes`'s to report.
+  // Reads that record a slice at a time before `answersTakes` reads it (`readWrittenMessages`).
+  // An unreadable record is `answersTakes`'s to report.
   const readAnswersTakes = async (
     session: string,
     own: SessionContext["sessionManager"]
   ): Promise<void> => {
-    if (session === "" || own.getSessionId() !== session) return;
+    if (session === "") return;
+    const record = answersRecord(session, own);
+    if (!("entries" in record)) return;
     try {
-      const entries: unknown = own.getEntries();
-      if (Array.isArray(entries)) await readWrittenMessages(entries);
+      await readWrittenMessages(record.entries);
     } catch {}
   };
 

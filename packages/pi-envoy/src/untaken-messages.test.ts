@@ -125,7 +125,7 @@ function coldCard(id: string, messageId: string, reads: { count: number }, cost 
   return entry;
 }
 
-test("a card's details are read once per process: a later request, a subagent's read of the same entries, and a prepared read take no second read", async () => {
+test("a card's details are read once per process: a later request over the same entries and a prepared read take no second read", async () => {
   const reads = { count: 0 };
   const older = [coldCard("c1", "m-1", reads), coldCard("c2", "m-2", reads)];
   expect(sessionTakes(older, "ses_a").taken).toEqual(new Set(["m-1", "m-2"]));

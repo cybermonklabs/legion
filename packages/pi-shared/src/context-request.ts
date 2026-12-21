@@ -6,6 +6,8 @@
  * read it this one way.
  */
 
+import { readOnce } from "./read-once";
+
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
 export const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
@@ -185,7 +187,8 @@ export type BranchPosition =
   | { readonly at: "last"; readonly tip: string }
   | { readonly at: "absent" };
 
-/** The tool call ids of `message` when it is an assistant reply that failed or was aborted. */
+/** The tool call ids of `message` when it is an assistant reply that failed or was aborted. Its
+ *  role and stop reason stay in memory on an older entry; its content is read once per reply. */
 function failedCalls(message: {
   readonly role?: unknown;
   readonly stopReason?: unknown;
@@ -197,7 +200,12 @@ function failedCalls(message: {
   ) {
     return [];
   }
-  return (Array.isArray(message.content) ? message.content : []).flatMap((block: unknown) =>
+  return replyCallsOnce(message) ?? [];
+}
+
+const replyCallsOnce = readOnce((message: object) => {
+  const content = "content" in message ? message.content : undefined;
+  return (Array.isArray(content) ? content : []).flatMap((block: unknown) =>
     typeof block === "object" &&
     block !== null &&
     "type" in block &&
@@ -206,7 +214,7 @@ function failedCalls(message: {
       ? [String(block.id)]
       : []
   );
-}
+});
 
 /**
  * Where the request's last message sits on the session's branch, matched by role and timestamp.

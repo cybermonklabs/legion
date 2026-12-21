@@ -2,6 +2,7 @@ import { messageKey } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { readOnce } from "@legion/pi-shared/read-once";
 
 /**
  * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct message,
@@ -117,10 +118,14 @@ function writtenCandidate(entry: unknown): object | undefined {
 /** Read only written conversation messages. A local command-report card names its command for
  *  display, but can precede its final reply POST; it supplies only a new-input identity, not a
  *  take. The server's explicit final outcome or a post-reply take entry supplies that proof. */
-function readWrittenMessage(entry: object, message: object): string | undefined {
+function readWrittenMessage(entry: object): string | undefined {
+  const message = writtenCandidate(entry);
+  if (message === undefined) return undefined;
   const tag = messageTag(message);
   if (tag !== undefined) return tag;
-  const custom = message === entry || ("role" in message && message.role === "custom");
+  const custom =
+    ("type" in entry && entry.type === "custom_message") ||
+    ("role" in message && message.role === "custom");
   if (!custom || !("details" in message)) return undefined;
   const details = message.details;
   if (
@@ -134,32 +139,32 @@ function readWrittenMessage(entry: object, message: object): string | undefined 
   return cardMessage(details);
 }
 
-/** The Dispatch message each user or custom message entry names (`readWrittenMessage`), `null`
- *  where it names none, by entry object. Oh My Pi rewrites a written entry in place only for its
- *  content (images, reasoning, shaken regions), never its tag or card details, while it reads an
- *  older entry's tag and details back from its session store on each access, parsing the entry's
- *  whole record: on a long session, reading every card on every model request blocked the event
- *  loop for seconds. */
-const writtenMessages = new WeakMap<object, string | null>();
+/** `readWrittenMessage`, once per entry: on a long session, reading every card's details and every
+ *  user turn's tag on every model request blocked the event loop for seconds. */
+const readWrittenMessageOnce = readOnce(readWrittenMessage);
 
-/** The Dispatch message `entry` names as a message the host wrote, read once per entry. */
+/** The Dispatch message `entry` names as a message the host wrote. */
 function writtenMessage(entry: unknown): string | undefined {
+  if (typeof entry !== "object" || entry === null || writtenCandidate(entry) === undefined) {
+    return undefined;
+  }
+  return readWrittenMessageOnce(entry);
+}
+
+/** The tag of `entry` when it is a user message, read once per entry (`writtenMessage`). */
+export function userMessageTag(entry: unknown): string | undefined {
   const message = writtenCandidate(entry);
-  if (message === undefined || typeof entry !== "object" || entry === null) return undefined;
-  const known = writtenMessages.get(entry);
-  if (known !== undefined) return known ?? undefined;
-  const id = readWrittenMessage(entry, message);
-  writtenMessages.set(entry, id ?? null);
-  return id;
+  if (message === undefined || !("role" in message) || message.role !== "user") return undefined;
+  return writtenMessage(entry);
 }
 
 /** How long `readWrittenMessages` reads before it lets the event loop run. */
 const READ_SLICE_MS = 10;
 
 /** Reads, a slice at a time, what each of `entries` names that this process has not read yet
- *  (`writtenMessage`), so that the `sessionTakes` a request then makes reads nothing back from the
- *  session store: the first request of a process that resumed a long session would otherwise read
- *  every card's details in one block. */
+ *  (`writtenMessage`), so that the `sessionTakes` and Stop withdrawals a request then reads take
+ *  nothing back from the session store: the first request of a process that resumed a long session
+ *  would otherwise read every card's details and every user turn's tag in one block. */
 export async function readWrittenMessages(entries: readonly unknown[]): Promise<void> {
   let sliceStart = performance.now();
   for (const entry of entries) {
