@@ -986,6 +986,44 @@ func wtobWB37Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 func wtobWB37Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
+// ---- WB-39: B's /healthz names the bus streams it found missing ----
+
+// wtobWB39Answer permits, on an answer of GET /healthz, the missing_streams member B's answer
+// carries where W's lacks it (cmd/dispatch/startup_healthz.go:369 at B, 4cc95d80cf, #6946), with
+// the value the runs saw on a healthy start: [], the last accepted read having found the
+// notification stream (startup_healthz.go:232 at B). Every other member stays compared; a
+// non-empty or null value fails.
+func wtobWB39Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !strings.EqualFold(c.Request.Method, http.MethodGet) || c.Request.Pattern != "/healthz" && c.Request.Path != "/healthz" {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-39", "$", wtobFxMissingStreams))
+	return nil
+}
+
+func wtobWB39Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobFxMissingStreams takes B's missing_streams out of a /healthz answer whose W copy lacks it,
+// where B's value is [].
+func wtobFxMissingStreams(left, right any) (any, any, bool, error) {
+	l, lok := left.(map[string]any)
+	r, rok := right.(map[string]any)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	v, has := r["missing_streams"]
+	if _, wHas := l["missing_streams"]; !has || wHas {
+		return left, right, false, nil
+	}
+	if streams, ok := v.([]any); !ok || len(streams) != 0 {
+		text, _ := json.Marshal(v)
+		return nil, nil, false, fmt.Errorf("B's missing_streams is %s, where the entry permits only [], the notification stream found", text)
+	}
+	o := maps.Clone(r)
+	delete(o, "missing_streams")
+	return left, o, false, nil
+}
+
 // identifierRedactedKey is key as a failure names it: a key holding a CR by its length alone.
 func identifierRedactedKey(key string) string {
 	if strings.ContainsRune(key, '\r') {
