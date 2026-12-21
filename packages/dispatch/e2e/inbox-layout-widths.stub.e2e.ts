@@ -692,10 +692,8 @@ const PHONE_WINDOWS = [
 /** The most of the window's top that may stand above the opened item's card. */
 const CARD_AT_MOST = 128;
 
-/** The opened item's card, whatever its kind: a question's card or record, an approval's
- *  question, or a thread. */
-const ITEM_CARD =
-  ":is([data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-inbox-thread])";
+/** The opened ask or approval, not a reply's inner thread body. */
+const ITEM_CARD = ":is([data-ask-card], [data-ask-record], [data-inbox-approval-question])";
 
 /** How the reader presses a row: the mouse clicks it and a finger taps it. */
 type Press = "click" | "tap";
@@ -730,8 +728,17 @@ async function openThird(
 }
 
 /** The top of the opened item's card inside `within`, in px from the window's top. */
-async function cardTop(within: Locator, named: string): Promise<number> {
-  const card = within.locator(ITEM_CARD).filter({ visible: true }).first();
+async function cardTop(within: Locator, row: string, named: string): Promise<number> {
+  const thread = /^(?:reply|agent):(.+)$/.exec(row)?.[1];
+  const selector =
+    thread === undefined ? ITEM_CARD : `[data-inbox-thread-card=${JSON.stringify(thread)}]`;
+  const visible = within.locator(selector).filter({ visible: true });
+  const card = thread === undefined ? visible.first() : visible;
+  if (thread !== undefined) {
+    await expect(card, `${named}: one outer card for the opened thread`).toHaveCount(1);
+    await expect(card.locator("[data-ask-card-head]")).toBeVisible();
+    await expect(card.locator(`[data-inbox-thread=${JSON.stringify(thread)}]`)).toBeVisible();
+  }
   await expect(card, `${named}: the opened item's card`).toBeVisible();
   return Math.round((await boxOf(card, `${named}: the opened item's card`)).y);
 }
@@ -763,7 +770,7 @@ async function sideBySideInEachWindow(
         `${named}: the opened item's row is shown in the list beside the pane`
       )
       .toHaveCount(1);
-    numbers[`card top ${named}`] = await cardTop(inboxPane(page), named);
+    numbers[`card top ${named}`] = await cardTop(inboxPane(page), third, named);
   }
 }
 
@@ -792,7 +799,7 @@ async function row8WithTouch(page: Page, testInfo: TestInfo): Promise<void> {
     await sideBySideInEachWindow(page, "tap", numbers);
     for (const size of PHONE_WINDOWS) {
       const named = `${size.width}x${size.height} by tap`;
-      await openThird(page, size, "tap");
+      const third = await openThird(page, size, "tap");
       const view = readingView(page);
       await expect.soft(view, `${named}: the opened item's reading view`).toBeVisible();
       expect
@@ -807,7 +814,7 @@ async function row8WithTouch(page: Page, testInfo: TestInfo): Promise<void> {
           .soft(strip.getByRole("button", { exact: true, name }), `${named}: the strip's ${name}`)
           .toBeEnabled();
       }
-      const top = await cardTop(view, named);
+      const top = await cardTop(view, third, named);
       numbers[`card top ${named}`] = top;
       expect
         .soft(top, `${named}: the opened item's card starts ${top} px below the window's top`)

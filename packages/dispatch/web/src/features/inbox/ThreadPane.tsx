@@ -117,7 +117,7 @@ function ThreadPaneCard({
   thread: MyReplyRow;
 }): ReactNode {
   return (
-    <article className={ASK_CARD_FRAME}>
+    <article className={ASK_CARD_FRAME} data-inbox-thread-card={thread.thread_id}>
       <ThreadPaneHead thread={thread} />
       <div className="px-4 pt-3 pb-4 max-md:px-3">{children}</div>
     </article>
