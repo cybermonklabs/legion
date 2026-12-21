@@ -11,8 +11,8 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
-import { screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
@@ -69,6 +69,41 @@ test("a streaming answer draws its text so far and its sources, busy, with Stop 
   expect(source.getAttribute("href")).toBe("/DEMO/artifact/plan-md");
   expect(screen.getByTestId("going-answer-stop").textContent).toBe("Stop");
   expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("an inline issue citation takes the current router to the issue", async () => {
+  const key = "CORE-1";
+  const href = `/issues/${key}`;
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "todo",
+    title: "Quasar log",
+  });
+  const answer = answerOf([
+    text(`Read ${key}.`),
+    { data: { href, id: key, kind: "issue", title: "Quasar log" }, event: GOING_EVENT_ITEM },
+    end(1),
+  ]);
+  function Location() {
+    return <output data-testid="router-path">{useLocation().pathname}</output>;
+  }
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <Location />
+      <AnswerPanel answer={answer} onOpenInPanel={undefined} onStop={undefined} stale={false} />
+    </MemoryRouter>
+  );
+  try {
+    const citation = await within(screen.getByTestId("going-answer-text")).findByRole("link");
+    expect(citation.getAttribute("href")).toBe(href);
+    expect(fireEvent.click(citation)).toBe(false);
+    expect(screen.getByTestId("router-path").textContent).toBe(href);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
 });
 
 test("an answer the server replaced shows only the answer that took its place, and says so", () => {

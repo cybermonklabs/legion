@@ -190,7 +190,7 @@ test("the card draws only links to items the server gives it", async ({ browser 
       model,
       reply: {
         text: JSON.stringify({
-          answer: `Read [the outside note](https://example.invalid/note), ![a picture](https://example.invalid/p.png), or https://example.invalid/bare, then [${title}](${href}). <img src=x onerror="window.__goingUnexpectedHandler=1">`,
+          answer: `Read [the outside note](https://example.invalid/note), ![a picture](https://example.invalid/p.png), or https://example.invalid/bare, then [${title}](1). <img src=x onerror="window.__goingUnexpectedHandler=1">`,
           block: { kind: "none" },
         }),
       },
@@ -235,7 +235,7 @@ test("an issue cited in the answer text opens without reloading the dashboard", 
       model,
       reply: {
         text: JSON.stringify({
-          answer: `Read [${issue.key}](/issues/${issue.key}) for the observation schedule.`,
+          answer: `Read [${issue.key}](1) for the observation schedule.`,
           block: { kind: "none" },
         }),
       },
