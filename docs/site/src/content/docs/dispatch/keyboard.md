@@ -152,7 +152,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 
 ## Issue
 
-Plan shows the recorded state of each item and the Legion runs that belong to it. A saved `/steps` address opens Plan.
+Plan shows the recorded state of each item. A task keeps runs from earlier versions of the same plan document and labels their versions. A saved `/steps` address opens Plan.
 In the new issue page, press `f` on a Plan row to move through its links and controls. On an open run disclosure, `←` and `→` scroll a table that is wider than its box. `Escape` returns focus to the row.
 
 | Keys | Action |

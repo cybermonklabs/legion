@@ -158,8 +158,8 @@ export function ViewPlanSlot({
   );
   const items = work.items.data?.items;
   const joined = useMemo(
-    () => joinPlanWork(blocks, items, work.tasks),
-    [blocks, items, work.tasks]
+    () => joinPlanWork(blocks, items, work.tasks, planDocument),
+    [blocks, items, planDocument, work.tasks]
   );
   const prefix = `${planDocument?.slug}#b-`;
   const filter = address.filter.toLowerCase();

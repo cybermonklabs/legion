@@ -1471,7 +1471,7 @@ test("a cleared Plan Retry hands focus to the existing unmatched run disclosure"
   }
 });
 
-test("Plan scopes a task's empty run message to the current plan version", async () => {
+test("Plan draws a labelled run from an earlier version under the same task", async () => {
   setViewport(1440);
   const client = slotClient();
   client.setQueryData<PlanItems>(planItemsKey(KEY), {
@@ -1508,17 +1508,13 @@ test("Plan scopes a task's empty run message to the current plan version", async
   const view = renderSlot(client, issueRead(), `/issues/${KEY}/steps`);
   try {
     const user = userEvent.setup();
-    await user.click(await view.findByRole("button", { name: "Runs of t1 (0)" }));
     const tree = within(view.getByRole("tree"));
-    expect(tree.getByText("No runs for this plan version.")).not.toBeNull();
+    await user.click(await tree.findByRole("button", { name: "Runs of t1 (1)" }));
+    const table = within(tree.getByRole("table", { name: "Steps of task t1" }));
+    expect(table.getByText("Plan version 1")).toBeVisible();
+    expect(tree.queryByText("No runs for this plan version.")).toBeNull();
     expect(tree.queryByText("No step of task t1 has run yet.")).toBeNull();
-
-    const unmatched = within(
-      await view.findByRole("region", { name: "Runs without a matching plan task" })
-    );
-    expect(unmatched.getByText("Plan version 1")).not.toBeNull();
-    await user.click(unmatched.getByRole("button", { name: "Runs of t1 (1)" }));
-    expect(unmatched.getByRole("table", { name: "Steps of task t1" })).not.toBeNull();
+    expect(view.queryByRole("region", { name: "Runs without a matching plan task" })).toBeNull();
   } finally {
     view.unmount();
     names.mockRestore();

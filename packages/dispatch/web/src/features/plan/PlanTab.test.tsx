@@ -7,8 +7,15 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
-import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactApproval,
+  ArtifactBlock,
+  GraphReferences,
+  IssueSteps,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -82,9 +89,13 @@ const blocks: ArtifactBlock[] = [
   },
 ];
 
-function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock[] = blocks) {
+function renderTab(
+  artifact: Artifact | undefined,
+  artifactBlocks: ArtifactBlock[] | Error = blocks,
+  runs: IssueSteps = { issue: "CORE-1", tasks: [] }
+) {
   answerRequests(
-    http.get("/api/v1/issues/CORE-1/steps", () => Response.json({ issue: "CORE-1", tasks: [] })),
+    http.get("/api/v1/issues/CORE-1/steps", () => Response.json(runs)),
     http.get("/api/v2/issues/CORE-1/items", () =>
       Response.json({
         closed: { done: 0, dropped: 0 },
@@ -96,7 +107,9 @@ function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock
     ),
     http.get("/auth/whoami", () => Response.json({ event_head: "0", kind: "user", login: "alice" }))
   );
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(artifactBlocks);
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
+  if (artifactBlocks instanceof Error) getArtifactBlocks.mockRejectedValue(artifactBlocks);
+  else getArtifactBlocks.mockResolvedValue(artifactBlocks);
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
     references(reference)
   );
@@ -294,4 +307,35 @@ test("an issue with no plan document shows the command that makes one", async ()
   // case asks only that the tab shows the note.
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
   expect(getArtifactBlocks).not.toHaveBeenCalled();
+});
+
+test("the legacy Plan keeps recorded runs visible after its document read fails", async () => {
+  const document = plan();
+  const { getArtifactBlocks, getReferences, view } = renderTab(document, new Error("refused"), {
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: { artifact_id: document.id, version: 1 },
+        needs: null,
+        steps: [
+          stepRecord({
+            id: "known-run",
+            task: "t1",
+            plan_document: { artifact_id: document.id, version: 1 },
+          }),
+        ],
+        task: "t1",
+      },
+    ],
+  });
+  restore = () => {
+    getArtifactBlocks.mockRestore();
+    getReferences.mockRestore();
+    view.unmount();
+  };
+  await screen.findByText("Could not load the plan's tasks.");
+  const unmatched = within(
+    await screen.findByRole("region", { name: "Runs without a matching plan task" })
+  );
+  expect(unmatched.getByRole("button", { name: "Runs of t1 (1)" })).toBeVisible();
 });

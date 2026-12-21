@@ -59,6 +59,7 @@ export type StepRow = StepEnd & {
   agent: string;
   model: string;
   setModel: string;
+  planVersion?: number;
   answered: string;
   attempt: number;
   started: string | null;

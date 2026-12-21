@@ -221,13 +221,10 @@ export function noRunLine(task: string): string {
 }
 
 export function TaskRuns({
-  emptyLine,
   planned,
   rows,
   task,
-}: Pick<StepTaskRows, "planned" | "rows" | "task"> & {
-  emptyLine?: string | undefined;
-}): ReactNode {
+}: Pick<StepTaskRows, "planned" | "rows" | "task">): ReactNode {
   return (
     <>
       {planned.length === 0 ? null : (
@@ -242,7 +239,7 @@ export function TaskRuns({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{emptyLine ?? noRunLine(task)}</p>
+        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
       ) : (
         <RunsTable rows={rows} task={task} />
       )}
@@ -289,6 +286,11 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
             <TableRow key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {row.planVersion === undefined ? null : (
+                  <span className={`block text-xs ${textMutedOnSurface}`}>
+                    Plan version {row.planVersion}
+                  </span>
+                )}
                 {row.fixOf === null ? null : (
                   <span
                     className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}

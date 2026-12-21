@@ -11,6 +11,7 @@ import {
   createIssueArtifact,
   createProject,
   editArtifact,
+  patchIssue,
   putIssueRoleHolders,
   userHeaders,
 } from "./api";
@@ -134,6 +135,35 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
     tasks: [{ id: "t1", needs: [], steps: ["implementer"] }],
     version: 1,
   });
+  await editArtifact(plan.id, {
+    ops: [{ find: planTaskText(1), op: "replace", with: `${planTaskText(1)} Verify the rollout.` }],
+  });
+  await daemon("PUT", `/api/v1/issues/${issue.key}/plans/${planId}`, {
+    artifact_id: plan.id,
+    generation: 1,
+    source: "owner",
+    tasks: [{ id: "t1", needs: [], steps: ["implementer"] }],
+    version: 2,
+  });
+  const otherPlan = (
+    await createIssueArtifact(issue.key, {
+      content: ":::plan_task{#t1}\nReview a different plan.\n:::",
+      name: "other-plan.md",
+    })
+  ).artifact;
+  await daemon("PUT", `/api/v1/issues/${issue.key}/steps/${crypto.randomUUID()}`, {
+    ended_at: at,
+    generation: 1,
+    kind: "step",
+    plan_document: { artifact_id: otherPlan.id, version: 1 },
+    plan_id: crypto.randomUUID(),
+    result: "failed",
+    role: "reviewer",
+    started_at: at,
+    step: 1,
+    task: "t1",
+    type: "review",
+  });
   await putIssueRoleHolders(issue.key, [{ role: "architect", session: FIRST }]);
   const updateTaskState = (seq: number, state: "passed" | "done") =>
     daemon("PUT", `/api/v2/issues/${issue.key}/task-state-set`, {
@@ -178,8 +208,9 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
     state: "open",
   });
   expect(seeded.items.find(({ block_id }) => block_id === "t1")).toMatchObject({
-    plan_document: { artifact_id: plan.id, version: 1 },
+    plan_document: { artifact_id: plan.id, version: 2 },
     plan_id: planId,
+    steps: [{ name: "implementer", state: "passed", step: 1 }],
     task_id: "t1",
     task_state: "passed",
   });
@@ -203,7 +234,19 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   await expect(body.getByText("Removed from plan")).toBeVisible();
   expect(ownerItem(seeded, "t4").removed_at).toEqual(expect.any(String));
   await row("t1").getByRole("button", { name: "Runs of t1 (1)" }).click();
-  await expect(row("t1").getByRole("table")).toContainText("implementer");
+  const planned = row("t1").getByRole("list", { name: "Planned steps of task t1" });
+  await expect(planned).toContainText("implementer passed");
+  const taskRuns = row("t1").getByRole("table", { name: "Steps of task t1" });
+  await expect(taskRuns.getByRole("cell", { name: "Plan version 1" })).toBeVisible();
+  await expect(taskRuns.getByRole("cell", { name: "implementer", exact: true })).toBeVisible();
+  await expect(taskRuns.getByRole("cell", { name: "reviewer", exact: true })).toHaveCount(0);
+  const unmatched = body.getByRole("region", { name: "Runs without a matching plan task" });
+  await unmatched.getByRole("button", { name: "Runs of t1 (1)" }).click();
+  const unmatchedRuns = unmatched.getByRole("table", { name: "Steps of task t1" });
+  await expect(unmatchedRuns.getByRole("cell", { name: "reviewer", exact: true })).toBeVisible();
+  await expect(unmatchedRuns.getByRole("cell", { name: "implementer", exact: true })).toHaveCount(
+    0
+  );
   await assertPageFits(page);
 
   if (process.env.DISPATCH_S5_NEGATIVE_CONTROL !== "task-state") await updateTaskState(2, "done");
@@ -286,6 +329,16 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   await page.keyboard.press("e");
   await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
   await expect(row("t1")).toContainText("Done");
+
+  // A stored run belongs to the document's task even when Legion no longer runs the issue.
+  await patchIssue(parent.key, { labels: [] });
+  const manual = await readItems(issue.key);
+  expect(manual.legion_managed).toBe(false);
+  expect(manual.items.find(({ block_id }) => block_id === "t1")?.kind).toBe("owner");
+  await expect(row("t1").locator("[data-plan-item-state]")).toHaveText("Open");
+  await row("t1").getByRole("button", { name: "Runs of t1 (1)" }).click();
+  await expect(taskRuns.getByRole("cell", { name: "Plan version 1" })).toBeVisible();
+  await expect(taskRuns.getByRole("cell", { name: "reviewer", exact: true })).toHaveCount(0);
 });
 
 // SLOW(>=2s): creates a Legion claim and exercises both goal writes through the Plan header.

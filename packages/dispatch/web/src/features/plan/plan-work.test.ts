@@ -50,7 +50,14 @@ function run(
   };
 }
 
-test("a task shows runs of its selected plan version without interpreting its item ID", () => {
+const shownPlan = {
+  id: "plan-doc",
+  versions: [
+    { authors: null, created_at: "2026-08-01T00:00:00Z", named: false, number: 5, summary: null },
+  ],
+};
+
+test("a task keeps all runs of its document without interpreting its item ID", () => {
   const selected = { artifact_id: "plan-doc", version: 5 };
   const former = { artifact_id: "plan-doc", version: 3 };
   const item: PlanItem = {
@@ -75,20 +82,64 @@ test("a task shows runs of its selected plan version without interpreting its it
         steps: [
           run("earlier", "compile", "p1", former),
           run("current", "compile", "p1", selected),
-          run("other", "compile", "p2", selected),
+          { ...run("other-generation", "compile", "p2", former), generation: 2 },
+          run("other-document", "compile", "p1", { artifact_id: "different-doc", version: 5 }),
+          run("no-document", "compile"),
         ],
         task: "compile",
       },
-    ]
+      {
+        document: former,
+        needs: null,
+        steps: [run("removed-task", "retired", "p1", former)],
+        task: "retired",
+      },
+    ],
+    shownPlan
   );
-  expect(joined.byBlock.get("compile")?.runs?.rows.map(({ id }) => id)).toEqual(["current"]);
+  expect(
+    joined.byBlock.get("compile")?.runs?.rows.map(({ id, planVersion }) => [id, planVersion])
+  ).toEqual([
+    ["earlier", 3],
+    ["current", undefined],
+    ["other-generation", 3],
+  ]);
   expect(joined.byBlock.get("compile")?.runs?.planned).toEqual([
     { name: "reviewer", state: "not started", step: 1 },
   ]);
   expect(joined.unmatched.map(({ rows }) => rows.map(({ id }) => id))).toEqual([
-    ["earlier"],
-    ["other"],
+    ["other-document"],
+    ["no-document"],
+    ["removed-task"],
   ]);
+});
+
+test("a current document's task keeps its runs without a Legion item response", () => {
+  const former = { artifact_id: shownPlan.id, version: 3 };
+  const steps = [
+    {
+      document: former,
+      needs: null,
+      steps: [run("known", "compile", "past-plan", former)],
+      task: "compile",
+    },
+  ];
+  const owner: PlanItem = {
+    block_id: "compile",
+    issue: "CORE-1",
+    item_id: "owner-42",
+    kind: "owner",
+    state: "done",
+    title: "Compile",
+  };
+  for (const items of [undefined, [owner]]) {
+    const joined = joinPlanWork(new Set(["compile"]), items, steps, shownPlan);
+    expect(joined.byBlock.get("compile")?.item).toBe(items?.[0]);
+    expect(
+      joined.byBlock.get("compile")?.runs?.rows.map(({ id, planVersion }) => [id, planVersion])
+    ).toEqual([["known", 3]]);
+    expect(joined.unmatched).toEqual([]);
+  }
 });
 
 test("a documentless default task does not acquire a run with no recorded plan", () => {

@@ -5,7 +5,7 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import { type PlanItem, planItemsKey, planItemsQuery } from "../../api/plan-items";
 import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueSteps, StepRecord } from "../../api/types";
+import type { Artifact, IssueSteps, StepRecord } from "../../api/types";
 import { useRecordedStepRuns } from "../steps/StepRuns";
 import { plannedStep, type StepTaskRows, stepRow, stepVariant } from "../steps/steps-model";
 
@@ -32,12 +32,11 @@ export interface JoinedPlanWork {
 export function joinPlanWork(
   blocks: ReadonlySet<string>,
   items: readonly PlanItem[] | undefined,
-  steps: readonly PlanStepTask[]
+  steps: readonly PlanStepTask[],
+  planDocument?: Pick<Artifact, "id" | "versions">
 ): JoinedPlanWork {
-  const selected = new Map<
-    string,
-    { document: StepRecord["plan_document"]; planId: string; work: StepTaskRows }
-  >();
+  const currentVersion = planDocument?.versions?.at(-1)?.number;
+  let defaultPlan: { id: string; work: StepTaskRows } | undefined;
   const unmatched = new Map<string, UnmatchedPlanRuns>();
   const byBlock = new Map<string, PlanWorkRow>();
   const extra: ExtraRow[] = [];
@@ -52,12 +51,8 @@ export function joinPlanWork(
         rows: [],
         task: item.task_id,
       };
-      if (item.plan_id && (item.plan_document || !block)) {
-        selected.set(item.task_id, {
-          document: item.plan_document ?? null,
-          planId: item.plan_id,
-          work: runs,
-        });
+      if (!block && item.task_id === "default" && !item.plan_document && item.plan_id) {
+        defaultPlan = { id: item.plan_id, work: runs };
       }
       // C4 supplies planned roles and their states together with the item. The Steps read
       // supplies attempts only: the two responses can name different plan versions.
@@ -67,14 +62,27 @@ export function joinPlanWork(
   }
   for (const task of steps) {
     for (const record of task.steps ?? []) {
-      const match = selected.get(record.task);
+      const taskId = record.task;
       const document = record.plan_document ?? null;
-      const sameDocument =
-        match?.document?.artifact_id === document?.artifact_id &&
-        match?.document?.version === document?.version;
       const row = stepRow(record);
-      if (match !== undefined && match.planId === record.plan_id && sameDocument) {
-        match.work.rows.push(row);
+      if (document !== null && document.artifact_id === planDocument?.id && blocks.has(taskId)) {
+        const entry = byBlock.get(taskId);
+        let work = entry?.runs;
+        if (work === undefined) {
+          work = { needs: null, planned: [], rows: [], task: taskId };
+          byBlock.set(taskId, { item: entry?.item, runs: work });
+        }
+        if (document.version !== currentVersion) row.planVersion = document.version;
+        work.rows.push(row);
+        continue;
+      }
+      if (
+        document === null &&
+        taskId === "default" &&
+        defaultPlan !== undefined &&
+        defaultPlan.id === record.plan_id
+      ) {
+        defaultPlan.work.rows.push(row);
         continue;
       }
       const key = JSON.stringify([

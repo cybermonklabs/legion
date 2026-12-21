@@ -125,8 +125,8 @@ function Tasks({
       });
   }, [artifact, data]);
   const joined = useMemo(
-    () => joinPlanWork(new Set(tasks.map(({ id }) => id)), items, steps),
-    [items, steps, tasks]
+    () => joinPlanWork(new Set(tasks.map(({ id }) => id)), items, steps, artifact),
+    [artifact, items, steps, tasks]
   );
   const additional = <AdditionalPlanWork extra={joined.extra} unmatched={joined.unmatched} />;
   if (artifact === undefined) return additional;
@@ -138,15 +138,20 @@ function Tasks({
       </p>
     );
   }
-  if (blocks.isError) {
-    return (
-      <p className={dangerText} data-testid="plan-error">
-        Could not load the plan's tasks.
-      </p>
-    );
-  }
+  const readError = blocks.isError ? (
+    <p className={dangerText} data-testid="plan-error">
+      Could not load the plan's tasks.
+    </p>
+  ) : null;
   if (tasks.length === 0) {
-    if (joined.extra.length > 0 || joined.unmatched.length > 0) return additional;
+    if (readError !== null || joined.extra.length > 0 || joined.unmatched.length > 0) {
+      return (
+        <>
+          {readError}
+          {additional}
+        </>
+      );
+    }
     return (
       <div data-testid="plan-no-tasks">
         <EmptyState
@@ -164,6 +169,7 @@ function Tasks({
 
   return (
     <>
+      {readError}
       <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
         {tasks.map((task) => (
           <Task key={task.id} row={joined.byBlock.get(task.id)} task={task} />

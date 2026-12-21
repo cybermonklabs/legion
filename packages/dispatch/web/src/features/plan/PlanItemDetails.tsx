@@ -125,15 +125,7 @@ export function WaitValue({ wait }: { wait: PlanWait }): ReactNode {
 
 const landingHooks = { "data-stage-landing": "" };
 
-function RecordedRuns({
-  emptyLine,
-  landing,
-  runs,
-}: {
-  emptyLine?: string;
-  landing?: boolean;
-  runs: StepTaskRows;
-}): ReactNode {
+function RecordedRuns({ landing, runs }: { landing?: boolean; runs: StepTaskRows }): ReactNode {
   const [open, setOpen] = useState(false);
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
@@ -175,14 +167,7 @@ function RecordedRuns({
         onToggle={() => setOpen(!open)}
       />
       <div className="min-w-0 space-y-2" hidden={!open} id={id} ref={panel}>
-        {open ? (
-          <TaskRuns
-            emptyLine={emptyLine}
-            planned={runs.planned}
-            rows={runs.rows}
-            task={runs.task}
-          />
-        ) : null}
+        {open ? <TaskRuns planned={runs.planned} rows={runs.rows} task={runs.task} /> : null}
       </div>
     </div>
   );
@@ -243,7 +228,7 @@ export function PlanItemDetails({ row }: { row: PlanWorkRow }): ReactNode {
           {taskStateWords[item.task_state]}
         </span>
       ) : null}
-      {runs ? <RecordedRuns emptyLine="No runs for this plan version." runs={runs} /> : null}
+      {runs ? <RecordedRuns runs={runs} /> : null}
     </div>
   );
 }
