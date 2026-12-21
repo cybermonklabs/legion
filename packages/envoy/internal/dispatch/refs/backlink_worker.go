@@ -882,9 +882,9 @@ const (
 // source node reserved for its author that a link row into the issue names, the reader the
 // predicate of the node's kind compares the node's author with (nodeVisibility.compares). A node of
 // a kind that compares the author names its author's part, backlinkAuthorPart and the author's key
-// (graphstore.AuthorSQL, the stored side of the rule), counted bound as that author alone. A node
+// (graphstore.AuthorKeySQL, the stored side of the rule), counted bound as that author alone. A node
 // of a kind that compares the whole credential, an interaction, names its credential's part,
-// backlinkCredentialPart and the credential (graphstore.CredentialSQL), counted bound as that
+// backlinkCredentialPart and the credential (graphstore.CredentialKeySQL), counted bound as that
 // credential with no author, whether or not its author has a part. The stored read finds the same
 // keys by the bound sides of the two comparisons (backlinkStoredSQL).
 //
@@ -914,7 +914,7 @@ var backlinkReadersSQL = sync.OnceValue(func() string {
 	if len(credentialComparedKinds) > 0 {
 		comparesCredential = graphstore.AddressKindSQL("n.kind", "n.id") + ` in (` + registrySQL.credentialCompared + `)`
 	}
-	author, credential := graphstore.AuthorSQL("n.made_by"), graphstore.CredentialSQL("n.made_by")
+	author, credential := graphstore.AuthorKeySQL("n.made_by"), graphstore.CredentialKeySQL("n.made_by")
 	return `
 		select distinct r.part, r.credential
 		from (` + strings.Join(sources, "\n\t\tunion ") + `) s (kind, id)
