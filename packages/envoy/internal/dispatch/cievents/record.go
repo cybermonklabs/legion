@@ -292,13 +292,17 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return head, nil
 }
 
+// headGaveUp reads the objects of head $2 of repository $1 whose repair gave up. It reads only that
+// head's rows of the record (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows).
+const headGaveUp = `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
+	where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
+	order by kind, object_id, object_name`
+
 // readGaveUp adds a GapRepairGaveUp gap for each object of the head whose repair gave up: a status
 // context touches its own name; a run its own name where the head holds it named, else its suite's
 // names; any other object its suite's names, or every name where it names no suite.
 func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string, held []runRow) error {
-	rows, err := q.Query(ctx, `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
-		where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
-		order by kind, object_id, object_name`, repo, sha)
+	rows, err := q.Query(ctx, headGaveUp, repo, sha)
 	if err != nil {
 		return err
 	}
