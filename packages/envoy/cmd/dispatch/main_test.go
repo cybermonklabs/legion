@@ -1292,7 +1292,8 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 // a process with no announcement of the fleet's build to report. Every field is always present,
 // the ones nothing filled as null, outbox_publisher false - a process with NATS disabled publishes
 // nothing - idempotency_keys true, the binary's own fact, and native_removal with the setting off,
-// no latch's, and its read of the turn-on record failed, no database having answered.
+// no latch's, and its read of the turn-on record failed, no database having answered, with no fact
+// pending.
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
@@ -1305,7 +1306,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false,
 		"idempotency_keys": true, "native_removal": map[string]any{
-			"setting": false, "turned_on_at": nil, "record": "read_failed", "step": false,
+			"setting": false, "turned_on_at": nil, "record": "read_failed", "step": false, "pending": []any{},
 			"unproven_session_removals": map[string]any{
 				"state": "unread", "started_at": nil, "span_started_at": nil,
 				"kinds": map[string]any{"transition": nil, "tmux": nil, "other": nil},
@@ -1325,8 +1326,8 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 // /healthz reports the native removal step's setting as the process's latch was handed it, NATS
 // off and no database answering: the setting is the process's configuration, read by no probe,
 // and beside it the read of the turn-on record that never ran is named failed, with no time and
-// the step off, whatever the setting, and the record of unproven session removals, which no tick
-// has read, unread.
+// the step off, whatever the setting, no fact pending, since no tick has tried the record's write,
+// and the record of unproven session removals, which no tick has read, unread.
 func TestHealthzReportsTheNativeRemovalSetting(t *testing.T) {
 	t.Parallel()
 	for _, setting := range []bool{true, false} {
@@ -1340,7 +1341,7 @@ func TestHealthzReportsTheNativeRemovalSetting(t *testing.T) {
 		}
 		want := map[string]json.RawMessage{
 			"setting": json.RawMessage(strconv.FormatBool(setting)), "turned_on_at": json.RawMessage("null"),
-			"record": json.RawMessage(`"read_failed"`), "step": json.RawMessage("false"),
+			"record": json.RawMessage(`"read_failed"`), "step": json.RawMessage("false"), "pending": json.RawMessage("[]"),
 			"unproven_session_removals": json.RawMessage(
 				`{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}`),
 		}

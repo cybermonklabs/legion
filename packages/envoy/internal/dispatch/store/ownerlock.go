@@ -14,13 +14,14 @@ import (
 
 // OwnerLockNamespace is the first key of every owner lock ("OWNR"). Postgres keeps the two-key
 // advisory key space apart from the single-key one, and within it the other namespaces of this
-// module are the owner lock gate's (OwnerLockGateNamespace, "OWNG"), the copy locks'
-// (docs.copiedAsksLockNamespace, "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a
-// conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
-// hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
-// (api.personMarksLockNamespace, "MARK"), the HNSW freeze backend's work guard
-// (hnswfreeze.WorkNamespace, "FRZE") and the hashtext of a name (the dependency locks), none of
-// which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
+// module are the owner lock gate's (OwnerLockGateNamespace, "OWNG"), the native removal step's
+// gate's (NativeRemovalGateNamespace, "NRMG"), the copy locks' (docs.copiedAsksLockNamespace,
+// "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a conditional edit's admission's
+// (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test hooks'
+// (api.testHookLockNamespace, "HOOK"), the API's person marks locks' (api.personMarksLockNamespace,
+// "MARK"), the HNSW freeze backend's work guard (hnswfreeze.WorkNamespace, "FRZE") and the hashtext
+// of a name (the dependency locks), none of which is this value, so an owner lock never waits on
+// one of those whatever its owner hashes to.
 // It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
 // file takes it with rather than by spelling them again (api/files_test.go).
 const OwnerLockNamespace int32 = 0x4F574E52
@@ -40,6 +41,20 @@ const OwnerLockNamespace int32 = 0x4F574E52
 const (
 	OwnerLockGateNamespace int32 = 0x4F574E47
 	OwnerLockGateKey       int32 = 0
+)
+
+// NativeRemovalGateNamespace and NativeRemovalGateKey are the two keys of the native removal step's
+// gate ("NRMG", 0), a transaction advisory lock taken exclusively by migration
+// 20261221105739_native_removal_protocol's trigger, for each registration in server_processes below
+// the step's protocol (processes.NativeRemovalProtocol), and by the write of the step's turn-on
+// record (api's Latch.TurnOn): the two serialize, so a registration that waited for the write reads
+// its record and is refused, and a write that waited for a registration reads its row. Its first
+// key is a namespace of its own among the module's two-key locks (OwnerLockNamespace's list). They
+// are exported, and spelled here as the migration spells them, so a test reads the gate out of
+// pg_locks.
+const (
+	NativeRemovalGateNamespace int32 = 0x4E524D47
+	NativeRemovalGateKey       int32 = 0
 )
 
 // OwnerLockProtocol is the owner lock protocol this build registers in server_processes

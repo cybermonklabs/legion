@@ -467,7 +467,7 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}}}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}}}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -517,8 +517,19 @@ balancer's or Kubernetes' readiness probe at it.
   `transition` for the shared agent token otherwise, and `other` for any other credential, a
   personal token among them. The member is a copy that each server refreshes once a minute, so the
   probe reads nothing for it: `state` is `unread`, with no time, until a refresh succeeds and while
-  the last one failed, and `read` otherwise. [The native removal step](#the-native-removal-step)
-  says more.
+  the last one failed, and `read` otherwise. `pending` lists each fact of the turn-on that does
+  not hold, as the minute tick's last try of the record's write found it, and is `[]` where
+  `setting` is `false`, before the first try, and in every answer whose own read finds the record,
+  so no answer reports the step on and a pending fact together. Each entry's `fact` names it:
+  `inbox_prefix` while `DISPATCH_INBOX_PREFIX` is unset; `unproven_session_removal`, with its
+  `kind` and its time `at`, for a kind whose last such `DELETE` is 7 days old or less;
+  `start_time` and `span`, each with its `at` where the record holds one, while the start time or
+  the start of the latest span is less than 7 days old, the span also while its newest heartbeat is
+  more than 10 minutes old, when its `at` is that heartbeat once the span's start is old enough;
+  and `process_below_protocol`, with its `process`, `commit` and heartbeat `at`, for each live
+  server process of a build before the step's protocol. `read_failed` and `write_failed` name a
+  failed read of the facts or of the record, and a failed write, with the error in the server's
+  log alone. [The native removal step](#the-native-removal-step) says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -674,6 +685,30 @@ one more than 10 minutes old starts a new span. Two things a reader of `/healthz
 - A server whose insert of `started_at` failed logs it and serves, and `started_at` and
   `span_started_at` read `null`; the heartbeat of an absent row writes nothing, so the row stays
   absent until a server next starts and writes it.
+
+### Turning the native removal step on
+
+No start writes the turn-on record. A server whose `DISPATCH_NATIVE_REMOVAL_STEP` is `on` tries
+to write it on each minute tick once it serves, after the tick's heartbeat, and writes it only
+once every fact of the turn-on holds:
+
+- `DISPATCH_INBOX_PREFIX` is set;
+- for each kind of credential, the last subscriber `DELETE` that named a session it does not prove
+  is more than 7 days old, or none was made;
+- `started_at` and `span_started_at` are each 7 days old or more, and the newest heartbeat is no
+  more than 10 minutes old, so the span is unbroken now;
+- no live server process is of a build before the native removal step's protocol.
+
+It reads them again in one transaction, bounded at 1 second, which takes the registry's lock and
+then the step's gate, the locks a registration of an earlier build takes, and inserts the record
+only where no such process is live. Until the record exists the step is off, a removal answers as
+with the step off, and `/healthz` lists in `native_removal.pending` each fact that does not hold.
+A write that fails is logged, listed as `write_failed`, and stops nothing; the next tick tries
+again. A server whose value is `off` never writes the record.
+
+Once the record exists, Dispatch's database refuses the registration of every build before the
+step's protocol, also the return of such a process whose heartbeat lapsed, so a rollback to such a
+release does not start: a fix goes forward.
 
 ### Turning the native removal step off
 

@@ -133,6 +133,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(8, "the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.recordUnprovenRemoval, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.writeComment, which a census of keyedwrite names"),
+		api(8, "the rule finds no function api.writeUnprovenRemovalsHeartbeat, which a census of keyedwrite names"),
 		api(105, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
 		api(113, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),
 		api(115, "the rule does not follow a keyed handler into the function api.server.resolveBroadcastSessions runs on a goroutine of its own (keyedwrite.GoroutineWork)"),

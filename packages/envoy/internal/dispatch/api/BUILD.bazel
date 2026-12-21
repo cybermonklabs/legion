@@ -1580,6 +1580,7 @@ go_test(
         "move_read_back_test.go",
         "move_resolvers_test.go",
         "native_removal_latch_test.go",
+        "native_removal_turn_on_test.go",
         "near_copy_checks_test.go",
         "near_copy_replay_test.go",
         "new_issue_settings_test.go",

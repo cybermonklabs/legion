@@ -27,3 +27,11 @@ RETRY_ROLLBACK_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d
 # from DISPATCH_RANK_FIRST_BUILD. The tag is lightweight and can move, so the commit is the pin;
 # rankFirstRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit.
 RANK_FIRST_COMMIT=4cf2bd80d2bb68ead8850588867fa1cc707a0461
+# PRE_STEP_COMMIT: the pre-step build, the release tagged PRE_STEP_TAG, the newest release before
+# the native removal step's protocol, which registers no native removal protocol and so reads 0 in
+# server_processes. The rows of packages/envoy/cmd/dispatch/twobuild_native_removal_test.go (tag
+# twobuild) read it from DISPATCH_PRE_STEP_BUILD. The tag is lightweight and can move, so the
+# commit is the pin, and the preparation refuses a tag that names another commit; preStepRelease in
+# packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit.
+PRE_STEP_COMMIT=e8e1d26bdf25f82542a018411663ff985f7d6c7d
+PRE_STEP_TAG=legion-envoy-v40.40.1

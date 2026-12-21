@@ -23,8 +23,9 @@ const holdSigningKey = "spec-vector-hold"
 // version is in the fleet (processes.EarlierKeywordSpecVectors), and the fill writes every
 // version whole in any case. It writes a server_processes row as this build registers one, with
 // the columns processes.Register writes, this build's document schema numbers
-// (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), owner lock protocol (store.OwnerLockProtocol) and
-// Legion state intake (processes.LegionStateIntake), and its excerpt registration row, so it reads
+// (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), owner lock protocol (store.OwnerLockProtocol),
+// Legion state intake (processes.LegionStateIntake) and native removal protocol
+// (processes.NativeRemovalProtocol), and its excerpt registration row, so it reads
 // the excerpts a document owes from the document's row (processes.Process.ExcerptsOwedByDocument),
 // with no embedder and no bucket. It writes no keyword registration row, so its keyword reading
 // is 0. Its document schema numbers remain this build's: a row at 0 in those fleet columns would
@@ -40,8 +41,9 @@ func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 	if err := database.Pool.QueryRow(t.Context(), `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
-				schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
-			values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5)
+				schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake,
+				native_removal_protocol)
+			values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5, $6)
 			returning instance
 		), registration as (
 			insert into server_process_excerpts_owed_by_document (instance)
@@ -49,7 +51,7 @@ func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 		)
 		select instance::text from registered`,
 		[]string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
-		processes.LegionStateIntake).Scan(&instance); err != nil {
+		processes.LegionStateIntake, processes.NativeRemovalProtocol).Scan(&instance); err != nil {
 		t.Fatalf("write a server process that holds the keyword spec vector pass: %v", err)
 	}
 	var once sync.Once

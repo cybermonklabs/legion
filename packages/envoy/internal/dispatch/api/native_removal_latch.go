@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -81,7 +83,10 @@ const (
 
 // NativeRemovalState is /healthz's native_removal object. Setting is the configured value, which
 // only the latch holds. TurnedOnAt, Record and Step come from one read of the turn-on record, so
-// Step is true exactly when that read found the record, and false where it failed.
+// Step is true exactly when that read found the record, and false where it failed. Pending is the
+// list of the turn-on's facts that do not hold, as the latch's minute tick last tried the record's
+// write (TurnOn): empty where the setting is off, before the first try, and in every answer whose
+// read found the record, so no answer reports the step on beside a pending fact.
 // UnprovenSessionRemovals is the copy of the record of unproven session removals that the latch's
 // minute tick last read.
 type NativeRemovalState struct {
@@ -89,12 +94,51 @@ type NativeRemovalState struct {
 	TurnedOnAt              *time.Time              `json:"turned_on_at"`
 	Record                  string                  `json:"record"`
 	Step                    bool                    `json:"step"`
+	Pending                 TurnOnPending           `json:"pending"`
 	UnprovenSessionRemovals UnprovenSessionRemovals `json:"unproven_session_removals"`
 }
 
+// The facts of the native removal step's turn-on, each as TurnOnFact.Fact names it where it does
+// not hold, and the two fixed classes of a failed try, which name it without the database's text,
+// since /healthz needs no sign-in.
+const (
+	turnOnFactInboxPrefix     = "inbox_prefix"
+	turnOnFactUnprovenRemoval = "unproven_session_removal"
+	turnOnFactStartTime       = "start_time"
+	turnOnFactSpan            = "span"
+	turnOnFactBelowProtocol   = "process_below_protocol"
+	turnOnReadFailed          = "read_failed"
+	turnOnWriteFailed         = "write_failed"
+)
+
+// TurnOnFact is one fact of the turn-on that does not hold, or a failed try: Fact names it, Kind is
+// the kind of credential of an unproven removal, At the time that fails the fact, where it has one,
+// and Process and Commit the live process below the step's protocol.
+type TurnOnFact struct {
+	Fact    string     `json:"fact"`
+	Kind    string     `json:"kind,omitempty"`
+	At      *time.Time `json:"at,omitempty"`
+	Process string     `json:"process,omitempty"`
+	Commit  string     `json:"commit,omitempty"`
+}
+
+// TurnOnPending is the list of the turn-on's facts that do not hold, in the order ReadTurnOnFacts
+// judges them, or the one class of a try that failed.
+type TurnOnPending []TurnOnFact
+
+// turnOnHooks let a test step the turn-on write's transaction against a registration it races:
+// begun runs once the transaction has begun, before its first lock, with the process id of the
+// backend it runs on; read runs once the transaction has read no live process below the step's
+// protocol, before its insert, and the write waits for it to return. Each is nil in production.
+type turnOnHooks struct {
+	begun func(pid uint32)
+	read  func()
+}
+
 // Latch is one process's latch of the native removal step: the only holder of the setting
-// (DISPATCH_NATIVE_REMOVAL_STEP), the read of the turn-on record at start, and the minute tick. A
-// nil *Latch is the latch of a process whose setting is off.
+// (DISPATCH_NATIVE_REMOVAL_STEP), the read of the turn-on record at start, and the minute tick,
+// which writes the record once the turn-on's facts hold (TurnOn). A nil *Latch is the latch of a
+// process whose setting is off.
 type Latch struct {
 	pool           *store.Pool
 	setting        bool
@@ -103,10 +147,14 @@ type Latch struct {
 	clock          clock.Clock
 	// logger is where the minute tick writes its failures; nil is the default logger.
 	logger *slog.Logger
+	// hooks are a test's hold on the turn-on write's transaction (turnOnHooks).
+	hooks turnOnHooks
 	// unprovenRemovals is the copy of the record of unproven session removals that /healthz
 	// reports: the minute tick's last read of it, and nil until a read succeeds and while the last
 	// one failed, so /healthz adds no statement of its own for it.
 	unprovenRemovals atomic.Pointer[UnprovenSessionRemovals]
+	// pending is the list TurnOn last answered, which /healthz reports: nil before its first try.
+	pending atomic.Pointer[TurnOnPending]
 }
 
 // NewLatch is the latch of a process on pool whose setting is setting, whose DISPATCH_INBOX_PREFIX
@@ -130,9 +178,11 @@ func (l *Latch) ReadStep(ctx context.Context, q store.Queryer) (TurnOnState, err
 // Healthz is the native_removal object of one /healthz answer, built from read, the read of the
 // turn-on record its caller made for that answer. A read that failed or never ran reports
 // read_failed, the step off and no time, never a record absent that it did not read. The record of
-// unproven session removals is the minute tick's copy, unread where it holds none.
+// unproven session removals is the minute tick's copy, unread where it holds none. The pending list
+// is TurnOn's last answer where the setting is on and read found no record, and empty otherwise.
 func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
-	answer := NativeRemovalState{Setting: l != nil && l.setting, UnprovenSessionRemovals: UnprovenSessionRemovals{State: unprovenRemovalsUnread}}
+	answer := NativeRemovalState{Setting: l != nil && l.setting, Pending: TurnOnPending{},
+		UnprovenSessionRemovals: UnprovenSessionRemovals{State: unprovenRemovalsUnread}}
 	switch record, found := read.State.Record(); {
 	case !read.Read:
 		answer.Record = turnOnRecordReadFailed
@@ -144,6 +194,9 @@ func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 	if l != nil {
 		if removals := l.unprovenRemovals.Load(); removals != nil {
 			answer.UnprovenSessionRemovals = *removals
+		}
+		if pending := l.pending.Load(); l.setting && !answer.Step && pending != nil && len(*pending) > 0 {
+			answer.Pending = *pending
 		}
 	}
 	return answer
@@ -174,14 +227,18 @@ func (l *Latch) Run(ctx context.Context, serving <-chan struct{}) {
 const latchStatementTimeout = 5 * time.Second
 
 // tick is one pass of the minute tick: the heartbeat of the record of unproven session removals
-// (writeUnprovenRemovalsHeartbeat), then the copy of that record that /healthz reports, read again.
-// A failure of either is logged, and a failed read leaves the copy unread.
+// (writeUnprovenRemovalsHeartbeat), then a try of the turn-on record's write (TurnOn), which reads
+// that heartbeat's span, then the copy of the record that /healthz reports, read again. A failure
+// of any is logged, and a failed read leaves the copy unread.
 func (l *Latch) tick(ctx context.Context) {
 	heartbeat, cancel := context.WithTimeout(ctx, latchStatementTimeout)
 	err := writeUnprovenRemovalsHeartbeat(heartbeat, l.pool)
 	cancel()
 	if err != nil {
 		l.log().Warn("dispatch: write the heartbeat of the record of unproven session removals", "error", err)
+	}
+	if _, err := l.TurnOn(ctx); err != nil {
+		l.log().Warn("dispatch: try the native removal step's turn-on", "error", err)
 	}
 	reading, cancel := context.WithTimeout(ctx, latchStatementTimeout)
 	read, err := ReadUnprovenRemovals(reading, l.pool)
@@ -193,6 +250,175 @@ func (l *Latch) tick(ctx context.Context) {
 	}
 	removals := unprovenSessionRemovalsOf(read)
 	l.unprovenRemovals.Store(&removals)
+}
+
+// turnOnWriteBound bounds the turn-on write's transaction, all of it and a test hook's hold
+// included, so it holds the registry's lock well inside each heartbeat's own 2-second bound. It
+// runs on the wall clock, never the latch's, since it bounds the database's waits.
+const turnOnWriteBound = time.Second
+
+// The ages of the turn-on's facts, each on the database's clock: a kind's last unproven subscriber
+// DELETE holds the turn-on back while it is turnOnQuietAge old or less, and the start time and the
+// span's start while they are younger; the newest heartbeat breaks the span once it is more than
+// spanHeartbeatGap old, the gap after which the tick's heartbeat starts a new span
+// (writeUnprovenRemovalsHeartbeat).
+const (
+	turnOnQuietAge   = 7 * 24 * time.Hour
+	spanHeartbeatGap = 10 * time.Minute
+)
+
+// ReadTurnOnFacts judges, through q, the facts of the native removal step's turn-on, and answers
+// each that does not hold, in this order: DISPATCH_INBOX_PREFIX unset (inboxPrefixSet false); each
+// kind of credential, transition, tmux and other, whose last subscriber DELETE naming a session it
+// does not prove is 7 days old or less, with that time; the start time of the record of unproven
+// session removals, younger than 7 days, with that time, or absent; its span, with the span's start
+// where that is younger than 7 days, and otherwise with the newest heartbeat where that is more than
+// 10 minutes old, since only a tick's heartbeat starts the new span such a gap calls for, or absent
+// with the start row; and each live process below the step's protocol
+// (processes.LiveBelowNativeRemovalProtocol), with its id, commit and heartbeat. Every age of the
+// record is taken against the database's now() of its one read (ReadUnprovenRemovals). It writes
+// nothing.
+func ReadTurnOnFacts(ctx context.Context, q store.Queryer, inboxPrefixSet bool) (TurnOnPending, error) {
+	var pending TurnOnPending
+	if !inboxPrefixSet {
+		pending = append(pending, TurnOnFact{Fact: turnOnFactInboxPrefix})
+	}
+	read, err := ReadUnprovenRemovals(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	for _, kind := range []struct {
+		name string
+		at   *time.Time
+	}{
+		{unprovenRemovalTransition, read.Kinds.Transition},
+		{unprovenRemovalTmux, read.Kinds.Tmux},
+		{unprovenRemovalOther, read.Kinds.Other},
+	} {
+		if kind.at != nil && read.Now.Sub(*kind.at) <= turnOnQuietAge {
+			pending = append(pending, TurnOnFact{Fact: turnOnFactUnprovenRemoval, Kind: kind.name, At: utcTime(*kind.at)})
+		}
+	}
+	if since := read.Since; since == nil {
+		pending = append(pending, TurnOnFact{Fact: turnOnFactStartTime}, TurnOnFact{Fact: turnOnFactSpan})
+	} else {
+		if read.Now.Sub(since.StartedAt) < turnOnQuietAge {
+			pending = append(pending, TurnOnFact{Fact: turnOnFactStartTime, At: utcTime(since.StartedAt)})
+		}
+		switch {
+		case read.Now.Sub(since.SpanStartedAt) < turnOnQuietAge:
+			pending = append(pending, TurnOnFact{Fact: turnOnFactSpan, At: utcTime(since.SpanStartedAt)})
+		case read.Now.Sub(since.HeartbeatAt) > spanHeartbeatGap:
+			pending = append(pending, TurnOnFact{Fact: turnOnFactSpan, At: utcTime(since.HeartbeatAt)})
+		}
+	}
+	below, err := processes.LiveBelowNativeRemovalProtocol(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return append(pending, belowProtocolFacts(below)...), nil
+}
+
+// utcTime is at in UTC, as a pending fact carries it.
+func utcTime(at time.Time) *time.Time {
+	at = at.UTC()
+	return &at
+}
+
+// belowProtocolFacts is the pending fact of each of below, a live process below the native removal
+// step's protocol.
+func belowProtocolFacts(below []processes.Process) TurnOnPending {
+	facts := make(TurnOnPending, 0, len(below))
+	for _, process := range below {
+		facts = append(facts, TurnOnFact{Fact: turnOnFactBelowProtocol, Process: process.ID, Commit: process.Commit, At: utcTime(process.HeartbeatAt)})
+	}
+	return facts
+}
+
+// TurnOn tries the write of the turn-on record, on each tick of a latch whose setting is on, and
+// keeps its answer, the pending list /healthz reports (Healthz); where the setting is off it
+// writes nothing and keeps nothing. It reads the record, and where it exists writes nothing. It
+// judges the facts (ReadTurnOnFacts), outside any transaction, and where one does not hold writes
+// nothing and answers each. Where all hold, it writes in one transaction bounded at
+// turnOnWriteBound, whose statements each wait at most 500 ms for a lock: it takes the registry's
+// lock (processes.TakeRegistryLock) and then the step's gate, the order in which an older build's
+// registration takes them (its insert, then the trigger of migration
+// 20261221105739_native_removal_protocol), reads the live processes below the step's protocol again
+// in a statement of its own, and inserts the record (WriteTurnOnRecord) only where it finds none,
+// answering each it finds. The registry's lock keeps out of that window a renewal of an older
+// process's row, which judges the row live under that lock and then stamps it with an update no
+// trigger sees. A failed read answers read_failed and a failed write write_failed, each with its
+// error, which the tick logs; the next tick tries again.
+func (l *Latch) TurnOn(ctx context.Context) (TurnOnPending, error) {
+	if !l.setting {
+		l.pending.Store(nil)
+		return nil, nil
+	}
+	pending, err := l.turnOn(ctx)
+	l.pending.Store(&pending)
+	return pending, err
+}
+
+// turnOn is TurnOn's try, with the setting on.
+func (l *Latch) turnOn(ctx context.Context) (TurnOnPending, error) {
+	reading, cancel := context.WithTimeout(ctx, latchStatementTimeout)
+	defer cancel()
+	state, err := ReadTurnOnRecord(reading, l.pool)
+	if err != nil {
+		return TurnOnPending{{Fact: turnOnReadFailed}}, fmt.Errorf("read the turn-on record: %w", err)
+	}
+	if state.On() {
+		return nil, nil
+	}
+	pending, err := ReadTurnOnFacts(reading, l.pool, l.inboxPrefixSet)
+	if err != nil {
+		return TurnOnPending{{Fact: turnOnReadFailed}}, fmt.Errorf("read the turn-on's facts: %w", err)
+	}
+	if len(pending) > 0 {
+		return pending, nil
+	}
+	if pending, err = l.writeTurnOnRecord(ctx); err != nil {
+		return TurnOnPending{{Fact: turnOnWriteFailed}}, fmt.Errorf("write the turn-on record: %w", err)
+	}
+	return pending, nil
+}
+
+// writeTurnOnRecord is TurnOn's transaction: nil once the record has committed, and the live
+// processes below the step's protocol it found instead.
+func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
+	ctx, cancel := context.WithTimeout(ctx, turnOnWriteBound)
+	defer cancel()
+	tx, err := l.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if l.hooks.begun != nil {
+		l.hooks.begun(tx.Conn().PgConn().PID())
+	}
+	if _, err := tx.Exec(ctx, `select pg_catalog.set_config('lock_timeout', '500ms', true), pg_catalog.set_config('statement_timeout', '500ms', true)`); err != nil {
+		return nil, err
+	}
+	if err := processes.TakeRegistryLock(ctx, tx); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, store.NativeRemovalGateNamespace, store.NativeRemovalGateKey); err != nil {
+		return nil, fmt.Errorf("take the native removal step's gate: %w", err)
+	}
+	below, err := processes.LiveBelowNativeRemovalProtocol(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if len(below) > 0 {
+		return belowProtocolFacts(below), nil
+	}
+	if l.hooks.read != nil {
+		l.hooks.read()
+	}
+	if err := WriteTurnOnRecord(ctx, tx, l.commit); err != nil {
+		return nil, err
+	}
+	return nil, tx.Commit(ctx)
 }
 
 // log is the logger the latch writes its lines to.

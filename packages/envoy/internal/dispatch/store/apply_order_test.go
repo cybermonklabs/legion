@@ -793,8 +793,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
-	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
-	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
+	"server_processes.native_removal_protocol": {
+		meets: "server_processes_native_removal_floor, which refuses a row below the native removal step's protocol while the turn-on " +
+			"record the seed writes exists, so each registration is at this build's protocol",
+		literal: "1",
+	},
+	"spec_check_results.commit_sha": {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
+	"spec_check_results.verdict":    {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
 		meets: "spec_check_run_reads_outcome_check; spec_check_run_reads_reason, a refused read with its reason and no " +
 			"results, and a recorded one with neither",

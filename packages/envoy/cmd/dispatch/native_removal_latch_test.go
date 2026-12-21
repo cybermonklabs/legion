@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -58,11 +59,15 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 
 	// /healthz reports the setting as the process read it, and the record and the step from its
 	// read of the record: with no record the step is off at either setting, and with the record it
-	// is on at either setting.
+	// is on at either setting. Every fact of the turn-on holds but DISPATCH_INBOX_PREFIX, which no
+	// process of this tree sets, so with the setting on and no record the tick lists that one fact
+	// pending; and once the test writes the record into its table, the next answer, with no tick
+	// between, reports the step on and nothing pending, never the step on and a pending fact.
 	t.Run("row_07", func(t *testing.T) {
 		t.Parallel()
 		for _, recordedRow := range []bool{false, true} {
 			database := storetest.Open(t)
+			seedTurnOnFactsButThePrefix(t, database)
 			_, natsURL := testnats.Start(t)
 			var turnedOnAt *time.Time
 			record := "absent"
@@ -74,6 +79,15 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 				process := startLatchProcess(t, database.Pool.Config().ConnString(), setting, natsURL, i > 0, nil)
 				process.waitHealthy(t)
 				process.requireNativeRemoval(t, setting == "on", turnedOnAt, record, recordedRow)
+				if setting == "on" && !recordedRow {
+					process.tickLatch(t)
+					process.readNativeRemoval(t).requirePending(t, true, nil, "absent", false, "inbox_prefix")
+					if recorded := readTurnOnRecord(t, database); recorded != nil {
+						t.Fatalf("a tick with DISPATCH_INBOX_PREFIX unset wrote the turn-on record %+v", *recorded)
+					}
+					recorded := writeTurnOnRecord(t, database)
+					process.requireNativeRemoval(t, true, &recorded.TurnedOnAt, "present", true)
+				}
 				process.Terminate(t)
 				process.WaitExit(t, "SIGTERM")
 			}
@@ -225,6 +239,20 @@ func readTurnOnRecord(t *testing.T, database *store.Store) *recordedTurnOn {
 	return &record
 }
 
+// seedTurnOnFactsButThePrefix makes every fact of the turn-on hold on database but
+// DISPATCH_INBOX_PREFIX, which no process of this tree sets: the record of unproven session
+// removals started 8 days ago, its span too, its newest heartbeat a minute ago, so a tick's
+// heartbeat keeps the span, every age on the database's clock, and no unproven removal of any kind.
+// A process that starts on it keeps the start row, which it writes only where none is there.
+func seedTurnOnFactsButThePrefix(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into unproven_session_removals_since (started_at, span_started_at, heartbeat_at)
+		values (now() - interval '8 days', now() - interval '8 days', now() - interval '1 minute')`); err != nil {
+		t.Fatalf("seed the record of unproven session removals 8 days old: %v", err)
+	}
+}
+
 // startLatchProcess starts Dispatch on databaseURL with DISPATCH_NATIVE_REMOVAL_STEP at setting and
 // NATS at natsURL, or NATS turned off where it is empty, with env added. provisioned is that an
 // earlier process of the row has already provisioned that NATS's stream. Every process of these
@@ -271,15 +299,25 @@ func (p *dispatchProcess) requireNativeRemoval(t *testing.T, setting bool, turne
 }
 
 // require requires the answer's native_removal object to hold exactly setting, turned_on_at at
-// turnedOnAt, or null where it is nil, record and step, beside the record of unproven session
-// removals, which unproven_removals_test.go reads.
+// turnedOnAt, or null where it is nil, record, step and an empty pending list, beside the record of
+// unproven session removals, which unproven_removals_test.go reads.
 func (a nativeRemovalAnswer) require(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool) {
+	t.Helper()
+	a.requirePending(t, setting, turnedOnAt, record, step)
+}
+
+// requirePending is require with pending listing exactly the facts pending names, by each entry's
+// fact, in that order.
+func (a nativeRemovalAnswer) requirePending(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool, pending ...string) {
 	t.Helper()
 	var got struct {
 		Setting    bool       `json:"setting"`
 		TurnedOnAt *time.Time `json:"turned_on_at"`
 		Record     string     `json:"record"`
 		Step       bool       `json:"step"`
+		Pending    []struct {
+			Fact string `json:"fact"`
+		} `json:"pending"`
 	}
 	encoded, err := json.Marshal(a.NativeRemoval)
 	if err != nil {
@@ -290,8 +328,15 @@ func (a nativeRemovalAnswer) require(t *testing.T, setting bool, turnedOnAt *tim
 	}
 	sameTime := (got.TurnedOnAt == nil) == (turnedOnAt == nil) && (turnedOnAt == nil || got.TurnedOnAt.Equal(*turnedOnAt))
 	_, unproven := a.NativeRemoval["unproven_session_removals"]
-	if len(a.NativeRemoval) != 5 || !unproven || got.Setting != setting || !sameTime || got.Record != record || got.Step != step {
-		t.Fatalf("/healthz native_removal = %s, want setting %t, turned_on_at %v, record %s and step %t:\n%s", encoded, setting, turnedOnAt, record, step, a.body)
+	listed, hasPending := a.NativeRemoval["pending"]
+	facts := make([]string, 0, len(got.Pending))
+	for _, entry := range got.Pending {
+		facts = append(facts, entry.Fact)
+	}
+	if len(a.NativeRemoval) != 6 || !unproven || !hasPending || string(listed) == "null" ||
+		got.Setting != setting || !sameTime || got.Record != record || got.Step != step || !slices.Equal(facts, pending) {
+		t.Fatalf("/healthz native_removal = %s, want setting %t, turned_on_at %v, record %s, step %t and pending %q:\n%s",
+			encoded, setting, turnedOnAt, record, step, pending, a.body)
 	}
 }
 

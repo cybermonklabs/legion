@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,8 +27,8 @@ import (
 const turnOnRecordCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // latchFrame is a removal test's server of the native removal step: an issue, a session that
-// follows it at the listener (a legacy follow, the listener's interest), and a server whose latch
-// holds the setting off.
+// follows it at the listener (a legacy follow, the listener's interest), and a server with its
+// latch.
 type latchFrame struct {
 	handler  http.Handler
 	latch    *Latch
@@ -36,15 +38,21 @@ type latchFrame struct {
 }
 
 // newLatchFrame builds the frame's issue through database and its server on served, a store on
-// database's own database that may be one of a database user with fewer grants.
+// database's own database that may be one of a database user with fewer grants, whose latch holds
+// the setting off.
 func newLatchFrame(t *testing.T, database, served *store.Store) latchFrame {
+	t.Helper()
+	return newLatchFrameWith(t, database, served, NewLatch(served.Pool, false, false, "", clock.Real()))
+}
+
+// newLatchFrameWith is newLatchFrame with latch as the server's latch.
+func newLatchFrameWith(t *testing.T, database, served *store.Store, latch *Latch) latchFrame {
 	t.Helper()
 	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
 	const session = "planner"
 	envoyURL, listener := newFakeListener(t, map[string][]string{
 		session: {"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"},
 	}, nil)
-	latch := NewLatch(served.Pool, false, false, "", clock.Real())
 	return latchFrame{
 		handler: newSubscribersHandlerWith(t, served, envoyURL, latch), latch: latch,
 		key: key, session: session, listener: listener,
@@ -135,8 +143,7 @@ func healthzObject(t *testing.T, o NativeRemovalState) map[string]any {
 // server whose setting is off, on a database that holds the record, reports the step on, the record
 // present and its time on /healthz, which a test of this package reads as Latch.Healthz given the
 // server's read of the record. Before its minute tick has read the record of unproven session
-// removals, that member reads
-// unread.
+// removals, that member reads unread, and nothing is pending.
 func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -152,8 +159,9 @@ func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 		"setting": false, "turned_on_at": recorded.TurnedOnAt.UTC().Format(time.RFC3339Nano), "record": "present", "step": true,
 	}
 	unread, _ := got["unproven_session_removals"].(map[string]any)
-	if len(got) != len(want)+1 || unread["state"] != "unread" {
-		t.Fatalf("native_removal = %v, want %v and unproven_session_removals unread", got, want)
+	pending, listed := got["pending"].([]any)
+	if len(got) != len(want)+2 || unread["state"] != "unread" || !listed || len(pending) != 0 {
+		t.Fatalf("native_removal = %v, want %v, pending [] and unproven_session_removals unread", got, want)
 	}
 	for member, value := range want {
 		if got[member] != value {
@@ -253,8 +261,8 @@ func requireLatchWait(t testing.TB, fake *clocktest.Fake, from time.Time, arms i
 }
 
 // Each subscriber DELETE decides its path from the request's one read of the turn-on record, and
-// never from the setting alone. Each row runs a server whose latch holds the setting off, on a
-// database of its own.
+// never from the setting alone. Each row runs a server on a database of its own, whose latch holds
+// the setting off unless the row says otherwise.
 func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 	t.Parallel()
 
@@ -330,5 +338,108 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 			t.Fatalf("the repeat left the kind transition's time at %s, want it written again after %s",
 				again.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano))
 		}
+	})
+
+	// The setting is on, no record exists, and the turn-on's facts do not hold, since the store
+	// holds a tmux DELETE 2 days old, so the scheduled write holds back: the shared agent token,
+	// whose body's actor names the path's session, removes that session's follow and answers 204,
+	// as at main, with no 403.
+	t.Run("row_11", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		seedFactsHeld(t, database)
+		tmux := seedUnprovenRemoval(t, database, unprovenRemovalTmux, 2*day)
+		frame := newTurnOnFrame(t, database, database, held)
+		frame.serving.tick(t)
+		requireTurnOnRecord(t, database, false, "with a tmux DELETE 2 days old")
+		requireHealthz(t, "with a tmux DELETE 2 days old", turnOnHealthz(t, frame.latch, database), false,
+			TurnOnFact{Fact: turnOnFactUnprovenRemoval, Kind: unprovenRemovalTmux, At: &tmux})
+
+		follow := issueSubscriberBase(frame.key) + ".>"
+		frame.listener.mu.Lock()
+		frame.listener.interests[frame.session] = []string{follow}
+		frame.listener.mu.Unlock()
+		path := "/api/v1/issues/" + frame.key + "/subscribers/" + frame.session
+		response := agentRequest(t, frame.handler, http.MethodDelete, path, namingSession(frame.session, nil), "agent-token")
+		frame.listener.mu.Lock()
+		kept := slices.Contains(frame.listener.interests[frame.session], follow)
+		frame.listener.mu.Unlock()
+		if response.Code != http.StatusNoContent || kept {
+			t.Fatalf("DELETE %s by the shared token naming the path's session while the turn-on is pending: status=%d body=%s, follow kept %t; want 204 with the follow gone, as at main",
+				path, response.Code, response.Body.String(), kept)
+		}
+	})
+
+	// A row below the step's protocol, written as an older build registers, has a heartbeat about
+	// 10 seconds old. A transaction of the test renews it as Registration.renew does: it takes the
+	// registry's lock (processes.TakeRegistryLock), reads the row as live, and holds before its
+	// update. Only once the row's heartbeat is more than processes.LiveWindow old does the record's
+	// write start; the renewal goes on only once the write waits on the registry's lock or has
+	// committed. Its plain update stamps a heartbeat from its own transaction's start, so the row
+	// reads as live, and the write, which takes the lock and then the gate, finds it live and writes
+	// no record, or gives up at its 500 ms lock_timeout and writes none either.
+	t.Run("row_17", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		seedFactsHeld(t, database)
+		ctx := t.Context()
+		instance := uuid.NewString()
+		if err := registerOlderBuild(ctx, database.Pool, instance); err != nil {
+			t.Fatalf("register an older build: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			update server_processes set heartbeat_at = now() - interval '10 seconds' where instance = $1`, instance); err != nil {
+			t.Fatalf("date the older row's heartbeat 10 seconds back: %v", err)
+		}
+		begun := make(chan uint32, 1)
+		options := held
+		options.hooks = turnOnHooks{begun: func(pid uint32) { begun <- pid }}
+		frame := newTurnOnFrame(t, database, database, options)
+
+		renewal, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the renewal: %v", err)
+		}
+		t.Cleanup(func() { _ = renewal.Rollback(context.Background()) })
+		if err := processes.TakeRegistryLock(ctx, renewal); err != nil {
+			t.Fatalf("the renewal: %v", err)
+		}
+		var live bool
+		if err := renewal.QueryRow(ctx, `
+			select heartbeat_at > clock_timestamp() - make_interval(secs => $2) from server_processes where instance = $1`,
+			instance, processes.LiveWindow.Seconds()).Scan(&live); err != nil || !live {
+			t.Fatalf("the renewal read the older row live %t (%v), want it live", live, err)
+		}
+		testwait.Until(t, "the older row's heartbeat to pass the live window", func() (bool, bool) {
+			var lapsed bool
+			if err := database.Pool.QueryRow(ctx, `
+				select heartbeat_at <= now() - make_interval(secs => $2) from server_processes where instance = $1`,
+				instance, processes.LiveWindow.Seconds()).Scan(&lapsed); err != nil {
+				t.Fatalf("read the older row's heartbeat: %v", err)
+			}
+			return lapsed, lapsed
+		})
+
+		move := moveToTicks(t, frame.serving.fake, 1)
+		pid := testwait.Receive(t, "the turn-on write to begin its transaction", begun)
+		testwait.Until(t, "the turn-on write to wait on the registry's lock, or to commit the record", func() (string, bool) {
+			if waitsOnAdvisoryLock(t, database, pid) {
+				return "waiting", true
+			}
+			var recorded bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select from native_removal_latch)`).Scan(&recorded); err != nil {
+				t.Fatalf("read the turn-on record: %v", err)
+			}
+			return "recorded", recorded
+		})
+		if _, err := renewal.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, instance); err != nil {
+			t.Fatalf("renew the older row: %v", err)
+		}
+		if err := renewal.Commit(ctx); err != nil {
+			t.Fatalf("commit the renewal: %v", err)
+		}
+		move.awaitDone(t)
+		requireTurnOnRecord(t, database, false, "after the write raced the renewal")
+		requireNoRecordBesideALiveOlderRow(t, database)
 	})
 }

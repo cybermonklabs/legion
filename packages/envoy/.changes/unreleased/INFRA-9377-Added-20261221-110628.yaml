@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A server whose `DISPATCH_NATIVE_REMOVAL_STEP` is `on` writes the native removal step's turn-on
+  record itself, on its minute tick once it serves, only once `DISPATCH_INBOX_PREFIX` is set, no
+  kind of credential has made a subscriber DELETE naming a session it does not prove in the last 7
+  days, the record of such removals started 7 days ago or more with an unbroken span, and no live
+  server process is of a build below the step's protocol; it writes in one transaction of at most a
+  second under the registry's lock and the step's gate. `/healthz`'s `native_removal` gains
+  `pending`, each fact that does not hold, or `write_failed` and `read_failed`. Each process
+  registers `server_processes.native_removal_protocol` 1, and once the record exists the database
+  refuses the registration of every build below it, the return of a lapsed row among them. The
+  two-build harness gains the pre-step build (`DISPATCH_PRE_STEP_BUILD`, `PRE_STEP_COMMIT` and
+  `PRE_STEP_TAG` in `scripts/dispatch-build-pins.txt`).
+time: 2026-12-21T11:06:28Z
+custom:
+  Issue: INFRA-9377

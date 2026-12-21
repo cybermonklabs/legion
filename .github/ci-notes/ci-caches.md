@@ -719,6 +719,10 @@ legion-envoy-v* release in main's history, and the `FIRST_ROLLOUT_COMMIT`, `BASE
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
 pull request and merge group reads.
+The `pre-step` build (`PRE_STEP_COMMIT`), which only the two one-test pre-step targets of
+`//packages/envoy/cmd/dispatch` read, has no entry: a cache step for it would also need the merge
+bot's list of CI steps and `.github/scripts/cache-superseded.sh`'s key shape, so those targets
+build it in each run.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on

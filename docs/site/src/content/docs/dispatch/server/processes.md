@@ -702,6 +702,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build at 1 names 1 in the `dashboard_builds` row its boot publishes too (migration `20261115200014_owner_lock_legacy_gate`), and an earlier build's row reads 0.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take, the same way.
 
+- **The native removal protocol.**
+  Beside the owner lock protocol, each process registers the native removal step's protocol (`server_processes.native_removal_protocol`, migration `20261221105739_native_removal_protocol`): a build that reads the step's turn-on record before every follow removal registers 1 (`processes.NativeRemovalProtocol`), and every build before it reads the column's default 0.
+  Once the turn-on record exists, the trigger `server_processes_native_removal_floor` refuses each insert of a row below 1, a fresh registration and the return of a lapsed row alike, with `check_violation` naming `server_processes` and the record, so a build before the step cannot register on a stack whose step is on, and its first registration ends its process before it serves.
+  The trigger takes the step's gate, a transaction advisory lock of its own (`store.NativeRemovalGateNamespace`), exclusively, with a 5-second `lock_timeout`, and then reads the record; with no record it refuses nothing.
+  The record's write takes the registry's lock and then the gate, the order of a registration, and writes the record only where no live row is below 1, so the record and a live process of an earlier build never stand together.
+
 - **An earlier build in the fleet.**
   An earlier build is in the fleet while a row of it in `server_processes` has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the registry's prune age, `processes.PruneAge`), so until it is deregistered or pruned, or for an hour after it last arrived (`store.OwnerLockMarkWindow`).
   An earlier build that serves a dashboard arrives at its dashboard publish, the first thing its boot writes and before any write an owner lock guards: a publish that fails ends its boot, which serves nothing.
@@ -723,6 +729,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A registration holds the registry's lock while it waits, and every process's heartbeat takes that lock within a 2-second bound of its own, so its wait for the gate is bounded at 5 seconds (the function's `lock_timeout`), after which its insert fails with `55P03`.
   Every release before this one then ends a fresh registration's process (read in every tag before this release that registers a process, the 220 from `legion-envoy-v20.0.0` to `legion-envoy-v30.39.0`; a release before migration `0135_server_processes` registers no process at all), which exits 1 before it serves anything, and logs the failed return of a lapsed row as a failed heartbeat and tries it again at its next one; that return is bounded at 2 seconds by its heartbeat's own bound in any case.
   A registration waiting for the gate can hold the registry's lock up to the trigger's lock timeout, which is shorter than the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
+  The native removal step's turn-on write holds the registry's lock too, for one read and one insert within its 1-second bound, so it fits inside each heartbeat's own bound.
   Registrations queue on the registry lock, so when earlier processes without a dashboard register together, their holds can add up.
   This build cannot bound an earlier build's wait for that lock (below).
   After an earlier build's boot, a build at 1 takes the owner's row for an hour, as every write did before it moved to the advisory lock, even once the earlier build has stopped.

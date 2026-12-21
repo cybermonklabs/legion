@@ -23,7 +23,10 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
+// before it takes a project's starting point (EarlierLegionIntake), and its native removal step's
+// protocol (NativeRemovalProtocol, migration 20261221105739), below which an insert is refused
+// once the step's turn-on record exists and a live row holds back that record's write
+// (LiveBelowNativeRemovalProtocol). Three registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -87,13 +90,27 @@ const heartbeatTimeout = 2 * time.Second
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
-// meanwhile are serialised the same way (Registration.renew).
+// meanwhile are serialised the same way (Registration.renew). One caller outside this package takes
+// it, through TakeRegistryLock: the native removal step's turn-on write (api's Latch.TurnOn).
 // It is a single 64-bit key, the ASCII of "DPROCREG", which no other fixed key of the server is.
 // The server's other single-key advisory locks are each a fixed key of its own or a hash
 // of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
 // hashtextextended, which is 64 bits wide and could meet it only by a collision of its hash. The
 // two-key form other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
+
+// TakeRegistryLock takes the registry's lock in tx, for api's native removal turn-on write alone
+// (Latch.TurnOn), which must read the live rows below the step's protocol while no registration and
+// no heartbeat can change them: renew judges a row live under this lock and then stamps it with a
+// plain update, which fires no trigger. The caller takes it before the step's gate, in the order an
+// older build's registration takes the two (this lock, then the gate in its trigger), and holds it
+// only within its transaction's one-second bound, inside a heartbeat's heartbeatTimeout.
+func TakeRegistryLock(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return fmt.Errorf("take the registry's lock: %w", err)
+	}
+	return nil
+}
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
@@ -198,6 +215,46 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// NativeRemovalProtocol is the native removal step's protocol this build registers in
+// server_processes (native_removal_protocol, migration 20261221105739_native_removal_protocol;
+// admit): 1, a build that reads the step's turn-on record before every follow removal. A row at 0,
+// the column's default, is written by a build before this one, which removes a follow from the
+// listener alone: once the record exists, the table's trigger refuses its registration and the
+// return of its lapsed row, and while no record exists a live row of it holds back the record's
+// write (LiveBelowNativeRemovalProtocol).
+const NativeRemovalProtocol = 1
+
+// selectLiveBelowNativeRemovalProtocol reads each row below the native removal step's protocol ($2)
+// whose heartbeat is within $1 seconds of the database's now(), the live window selectLive reads,
+// the oldest process first.
+const selectLiveBelowNativeRemovalProtocol = `
+	select instance::text, commit, heartbeat_at
+	from server_processes
+	where native_removal_protocol < $2
+		and heartbeat_at > now() - make_interval(secs => $1)
+	order by started_at, instance`
+
+// LiveBelowNativeRemovalProtocol returns each live process (one Live counts: its heartbeat within
+// LiveWindow of the database's now()) of a build below NativeRemovalProtocol, the oldest first, with
+// its id, commit and heartbeat. The native removal step's turn-on writes no record while one lives
+// (api's ReadTurnOnFacts, and again inside its write's transaction). A lapsed row does not count:
+// its return is an insert, which the table's trigger refuses once the record exists.
+func LiveBelowNativeRemovalProtocol(ctx context.Context, db store.Queryer) ([]Process, error) {
+	rows, err := db.Query(ctx, selectLiveBelowNativeRemovalProtocol, LiveWindow.Seconds(), NativeRemovalProtocol)
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes below the native removal step's protocol: %w", err)
+	}
+	below, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Process, error) {
+		var p Process
+		err := row.Scan(&p.ID, &p.Commit, &p.HeartbeatAt)
+		return p, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the live server processes below the native removal step's protocol: %w", err)
+	}
+	return below, nil
+}
 
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
@@ -548,7 +605,10 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
+// (EarlierLegionIntake), and this build's native removal protocol, NativeRemovalProtocol: the
+// column's default, 0, is an earlier build's, whose registration the table's trigger refuses while
+// the step's turn-on record exists, which a registration of this build must never meet. In the
+// same statement, fed by the registry row, it writes the process's
 // feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
 // server_process_excerpts_owed_by_document and, for a print-enabled Instance,
 // server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
@@ -576,8 +636,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				legion_state_intake, native_removal_protocol)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $14)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), ranks as (
@@ -598,7 +658,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder,
+		NativeRemovalProtocol); err != nil {
 		return nil, err
 	}
 	return nil, nil

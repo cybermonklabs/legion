@@ -85,6 +85,14 @@
 // null where the record holds no start row, as after a start whose insert of it failed, which the
 // next start writes again.
 //
+// pending is the list of the turn-on's facts that do not hold (api.TurnOnPending), as the latch's
+// minute tick last tried the record's write (api.Latch.TurnOn): empty where setting is off, before
+// the first try, and in every answer whose own read finds the record, so no answer reports step
+// true beside a pending fact. Each entry's fact is inbox_prefix, unproven_session_removal with its
+// kind and at, start_time and span with their at, or process_below_protocol with its process,
+// commit and heartbeat at; read_failed and write_failed name a failed read or write, whose error is
+// in the log alone.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.
@@ -107,6 +115,17 @@
 // Once the registry admits it and before it serves, a process writes the start time of the record
 // of unproven session removals unless one is there, within 5 seconds; a failure is logged and the
 // process serves.
+//
+// A process whose setting is on tries to write the turn-on record on each minute tick once it
+// serves, after the tick's heartbeat (api.Latch.TurnOn), and writes it only
+// once DISPATCH_INBOX_PREFIX is set, each kind's last unproven subscriber DELETE is more than 7 days
+// old or absent, the record of unproven session removals started 7 days ago or more and its span
+// did too and is unbroken, and no live server process is below the native removal step's protocol
+// (processes.NativeRemovalProtocol): in one transaction of at most a second, under the registry's
+// lock and then the step's gate, it reads the live processes again and inserts the record where
+// none is below. A failed write is logged, listed in pending, and stops nothing. With the setting
+// off it never writes. Once the record exists, Dispatch's database refuses the registration of a
+// build below the step's protocol, so such a process exits before it serves.
 //
 // # GitHub read attempts in readiness
 //

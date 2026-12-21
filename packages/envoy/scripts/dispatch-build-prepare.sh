@@ -18,6 +18,9 @@
 #   retry-rollback RETRY_ROLLBACK_COMMIT of dispatch-build-pins.txt, the keyed-write rollback build.
 #   rank-first     RANK_FIRST_COMMIT of dispatch-build-pins.txt, a release that takes its project's
 #                  board rank lock before the owner locks.
+#   pre-step       PRE_STEP_COMMIT of dispatch-build-pins.txt, the newest release before the native
+#                  removal step's protocol; PRE_STEP_TAG of that file must name the same commit, as
+#                  FIRST_ROLLOUT_TAG must for first-rollout.
 #   same           HEAD, this tree's own build.
 #
 # resolve prints the full sha, with every refusal build-dispatch-build.sh --resolve makes (in the
@@ -52,7 +55,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, base, retry-rollback, rank-first or same\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, base, retry-rollback, rank-first, pre-step or same\n' "$0" >&2
   exit 2
 }
 
@@ -277,7 +280,7 @@ release_history() {
 
 # known_build <build>: refuses a build name the commands do not know.
 known_build() {
-  case "$1" in previous | first-rollout | base | retry-rollback | rank-first | same) ;; *) usage ;; esac
+  case "$1" in previous | first-rollout | base | retry-rollback | rank-first | pre-step | same) ;; *) usage ;; esac
 }
 
 resolve() {
@@ -303,6 +306,14 @@ resolve() {
   base) "$build_script" --commit "$(commit_pin BASE_COMMIT)" --resolve ;;
   retry-rollback) "$build_script" --commit "$(commit_pin RETRY_ROLLBACK_COMMIT)" --resolve ;;
   rank-first) "$build_script" --commit "$(commit_pin RANK_FIRST_COMMIT)" --resolve ;;
+  pre-step)
+    commit=$(commit_pin PRE_STEP_COMMIT)
+    tag=$(pin PRE_STEP_TAG)
+    resolved=$("$build_script" --commit "$tag" --resolve)
+    [[ "$resolved" == "$commit" ]] ||
+      fail "the tag $tag names commit $resolved, but PRE_STEP_COMMIT in $pins pins the pre-step build to $commit, and preStepRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
+    printf '%s\n' "$commit"
+    ;;
   same) "$build_script" --commit HEAD --resolve ;;
   *) usage ;;
   esac

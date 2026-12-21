@@ -166,6 +166,11 @@ var Allowed = []Exception{
 	// where main runs the removal again. It only raises a time with greatest(), so a repeat after
 	// a takeover writes nothing a reader tells apart.
 	{Function: Function{"internal/dispatch/api/unproven_removals.go", "server.recordUnprovenRemoval"}, Reason: "records that a subscriber DELETE was made, whatever it writes after, and must mark no key"},
+	// The minute heartbeat of the record of unproven session removals, which only the native
+	// removal latch's tick writes; a keyed request reaches it only through the test hook that runs
+	// one tick now. It sets heartbeat_at to the database's now() and moves span_started_at only
+	// after a 10-minute gap, so a repeat after a takeover writes nothing a reader tells apart.
+	{Function: Function{"internal/dispatch/api/unproven_removals.go", "writeUnprovenRemovalsHeartbeat"}, Reason: "the latch tick's heartbeat, reached by a keyed request only through the tick's test hook"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations

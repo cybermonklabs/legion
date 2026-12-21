@@ -2290,9 +2290,10 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
-`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
-(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+release in main's history), `first-rollout`, `base`, `retry-rollback`, `rank-first` or `pre-step`
+(the commits `dispatch-build-pins.txt` pins; the first-rollout and pre-step tags must still name
+their pinned commits), or `same` (`HEAD`). `resolve` prints the full sha with
+`build-dispatch-build.sh --resolve`'s refusals.
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
@@ -2317,7 +2318,8 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is made whole even
 when all its refs are present: `build-dispatch-build.sh` refuses a shallow checkout.
 
-`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
+`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback, rank-first and pre-step
+commits.
 The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
 `.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
 `dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
@@ -2329,9 +2331,12 @@ runs the scenario's inner test binary (the package's `go_test` compiled with the
 tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
 `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which holds the Go SDK's
 `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the test2json events it
-writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
+writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds six:
 `dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
-`dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
+`dispatch_basebuild_test`, `dispatch_twobuild_same_test`, and the two one-test targets of the
+pre-step build, `dispatch_twobuild_pre_step_exit_test` and
+`dispatch_twobuild_pre_step_migrations_test`. The `pre-step` build has no cache entry, so those two
+build it in each run.
 
 The runner resolves the declared `.bazelversion` runfile to the checkout and verifies that it is
 the git root. The targets run outside the sandbox and are external: their git history is not a

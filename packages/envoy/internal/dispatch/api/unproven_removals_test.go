@@ -88,24 +88,45 @@ func readRecordingSince(t *testing.T, database *store.Store) *recordingSince {
 }
 
 // servingLatch is one server's latch of the native removal step as a process runs it: the start
-// time's insert once the process serves (RecordStartTime), then Run on a fake clock of its own
-// with serving closed, whose ticks the test makes by moving that clock to the latch's wait.
+// time's insert once the process serves (RecordStartTime), then Run on a fake clock with serving
+// closed, whose ticks the test makes by moving that clock to the latch's wait.
 type servingLatch struct {
 	latch *Latch
 	fake  *clocktest.Fake
 	stop  func()
 }
 
+// latchOptions is how a test's server runs its latch: its setting, whether its
+// DISPATCH_INBOX_PREFIX is set, the logger its failures go to, the hooks of its turn-on write, and
+// the fake clock it waits on, where the test shares one between two latches (nil: a clock of its
+// own).
+type latchOptions struct {
+	setting, inboxPrefixSet bool
+	logger                  *slog.Logger
+	hooks                   turnOnHooks
+	fake                    *clocktest.Fake
+}
+
 // startServingLatch starts a server's latch on database with the setting at setting, logging to
 // logger, and stops it at the test's end at the latest.
 func startServingLatch(t *testing.T, database *store.Store, setting bool, logger *slog.Logger) *servingLatch {
 	t.Helper()
+	return startLatchWith(t, database, latchOptions{setting: setting, logger: logger})
+}
+
+// startLatchWith is startServingLatch with every option of the latch the test's.
+func startLatchWith(t *testing.T, database *store.Store, options latchOptions) *servingLatch {
+	t.Helper()
 	if err := RecordStartTime(t.Context(), database.Pool); err != nil {
 		t.Fatalf("record the start time: %v", err)
 	}
-	fake := clocktest.New(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC))
-	latch := NewLatch(database.Pool, setting, false, turnOnRecordCommit, fake)
-	latch.logger = logger
+	fake := options.fake
+	if fake == nil {
+		fake = clocktest.New(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC))
+	}
+	latch := NewLatch(database.Pool, options.setting, options.inboxPrefixSet, turnOnRecordCommit, fake)
+	latch.logger = options.logger
+	latch.hooks = options.hooks
 	serving := make(chan struct{})
 	close(serving)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -126,11 +147,57 @@ func startServingLatch(t *testing.T, database *store.Store, setting bool, logger
 // once the latch has armed its next wait, which it does when the tick is done.
 func (s *servingLatch) tick(t *testing.T) {
 	t.Helper()
-	armed := s.fake.AwaitArmed(t, "the latch's wait for its next tick", 1)
-	arms := s.fake.Arms()
-	s.fake.Set(armed[0])
-	s.fake.AwaitArmedWhere(t, "the latch's next wait, armed once its tick is done", func(armed []time.Time) bool {
-		return len(armed) == 1 && s.fake.Arms() > arms
+	moveToTicks(t, s.fake, 1).awaitDone(t)
+}
+
+// latchMove is one move of a fake clock that n latches wait on: the deadline of the earliest wait
+// it fired, and how many waits the clock had armed before it.
+type latchMove struct {
+	fake     *clocktest.Fake
+	n        int
+	earliest time.Time
+	arms     int
+}
+
+// moveToTicks moves fake, the clock n latches wait on, by the rule for a clock move: once each
+// latch has armed a wait more than 54 s and at most 60 s past the fake's moment when the test began
+// to wait (Run's wait), it sets the fake to the latest of those deadlines, so every latch's tick
+// comes in the one move. A hooked tick's steps come between this move and awaitDone.
+func moveToTicks(t *testing.T, fake *clocktest.Fake, n int) latchMove {
+	t.Helper()
+	from := fake.Now()
+	armed := fake.AwaitArmedWhere(t, "each latch's wait for its next tick", func(armed []time.Time) bool {
+		if len(armed) != n {
+			return false
+		}
+		for _, deadline := range armed {
+			if deadline.Sub(from) <= 54*time.Second || deadline.Sub(from) > time.Minute {
+				return false
+			}
+		}
+		return true
+	})
+	move := latchMove{fake: fake, n: n, earliest: armed[0], arms: fake.Arms()}
+	fake.Set(armed[len(armed)-1])
+	return move
+}
+
+// awaitDone returns once each latch the move fired has armed its next wait, which Run arms only once
+// its tick's body has returned: more than 54 s past the earliest deadline the move fired, since a
+// latch woken there may read the fake at it, and at most 60 s past the fake's new moment.
+func (m latchMove) awaitDone(t *testing.T) {
+	t.Helper()
+	now := m.fake.Now()
+	m.fake.AwaitArmedWhere(t, "each latch's next wait, armed once its tick is done", func(armed []time.Time) bool {
+		if len(armed) != m.n || m.fake.Arms() < m.arms+m.n {
+			return false
+		}
+		for _, deadline := range armed {
+			if deadline.Sub(m.earliest) <= 54*time.Second || deadline.Sub(now) > time.Minute {
+				return false
+			}
+		}
+		return true
 	})
 }
 
@@ -549,14 +616,16 @@ func TestALatchTickWhoseHeartbeatWaitsEndsAtItsBound(t *testing.T) {
 }
 
 // After the end-to-end reset empties the start row, the record reads as one with no start time, as
-// before a first start: a server whose setting is on and that holds no turn-on record runs its
-// minute tick after the row is deleted, and its /healthz object then reports the member read, with
-// no start time and no span start, logs no error, and the tick's heartbeat writes no row.
+// before a first start: a server whose setting is on, whose DISPATCH_INBOX_PREFIX is set and that
+// holds no turn-on record, with every other fact of the turn-on held, runs its minute tick after the
+// row is deleted. Its /healthz object then reports the member read, with no start time and no span
+// start, and lists the start time and the span pending with no time; the latch logs no error, the
+// tick's heartbeat writes no row, and no turn-on record is written.
 func TestAnEmptiedStartTimeRowReadsAsNoStartTime(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	logged, logger := serverLog()
-	serving := startServingLatch(t, database, true, logger)
+	serving := startLatchWith(t, database, latchOptions{setting: true, inboxPrefixSet: true, logger: logger})
 	serving.tick(t)
 	if member := unprovenRemovalsMember(t, serving.latch); member["state"] != "read" || member["started_at"] == nil {
 		t.Fatalf("before the delete unproven_session_removals = %v, want state read with its start time", member)
@@ -572,6 +641,9 @@ func TestAnEmptiedStartTimeRowReadsAsNoStartTime(t *testing.T) {
 	}
 	requireMemberTime(t, "started_at", member["started_at"], nil)
 	requireMemberTime(t, "span_started_at", member["span_started_at"], nil)
+	requireHealthz(t, "after the delete", turnOnHealthz(t, serving.latch, database), false,
+		TurnOnFact{Fact: turnOnFactStartTime}, TurnOnFact{Fact: turnOnFactSpan})
+	requireTurnOnRecord(t, database, false, "after the delete")
 	for _, level := range []string{"level=ERROR", "level=WARN"} {
 		if strings.Contains(logged.String(), level) {
 			t.Fatalf("the latch logged a failure reading the emptied row:\n%s", logged.String())

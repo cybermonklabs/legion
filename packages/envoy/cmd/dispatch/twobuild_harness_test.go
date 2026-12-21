@@ -23,7 +23,9 @@
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
 // than firstRolloutRelease; the rows of twobuild_ranks_across_projects_test.go run the rank-first
-// build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease. The current
+// build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease, and the rows of
+// twobuild_native_removal_test.go the pre-step build named by DISPATCH_PRE_STEP_BUILD, held to
+// preStepRelease. The current
 // side is this tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier
 // build is this checkout's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its
 // corpus read from the working tree.
@@ -89,6 +91,18 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // packages/dispatch/e2e/__tests__/first-rollout.test.ts.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
+// preStepBuildVariable names the directory build-dispatch-build.sh wrote for the pre-step build,
+// preStepRelease, which the rows of twobuild_native_removal_test.go run as their earlier build.
+const preStepBuildVariable = "DISPATCH_PRE_STEP_BUILD"
+
+// preStepRelease is the commit of the pre-step build, the release tagged legion-envoy-v40.40.1,
+// the newest release before the native removal step's protocol (processes.NativeRemovalProtocol):
+// it registers no native removal protocol, so its rows read 0, and once the step's turn-on record
+// exists its registration is refused. The tag is lightweight and can be moved, so the pin is the
+// commit. PRE_STEP_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt, which the targets that
+// run those rows prepare the build from, holds the same commit.
+const preStepRelease = "e8e1d26bdf25f82542a018411663ff985f7d6c7d"
+
 // rankFirstBuildVariable names the directory build-dispatch-build.sh wrote for the rank-first
 // build, rankFirstRelease, which the rows of twobuild_ranks_across_projects_test.go run as their
 // earlier build.
@@ -126,15 +140,16 @@ type previousBuild struct {
 }
 
 // openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, openFirstRolloutBuild
-// DISPATCH_FIRST_ROLLOUT_BUILD and openRankFirstBuild DISPATCH_RANK_FIRST_BUILD (openBuild).
+// DISPATCH_FIRST_ROLLOUT_BUILD, openRankFirstBuild DISPATCH_RANK_FIRST_BUILD and openPreStepBuild
+// DISPATCH_PRE_STEP_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
 }
 
-// openFirstRolloutBuild and openRankFirstBuild also fail the test when the build's COMMIT is
-// another commit than its pin, firstRolloutRelease or rankFirstRelease, before any server starts
-// (openPinnedBuild).
+// openFirstRolloutBuild, openRankFirstBuild and openPreStepBuild also fail the test when the
+// build's COMMIT is another commit than its pin, firstRolloutRelease, rankFirstRelease or
+// preStepRelease, before any server starts (openPinnedBuild).
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
@@ -143,6 +158,11 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+}
+
+func openPreStepBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openPinnedBuild(t, preStepBuildVariable, preStepRelease, "pre-step", "preStepRelease")
 }
 
 // openPinnedBuild reads the build variable names (openBuild), and fails the test when its COMMIT
@@ -214,8 +234,8 @@ type twoBuilds struct {
 }
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one, and
-// newRankFirstBuilds with the rank-first build.
+// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one,
+// newRankFirstBuilds with the rank-first build, and newPreStepBuilds with the pre-step build.
 func newTwoBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
@@ -229,6 +249,11 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 func newRankFirstBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openRankFirstBuild(t))
+}
+
+func newPreStepBuilds(t *testing.T) *twoBuilds {
+	t.Helper()
+	return newTwoBuildsOf(t, openPreStepBuild(t))
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
