@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -66,7 +67,7 @@ func windowKey(spec runtime.SpawnSpec) string {
 // tree, the issue, the issue key it stamps and the workspace.
 var runtimeOwned = map[string]bool{
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
-	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
+	"LEGION_GENERATION": true, "LEGION_CLAIM_TOKEN": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
 	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 	"GIT_TERMINAL_PROMPT": true, "LEGION_BOOT_TOKEN_FILE": true,
 	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
@@ -174,6 +175,10 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 		}
 	}
 	for _, name := range sortedKeys(spec.Env) {
+		// Claude's idle timeout is composed after both sources, not overwritten by either one.
+		if spec.Backend == runtime.BackendClaude && name == claudelaunch.IdleTimeoutVariable {
+			continue
+		}
 		if _, set := operatorEnv[name]; set {
 			return refuse("Env sets %s, which runtime.tmux.pane_env sets on every pane", name)
 		}
@@ -391,6 +396,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	}
 	add("LEGION_ROLE", string(spec.Role))
 	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
+	add("LEGION_CLAIM_TOKEN", string(spec.Claim))
 	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)
 	add("LEGION_STATE_DIR", cmp.Or(in.PaneStateDir, in.StateDir))
@@ -728,7 +734,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 	}, files)
-	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	pairs = append(pairs, backendPairs...)
+	if backend == runtime.BackendClaude {
+		pairs = claudeIdlePairs(pairs, spec.ClaudeMCPIdleBound)
+	}
+	return r.openPane(ctx, spec, ghDefault, paneCommand(pairs, command))
 }
 
 // launchGitHubCredential is the GitHub credential a launch mints for its claim before the launch

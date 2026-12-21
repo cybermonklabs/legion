@@ -31,6 +31,13 @@ Each of its five checks prints `== <check>`, what it observed and `ok <check> (<
 | `proof` | the driver, with `-test.run PATTERN`, `-test.timeout` `LIVE_RIG_TEST_TIMEOUT` (`90m` when it is unset), and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables, since the run may be inside an agent's session; it fails when the pattern matched no test or the test skipped, and with `EXPECT` `pass` when the driver exited non-zero or printed no `--- PASS` line for the test (`go_tests_passed`) |
 | `teardown` | after the driver exits, whatever its status: no process of the run is left (`live_rig_leftovers`); it waits up to 10 s for one the driver's cleanup has just signalled, and one still there then fails the check, each named, and is ended (`stop_marked_processes`), that sweep run with SIGHUP ignored (`live_rig_cleanup`'s comment in [`lib/live-rig.sh`](../../lib/live-rig.sh) says why) |
 
+If the pinned listener's tree supplies `internal/testnats/cmd/fixturebuckets`, `pinned-listener` builds that command too.
+The driver runs it against its NATS server before starting the listener, as a harness-only user that can create the buckets.
+`LIVE_RIG_PREBUILT` supplies `fixturebuckets` beside `envoy-listener`, `grants.json` and `driver` for those releases.
+Both programs must carry the pinned revision and an unmodified tree in their Go build information.
+Older listener releases that create their own buckets have no provisioner and still run without one.
+The script always sets `LEGION_E2E_ENVOY_FIXTUREBUCKETS` for the driver, empty when no provisioner was built or supplied, so an inherited setting cannot select another tree's command.
+
 Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.
 The EXIT trap (`live_rig_cleanup`) ends every process of the run still alive (`stop_marked_processes`), removes the work directory, and prints the last line through [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh): `LABEL e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached `run_end`, and `LABEL e2e: FAIL at <check> after <n>s (evidence: <dir>)` for every other.
 If that final sweep fails, it diagnoses the failure while the remaining cleanup still runs.

@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Workers wait up to 60 minutes on bounded daemon calls and without a client limit on startup
+  `claims/register` and `claims/ready` calls; the daemon credits confirmed shared API outages
+  without a cap and tracks a 60-minute contact lease from first ready for claims at the new
+  `claim-contact-lease` contract.
+
+  The minimum `worker_stall_backstop_hours` floor rises by the 60-minute daemon wait budget:
+  `2h9m` for short roles (`architect`, `planner`, `tester`, `merger`, `controller`, and default
+  short custom roles) and `5h9m` for `implementer` and `reviewer`. Default backstops rise to
+  `2h9m` for short roles and stay `8h` for `implementer` and `reviewer`.
+
+  Rollout order (config before image): validate every deployment's complete rendered `legion.yaml`
+  and effective environment with `legion config check --config <rendered-legion.yaml>` before
+  selecting the new daemon image, raising any explicit nonzero `worker_stall_backstop_hours`
+  below its resolved floor first so `config.Load` does not refuse startup after restart.
+
+  Also updates Claude Code launch environments to carry `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` from
+  `StallLadderFor(role)` (preserving larger explicit values), serializes accepted registrations
+  per claim through secret issuance, and retries Claude bridge turn-outcome reports for up to 60
+  minutes with correlated wait records.
+time: 2026-12-13T01:20:00Z
+custom:
+  Issue: pr9316

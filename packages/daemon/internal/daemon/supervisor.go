@@ -1086,6 +1086,15 @@ func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, b
 	return m.machine, true
 }
 
+func (s *supervisor) registrationsPending() bool {
+	for _, machine := range s.supervised() {
+		if machine.RegistrationPending() {
+			return true
+		}
+	}
+	return false
+}
+
 // halt feeds no machine another event, and waits for nothing.
 func (s *supervisor) halt() {
 	s.mu.Lock()

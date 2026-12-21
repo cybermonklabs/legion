@@ -89,6 +89,21 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 	})
 }
 
+// An evicted machine is freed: NewMachine's shutdown callback on ctx, the supervisor's for the
+// daemon's life, would otherwise hold the machine until the daemon stops, so Evict stops it.
+func TestEvictionStopsTheShutdownCallback(t *testing.T) {
+	h := newHarness(t)
+	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+	h.wantState(StateRetired)
+	h.m.Wait()
+	if !h.m.Evict() {
+		t.Fatal("the idle retired machine was not evicted")
+	}
+	if h.m.stopShutdown() {
+		t.Error("the shutdown callback was still registered on the machine's context after its eviction")
+	}
+}
+
 func TestRetiredEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	h := newHarness(t)
 	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})

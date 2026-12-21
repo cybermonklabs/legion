@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -94,16 +95,17 @@ func TestClaudeCodeRunsADeploymentRoleWithItsModel(t *testing.T) {
 	}
 }
 
-// A Claude Code worker's own environment, in order: its configuration directory, and Claude Code's
-// scheduled prompts off. Its background tasks are not turned off, under any runtime: a task that
-// finishes wakes a turn the bridge reports to the daemon.
+// Scheduled prompts stay disabled while background work can still wake the worker.
 func TestEnvironment(t *testing.T) {
-	got := strings.Join(Environment("/state/claude/c"), " ")
-	if got != "CLAUDE_CONFIG_DIR=/state/claude/c CLAUDE_CODE_DISABLE_CRON=1" {
-		t.Errorf("Environment = %s", got)
+	env := Environment("/state/claude/c", 309*time.Minute)
+	if got := r1LaunchValue(env, "CLAUDE_CONFIG_DIR"); got != "/state/claude/c" {
+		t.Errorf("CLAUDE_CONFIG_DIR = %q", got)
 	}
-	if strings.Contains(got, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") {
-		t.Errorf("Environment = %s, want nothing turning Claude Code's background tasks off", got)
+	if got := r1LaunchValue(env, "CLAUDE_CODE_DISABLE_CRON"); got != "1" {
+		t.Errorf("CLAUDE_CODE_DISABLE_CRON = %q, want 1", got)
+	}
+	if got := r1LaunchValue(env, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"); got != "" {
+		t.Errorf("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = %q, want background tasks left enabled", got)
 	}
 }
 
@@ -155,5 +157,71 @@ func TestTranscript(t *testing.T) {
 		if got, ok := Transcript(file); ok {
 			t.Errorf("Transcript(%s) = %q, true; want no transcript", file, got)
 		}
+	}
+}
+
+func r1LaunchValue(env []string, name string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		key, value, _ := strings.Cut(env[i], "=")
+		if key == name {
+			return value
+		}
+	}
+	return ""
+}
+
+func TestR1ClaudeMCPIdleBound(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		bound    time.Duration
+		explicit string
+		overall  string
+		want     string
+	}{
+		{"short role", 129 * time.Minute, "", "", "7740000"},
+		{"long role", 309 * time.Minute, "", "", "18540000"},
+		{"configured ladder", 436 * time.Minute, "", "", "26160000"},
+		{"larger explicit idle bound", 309 * time.Minute, "28800000", "", "28800000"},
+		{"short explicit idle bound", 309 * time.Minute, "1000", "", "18540000"},
+		{"invalid explicit idle bound", 309 * time.Minute, "not-a-duration", "", "18540000"},
+		{"explicit overall timeout", 309 * time.Minute, "", "1000", "18540000"},
+		{"larger explicit overall timeout", 309 * time.Minute, "28800000", "36000000", "28800000"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", row.explicit)
+			t.Setenv("MCP_TOOL_TIMEOUT", row.overall)
+			env := Environment("/state/claude/c", row.bound)
+			if got := r1LaunchValue(env, "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"); got != row.want {
+				t.Errorf("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT = %q, want %s", got, row.want)
+			}
+			for _, pair := range env {
+				key, _, _ := strings.Cut(pair, "=")
+				if key == "MCP_TOOL_TIMEOUT" {
+					t.Errorf("Environment rewrote the overall timeout: %s", pair)
+				}
+			}
+		})
+	}
+}
+
+func TestIdleTimeout(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		bound    time.Duration
+		explicit string
+		want     string
+	}{
+		{"rounds up", time.Millisecond + time.Nanosecond, "", "2"},
+		{"zero cannot disable the bound", time.Second, "0", "1000"},
+		{"negative cannot disable the bound", time.Second, "-1", "1000"},
+		{"invalid value", time.Second, "invalid", "1000"},
+		{"large explicit milliseconds", time.Second, "9223372036854775807", "9223372036854775807"},
+		{"duration ceiling", time.Duration(1<<63 - 1), "", "9223372036855"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := IdleTimeout(row.bound, row.explicit); got != row.want {
+				t.Errorf("idle timeout = %s, want %s", got, row.want)
+			}
+		})
 	}
 }

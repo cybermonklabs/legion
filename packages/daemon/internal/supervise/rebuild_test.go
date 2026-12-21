@@ -349,11 +349,14 @@ var rebuildFields = map[string]string{
 	"onQuiescent":            "kept: the supervisor installs it after NewMachine, to evict the machine once it is quiescent",
 	"evicted":                "kept: an evicted machine decides nothing, whatever its row reads",
 	"evictionWaiting":        "kept: the supervisor's pending eviction of this machine, which the row's rebuild does not settle",
+	"stopShutdown":           "kept: the value NewMachine set, the stop of its shutdown callback on ctx",
 	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
 	"seq":                    "kept: a timer armed before the rebuild stays fenced out by its sequence",
+	"contact":                "kept: same-launch origins, overlap credit, logical windows and reporter identity; a rebuild is not a boot",
+	"contactPending":         built + ": current registration eligibility, published atomically for the assembly probe",
 	"goroutines":             "kept: sends and revocations still running report to it",
 	"registrationEvents":     "kept: Taken callbacks of the registration still running report to it",
 	"startMu":                "kept: a start's cancel belongs to the decision that holds mu",
@@ -495,6 +498,10 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 		switch f.Name {
 		case "timers":
 			gotTimers, wantTimers := armedTimers(h.m.timers), armedTimers(fresh.timers)
+			if h.m.contactStopped() {
+				delete(wantTimers, TimerRegistration)
+				delete(wantTimers, TimerContactLease)
+			}
 			if relaunchOwed {
 				a, ok := h.m.timers[TimerRelaunch]
 				if !ok || !a.due.Equal(h.clock.Now().Add(testProbe)) {
@@ -504,6 +511,12 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 			}
 			if !reflect.DeepEqual(gotTimers, wantTimers) {
 				h.t.Errorf("timers armed %v, want a daemon start's %v", gotTimers, wantTimers)
+			}
+		case "contactPending":
+			wantPending := fresh.contactPending.Load() && !h.m.contactStopped()
+			if h.m.contactPending.Load() != wantPending {
+				h.t.Errorf("registration pending = %t, want %t for the row and known runtime stop",
+					h.m.contactPending.Load(), wantPending)
 			}
 		case "restoredDoubt":
 			want := fresh.restoredDoubt

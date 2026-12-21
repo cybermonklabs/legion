@@ -19,6 +19,12 @@ export interface HostStopExit {
   /** The host's stop once it has begun: a promise that settles when the stop ends. Undefined
    * while no stop has begun. `ompHostStop` in Oh My Pi; a test passes its own. */
   readonly hostStop: () => Promise<void> | undefined;
+  readonly onHostStop?: (stop: () => void) => () => void;
+}
+
+// RPC SIGTERM can run postmortem without emitting session_shutdown.
+export function onOmpHostStop(stop: () => void): () => void {
+  return postmortem.register("pi-legion-claim-stop", stop, { exitOnly: true });
 }
 
 /**

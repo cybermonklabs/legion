@@ -2,13 +2,15 @@ import { afterEach, expect, jest, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { slackMentionTopic } from "@legion/contracts";
-import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import { createLegionDaemonClient, type DaemonRestartRetry } from "@legion/pi-shared/daemon-client";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ControllerSession } from "./controller-session";
@@ -77,8 +79,12 @@ interface DaemonAnswers {
   readonly slackChannels?: string;
   readonly ready?: () => Response;
   readonly register?: () => Response | Promise<Response>;
+  readonly health?: () => Response | Promise<Response>;
+  readonly restart?: DaemonRestartRetry;
+  readonly onHostStop?: (stop: () => void) => () => void;
   readonly hostStop?: () => Promise<void> | undefined;
   readonly steps?: string[];
+  readonly request?: (path: string, init?: RequestInit) => void;
   /** The session's LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, the first wait after a 503 to its
    *  role claim; unset by default, so the claim waits the 1 s every deployment runs on. */
   readonly firstDelayMs?: number;
@@ -111,10 +117,12 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   const posted: string[] = [];
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: 60,
-    fetch: (async (input) => {
+    fetch: (async (input, init) => {
       const route = new URL(input.toString()).pathname;
       posted.push(route);
+      answers.request?.(route, init);
       if (route === "/healthz") {
+        if (answers.health !== undefined) return answers.health();
         return new Response(daemonFixture("health.json"), {
           headers: { "content-type": "application/json" },
         });
@@ -161,6 +169,8 @@ function daemonLaunchedController(answers: DaemonAnswers) {
       return undefined as never;
     },
     hostStop: answers.hostStop ?? (() => undefined),
+    restart: answers.restart,
+    onHostStop: answers.onHostStop,
   });
   const context = {
     sessionManager: { getSessionId: () => CONTROLLER_SESSION },
@@ -480,10 +490,13 @@ function operatorLaunchedController(answers: {
   process.env.LEGION_CONTROLLER_START_MESSAGE = "Run the controller's start procedure.";
   process.env.LEGION_PROJECT = "legion";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
+  const posted: string[] = [];
+  const sent: string[] = [];
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: 60,
     fetch: (async (input) => {
       const route = new URL(input.toString()).pathname;
+      posted.push(route);
       if (route === "/healthz") {
         return new Response(daemonFixture("health.json"), {
           headers: { "content-type": "application/json" },
@@ -496,7 +509,11 @@ function operatorLaunchedController(answers: {
   const controller = createControllerSession({
     daemon: () => daemon,
     persistedTranscript: async () => ({ sessionFile: TRANSCRIPT, agentId: CONTROLLER_SESSION }),
-    pi: {} as PiApi,
+    pi: {
+      sendUserMessage: (text: string) => {
+        sent.push(text);
+      },
+    } as unknown as PiApi,
     exitProcess: () => undefined as never,
     hostStop: () => undefined,
   });
@@ -517,7 +534,7 @@ function operatorLaunchedController(answers: {
   const stopSink = logger.registerLogSink((entry) => {
     lines.push(entry.message);
   });
-  return { controller, context, shown, lines, stopSink };
+  return { controller, context, shown, lines, posted, sent, stopSink };
 }
 
 // The operator-launched controller claims from its start command (`/legion-controller-start`) and
@@ -579,3 +596,300 @@ for (const { name, run, failed } of [
     }
   });
 }
+
+test.each(["health", "register", "ready"] as const)(
+  "R1 controller start waits beyond an hour at %s and exposes returned ready separately",
+  async (route) => {
+    let time = 0;
+    let attempts = 0;
+    const answer = () => {
+      if (++attempts === 1) return new Response("proxy restarting", { status: 503 });
+      return route === "ready"
+        ? new Response(null, { status: 204 })
+        : new Response(
+            daemonFixture(route === "health" ? "health.json" : "register-controller.json")
+          );
+    };
+    const run = daemonLaunchedController({
+      [route]: answer,
+      restart: {
+        now: () => time,
+        sleep: async () => {
+          time += 61 * 60_000;
+        },
+      },
+    });
+    try {
+      expect(run.controller.supervisedReady(CONTROLLER_SESSION)).toBeUndefined();
+      await run.controller.handleSessionStart(run.context);
+      expect(time).toBe(61 * 60_000);
+      expect(attempts).toBe(2);
+      expect(run.controller.supervisedReady(CONTROLLER_SESSION)).toMatchObject({
+        sessionID: CONTROLLER_SESSION,
+        claimToken: "legion-legion-controller",
+      });
+      expect(run.posted.at(-1)).toBe("/legion/v1/claims/ready");
+      expect(run.exits).toEqual([]);
+    } finally {
+      run.controller.stop();
+      run.stopSink();
+    }
+  }
+);
+
+test("R1 controller start cancels unanswered health at actual host stop", async () => {
+  const host: { stop?: () => void; signal?: AbortSignal | null } = {};
+  const asked = Promise.withResolvers<void>();
+  const run = daemonLaunchedController({
+    request: (_path, init) => {
+      host.signal = init?.signal;
+    },
+    health: () => {
+      asked.resolve();
+      return new Promise<Response>(() => undefined);
+    },
+    onHostStop: (stop) => {
+      host.stop = stop;
+      return () => undefined;
+    },
+  });
+  try {
+    const boot = run.controller.handleSessionStart(run.context);
+    await asked.promise;
+    host.stop?.();
+    await boot;
+    expect(run.controller.supervisedReady(CONTROLLER_SESSION)).toBeUndefined();
+    expect(run.posted).toEqual(["/healthz"]);
+    expect(host.signal?.aborted).toBe(true);
+    expect(run.exits).toEqual([]);
+  } finally {
+    run.controller.stop();
+    run.stopSink();
+  }
+});
+
+test("R1 controller start validates the project before registration", async () => {
+  const run = daemonLaunchedController({
+    health: () => Response.json({ status: "ok", project: "other" }),
+  });
+  try {
+    await run.controller.handleSessionStart(run.context);
+    expect(run.posted).toEqual(["/healthz"]);
+    expect(run.exits).toEqual([1]);
+    expect(run.controller.supervisedReady(CONTROLLER_SESSION)).toBeUndefined();
+  } finally {
+    run.controller.stop();
+    run.stopSink();
+  }
+});
+
+test("R1 an operator controller retains early authority without supervised ready", async () => {
+  const run = operatorLaunchedController({
+    register: () => new Response(daemonFixture("register-controller.json")),
+  });
+  legionRoleClaimBridge().instances.push({
+    claim: async () => {
+      expect(run.sent).toEqual(["Run the controller's start procedure."]);
+      expect(run.controller.isClaimedSession(CONTROLLER_SESSION)).toBe(true);
+      expect(run.controller.supervisedReady(CONTROLLER_SESSION)).toBeUndefined();
+    },
+    subscribe: async () => undefined,
+    sessionID: () => CONTROLLER_SESSION,
+  });
+  try {
+    await run.controller.startCommand(run.context);
+    expect(run.posted).toEqual(["/healthz", "/legion/v1/claims/register"]);
+    expect(run.controller.isClaimedSession(CONTROLLER_SESSION)).toBe(true);
+    expect(run.controller.supervisedReady(CONTROLLER_SESSION)).toBeUndefined();
+    expect(run.shown).toEqual([]);
+  } finally {
+    run.controller.stop();
+    run.stopSink();
+  }
+});
+
+test.each(["ready", "refused", "operator"] as const)(
+  "P2 controller contact cadence requires supervised returned ready: %s",
+  async (outcome) => {
+    useRowGuard(5_000);
+    process.env.LEGION_CONTROLLER = "1";
+    process.env.LEGION_PROJECT = "legion";
+    process.env.LEGION_SLACK_CHANNELS = "";
+    delete process.env.LEGION_TREE;
+    delete process.env.LEGION_BOOT_TOKEN_FILE;
+    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
+    if (outcome === "operator") {
+      delete process.env.LEGION_BOOT_TOKEN;
+      process.env.LEGION_CONTROLLER_SECRET = fixtureSecret("ctl");
+      process.env.LEGION_CONTROLLER_START_MESSAGE = "Run the controller's start procedure.";
+    } else {
+      process.env.LEGION_BOOT_TOKEN = fixtureSecret("boot");
+      delete process.env.LEGION_CONTROLLER_SECRET;
+      delete process.env.LEGION_CONTROLLER_START_MESSAGE;
+    }
+    const ready = Promise.withResolvers<Response>();
+    let readyPending = false;
+    const requests: { readonly path: string; readonly body: unknown; readonly at: number }[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const route = new URL(request.url).pathname;
+        const body = request.method === "GET" ? undefined : await request.json();
+        requests.push({ path: route, body, at: Date.now() });
+        if (route === "/healthz") return new Response(daemonFixture("health.json"));
+        if (route === "/legion/v1/claims/register")
+          return new Response(daemonFixture("register-controller.json"));
+        if (route === "/legion/v1/claims/ready") {
+          readyPending = true;
+          return ready.promise;
+        }
+        if (route === "/legion/v1/claims/owed")
+          return Response.json({ owes: true, work: "controller work" });
+        return Response.json({ error: "unexpected route" }, { status: 404 });
+      },
+    });
+    process.env.LEGION_DAEMON_URL = String(server.url);
+    const rawDaemon = createLegionDaemonClient(String(server.url), { pluginContract: 60 });
+    let settledOwed = 0;
+    const daemon = {
+      ...rawDaemon,
+      owed: (...args: Parameters<typeof rawDaemon.owed>) =>
+        rawDaemon.owed(...args).finally(() => {
+          settledOwed += 1;
+        }),
+    };
+    const told: unknown[] = [];
+    const exits: number[] = [];
+    const controller = createControllerSession({
+      daemon: () => daemon,
+      persistedTranscript: async () => ({ sessionFile: TRANSCRIPT, agentId: CONTROLLER_SESSION }),
+      pi: {
+        sendUserMessage: (message: string) => {
+          told.push(message);
+        },
+        sendMessage: (message: unknown) => {
+          told.push(message);
+        },
+      } as unknown as PiApi,
+      exitProcess: (code) => {
+        exits.push(code);
+        return undefined as never;
+      },
+      hostStop: () => undefined,
+    });
+    legionRoleClaimBridge().instances.push({
+      claim: async () => undefined,
+      subscribe: async () => undefined,
+      sessionID: () => CONTROLLER_SESSION,
+    });
+    const context = {
+      sessionManager: { getSessionId: () => CONTROLLER_SESSION, getSessionFile: () => TRANSCRIPT },
+      ui: { notify: () => undefined, setWidget: () => undefined },
+    } as unknown as SessionContext & CommandContext;
+    jest.useFakeTimers();
+    let bootDone = false;
+    let bootError: unknown;
+    const boot =
+      outcome === "operator"
+        ? controller.startCommand(context)
+        : controller.handleSessionStart(context);
+    void boot.then(
+      () => {
+        bootDone = true;
+      },
+      (error: unknown) => {
+        bootError = error;
+        bootDone = true;
+      }
+    );
+    const reads = () => requests.filter(({ path }) => path === "/legion/v1/claims/owed");
+    try {
+      await turnsUntil(
+        "the controller's pending ready or operator boot",
+        () => readyPending || bootDone
+      );
+      if (bootError !== undefined) throw bootError;
+      expect(controller.isClaimedSession(CONTROLLER_SESSION)).toBe(true);
+      expect(controller.supervisedReady(CONTROLLER_SESSION)).toBeUndefined();
+      jest.advanceTimersByTime(60_000);
+      await turn();
+      expect(reads()).toEqual([]);
+      if (outcome === "operator") {
+        expect(bootDone).toBe(true);
+        expect(requests.map(({ path }) => path)).toEqual([
+          "/healthz",
+          "/legion/v1/claims/register",
+        ]);
+        expect(told).toEqual(["Run the controller's start procedure."]);
+        expect(exits).toEqual([]);
+        return;
+      }
+      expect(readyPending).toBe(true);
+      expect(bootDone).toBe(false);
+      ready.resolve(outcome === "ready" ? new Response(null, { status: 204 }) : readyRefused());
+      await turnsUntil("the supervised controller boot to return", () => bootDone);
+      if (bootError !== undefined) throw bootError;
+      const returnedAt = Date.now();
+      expect(reads()).toEqual([]);
+      expect(exits).toEqual(outcome === "ready" ? [] : [1]);
+      jest.advanceTimersByTime(29_999);
+      await turn();
+      expect(reads()).toEqual([]);
+      jest.advanceTimersByTime(1);
+      if (outcome === "refused") {
+        jest.advanceTimersByTime(60_000);
+        await turn();
+        expect(controller.supervisedReady(CONTROLLER_SESSION)).toBeUndefined();
+        expect(reads()).toEqual([]);
+        return;
+      }
+      expect(controller.supervisedReady(CONTROLLER_SESSION)).toMatchObject({
+        claimToken: "legion-legion-controller",
+      });
+      await turnsUntil(
+        "the supervised controller's first lease-marked owed request",
+        () => reads().length > 0,
+        {
+          state: () => JSON.stringify(requests),
+        }
+      );
+      const issued = JSON.parse(daemonFixture("register-controller.json")) as { secret: string };
+      expect(reads()).toEqual([
+        {
+          path: "/legion/v1/claims/owed",
+          at: returnedAt + 30_000,
+          body: {
+            claimToken: "legion-legion-controller",
+            sessionId: CONTROLLER_SESSION,
+            secret: issued.secret,
+            lease: true,
+          },
+        },
+      ]);
+      await turnsUntil(
+        "the supervised controller's first lease-marked owed read to settle",
+        () => settledOwed >= 1
+      );
+      await turn();
+      jest.advanceTimersByTime(30_000);
+      await turnsUntil(
+        "the supervised controller's second lease-marked owed request",
+        () => reads().length > 1
+      );
+      expect(reads().map(({ at }) => at - returnedAt)).toEqual([30_000, 60_000]);
+      expect(told).toEqual([]);
+      controller.stop();
+      jest.advanceTimersByTime(60_000);
+      await turn();
+      expect(reads()).toHaveLength(2);
+    } finally {
+      controller.stop();
+      ready.resolve(new Response(null, { status: 204 }));
+      await boot;
+      jest.useRealTimers();
+      server.stop(true);
+    }
+  },
+  5_000
+);

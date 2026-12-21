@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -279,9 +280,9 @@ func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testi
 // the pairs every pane carries. Nothing on the pane turns its background tasks off: a task that
 // finishes wakes a turn of Claude Code's own, which the bridge reports to the daemon.
 func TestClaudeEnvironment(t *testing.T) {
-	t.Parallel()
-	got := strings.Join(claudeEnvironment("/state/claude/c"), " ")
-	if got != "-e CLAUDE_CONFIG_DIR=/state/claude/c -e CLAUDE_CODE_DISABLE_CRON=1" {
+	t.Setenv(claudelaunch.IdleTimeoutVariable, "")
+	got := strings.Join(claudeEnvironment("/state/claude/c", 309*time.Minute), " ")
+	if got != "-e CLAUDE_CONFIG_DIR=/state/claude/c -e CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=18540000 -e CLAUDE_CODE_DISABLE_CRON=1" {
 		t.Errorf("claudeEnvironment = %s", got)
 	}
 	if strings.Contains(got, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") {
@@ -327,5 +328,60 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	}
 	if !strings.Contains(modelled, " --model checker-model ") {
 		t.Errorf("Launch with the model checker-model = %s, want it to hold --model checker-model", modelled)
+	}
+}
+
+func TestR1ClaudePaneIdleBoundPrecedence(t *testing.T) {
+	t.Setenv(claudelaunch.IdleTimeoutVariable, "")
+	for _, row := range []struct {
+		name     string
+		role     claim.Role
+		bound    time.Duration
+		operator string
+		launch   string
+		want     string
+	}{
+		{"short role", claim.RoleTester, 129 * time.Minute, "", "", "7740000"},
+		{"long role", claim.RoleImplementer, 309 * time.Minute, "", "", "18540000"},
+		{"configured ladder", claim.RoleReviewer, 436 * time.Minute, "", "", "26160000"},
+		{"short operator value", claim.RoleImplementer, 309 * time.Minute, "1000", "", "18540000"},
+		{"larger operator value", claim.RoleImplementer, 309 * time.Minute, "28800000", "", "28800000"},
+		{"short launch value", claim.RoleImplementer, 309 * time.Minute, "", "1000", "18540000"},
+		{"larger launch value", claim.RoleImplementer, 309 * time.Minute, "", "28800000", "28800000"},
+		{"short later value", claim.RoleImplementer, 309 * time.Minute, "28800000", "1000", "28800000"},
+		{"larger later value", claim.RoleImplementer, 309 * time.Minute, "1000", "28800000", "28800000"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newFakeServerRuntimeWith(t, staticCredential, nil, func(opts *Options) {
+				opts.Launchers[runtime.BackendClaude] = NewClaudeLauncher(testClaude)
+				opts.PaneEnv = map[string]string{"MCP_TOOL_TIMEOUT": "1000"}
+				if row.operator != "" {
+					opts.PaneEnv[claudelaunch.IdleTimeoutVariable] = row.operator
+				}
+			})
+			spec := f.spec(t, row.role)
+			spec.Backend, spec.ClaudeMCPIdleBound = runtime.BackendClaude, row.bound
+			if row.launch != "" {
+				spec.Env[claudelaunch.IdleTimeoutVariable] = row.launch
+			}
+			_, pairs := newWindow(t, f, spec)
+			var idle []string
+			var overall string
+			for _, pair := range pairs {
+				name, value, _ := strings.Cut(pair, "=")
+				if name == claudelaunch.IdleTimeoutVariable {
+					idle = append(idle, value)
+				}
+				if name == "MCP_TOOL_TIMEOUT" {
+					overall = value
+				}
+			}
+			if len(idle) != 1 || idle[0] != row.want {
+				t.Errorf("effective pane idle settings = %q, want only %s", idle, row.want)
+			}
+			if overall != "1000" {
+				t.Errorf("MCP_TOOL_TIMEOUT = %q, want the operator's unchanged overall timeout", overall)
+			}
+		})
 	}
 }

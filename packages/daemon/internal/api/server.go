@@ -480,8 +480,9 @@ type server struct {
 	backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// controllerMu orders a capability mint against a registration and a controller grant, so a
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
-	controllerMu sync.Mutex
-	tokens       appauth.Source
+	controllerMu      sync.Mutex
+	registrationLocks issuelock.Locks
+	tokens            appauth.Source
 	// served is Options.Served, never nil here: NewServer serves no repository where the caller
 	// hands none.
 	served func(ghrepo.Repository) bool

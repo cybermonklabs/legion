@@ -1,7 +1,8 @@
-import { afterEach, expect, jest, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./claim-first-turn-bound";
 import { createLegionDaemonClient } from "./daemon-client";
@@ -44,10 +45,8 @@ const registration = {
 };
 
 /** A host over a stub daemon whose `register` and `ready` answer as given, recording every step
- * it is asked for, in order, beside the daemon's requests. The boot registers its first-turn
- * signal at the registration, before `claims/ready`, and this host keeps it rather than firing
- * it: a case fires it with `firstTurn()`, and a case that leaves it unfired is a session no turn
- * ever started. */
+ * it is asked for, in order, beside the daemon's requests. The first-turn callback is installed
+ * before registration; each case decides when its real turn starts. */
 function claimHost(options: {
   readonly register?: () => Response;
   readonly ready?: () => Response;
@@ -103,6 +102,13 @@ function claimHost(options: {
   };
 }
 
+async function readyBoot(host: LegionClaimHost) {
+  const boot = await bootLegionClaim(host);
+  expect(boot.kind).toBe("ready");
+  if (boot.kind !== "ready") throw new Error("ready did not answer");
+  return boot;
+}
+
 const readyBody = () =>
   JSON.stringify({
     claimToken,
@@ -110,6 +116,85 @@ const readyBody = () =>
     secret: registered.secret,
     generation: registered.generation,
   });
+
+test("R1 worker registration remembers a real turn before the retry answers beyond an hour", async () => {
+  let clock = 0;
+  let attempts = 0;
+  const r = claimHost({
+    register: () => {
+      if (++attempts === 1) return new Response("proxy restarting", { status: 503 });
+      return Response.json(registered);
+    },
+    overrides: {
+      restart: {
+        now: () => clock,
+        sleep: async () => {
+          r.firstTurn()?.();
+          clock += 72 * 60_000;
+        },
+      },
+    },
+  });
+  const boot = await bootLegionClaim(r.host);
+  expect(boot.kind).toBe("ready");
+  if (boot.kind !== "ready") throw new Error("ready did not answer");
+  await boot.claimed;
+  expect(attempts).toBe(2);
+  expect(r.steps.filter((step) => step.startsWith("claimRole"))).toEqual([
+    `claimRole ${claimToken}`,
+  ]);
+  expect(r.steps).not.toContain("stop");
+});
+
+test("R1 initial and regained ready use separate startup waits beyond the client hour", async () => {
+  let clock = 0;
+  let readies = 0;
+  const r = claimHost({
+    ready: () =>
+      ++readies % 2 === 1
+        ? new Response("proxy restarting", { status: 503 })
+        : new Response(null, { status: 204 }),
+    overrides: {
+      restart: {
+        now: () => clock,
+        sleep: async () => {
+          clock += 72 * 60_000;
+        },
+      },
+    },
+  });
+  const boot = await bootLegionClaim(r.host);
+  expect(boot.kind).toBe("ready");
+  if (boot.kind !== "ready") throw new Error("ready did not answer");
+  r.firstTurn()?.();
+  await boot.claimed;
+  await r.regain()?.(claimToken, "reclaimed");
+  expect(readies).toBe(4);
+  expect(clock).toBe(144 * 60_000);
+});
+
+test("R1 worker registration stopped during an unanswered request returns stopped", async () => {
+  const stop = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  let requestSignal: AbortSignal | undefined;
+  const r = claimHost({ overrides: { signal: stop.signal } });
+  const daemon = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: (async (_input, init) => {
+      requestSignal = init?.signal ?? undefined;
+      entered.resolve();
+      return Promise.withResolvers<Response>().promise;
+    }) as typeof fetch,
+  });
+  const pending = bootLegionClaim({ ...r.host, daemon });
+  await entered.promise;
+  stop.abort();
+  await turn();
+  expect(await pending).toEqual({ kind: "stopped" });
+  expect(requestSignal?.aborted).toBe(true);
+  expect(r.capabilities).toEqual([]);
+  expect(r.steps).not.toContain("stop");
+});
 
 test("registers, runs afterRegister, records the capability, then readies without a capability report, registers the regain listener and readies again on a regain of its role, and claims the role last, at the session's first turn", async () => {
   const { host, steps, lines, capabilities, regain, firstTurn } = claimHost({
@@ -120,11 +205,11 @@ test("registers, runs afterRegister, records the capability, then readies withou
     },
   });
 
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
 
   expect(steps).toEqual([
-    `claims/register ${JSON.stringify(registration)}`,
     "onFirstTurn",
+    `claims/register ${JSON.stringify(registration)}`,
     `afterRegister ${claimToken}`,
     "setCapability",
     `claims/ready ${readyBody()}`,
@@ -159,30 +244,34 @@ for (const status of [400, 403, 409]) {
     const { host, steps, lines } = claimHost({
       register: () => Response.json({ error: "Invalid boot token" }, { status }),
     });
-    await bootLegionClaim(host);
-    expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`, "stop"]);
+    expect(await bootLegionClaim(host)).toEqual({ kind: "stopped" });
+    expect(steps).toEqual([
+      "onFirstTurn",
+      `claims/register ${JSON.stringify(registration)}`,
+      "stop",
+    ]);
     expect(lines).toEqual([`claims/register registration failed (${status}): Invalid boot token`]);
   });
 }
 
-test("a 5xx at claims/register is logged and rejects without stopping; a request that never reached the daemon rejects unlogged", async () => {
+test("a terminal 5xx register answer rejects, while a nonnetwork local error keeps its identity", async () => {
   const failed = claimHost({
-    register: () => Response.json({ error: "register failed" }, { status: 503 }),
+    register: () => Response.json({ error: "register failed" }, { status: 500 }),
   });
   await expect(bootLegionClaim(failed.host)).rejects.toThrow(
-    "POST /legion/v1/claims/register failed with 503: register failed"
+    "POST /legion/v1/claims/register failed with 500: register failed"
   );
   expect(failed.steps).not.toContain("stop");
-  expect(failed.lines).toEqual(["claims/register registration failed (503): register failed"]);
-
-  const unreachable = claimHost({
+  expect(failed.lines).toEqual(["claims/register registration failed (500): register failed"]);
+  const failure = new Error("local boot error");
+  const local = claimHost({
     register: () => {
-      throw new TypeError("fetch failed");
+      throw failure;
     },
   });
-  await expect(bootLegionClaim(unreachable.host)).rejects.toThrow("fetch failed");
-  expect(unreachable.steps).not.toContain("stop");
-  expect(unreachable.lines).toEqual([]);
+  expect(await bootLegionClaim(local.host).catch((error: unknown) => error)).toBe(failure);
+  expect(local.steps).not.toContain("stop");
+  expect(local.lines).toEqual([]);
 });
 
 // The host stops while its boot's `claims/register` is on the wire, and the daemon refuses it (R24
@@ -211,15 +300,24 @@ for (const status of [403, 503]) {
 const OUTAGES = [408, 429, 500, 501, 503] as const;
 
 for (const status of OUTAGES) {
-  test(`a ${status} at claims/register is logged and rejects without stopping`, async () => {
-    const { host, steps, lines } = claimHost({
-      register: () => Response.json({ error: "register failed" }, { status }),
+  test(`R1 worker registration retries a proxy ${status} and preserves its request`, async () => {
+    let registers = 0;
+    const r = claimHost({
+      register: () =>
+        ++registers === 1
+          ? new Response("proxy unavailable", { status })
+          : Response.json(registered),
+      overrides: { restart: { sleep: async () => {} } },
     });
-    await expect(bootLegionClaim(host)).rejects.toThrow(
-      `POST /legion/v1/claims/register failed with ${status}: register failed`
-    );
-    expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`]);
-    expect(lines).toEqual([`claims/register registration failed (${status}): register failed`]);
+    const boot = await readyBoot(r.host);
+    r.firstTurn()?.();
+    await boot.claimed;
+    expect(registers).toBe(2);
+    expect(r.steps.filter((step) => step.startsWith("claims/register"))).toEqual([
+      `claims/register ${JSON.stringify(registration)}`,
+      `claims/register ${JSON.stringify(registration)}`,
+    ]);
+    expect(r.steps).not.toContain("stop");
   });
 
   test(`a ${status} at claims/ready is sent again, and the boot goes on to the claim once ready answers`, async () => {
@@ -230,12 +328,12 @@ for (const status of OUTAGES) {
           ? Response.json({ error: "ready failed" }, { status })
           : new Response(null, { status: 204 }),
     });
-    const booted = await bootLegionClaim(host);
+    const booted = await readyBoot(host);
     firstTurn()?.();
     await booted.claimed;
     expect(steps).toEqual([
-      `claims/register ${JSON.stringify(registration)}`,
       "onFirstTurn",
+      `claims/register ${JSON.stringify(registration)}`,
       "setCapability",
       `claims/ready ${readyBody()}`,
       `claims/ready ${readyBody()}`,
@@ -254,7 +352,7 @@ test("a claim the listener refuses is logged naming the claim token and what sto
       },
     },
   });
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
 
   firstTurn()?.();
   await booted.claimed;
@@ -263,8 +361,8 @@ test("a claim the listener refuses is logged naming the claim token and what sto
   // task: the relaunch re-sends a delivery that is pending and unconfirmed, the path a death
   // inside a turn already takes. The failure itself is the one it always was.
   expect(steps).toEqual([
-    `claims/register ${JSON.stringify(registration)}`,
     "onFirstTurn",
+    `claims/register ${JSON.stringify(registration)}`,
     "setCapability",
     `claims/ready ${readyBody()}`,
     "onRoleRegained",
@@ -303,7 +401,7 @@ test("a claim the listener answers 503 is claimed again after a growing wait, an
       },
     },
   });
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
 
   firstTurn()?.();
   await booted.claimed;
@@ -335,7 +433,7 @@ test("control: a claim the listener refuses with any other status still stops th
       },
     },
   });
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
 
   firstTurn()?.();
   await booted.claimed;
@@ -380,7 +478,7 @@ test("a worker stops when a conditional claim answers 500 for an unreadable role
       },
     },
   });
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
   firstTurn()?.();
   // Give the fetch and response promise jobs time to settle before advancing the retry clock.
   for (let i = 0; i < 100 && !steps.includes("stop"); i++) {
@@ -421,7 +519,7 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
       },
     },
   });
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
 
   firstTurn()?.();
   await firstClaim.promise;
@@ -577,9 +675,7 @@ test("a 4xx at claims/ready is not retried: one ready, then the agent stops, wit
   expect(steps).toContain("onFirstTurn");
   firstTurn()?.();
   expect(steps.some((step) => step.startsWith("claimRole"))).toBe(false);
-  // A boot that stopped before the claim step still settles its answer, so a caller that waits
-  // on the claim is not left waiting for a step that is never coming.
-  await booted.claimed;
+  expect(booted).toEqual({ kind: "stopped" });
 });
 
 // The host stops while its boot's `claims/ready` is on the wire, and the daemon answers 503 (R24
@@ -595,7 +691,7 @@ test("a 5xx at claims/ready after the host's signal aborted is not retried, says
     overrides: { signal: stopping.signal },
   });
   const booted = await bootLegionClaim(host);
-  await booted.claimed;
+  expect(booted).toEqual({ kind: "stopped" });
 
   expect(steps.filter((step) => step.startsWith("claims/ready"))).toHaveLength(1);
   expect(steps).not.toContain("stop");
@@ -616,11 +712,14 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
         readies += 1;
         if (readies === 1) return new Response(null, { status: 204 });
         if (stops) stopping.abort();
-        return Response.json({ error: "the daemon is restarting" }, { status: 503 });
+        return Response.json(
+          { error: "ready publication unavailable", code: "READY_UNAVAILABLE" },
+          { status: 503 }
+        );
       },
       overrides: { signal: stopping.signal },
     });
-    const booted = await bootLegionClaim(host);
+    const booted = await readyBoot(host);
     await regain()?.(claimToken, "reclaimed");
     // The stop ends the claim step. With no stop, the step waits for a first turn that no run
     // starts.
@@ -679,7 +778,7 @@ test("a regain whose claims/ready answers after the host's signal aborted writes
 test("the name is taken at the host's first-turn callback and not before it", async () => {
   const { host, steps, firstTurn, regain } = claimHost({});
 
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
 
   // Ready has answered and the regain listener is registered, and the role is still unclaimed.
   // Nothing but the signal can claim it here: this host's bound is ten minutes away, and a
@@ -707,7 +806,7 @@ test("a boot that gets no first turn claims at the bound", async () => {
     const waiting = claimHost({
       overrides: { firstTurnBoundMs: 5, recordClaimStep: (step) => record.push(step) },
     });
-    const booted = await bootLegionClaim(waiting.host);
+    const booted = await readyBoot(waiting.host);
     expect(waiting.steps.some((step) => step.startsWith("claimRole"))).toBe(false);
 
     // Nothing fires the signal: this session was given no task and started no turn, and the bound
@@ -718,8 +817,8 @@ test("a boot that gets no first turn claims at the bound", async () => {
     jest.advanceTimersByTime(1);
     expect(waiting.firstTurn()).toBeDefined();
     expect(waiting.steps).toEqual([
-      `claims/register ${JSON.stringify(registration)}`,
       "onFirstTurn",
+      `claims/register ${JSON.stringify(registration)}`,
       "setCapability",
       `claims/ready ${readyBody()}`,
       "onRoleRegained",
@@ -748,7 +847,7 @@ test("a first turn that started before the boot registered its signal is not los
     },
   });
 
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
   await booted.claimed;
 
   expect(steps).toEqual([
@@ -779,12 +878,12 @@ test("a first turn that starts while claims/ready is still being retried is not 
 
   // The name is taken the instant ready answers: the boot's own promise is already past the
   // claim step when it settles, which is the whole of the gap this closes.
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
   await booted.claimed;
 
   expect(steps).toEqual([
-    `claims/register ${JSON.stringify(registration)}`,
     "onFirstTurn",
+    `claims/register ${JSON.stringify(registration)}`,
     "setCapability",
     `claims/ready ${readyBody()}`,
     `claims/ready ${readyBody()}`,
@@ -795,7 +894,7 @@ test("a first turn that starts while claims/ready is still being retried is not 
 
 test("two first-turn signals claim once", async () => {
   const { host, steps, firstTurn } = claimHost({});
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
 
   firstTurn()?.();
   firstTurn()?.();
@@ -822,7 +921,7 @@ test("the role claim names the session the registration says this one replaces, 
       },
     },
   });
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
   firstTurn()?.();
   await booted.claimed;
 
@@ -843,7 +942,7 @@ test("control: a registration that replaces no session claims naming none", asyn
       },
     },
   });
-  const booted = await bootLegionClaim(host);
+  const booted = await readyBoot(host);
   firstTurn()?.();
   await booted.claimed;
 
@@ -874,5 +973,60 @@ test("the bound is 30 seconds, moved by one variable, which honours 0 and warns 
     expect(refused.warnings, bad).toEqual([
       `legion: LEGION_CLAIM_FIRST_TURN_BOUND_MS is not an integer of 0 or more; using ${DEFAULT_CLAIM_FIRST_TURN_BOUND_MS}`,
     ]);
+  }
+});
+
+test("R1 wait records use launch identity before register and accepted identity for both ready paths", async () => {
+  const records: Record<string, unknown>[] = [];
+  const logging = spyOn(console, "error").mockImplementation((line: unknown) => {
+    if (typeof line === "string" && line.startsWith("{")) records.push(JSON.parse(line));
+  });
+  const stop = new AbortController();
+  let registers = 0;
+  let readies = 0;
+  let clock = 0;
+  const r = claimHost({
+    register: () =>
+      ++registers === 1
+        ? new Response("proxy unavailable", { status: 503 })
+        : Response.json(registered),
+    ready: () =>
+      ++readies % 2 === 1
+        ? new Response("proxy unavailable", { status: 503 })
+        : new Response(null, { status: 204 }),
+    overrides: {
+      signal: stop.signal,
+      restart: {
+        identity: {
+          claimToken,
+          sessionId: "stale-caller-session",
+          generation: Number(registered.generation),
+        },
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      },
+    },
+  });
+  try {
+    const boot = await readyBoot(r.host);
+    r.firstTurn()?.();
+    await boot.claimed;
+    await r.regain()?.(claimToken, "reregistered");
+    expect(
+      records.filter((record) => record.phase === "start").map((record) => record.operation)
+    ).toEqual(["claims/register", "claims/ready", "claims/ready after role regain"]);
+    expect(records).toHaveLength(6);
+    for (const record of records) {
+      expect(record).toMatchObject({
+        claimToken,
+        sessionId: registration.sessionId,
+        generation: Number(registered.generation),
+      });
+    }
+  } finally {
+    stop.abort();
+    logging.mockRestore();
   }
 });

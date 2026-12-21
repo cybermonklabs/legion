@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
+import { DAEMON_RESTART_BUDGET_MS } from "@legion/contracts/daemon-wait";
 import type { LegionOwed, LegionStallStoppedRequest } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -642,7 +643,12 @@ export interface StallTellerDeps {
   /** Reports a root architect's stopped ladder on the daemon's typed `stall/stopped` route, as
    * `claim`'s architect (`LegionDaemonClient.stallStopped` with a grant of the claim). Each call is
    * one whole attempt, its grant included, since the daemon keeps its grants in memory alone. */
-  readonly reportStopped: (claim: ClaimCapability, report: StallStoppedReport) => Promise<void>;
+  readonly reportStopped: (
+    claim: ClaimCapability,
+    report: StallStoppedReport,
+    signal: AbortSignal
+  ) => Promise<void>;
+  readonly signal?: AbortSignal;
   /** Writes one record to the session's transcript (`pi.appendEntry`). */
   readonly appendEntry: (customType: string, data: unknown) => void;
   readonly log: StallWatchdogLog;
@@ -987,8 +993,18 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     const context = { toolCallId: report.toolCallId, tool: report.tool, stop: report.stop };
     const sent = retryWhileDaemonRestarts(
       "the stopped stall watch's report",
-      () => deps.reportStopped(claim, report),
-      { now: deps.now, ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }) }
+      (signal) => deps.reportStopped(claim, report, signal),
+      {
+        policy: { kind: "bounded", budgetMs: DAEMON_RESTART_BUDGET_MS },
+        identity: {
+          claimToken: claim.claimToken,
+          sessionId: claim.sessionID,
+          generation: claim.generation,
+        },
+        now: deps.now,
+        signal: deps.signal,
+        ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+      }
     ).then(
       () => true,
       (error: unknown) => {

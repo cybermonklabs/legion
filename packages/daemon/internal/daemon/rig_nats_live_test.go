@@ -150,7 +150,7 @@ type rigNATS struct {
 	// url is what a session and the daemon dial; dispatchURL is the same server with Dispatch's
 	// user and password in it, since the Dispatch a test runs (scratchDispatch) takes no seed of
 	// its own (its environment drops every NATS_ variable).
-	url, dispatchURL string
+	url, dispatchURL, fixtureURL string
 
 	listenerSeedFile, daemonSeedFile string
 	adminSeed                        string
@@ -215,7 +215,7 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
-	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets), which no process under test is handed",
+	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets, and provisionBuckets for the pinned listener's own provisioner), which no process under test is handed",
 		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
@@ -293,6 +293,7 @@ func (n *rigNATS) start() {
 	address := net.JoinHostPort(n.host, strconv.Itoa(port))
 	n.url = "nats://" + address
 	n.dispatchURL = "nats://dispatch:" + url.QueryEscape(n.dispatchPassword) + "@" + address
+	n.fixtureURL = "nats://fixture:" + url.QueryEscape(n.fixturePassword) + "@" + address
 	admin, err := natsauth.Connect([]string{n.url}, n.adminSeed, "legion-rig harness",
 		nats.Timeout(10*time.Second), natsauth.ReconnectForever())
 	if err != nil {
@@ -301,6 +302,18 @@ func (n *rigNATS) start() {
 	t.Cleanup(admin.Close)
 	if n.js, err = jetstream.New(admin); err != nil {
 		t.Fatalf("open JetStream as the harness: %v", err)
+	}
+}
+
+func (n *rigNATS) provisionBuckets(binary, evidence string) {
+	n.t.Helper()
+	cmd := exec.Command(binary)
+	cmd.Env = append(os.Environ(), "FIXTUREBUCKETS_URL="+n.fixtureURL)
+	output, err := cmd.CombinedOutput()
+	log := filepath.Join(evidence, "fixturebuckets.log")
+	writeProofFile(n.t, log, string(output))
+	if err != nil {
+		n.t.Fatalf("provision the rig's listener buckets: %v\n%s", err, output)
 	}
 }
 

@@ -3,6 +3,7 @@ package tmux
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -141,6 +142,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_ISSUE_TRAILER=LEGION-43",
 		"-e", "LEGION_ROLE=tester",
 		"-e", "LEGION_GENERATION=2",
+		"-e", fmt.Sprintf("LEGION_CLAIM_TOKEN=%s", "legion-omp-legion-43-tester"),
 		"-e", "LEGION_PROJECT=omp",
 		"-e", "LEGION_DAEMON_URL=http://127.0.0.1:13370",
 		"-e", "LEGION_STATE_DIR=/state",

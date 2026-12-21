@@ -100,7 +100,7 @@ func identityReports(t *testing.T, b *bridge) <-chan claim.TurnOutcomeRequest {
 		_ = json.NewEncoder(w).Encode(claim.TurnOutcomeResponse{})
 	}))
 	t.Cleanup(daemon.Close)
-	b.reports = &turnReports{url: daemon.URL, client: daemon.Client(), clock: b.cfg.clock(), log: b.log}
+	b.reports = &turnReports{ctx: t.Context(), url: daemon.URL, client: daemon.Client(), clock: b.cfg.clock(), log: b.log}
 	return reports
 }
 

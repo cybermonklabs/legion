@@ -3,6 +3,7 @@
 The daemon's live proofs run on one rig: the whole daemon, as `localruntime_live_test.go` boots it, among the real parts production runs around it.
 This note is how a proof uses the rig.
 The rig is `rig_live_test.go`, `rig_nats_live_test.go` and `rig_runtime_live_test.go`, each behind the `e2e` build tag, with `rig_model_test.go` and `rig_notices_test.go`, which carry no tag, so their tests run in the package's ordinary `go test` and the tagged rig reads the same types.
+The optional daemon API fault proxy is in `w1_contact_proxy_live_test.go`; its short integration smoke is `TestR1RigDaemonAPIProxySmokeLive` in `w1_contact_proxy_smoke_live_test.go`.
 Each file's header says what it holds.
 `packages/daemon/internal/testenvoy` starts the listener, `scripts/e2e/lib/live-rig.sh` makes the run around a driver, and `scripts/e2e/live-rig-smoke.sh` runs the rig's own proof, `rig_smoke_live_test.go`, which drives each part the rig carries once.
 
@@ -10,19 +11,22 @@ Each file's header says what it holds.
 
 | Part | What runs | Where it is |
 | --- | --- | --- |
-| The daemon | `run`, the function `legion start` calls (`startDaemonLoggingFor`), with its own NATS user, the listener's bearer as its Envoy token, and the rig's runtime; its API port is one socket the rig holds for the whole run (`takeHeldSocket`, `heldSocketListen`), so a daemon the rig restarts serves where every pane was told | `r.boot`, `r.d`, `r.apiSocket` |
+| The daemon | `run`, the function `legion start` calls (`startDaemonLoggingFor`), with its own NATS user, the listener's bearer as its Envoy token, and the rig's runtime; its API port normally stays listening across stops, but a proof can explicitly close and reserve the same address | `r.boot`, `r.d`, `r.apiSocket`, `r.stopDaemonAPI` |
 | Workers | the real `legion worker-shim` this checkout builds (`buildProofLegion`) around a real Oh My Pi, each launch a child process group of the driver, which the rig starts through `localRuntime` itself | `r.rt` (`localRuntime`) |
 | PostgreSQL | the server `LEGION_TEST_PG_DSN` names, on a loopback host; the daemon runs on a clone of the package's migrated template there (`testDSN`) | `r.cfg.PostgresDSN`, `r.st` |
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
+| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built, whose bucket provisioner the rig runs first where that tree has one; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `r.nats.provisionBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
 | The run's mark | `LEGION_E2E_RUN`, the run's work directory, which `lib/live-rig.sh` exports; the panes are told it (`localRuntime.environment`), and the listener and the nats-server carry it from the driver | `rigRunEnv`, `marked_processes` |
+
+The default listener session age is production's configured age (`rigSessionAge`).
+A proof can set `rigOptions.listenerSessionAge` without moving either pin.
 
 ## The inputs
 
@@ -53,6 +57,7 @@ Every other input it cannot use fails the test with the reason.
 | Variable | Is | The driver |
 | --- | --- | --- |
 | `LEGION_E2E_ENVOY_LISTENER` (`testenvoy.PinnedListenerEnv`) | the listener `pinned-listener` built | by default, refuses a binary `testenvoy.CheckPinned` refuses; the head-listener proof builds and verifies its own instead |
+| `LEGION_E2E_ENVOY_FIXTUREBUCKETS` (`testenvoy.PinnedFixtureBucketsEnv`) | the optional provisioner from the pinned listener's tree | checks its package, revision and clean-tree bit, then provisions the rig's NATS before starting the listener; unset for older pins that create their own buckets |
 | `LEGION_E2E_RIG_GRANTS` (`rigGrantsEnv`) | `grants.json` in the evidence | refuses, naming the file and the variable, a file it cannot read or decode, one read at another tree than `testenvoy.PinnedGrantsRevision`, one that names no machine, and one that gives a user no publish or no subscribe entry (`readRigGrants`) |
 | `LEGION_E2E_NATS_BIN` (`rigNATSBinEnv`) | the nats-server | refuses an unset one and one that is no executable |
 | `LEGION_E2E_RIG_MODEL` (`rigModelEnv`) | `standin` or `gateway`, the model the run took | refuses an unset or unknown value, and one the proof does not take (`rigModelFor`) |
@@ -84,7 +89,8 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
-The role retry proof uses the same library without a separate entry script. From the checkout, with the inputs above set:
+The role retry proof uses the same library without a separate entry script.
+From the checkout, with the inputs above set:
 
 ```sh
 bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "live role retry" live-role-retry "^TestRoleClaimSurvivesLostAnswers$" "" pass standin'
@@ -129,9 +135,15 @@ It holds:
 
 - `listener-build.log`, every fetch and build of `pinned-listener`;
 
+- `fixturebuckets-build-info.txt` and `fixturebuckets.log`, when the pinned tree supplies the bucket provisioner;
+
 - `grants.json`;
 
-- `daemon.log`, `nats.log` and `panes/`, one log for each pane's launch, which the driver writes;
+- `daemon.log`, `listener.log`, `nats.log` and `panes/`, one log for each pane's launch, which the driver writes;
+
+- `sessions/`, every JSONL transcript in each launch's actual Oh My Pi sessions directory and the stored and resumed session files, each copied to `sessions/<n>/<its file name>`, and `sessions/manifest.json`, copied before temporary state is removed;
+
+- `daemon-api.jsonl` when the daemon API proxy is enabled: append-only exchange snapshots, joined by `id`;
 
 - what a step keeps beside them, such as the smoke's `stored-role-message.json`.
 
@@ -183,27 +195,135 @@ The reads a step makes:
 
 - the rig's: `heldClaim`, a claim as the operator's listing shows it, and false while the daemon holds none of it; `sessionRow` and `lastSeen`, the listener's own session list (`GET /v1/sessions?include=unresponsive`); `roleHolder`, the live holder of a role (`GET /v1/roles/<token>`); `storedFor`, every message the listener's stream holds on a session's agent subjects; `noticesFor` and `roleNotices` (below); `conn`; `markedProcesses`, the teardown's own read; and `clockAt`, a moment as a note prints it.
 
+## Daemon API fault seams
+
+The zero values of `rigOptions.listenerSessionAge`, `daemonAPIProxy`, `sandboxLocators` and `bootOverrides` preserve the existing rig's listener age, direct worker URL, tmux-shaped locators and boot settings.
+A positive `listenerSessionAge` starts the pinned listener with that age; zero still selects `rigSessionAge`.
+`TestR1RigDaemonAPIProxySmokeLive` requires `LEGION_E2E_R1_LISTENER_SESSION_AGE`, the current production listener age as a positive Go duration, and nonempty `LEGION_E2E_R1_LISTENER_SESSION_AGE_SOURCE`, where that value was read with the listener/grants pins.
+The smoke refuses an invalid age or missing provenance, checks the started listener's `/healthz` age, and writes `r1-listener-session-age.json` with the configured age, provenance, actual health, listener pins and grants pins.
+`bootOverrides func(*overrides)` runs on every `r.overrides()` call.
+`r.bootWith(edit)` applies its one-boot edit after those persistent overrides.
+Every daemon log record has the monotonically increasing `rig_boot` attribute, and the same recording log spans all boots.
+
+`daemonAPIProxy: true` starts `r.apiProxy`, a `w1ContactProxy` separate from the listener's `rigFront` and the worker-stream `rigRelay`.
+It sets `r.cfg.DaemonURL` to `r.apiProxy.witnessURL()`.
+The daemon's advertised `/healthz` therefore traverses the controlled witness path, while `r.diagnosticURL` and `r.d.base` still reach the real daemon directly.
+No health route bypasses the proxy's policy.
+Each worker gets `r.apiProxy.workerURL(r.rt.podUIDFor(spec.Claim))`.
+`localRuntime.daemonURLFor func(runtime.SpawnSpec) string` selects that URL before `tmux.PaneVariables` generates `LEGION_DAEMON_URL`; `claimEnvironment` cannot override the generated URL.
+With a nil hook, the runtime still uses `localRuntime.daemonURL`.
+
+The proxy's controls are:
+
+| Call | Effect |
+| --- | --- |
+| `set(pod, route, action)` | Set a persistent pod/route policy, with `*` matching any pod or route. |
+| `w1APIForward` | Send the real request upstream and write its real answer. |
+| `w1APIRefuse` | Close the accepted HTTP connection without forwarding or answering, not a physical `ECONNREFUSED`. |
+| `w1APIHold` | Leave the request unapplied until its policy is replaced; teardown cancels held requests. |
+| `w1APIDropAnswer` | Apply upstream, obtain the response and discard its body, then close without answering the worker. |
+| `arm(pod, route, stage, action)` | Hold the next matching exchange before forwarding (`w1APIRequest`) or before writing the upstream response (`w1APIUpstream`). |
+| `armClaim(token, pod, route, stage, action)` | Restrict that one-shot barrier to a canonical claim when roles share a pod. |
+| `records()` | Copy the latest snapshot of each exchange under the proxy's lock. |
+
+Policy precedence is exact pod/route, pod/`*`, `*`/route, then `*`/`*`.
+Pod `w1WitnessPod` controls the advertised-URL witness separately.
+`await(t)` receives a gated exchange through a channel, and `resume()` releases it once.
+Registration resolves the launch's boot token through the runtime without persisting it.
+A successful upstream status alone is not proof of application; read the daemon's actual claim or phase record.
+
+An arm's action applies to that exchange after release; a forward arm can delay registration's successful response while the proof arms a ready fault.
+Arm a request hold with `w1APIHold` when it must also keep an existing held policy.
+All gates also select request cancellation and proxy shutdown.
+The proxy closes its handlers and transport before closing the evidence file.
+
+Each exchange records its simulated pod, safe claim/session/generation when known, method, route, selected action, request/forward/upstream/answer times, upstream status, answer outcome, and lease-bit presence and value.
+`written` means the server wrote and flushed the answer, not that the worker consumed it.
+A subsequent real ready request proves that the plugin consumed registration.
+No raw boot token, registration secret, request/response body, header, query string or credential-bearing URL enters this record.
+
+`r.relay.armHelloAck(token)` holds the next hello acknowledgement of that claim before forwarding it.
+Its `reached` channel receives the connection record and `resume()` releases the acknowledgement.
+Arm the registration gate before releasing this acknowledgement.
+Stop the daemon from the test goroutine after the registration gate arrives, not from a relay copy goroutine.
+`ackAt` records a successful forward, not merely an acknowledgement received from the daemon.
+
+`sandboxLocators: true` gives each issue one simulated PodUID shared by its roles, and gives the controller its own.
+The locator has a complete `runtime.SandboxLocator` and `runtime.SandboxIncarnation(podUID, spec.Generation)`.
+A role resume changes its real process and generation but keeps that PodUID.
+`ReplacePod` checks `due`, stops all actual processes of the selected pod, reports their displacement, and discards the UID; the next launch gets a new one.
+A refused or stale replacement changes nothing.
+Launch and replacement serialize through the runtime's pod lock.
+`localPane.pid`, `ticks` and `started` remain the actual process identity and launch time; probe and stop never parse a simulated incarnation as a PID.
+The default tmux mode and `parseLocalIncarnation` remain available.
+
+The runtime's optional `claudeMCPIdleBoundFor` resolver receives the role.
+The rig resolves it through `r.cfg.StallLadderFor(role)` into `SpawnSpec.ClaudeMCPIdleBound` before launch.
+`tmux.NewClaudeLauncher(...).Launch(spec, ...)` consumes that field; the rig adds no second stall-ladder formula or environment shim.
+At the final Claude environment merge, the runtime uses `claudelaunch.IdleTimeout` to keep one idle-timeout assignment at the maximum of the resolved bound and every explicit launch value.
+It leaves `MCP_TOOL_TIMEOUT` unchanged.
+
+`r.stopDaemonAPI(rigAPIPortHeld)` stops the daemon but retains its listening descriptor.
+A TCP connect still succeeds, and no daemon accepts or answers the request.
+`r.stopDaemonAPI(rigAPIPortClosed)` stops the daemon, closes that retained descriptor too, and reserves the same IPv4 loopback address with a bound, non-listening socket.
+A dial is physically refused and another listener cannot take the address.
+The next `r.boot()` converts the reserved descriptor back to a listening socket at that exact address; failure is fatal.
+Neither mode changes `cfg.Port` or calls `rebindHeldPorts`.
+Stopped-daemon port rows leave `daemonAPIProxy` false so workers meet that physical port, not a proxy's translated failure.
+An unsent request to a refused port cannot have a server-side route record; retain the worker attempt evidence and explicit dial observations.
+
+The short integration smoke uses actual head shims/plugins, the pinned listener and grants, NATS and a scripted model.
+It checks the started listener against the required production age, real registration held across a stop, an applied ready with a lost answer and real retry, per-launch URL precedence, authenticated lease traffic, all proxy actions, advertised versus direct health, persistent and one-boot overrides, both physical port modes, original shim/OMP identities, same-pod role resume, pod replacement, and persisted session evidence.
+It makes a real `legion read_record` tool call, including late-loaded tool discovery, and refuses a malformed proxy endpoint and a no-longer-due replacement.
+It is smoke feedback, not evidence for any required 55-minute, hourly or multi-hour interval.
+
+The parent can select this one root through the existing helper, with the normal loopback PostgreSQL and pinned Oh My Pi inputs:
+
+```sh
+LEGION_E2E_R1_LISTENER_SESSION_AGE=<current production age> LEGION_E2E_R1_LISTENER_SESSION_AGE_SOURCE=<where it was read with the pins> GOGC=20 GOMAXPROCS=2 LIVE_RIG_TEST_TIMEOUT=30m bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "R1 rig API smoke" daemon-wait-fast "^TestR1RigDaemonAPIProxySmokeLive$" "" pass standin'
+```
+
+Listener output is appended and synced during the run, then drained after the listener stops.
+Daemon and per-launch pane output remain append-only across restarts.
+Session evidence resolves each launch's directory with `ompdirs.SessionsDir` from that launch's actual environment and working directory, so an unregistered launch's transcript is copied even when the claim records no session file.
+Each copy is `sessions/<n>/<the transcript's file name>`, where `<n>` is the order in which the rig first found that transcript, kept across every copy of one run.
+A copy never mirrors its source's directories, since a hosted run's upload leaves out every path with a component that starts with a dot, such as the profile's `.omp`.
+`sessions/manifest.json` gives each copy's source, its path under the evidence directory, and its header ID, timestamp, working directory, parent session and last role claim.
+Its links come only from the stored claim session file, the launch's resume session file, or a proxy-observed `claims/register` exchange whose session ID equals the header ID; the exchange's boot token names the claim and generation.
+An empty link list means the transcript is retained with no proven launch link.
+Required linked session files are copied after the workers stop and before their temporary directories disappear; a missing required file fails the test.
+
+The controller plugin renders marked notices under their outbox key rather than the listener's transport event id.
+The smoke checks one stored copy by transport id and one transcript card by that exact outbox key in the same session.
+
 ## The pins and how they move
 
 `packages/daemon/internal/testenvoy/pinned.go` holds two pins:
 
-- the listener production runs: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
+- the listener the deployment pins: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
 
 - the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
   It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
 
+The configured listener pin can lead the latest successful apply, so it does not establish the deployed release.
+
+The rig builds `fixturebuckets` from the pinned listener's tree when the command exists and provisions NATS before starting the listener.
+The provisioner alone receives a harness user that can create the buckets; the listener keeps its production grants.
+An older pinned tree with no provisioner starts unchanged: those listener releases create their own buckets.
+
 The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
 
-1. `envoyImage` in the deployment repository's `envoy-cluster/Pulumi.prod.yaml` is `PinnedImage`.
+1. Read `envoyImage` in the deployment repository's current `envoy-cluster/Pulumi.prod.yaml` as `PinnedImage`.
+   Record that input tree separately from any successful apply or deployed-image reading.
 
 2. `gh api --paginate "/orgs/cybermonklabs/packages/container/legion%2Fenvoy/versions?per_page=100"` lists that digest with the commit it was built from among its tags: `PinnedRevision`.
 
 3. `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers `PinnedRelease` with `PinnedRevision`.
 
-4. The `envoy-infra:` line of the deployment repository's `envoy-cluster/Pulumi.yaml` names `envoy-infra@<version>`, whose tag `envoy-infra-v<version>` is `PinnedGrantsRelease`, and `gh api repos/cybermonklabs/legion/git/ref/tags/<that tag>` answers it with `PinnedGrantsRevision`.
+4. The `envoy-infra:` line of the same input tree's `envoy-cluster/Pulumi.yaml` names `envoy-infra@<version>`, whose tag `envoy-infra-v<version>` is `PinnedGrantsRelease`, and `gh api repos/cybermonklabs/legion/git/ref/tags/<that tag>` answers it with `PinnedGrantsRevision`.
 
 5. Read the session-age setting again whenever the pins move.
-   Set `rigSessionAge` (`rig_live_test.go`) to the `ENVOY_SESSION_MAX_AGE` that production's listener uses.
+   Record the value in `PinnedSessionAge` and the apply/input version in `PinnedSessionAgeSource`, and keep `rigSessionAge` (`rig_live_test.go`) at that value.
    The current fixture's declaration is in the deployment repository's `envoy-cluster/listener.go`.
    If the deployment declares it elsewhere, read that declaration.
    If no setting exists, read `session_max_age` from the running listener's `/healthz`.
@@ -213,6 +333,7 @@ The reads that give them, which `pinned.go` names beside each, and the read of t
 
 A proof on the rig makes these reads again before its checks run, and moves `pinned.go` and `rigSessionAge` in a pull request of its own where production moved.
 Nothing else names a pin: `lib/live-rig.sh` reads each from its line of `pinned.go` (`live_rig_pin`) and refuses a revision that is not a full commit.
+The R1 entries use the same reader for their age and provenance inputs.
 `rigSessionAge`, 2 hours, is the `ENVOY_SESSION_MAX_AGE` the deployment repository sets on production's listener, which is also `session.BucketMaxAge` at `PinnedRevision`, and the smoke's first step holds the listener to it.
 The smoke prints both pins, in `listener.txt` and in its first step's note, and reads no file of the deployment repository, since a hosted row holds no credential for that private repository.
 

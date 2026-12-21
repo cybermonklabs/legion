@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Added shared daemon-wait duration constants (`src/daemon-wait.ts`, generated into
+  `packages/daemon/internal/daemonwait/generated.go`), added optional boolean `lease` to
+  `LegionOwedRequest`, added the `claim-contact-lease` daemon API contract fixture, and updated
+  `stall-defaults.json` with the 60-minute daemon wait budget and raised default stall floors.
+time: 2026-12-13T01:20:00Z
+custom:
+  Issue: pr9316

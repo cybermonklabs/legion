@@ -542,6 +542,11 @@ for name in $every_hosted_script; do
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
     claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
+    daemon-wait-closed.sh | daemon-wait-control.sh | daemon-wait-fast.sh | daemon-wait-health-quiet.sh) omp=true ;;
+    daemon-wait-health-witness.sh | daemon-wait-held.sh | daemon-wait-http.sh | daemon-wait-lease-plugin-1.sh) omp=true ;;
+    daemon-wait-lease-plugin-2.sh | daemon-wait-lost-ready-1.sh | daemon-wait-lost-ready-2.sh | daemon-wait-lost-ready-4.sh) omp=true ;;
+    daemon-wait-lost-ready-5-control.sh | daemon-wait-lost-ready-5.sh | daemon-wait-lost-ready-6-control.sh) omp=true ;;
+    daemon-wait-lost-ready-6.sh | daemon-wait-lost-ready-7.sh | daemon-wait-span.sh) omp=true ;;
     first-message-completion.sh | first-message-failed-keep.sh | first-message-lifecycle.sh | first-message-phase.sh) omp=true ;;
     first-message-receipt.sh | first-message-removed.sh | first-message-revalidate.sh | first-message-reviewer-wait.sh) omp=true ;;
     first-message-scope.sh | first-message-stopped.sh | first-message-suspension.sh | first-message-unkept.sh) omp=true ;;

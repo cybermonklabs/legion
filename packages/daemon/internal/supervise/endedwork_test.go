@@ -291,9 +291,9 @@ func TestARelaunchRecordsTheRegistrationDeadline(t *testing.T) {
 	h.connect()
 	h.register()
 	h.reportActivity("async-job")
-	retired, at := h.generation(), h.clock.Now().Add(deadline)
+	retired, at := h.generation(), h.clock.Now().Add(postHelloDeadline)
 
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 
 	h.wantCalls("Suspend", 1)
 	h.wantState(StateLaunching)

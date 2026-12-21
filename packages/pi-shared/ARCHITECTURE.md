@@ -54,6 +54,17 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
 
+- At-most-once daemon calls have a bounded retry, and claim startup retries until the host stops (`src/daemon-client.ts`).
+  Each attempt, including response-body reads, is bounded separately and passes cancellation to every request.
+
+- Daemon time is recorded by the host's real tool-call id (`src/daemon-wait.ts`).
+  Local handoff reads and jj work pause that accounting; the stall watchdog subtracts only the matching call's interval union from call and ladder-step clocks.
+
+- The claim boot's result distinguishes successful ready from a stopped boot; capability alone is not successful ready.
+
+- Lease-marked `claims/owed` reads run every 30 seconds with one request in flight and a 5-second timeout (`src/claim-contact.ts`).
+  Hosts start them only after a supervised claim or controller ready has returned and stop them on shutdown or replacement.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

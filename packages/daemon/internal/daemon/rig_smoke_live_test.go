@@ -731,6 +731,60 @@ func rigEventID(data []byte) string {
 	return envelope.EventID
 }
 
+// The listener's stored message keeps its own event id while a controller's card is shown under
+// the outbox key the daemon's mark names, so the smoke's controller step reads both identities.
+func TestTheControllerTickIsMatchedByTheOutboxKeyItsMarkNames(t *testing.T) {
+	t.Parallel()
+	const key = "legion-outbox:42"
+	stored, err := os.ReadFile("testdata/rig/stored-role-message.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(stored, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]string{"kind": "tick", "origin": "daemon", "class": "wake", "key": key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope["payload"] = string(payload)
+	tick, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, ok := noticeIn(tick)
+	event := rigEventID(tick)
+	if !ok || notice.kind != "tick" || notice.key != key || event == "" || event == key {
+		t.Fatalf("the stored tick reads as notice %+v (found %v) under event %q, want kind tick, key %s and the listener's own event id", notice, ok, event, key)
+	}
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	for _, row := range []struct {
+		name string
+		ids  []string
+		want int
+	}{
+		{"a card under the listener's event id alone", []string{event}, 0},
+		{"one card under the key beside a longer key", []string{event, key + "0", key}, 1},
+		{"two cards under the key", []string{key, key}, 2},
+	} {
+		var body strings.Builder
+		for _, id := range row.ids {
+			card := "envoy:\n  id: " + strconv.Quote(id) + "\n  message:\n    kind: tick\n"
+			entry, err := json.Marshal(map[string]string{"type": "custom_message", "customType": "envoy-message", "content": card})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body.Write(entry)
+			body.WriteByte('\n')
+		}
+		writeProofFile(t, path, body.String())
+		if got := len(rigCards(path, `id: "`+notice.key+`"`)); got != row.want {
+			t.Errorf("%s: %d cards match the tick's outbox key, want %d", row.name, got, row.want)
+		}
+	}
+}
+
 // rigReply is one assistant message a session file holds: the provider and the model Oh My Pi
 // recorded on it, why it stopped, and its text.
 type rigReply struct {

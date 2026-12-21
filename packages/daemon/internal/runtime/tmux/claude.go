@@ -3,6 +3,8 @@ package tmux
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -81,16 +83,28 @@ func claudeInnerCommand(legion string, launch ClaudeLaunch, args claudelaunch.Ar
 
 // claudeEnvironment are the -e pairs a Claude Code pane carries beside every pane's: tmux's form of
 // the environment claudelaunch.Environment names, the claim's own configuration directory included.
-// Its names are runtime.ClaudeConfigDirVariable and runtime.ClaudeDisabledFeatures, which an
-// operator's pane variable may not name (runtime.PaneVariableRefusal): these pairs come after the
-// operator's and would override them without a word.
-func claudeEnvironment(configDir string) []string {
-	assignments := claudelaunch.Environment(configDir)
+// The final pane environment raises explicit idle settings too, after all sources are merged.
+func claudeEnvironment(configDir string, idleBound time.Duration) []string {
+	assignments := claudelaunch.Environment(configDir, idleBound)
 	pairs := make([]string, 0, 2*len(assignments))
 	for _, assignment := range assignments {
 		pairs = append(pairs, "-e", assignment)
 	}
 	return pairs
+}
+
+func claudeIdlePairs(pairs []string, idleBound time.Duration) []string {
+	value := claudelaunch.IdleTimeout(idleBound)
+	kept := pairs[:0]
+	for i := 0; i < len(pairs); i += 2 {
+		name, explicit, _ := strings.Cut(pairs[i+1], "=")
+		if name == claudelaunch.IdleTimeoutVariable {
+			value = claudelaunch.IdleTimeout(idleBound, value, explicit)
+		} else {
+			kept = append(kept, pairs[i], pairs[i+1])
+		}
+	}
+	return append(kept, "-e", claudelaunch.IdleTimeoutVariable+"="+value)
 }
 
 // SessionsDir is the claim's own Claude Code projects directory, under which Claude Code keeps each
@@ -133,7 +147,7 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	args := claudelaunch.Args{Role: spec.Role, MCPConfig: mcpConfig, Session: session, Resume: resume, PromptFile: promptFile, Model: spec.Model}
-	return claudeInnerCommand(host.Legion, l.launch, args), claudeEnvironment(configDir), nil
+	return claudeInnerCommand(host.Legion, l.launch, args), claudeEnvironment(configDir, spec.ClaudeMCPIdleBound), nil
 }
 
 // makeClaudeConfigDir makes token's own Claude Code directory and the `claude` directory above it

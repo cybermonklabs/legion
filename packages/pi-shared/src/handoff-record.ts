@@ -90,7 +90,11 @@ import { staleGitLockNote } from "./git-lock";
 
 /** Runs the pane's jj with `args` against the workspace at `cwd` and answers its trimmed stdout;
  * throws on a non-zero exit. */
-export type JjRunner = (args: readonly string[], cwd: string) => Promise<string>;
+export type JjRunner = (
+  args: readonly string[],
+  cwd: string,
+  options?: { readonly signal?: AbortSignal }
+) => Promise<string>;
 
 /** The fields a completion adds to its request (`LegionHandoffCompleteRequest`), each present only
  * when the completion carries it. */
@@ -124,6 +128,7 @@ export interface HandoffReportInput {
   readonly report?: string;
   /** PATH's jj by default, the one the pane's own shell runs. */
   readonly jj?: JjRunner;
+  readonly signal?: AbortSignal;
 }
 
 /** The daemon's completion phase remains authoritative; step selects only task-local state. */
@@ -135,7 +140,8 @@ export type HandoffRecordFields = Pick<
 export type HandoffReporter = (
   issue: HandoffRecordFields,
   role: LegionStepRole,
-  report: string | undefined
+  report: string | undefined,
+  options?: { readonly signal?: AbortSignal }
 ) => Promise<HandoffReport>;
 
 /** The handoff a file-backed phase ends with, by the phase's word, and the role that works it:
@@ -152,14 +158,18 @@ const execFileAsync = promisify(execFile);
 /** PATH's jj, run as `jj -R <workspace> …` from the workspace, so a revset names the same commits
  * from any directory. The stderr of a failure is the error, followed by a note on each stale git
  * lock it names (`staleGitLockNote`). */
-export const pathJj: JjRunner = async (args, cwd) => {
+export const pathJj: JjRunner = async (args, cwd, options) => {
+  options?.signal?.throwIfAborted();
   try {
     const { stdout } = await execFileAsync("jj", ["-R", cwd, ...args], {
       cwd,
       maxBuffer: 16 * 1024 * 1024,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
     });
+    options?.signal?.throwIfAborted();
     return stdout.trim();
   } catch (error) {
+    options?.signal?.throwIfAborted();
     const detail =
       error !== null && typeof error === "object" && "stderr" in error
         ? String(error.stderr).trim()
@@ -174,7 +184,7 @@ export const pathJj: JjRunner = async (args, cwd) => {
 /** Builds this session's report from the daemon's completion phase and the report the agent gave,
  * with the pane's environment and PATH's jj. */
 export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
-  return (issue, role, report) =>
+  return (issue, role, report, options) =>
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
@@ -183,6 +193,7 @@ export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
       role,
       env,
       ...(report === undefined ? {} : { report }),
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
     });
 }
 
@@ -396,8 +407,15 @@ async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<
 /** What the completion of the authoritative completion phase sends, on this session's delivered
  * working copy. */
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
-  const { role, env, report } = input;
-  const jj = input.jj ?? pathJj;
+  const { role, env, report, signal } = input;
+  signal?.throwIfAborted();
+  const runner = input.jj ?? pathJj;
+  const jj: JjRunner = async (args, cwd) => {
+    signal?.throwIfAborted();
+    const answer = await runner(args, cwd, signal === undefined ? undefined : { signal });
+    signal?.throwIfAborted();
+    return answer;
+  };
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];

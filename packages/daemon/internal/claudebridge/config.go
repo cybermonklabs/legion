@@ -61,6 +61,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // Config is one bridge's resolved inputs. Run spawns Argv once and bridges until it exits.
@@ -81,6 +83,7 @@ type Config struct {
 	DaemonURL     string
 	BootTokenFile string
 	Generation    uint64
+	ClaimToken    claim.Token
 	// Stdin carries the daemon's frames from the shim, Stdout the frames back to it. Log receives
 	// the bridge's own lines and Claude Code's stderr: what the pane shows.
 	Stdin  io.Reader
@@ -93,9 +96,9 @@ type Config struct {
 	Clock Clock
 }
 
-// Clock hands out the bridge's stop timers: After answers a channel that receives once d has
-// passed on the clock.
+// Clock keeps observed wait durations on the same timeline as timeout decisions.
 type Clock interface {
+	Now() time.Time
 	After(d time.Duration) <-chan time.Time
 }
 
@@ -103,6 +106,8 @@ type Clock interface {
 type wallClock struct{}
 
 func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (wallClock) Now() time.Time { return time.Now() }
 
 // clock is cfg's Clock, the wall clock where it names none.
 func (cfg Config) clock() Clock {
@@ -134,6 +139,7 @@ func Configure(argv, env []string) (Config, error) {
 		DaemonURL:     envValue(env, "LEGION_DAEMON_URL"),
 		BootTokenFile: envValue(env, "LEGION_BOOT_TOKEN_FILE"),
 		Generation:    generationOf(envValue(env, "LEGION_GENERATION")),
+		ClaimToken:    claim.Token(envValue(env, "LEGION_CLAIM_TOKEN")),
 	}
 	if fresh {
 		role, issue := envValue(env, "LEGION_ROLE"), envValue(env, "LEGION_ISSUE")

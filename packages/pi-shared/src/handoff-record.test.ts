@@ -19,6 +19,7 @@ import {
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { until } from "@legion/test-fixtures/wait";
 import {
   findHandoffReport,
   findPushedBranchHead,
@@ -94,6 +95,32 @@ const IMPLEMENTING = {
   completionPhase: "implementing",
   role: "implementer",
 } as const;
+
+test("R1 local report work propagates stop into jj and prevents the next child read", async () => {
+  const stop = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const child = Promise.withResolvers<string>();
+  const reason = new Error("host stopped");
+  let reads = 0;
+  const pending = findHandoffReport({
+    ...IMPLEMENTING,
+    env,
+    signal: stop.signal,
+    report: PUSHED,
+    jj: async (_args, _cwd, options) => {
+      reads++;
+      options?.signal?.addEventListener("abort", () => child.reject(options.signal?.reason), {
+        once: true,
+      });
+      entered.resolve();
+      return child.promise;
+    },
+  }).catch((error: unknown) => error);
+  await entered.promise;
+  stop.abort(reason);
+  expect(await pending).toBe(reason);
+  expect(reads).toBe(1);
+});
 
 test("the implementer's round sends its report and the pushed @- it names", async () => {
   const { jj, calls } = fakeJj();
@@ -962,6 +989,42 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
       "LEGION_WORKSPACE is not set, so ready_for_update cannot find the branch head to report"
     )
   );
+});
+
+const scratchDir = temporaryDirectories("legion-handoff");
+
+test("R1 local report work stops the actual jj child", async () => {
+  const root = scratchDir("jj-stop");
+  const program = path.join(root, "jj");
+  await writeFile(
+    program,
+    `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+const root = process.argv[3];
+process.on("SIGTERM", () => {
+  writeFileSync(root + "/child-stopped", "stopped");
+  process.exit(0);
+});
+writeFileSync(root + "/child-started", "started");
+setInterval(() => {}, 1000);
+`,
+    { mode: 0o755 }
+  );
+  Object.assign(process.env, versionControlEnvironment(path.join(root, "home")), {
+    PATH: `${root}:${process.env.PATH ?? ""}`,
+  });
+  const stop = new AbortController();
+  const pending = pathJj(["log"], root, { signal: stop.signal }).catch((error: unknown) => error);
+  try {
+    await until("the jj child started", () => Bun.file(path.join(root, "child-started")).exists());
+    const reason = new Error("host stopped");
+    stop.abort(reason);
+    expect(await pending).toBe(reason);
+    await until("the jj child stopped", () => Bun.file(path.join(root, "child-stopped")).exists());
+  } finally {
+    stop.abort();
+    await pending;
+  }
 });
 // The revsets are jj's, so a fake cannot prove them: one real repository with a bare origin, the
 // round's change committed and the branch pushed, run through PATH's jj, as a pane is. A host

@@ -37,6 +37,16 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The committed manifest declares no daemon API contract; the release writes one into `legion.daemonApiVersion` before it packs, so the boot gate refuses a plugin linked from a checkout.
 
+- Claim capability permits ordinary turn, reminder and watchdog handling before ready returns.
+  Only a returned `kind: "ready"` boot installs the resume reminder, capability/activity intervals, lease-marked contact schedule and active Legion tool.
+  Startup-handler expiry does not cancel boot; an exit-only Oh My Pi postmortem callback cancels the claim and stops its contact schedule at actual host shutdown, including RPC SIGTERM without `session_shutdown`.
+  Controller health, registration and supervised ready each wait in startup mode, and only supervised ready starts the controller's contact schedule.
+  The operator controller retains its registration authority without supervised-ready state or lease reporting.
+
+- Retried writes use the actual Oh My Pi tool-call id and the same attempt signal for grant and write.
+  Handoff report work receives cancellation without counting as daemon-wait time.
+  Turn outcomes, escalation and detached stopped-watch reports keep a finite one-hour daemon-wait budget.
+
 - The entry tells the phase reminder that a turn started only at `agent_start`, since Oh My Pi emits `message_start` also when it stores a message without starting a run.
   Inbound messages and news start the reminder's count again when their `message_start` arrives, and the session's stop or a closed run's `agent_end` settles the reminder.
 

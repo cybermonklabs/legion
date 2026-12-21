@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -448,16 +449,16 @@ func daemonClientEnvironment(paneEnv map[string]string, environ []string) []stri
 // (runtimeOwned), of the controller's (controllerOwned), the one the operator begins and the
 // runtime finishes (composed), the git identity each launch sets for its role (gitIdentityNames),
 // the shared public leak check the daemon resolves for each launch (leakguard.CheckVar), the
-// configuration directory and turned-off features of a Claude Code pane and the variable that
-// holds a resumed Oh My Pi pane to its session — each less the gh names it sets to the empty
-// value, which are their own rows (EmptiedGHVariables). The table's other rows of a variable a
-// pane is told are not here: PATH, which the pane's own command exports (shimShellCommand), every
-// other name a launch spec carries and each launch secret's `<NAME>_FILE` pointer, which the list
-// internal/daemon holds to the daemon's builders names (testdata/launch_spec_names.txt), and,
-// under a pane user, HOME, USER and LOGNAME (paneUserAccountNames) and the SUDO_* the sudo of the
-// pane's own command sets.
+// configuration directory, MCP idle timeout and turned-off features of a Claude Code pane and the
+// variable that holds a resumed Oh My Pi pane to its session — each less the gh names it sets to
+// the empty value, which are their own rows (EmptiedGHVariables). The table's other rows of a
+// variable a pane is told are not here: PATH, which the pane's own command exports
+// (shimShellCommand), every other name a launch spec carries and each launch secret's
+// `<NAME>_FILE` pointer, which the list internal/daemon holds to the daemon's builders names
+// (testdata/launch_spec_names.txt), and, under a pane user, HOME, USER and LOGNAME
+// (paneUserAccountNames) and the SUDO_* the sudo of the pane's own command sets.
 var VariablesTheRuntimeSets = func() []string {
-	names := map[string]bool{leakguard.CheckVar: true, runtime.ClaudeConfigDirVariable: true, runtime.SessionExclusiveVariable: true}
+	names := map[string]bool{leakguard.CheckVar: true, runtime.ClaudeConfigDirVariable: true, claudelaunch.IdleTimeoutVariable: true, runtime.SessionExclusiveVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
 		maps.Copy(names, set)
 	}

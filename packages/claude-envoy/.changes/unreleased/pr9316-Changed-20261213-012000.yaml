@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Claude Code workers now retry startup `claims/register` and `claims/ready` calls until startup
+  succeeds or the server stops, and retry `handoff_complete` for up to 60 minutes with a 5-minute
+  per-attempt bound while excluding local jj and Dispatch work from daemon-wait accounting.
+
+  Post-ready setup and the 30-second scheduled `claims/owed` contact reader (`lease: true`) run
+  only after genuine returned ready, preserving real early turns (excluding `/rename` seeds) and
+  keeping pre-ready phase-hook owed reads unmarked. Correlated `daemon_wait` records emit with
+  launch and registration identity.
+time: 2026-12-13T01:20:00Z
+custom:
+  Issue: pr9316

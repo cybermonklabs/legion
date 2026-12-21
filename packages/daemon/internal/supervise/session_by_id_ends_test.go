@@ -167,7 +167,7 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 		wantRollEdgeLines(r, 1)
 		from := len(r.rt.Calls())
 
-		r.advance(deadline)
+		r.advance(postHelloDeadline)
 
 		wantUncharged(r)
 		r.wantFirstStartResumesByID(from)

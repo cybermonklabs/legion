@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -126,16 +127,13 @@ func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) 
 			}
 		})
 	}
-	// A launcher's own pairs, a Claude Code pane's and a resumed Oh My Pi pane's, are exactly names
-	// refused both as a pane variable and as a provider key: none is told after the operator's
-	// variables without the operator being refused it first, through pane_env or through a key the
-	// shim exports into Oh My Pi's environment.
+	// The idle timeout is composed from explicit settings rather than reserved outright.
 	_, ompPairs, err := NewOmpLauncher(nil, "omp").Launch(runtime.SpawnSpec{ResumeSessionFile: "/state/s.jsonl"}, Host{}, "/state/p.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for kind, pairs := range map[string][]string{
-		"a Claude Code pane":      claudeEnvironment("/state/claude/c"),
+		"a Claude Code pane":      claudeEnvironment("/state/claude/c", 309*time.Minute),
 		"a resumed Oh My Pi pane": ompPairs,
 	} {
 		if len(pairs) == 0 {
@@ -143,7 +141,11 @@ func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) 
 		}
 		for i := 1; i < len(pairs); i += 2 {
 			name, _, _ := strings.Cut(pairs[i], "=")
-			if refusedPaneVariables(map[string]string{name: "x"}, nil) == nil {
+			if name == claudelaunch.IdleTimeoutVariable {
+				if err := refusedPaneVariables(map[string]string{name: "28800000"}, nil); err != nil {
+					t.Errorf("a larger explicit MCP idle timeout is refused: %v", err)
+				}
+			} else if refusedPaneVariables(map[string]string{name: "x"}, nil) == nil {
 				t.Errorf("%s is told %s after the operator's variables, and the operator may set it", kind, name)
 			}
 			if refusedProviderKeys(name) == nil {
