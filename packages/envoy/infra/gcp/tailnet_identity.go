@@ -70,8 +70,17 @@ func checkTailnetIdentity(i *TailnetIdentityArgs) error {
 }
 
 func tailnetIdentityAccountMeta(meta *metav1.ObjectMetaArgs, i *TailnetIdentityArgs) *metav1.ObjectMetaArgs {
-	if i != nil {
-		meta.Annotations = pulumi.StringMap{gkeServiceAccountAnnotation: pulumi.String(i.GoogleServiceAccount)}
+	if i == nil {
+		return meta
+	}
+	return googleAccountMeta(meta, i.GoogleServiceAccount)
+}
+
+// googleAccountMeta is meta with gkeServiceAccountAnnotation naming account, the Google service
+// account whose tokens GKE gives the ServiceAccount's pods; with account empty it is meta as given.
+func googleAccountMeta(meta *metav1.ObjectMetaArgs, account string) *metav1.ObjectMetaArgs {
+	if account != "" {
+		meta.Annotations = pulumi.StringMap{gkeServiceAccountAnnotation: pulumi.String(account)}
 	}
 	return meta
 }

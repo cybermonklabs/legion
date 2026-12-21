@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,8 +63,9 @@ func mergeBotRunnerFaults(registrations []pulumitest.Registration, namespace str
 // namespace, with no runner image, so that a deployment can bind it to a Google account before any
 // runner runs; it is the only runner object, it mounts no token, and no pod of the component runs
 // as it. With mergeBotRunnerGoogleServiceAccount it carries GKE's annotation naming that account,
-// and without it none. The controls: the render less the account, and the render with a runner
-// StatefulSet added, each fail the rule.
+// and without it none. The controls: the render less the account, the render with a runner
+// StatefulSet added, and the render with a workload whose pods run as the account added, each fail
+// the rule.
 func TestDispatchRendersTheMergeBotRunnerAccountAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -99,7 +101,12 @@ func TestDispatchRendersTheMergeBotRunnerAccountAlone(t *testing.T) {
 			statefulSet := pulumitest.Registration{Type: "kubernetes:apps/v1:StatefulSet", Name: "example-dispatch-merge-bot-runner", Inputs: resource.NewPropertyMapFromMap(map[string]any{
 				"metadata": map[string]any{"name": "merge-bot-runner", "namespace": row.namespace},
 			})}
-			require.NotEmpty(t, mergeBotRunnerFaults(append(registrations, statefulSet), row.namespace, row.annotations), "control: a render with a runner StatefulSet")
+			require.NotEmpty(t, mergeBotRunnerFaults(slices.Concat(registrations, []pulumitest.Registration{statefulSet}), row.namespace, row.annotations), "control: a render with a runner StatefulSet")
+			workload := pulumitest.Registration{Type: "kubernetes:apps/v1:Deployment", Name: "example-dispatch-worker", Inputs: resource.NewPropertyMapFromMap(map[string]any{
+				"metadata": map[string]any{"name": "example-dispatch-worker", "namespace": row.namespace},
+				"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"serviceAccountName": "merge-bot-runner"}}},
+			})}
+			require.NotEmpty(t, mergeBotRunnerFaults(slices.Concat(registrations, []pulumitest.Registration{workload}), row.namespace, row.annotations), "control: a render with a workload whose pods run as the account")
 		})
 	}
 }

@@ -751,12 +751,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 
 	// The merge bot runner's account, rendered before any runner exists so that the deployment can
 	// grant it its Google account first. It automounts no token: the runner calls no Kubernetes API.
-	runnerMeta := metadata(dispatchMergeBotRunnerAccount)
-	if args.MergeBotRunnerGoogleServiceAccount != "" {
-		runnerMeta.Annotations = pulumi.StringMap{gkeServiceAccountAnnotation: pulumi.String(args.MergeBotRunnerGoogleServiceAccount)}
-	}
 	if _, err := corev1.NewServiceAccount(ctx, s.hostname+"-"+dispatchMergeBotRunnerAccount, &corev1.ServiceAccountArgs{
-		Metadata: runnerMeta, AutomountServiceAccountToken: pulumi.Bool(false),
+		Metadata:                     googleAccountMeta(metadata(dispatchMergeBotRunnerAccount), args.MergeBotRunnerGoogleServiceAccount),
+		AutomountServiceAccountToken: pulumi.Bool(false),
 	}, child...); err != nil {
 		return dispatchAccountUIDs{}, err
 	}

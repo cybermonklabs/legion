@@ -2311,18 +2311,23 @@ func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	return nil
 }
 
-// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, and one
+// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, one
 // weborigin.ReservedLabel refuses, since the front door puts <hostname>.<tailnetDnsName> on its
-// certificate (dispatch_frontdoor.go, its certificate field). Both resolvers run it, in every mode:
-// a stack in the cluster-only mode or the sandbox, which builds no front door, keeps a hostname a
-// front door can later serve, and its hostname, which names every cloud resource, is held to the
-// rule the full resolver holds it to, with the same refusals.
+// certificate (dispatch_frontdoor.go, its certificate field), and the merge bot runner's
+// ServiceAccount name: the app runs as ServiceAccount <hostname>, so that hostname would make the
+// app's account and the runner's one object, whose pods hold the runner's Google account. Both
+// resolvers run it, in every mode: a stack in the cluster-only mode or the sandbox, which builds no
+// front door, keeps a hostname a front door can later serve, and its hostname, which names every
+// cloud resource, is held to the rule the full resolver holds it to, with the same refusals.
 func refuseDispatchHostname(hostname string) error {
 	if !hostnameRule.MatchString(hostname) {
 		return core.InputErrorf("hostname", "hostname %q must match %s", hostname, hostnameRule)
 	}
 	if err := weborigin.ReservedLabel(hostname); err != nil {
 		return core.InputErrorf("hostname", "hostname: %w", err)
+	}
+	if hostname == dispatchMergeBotRunnerAccount {
+		return core.InputErrorf("hostname", "hostname %q is the merge bot runner's ServiceAccount, which the component renders in Dispatch's namespace beside the app's own ServiceAccount <hostname>: choose another hostname", hostname)
 	}
 	return nil
 }

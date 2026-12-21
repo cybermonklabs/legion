@@ -2463,7 +2463,9 @@ component refuses invalid hostnames, and holds `hostname` to the rule the `outsi
 paragraph above states for each label of that origin's host, since the front door puts
 `<hostname>.<tailnetDnsName>` on a certificate. It refuses a hostname that breaks that rule in
 every mode, so a stack in the cluster-only mode or the sandbox keeps a hostname a front door can
-later serve, and before any resource registers. The component also refuses invalid tailnet DNS
+later serve, and before any resource registers. In every mode it also refuses the hostname
+`merge-bot-runner`: the app runs as ServiceAccount `<hostname>`, so that hostname would make the
+app's account the merge bot runner's. The component also refuses invalid tailnet DNS
 names, tags, image references, a `signInDomain` Dispatch would refuse at its boot (any whose text,
 trimmed of surrounding whitespace as Dispatch trims it, is not a lowercase DNS name in ASCII of two
 labels or more, each of at most 63 characters, at most 253 in all, the rule `signInWorkspaceDomains`
