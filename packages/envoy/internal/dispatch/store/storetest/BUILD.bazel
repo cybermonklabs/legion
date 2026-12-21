@@ -24,6 +24,7 @@ go_library(
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "text_tree_partitions.go",
         "traced.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
