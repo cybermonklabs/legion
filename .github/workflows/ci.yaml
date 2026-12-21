@@ -490,22 +490,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # go-envoy-race, last: the race builds that the forced-order tests make with the host go's
-      # `go test -race` in these legs, which ci-caches.yaml's envoy-race fill builds on each push
-      # to main. Without it each compiled its race build from nothing, beside the leg's other
-      # actions. The same chmod comes first, for the modules the earlier entries left read-only.
-      # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
-      - name: Make the module cache writable for the go-envoy-race restore
-        if: steps.restores.outputs.empty != 'true'
-        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - if: steps.restores.outputs.empty != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore
@@ -750,10 +734,12 @@ jobs:
       - *selection
       - *restores
       - *setup-go
-      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go:
-      # forced_order_daemon_test's `go test -C packages/daemon` (go-daemon), and the two-build
-      # wrappers' Dispatch builds (go-envoy-test). pi-legion's lanes run the declared go, with
-      # caches of their own, or no go. Restored before setup-bazel and any module download;
+      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go: the
+      # daemon module's tests that build or list its packages, legion_test's build of cmd/legion
+      # and admit_go_list_test's go list among them (go-daemon), and the two-build
+      # wrappers' Dispatch builds (go-envoy-test). The forced-order targets and pi-legion's lanes
+      # run the declared go, with caches of their own, or no go. Restored before setup-bazel and
+      # any module download;
       # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests (.bazelrc's
       # test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
