@@ -137,7 +137,8 @@ type rig struct {
 	model             *mockModel
 	modelsFile        string
 	agentsDir         string
-	executorDir       string
+	recordDir         string
+	outputDir         string
 	workDir           string
 	gatewayAddr       string
 	executorAddr      string
@@ -183,7 +184,16 @@ roles:
 `, r.model.url, token))
 	r.agentsDir = r.mkdir("agents")
 	r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
-	r.executorDir = r.mkdir("executor")
+	r.recordDir, err = os.MkdirTemp("/dev/shm", "legion-e2e-")
+	if err != nil {
+		t.Fatalf("make tmpfs record directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(r.recordDir); err != nil {
+			t.Errorf("remove tmpfs record directory: %v", err)
+		}
+	})
+	r.outputDir = r.mkdir("output")
 	r.workDir = r.mkdir("work")
 	r.mkdir("home")
 	r.gatewayAddr = freeAddr(t)
@@ -269,7 +279,7 @@ func (r *rig) args(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
 	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
 	// The executor starts each tool under the legion-toolwrap the test names, wherever it lies.
-	tools := []string{"--executor-dir", r.executorDir, "--workdir", r.workDir, "--toolwrap", binary(r.t, "legion-toolwrap")}
+	tools := []string{"--record-dir", r.recordDir, "--output-dir", r.outputDir, "--workdir", r.workDir, "--toolwrap", binary(r.t, "legion-toolwrap")}
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
@@ -442,7 +452,7 @@ func killGroup(rec toolwrap.Record) {
 
 // records is every executor record of the rig's executor directory.
 func (r *rig) records() []toolwrap.Record {
-	paths, _ := filepath.Glob(filepath.Join(r.executorDir, "*", "*.json"))
+	paths, _ := filepath.Glob(filepath.Join(r.recordDir, "*", "*.json"))
 	var out []toolwrap.Record
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
@@ -458,7 +468,7 @@ func (r *rig) records() []toolwrap.Record {
 }
 
 func (r *rig) recordPath(sid uuid.UUID, call string) string {
-	return filepath.Join(r.executorDir, sid.String(), call+".json")
+	return filepath.Join(r.recordDir, sid.String(), call+".json")
 }
 
 // record reads a call's executor record.

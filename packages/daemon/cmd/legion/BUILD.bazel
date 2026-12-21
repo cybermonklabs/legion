@@ -234,6 +234,7 @@ go_test(
         "gitcredential_test.go",
         "harness_client_test.go",
         "harness_config_test.go",
+        "harness_dirs_test.go",
         "harness_test.go",
         "harness_tool_test.go",
         "harness_tracing_test.go",
@@ -314,12 +315,14 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
+        "//packages/daemon/cmd/legion-toolwrap",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -333,6 +336,7 @@ go_test(
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/sessionlog",

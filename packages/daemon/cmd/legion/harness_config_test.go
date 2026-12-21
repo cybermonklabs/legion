@@ -1,9 +1,43 @@
 package main
 
 import (
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
+
+func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
+	t.Parallel()
+	cfgFile := writeFile(t, "dirs.yaml", "harness:\n  record_dir: /configured-records\n  output_dir: /configured-output\n")
+	old := writeFile(t, "old-dirs.yaml", "harness:\n  executor:\n    dir: /old-records\n")
+	for _, cmd := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessExecutorCommand} {
+		for _, flags := range [][]string{nil, {"--record-dir", "/flag-records", "--output-dir", "/flag-output"}} {
+			c := cmd(io.Discard, io.Discard)
+			args := append([]string{"--config", cfgFile}, flags...)
+			if err := c.ParseFlags(args); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.PreRunE(c, nil); err != nil {
+				t.Fatal(err)
+			}
+			wantRecord, wantOutput := "/configured-records", "/configured-output"
+			if len(flags) != 0 {
+				wantRecord, wantOutput = "/flag-records", "/flag-output"
+			}
+			for flag, want := range map[string]string{"record-dir": wantRecord, "output-dir": wantOutput} {
+				if got, err := c.Flags().GetString(flag); err != nil || got != want {
+					t.Errorf("%s --%s = %q, %v; want %q", c.Name(), flag, got, err, want)
+				}
+			}
+		}
+		code, _, stderr := legionRun(t, "harness", cmd(io.Discard, io.Discard).Name(), "--config", old)
+		if code != 1 || !strings.Contains(stderr, "field dir not found") {
+			t.Errorf("harness.executor.dir: exit %d, stderr %q; want unknown key", code, stderr)
+		}
+	}
+}
 
 // The commands read the DSN file from --config unless a flag names another one.
 // Control: if loading the configuration overwrites explicit flags, the second run names the

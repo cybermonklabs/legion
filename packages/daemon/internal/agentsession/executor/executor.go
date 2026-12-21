@@ -18,6 +18,14 @@
 // /proc, which no other system has, and every answer of a follower and of Reconcile rests on that.
 // New refuses to open elsewhere rather than answer wrongly; legion-toolwrap builds for every
 // release target, so the archives stay alike.
+//
+// Keep output on disk: a tool's output can exceed memory. Records can go on tmpfs. A host
+// deployment using $XDG_RUNTIME_DIR or /dev/shm should keep that directory across logout with
+// loginctl enable-linger or logind's RemoveIPC=no, as appropriate. If the directory disappears,
+// the executor exits so its supervisor can restart it and the driver can settle its calls.
+//
+// The sessions of a second concurrent legion harness run in one workdir name a different
+// executor ID. Their tools cannot run after it stops until another run holds that same ID.
 package executor
 
 import (
@@ -40,7 +48,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -69,9 +76,12 @@ type Resolver func(name string, args json.RawMessage) (Program, error)
 type Config struct {
 	// ID names the executor in each tool_started it writes.
 	ID string
-	// Dir holds the records and output files, `<Dir>/<session>/<call>.json`. One executor serves a
-	// directory at a time.
+	// Dir holds call records, epoch files, .identity, and each call's .in and .log.
+	// It may be tmpfs. One executor holds it at a time.
 	Dir string
+	// OutputDir holds each call's <session>.<call>.out on disk. One executor holds it at
+	// a time and removes output whose record is gone on startup. Empty means Dir.
+	OutputDir string
 	// Workdir is the directory each tool process starts in: the workspace.
 	Workdir string
 	// Toolwrap is the path of the supervisor binary, `legion-toolwrap`; empty is ToolwrapName in
@@ -136,6 +146,12 @@ var (
 	ErrStale = errors.New("executor: the epoch is older than the newest this executor has seen for the session")
 	// ErrHasRecord is a Run of a call this executor already has a record of.
 	ErrHasRecord = errors.New("executor: the call already has a record")
+	// ErrDirHeld means another executor holds the record or output directory.
+	ErrDirHeld = errors.New("executor: another executor holds the directory")
+	// ErrRecordDirLost means the records were removed or replaced; the executor must restart.
+	ErrRecordDirLost = errors.New("executor: the record directory was removed or replaced; restart the executor")
+	// ErrLiveTools means a retired executor's records name a live supervisor.
+	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
 )
 
 const (
@@ -151,15 +167,24 @@ const ToolwrapName = "legion-toolwrap"
 // Executor runs tools for the sessions whose drivers command it. It handles one command at a time
 // per session.
 type Executor struct {
-	cfg    Config
-	lock   *os.File
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	cfg          Config
+	locks        []*os.File
+	identityPath string
+	identity     string
+	lost         chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*session
-	watching map[string]bool
+	watching map[callKey]bool // true when this executor removed the watched record
+	lostErr  error
+}
+
+type callKey struct {
+	session uuid.UUID
+	call    string
 }
 
 type session struct {
@@ -198,24 +223,102 @@ func New(cfg Config) (*Executor, error) {
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
-		return nil, fmt.Errorf("executor: %w", err)
+	if cfg.OutputDir == "" {
+		cfg.OutputDir = cfg.Dir
 	}
-	lock, err := os.OpenFile(filepath.Join(cfg.Dir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	var err error
+	if cfg.Dir, err = filepath.Abs(cfg.Dir); err != nil {
+		return nil, fmt.Errorf("executor: record directory: %w", err)
+	}
+	if cfg.OutputDir, err = filepath.Abs(cfg.OutputDir); err != nil {
+		return nil, fmt.Errorf("executor: output directory: %w", err)
+	}
+	for _, dir := range [...]string{cfg.Dir, cfg.OutputDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("executor: %w", err)
+		}
+	}
+	locks, err := lockDirs(cfg.Dir, cfg.OutputDir)
 	if err != nil {
-		return nil, fmt.Errorf("executor: %w", err)
-	}
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = lock.Close()
-		return nil, fmt.Errorf("executor: another executor holds %s: %w", cfg.Dir, err)
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &Executor{cfg: cfg, lock: lock, ctx: ctx, cancel: cancel, sessions: map[uuid.UUID]*session{}, watching: map[string]bool{}}
-	if err := e.resume(); err != nil {
+	e := &Executor{
+		cfg: cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
+		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
+		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{},
+	}
+	if err := e.openRecords(); err != nil {
 		_ = e.Close()
 		return nil, err
 	}
 	return e, nil
+}
+
+func (e *Executor) openRecords() error {
+	tmp, err := os.CreateTemp(e.cfg.Dir, ".identity-*")
+	if err != nil {
+		return fmt.Errorf("executor: write identity: %w", err)
+	}
+	_, err = tmp.WriteString(e.identity)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), e.identityPath)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("executor: write identity: %w", err)
+	}
+	if err := e.removeOrphans(); err != nil {
+		return err
+	}
+	return e.resume()
+}
+
+// Lost closes when the executor finds an identity or a watched record unexpectedly gone.
+func (e *Executor) Lost() <-chan struct{} { return e.lost }
+
+// Err reports why the executor is lost, or nil if it has not found a loss.
+func (e *Executor) Err() error {
+	select {
+	case <-e.lost:
+		return e.lostErr
+	default:
+		return nil
+	}
+}
+
+func (e *Executor) lose(reason string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.lostErr == nil {
+		e.lostErr = fmt.Errorf("%w: %s: %s", ErrRecordDirLost, e.cfg.Dir, reason)
+		close(e.lost)
+		e.cancel()
+	}
+	return e.lostErr
+}
+
+func (e *Executor) checkIdentity() error {
+	if err := e.Err(); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(e.identityPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return e.lose(".identity is missing")
+	case errors.Is(err, syscall.ENOTDIR):
+		return e.lose("the record directory is no longer a directory")
+	case errors.Is(err, syscall.EISDIR):
+		return e.lose(".identity is no longer a file")
+	case err != nil:
+		return fmt.Errorf("executor: read identity: %w", err)
+	case string(data) != e.identity:
+		return e.lose(".identity changed")
+	}
+	return e.Err()
 }
 
 // toolwrapBeside is the supervisor binary in the directory of the executable self.
@@ -243,41 +346,28 @@ func (e *Executor) Close() error {
 	e.cancel()
 	e.mu.Unlock()
 	e.wg.Wait()
-	return e.lock.Close()
+	return closeLocks(e.locks)
 }
 
 func (e *Executor) resume() error {
-	entries, err := os.ReadDir(e.cfg.Dir)
-	if err != nil {
+	if err := visitSessionFiles(e.cfg.Dir, func(sid uuid.UUID, name string) error {
+		call, ok := strings.CutSuffix(name, ".json")
+		if !ok || validCall(call) != nil {
+			return nil
+		}
+		path := recordPath(e.cfg.Dir, sid, call)
+		rec, err := toolwrap.ReadRecord(path)
+		switch {
+		case err != nil || rec == nil:
+			e.cfg.Logf("executor: resume %s: %v", path, err)
+		case rec.State == toolwrap.StateStarting && !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
+			e.dropStarting(rec)
+		default:
+			e.follow(sid, call, nil)
+		}
+		return nil
+	}); err != nil {
 		return fmt.Errorf("executor: %w", err)
-	}
-	for _, entry := range entries {
-		sid, err := uuid.Parse(entry.Name())
-		if err != nil || !entry.IsDir() {
-			continue
-		}
-		files, err := os.ReadDir(sessionDir(e.cfg.Dir, sid))
-		if err != nil {
-			return fmt.Errorf("executor: %w", err)
-		}
-		for _, file := range files {
-			call, ok := strings.CutSuffix(file.Name(), ".json")
-			if !ok || validCall(call) != nil {
-				continue
-			}
-			path := recordPath(e.cfg.Dir, sid, call)
-			rec, err := toolwrap.ReadRecord(path)
-			if err != nil || rec == nil {
-				e.cfg.Logf("executor: resume %s: %v", path, err)
-				continue
-			}
-			switch {
-			case rec.State == toolwrap.StateStarting && !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
-				e.dropStarting(rec)
-			default:
-				e.follow(sid, call, nil)
-			}
-		}
 	}
 	return nil
 }
@@ -337,11 +427,14 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r Run) error {
+	s := e.session(r.Session)
+	defer s.mu.Unlock()
+	if err := e.checkIdentity(); err != nil {
+		return err
+	}
 	if err := validCall(r.Call); err != nil {
 		return err
 	}
-	s := e.session(r.Session)
-	defer s.mu.Unlock()
 	if err := e.observe(s, r.Session, r.Epoch); err != nil {
 		return err
 	}
@@ -360,7 +453,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	}
 	spec := toolwrap.Spec{
 		Session: r.Session, Call: r.Call, Epoch: r.Epoch, Record: path,
-		Output: outputPath(e.cfg.Dir, r.Session, r.Call), Argv: prog.Argv, Env: environ(r.Env),
+		Output: outputPath(e.cfg.OutputDir, r.Session, r.Call), Argv: prog.Argv, Env: environ(r.Env),
 		Dir: e.cfg.Workdir, User: e.cfg.User, Deadline: r.Deadline.Milliseconds(), Grace: e.cfg.Grace.Milliseconds(),
 	}
 	if err := os.MkdirAll(sessionDir(e.cfg.Dir, r.Session), 0o700); err != nil {
@@ -373,12 +466,12 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		}
 	}
 	if err := toolwrap.WriteRecord(path, &toolwrap.Record{State: toolwrap.StateStarting, Session: r.Session, Call: r.Call, Epoch: r.Epoch, Output: spec.Output}); err != nil {
-		e.removeCall(r.Session, r.Call)
+		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
 	sup, err := e.startToolwrap(ctx, &spec)
 	if err != nil {
-		e.removeCall(r.Session, r.Call)
+		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
@@ -390,13 +483,13 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	}
 	if err != nil {
 		sup.abort(e.cfg.Grace)
-		e.removeCall(r.Session, r.Call)
+		e.removeCall(r.Session, r.Call, spec.Output)
 		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
 	}
 	if err := sup.release(); err != nil {
 		sup.abort(e.cfg.Grace)
 		if rec, rerr := toolwrap.ReadRecord(path); rerr == nil && (rec == nil || rec.State == toolwrap.StateStarting || rec.Ended == toolwrap.EndedNotStarted) {
-			e.removeCall(r.Session, r.Call)
+			e.removeCall(r.Session, r.Call, spec.Output)
 			return fmt.Errorf("executor: toolwrap ended before it released %s, so the tool did not run: %w", r.Call, err)
 		}
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
@@ -416,11 +509,24 @@ func environ(env map[string]string) []string {
 }
 
 // removeCall deletes a call's record and files.
-func (e *Executor) removeCall(sid uuid.UUID, call string) {
-	for _, path := range []string{recordPath(e.cfg.Dir, sid, call), outputPath(e.cfg.Dir, sid, call), stdinPath(e.cfg.Dir, sid, call), logPath(e.cfg.Dir, sid, call)} {
+func (e *Executor) removeCall(sid uuid.UUID, call, output string) {
+	e.markRemoved(sid, call)
+	for _, path := range [...]string{recordPath(e.cfg.Dir, sid, call), output, stdinPath(e.cfg.Dir, sid, call), logPath(e.cfg.Dir, sid, call)} {
+		if path == "" {
+			continue
+		}
 		if err := toolwrap.RemoveFile(path); err != nil {
 			e.cfg.Logf("executor: %v", err)
 		}
+	}
+}
+
+func (e *Executor) markRemoved(sid uuid.UUID, call string) {
+	key := callKey{sid, call}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, followed := e.watching[key]; followed {
+		e.watching[key] = true
 	}
 }
 
@@ -564,11 +670,14 @@ func (s *supervisor) release() error {
 // call as cancelled, or, where toolwrap is gone, by itself. A call with no running process is
 // left as it is.
 func (e *Executor) Kill(ctx context.Context, k Kill) error {
+	s := e.session(k.Session)
+	defer s.mu.Unlock()
+	if err := e.checkIdentity(); err != nil {
+		return err
+	}
 	if err := validCall(k.Call); err != nil {
 		return err
 	}
-	s := e.session(k.Session)
-	defer s.mu.Unlock()
 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
 		return err
 	}
@@ -643,6 +752,9 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
 	defer s.mu.Unlock()
+	if err := e.checkIdentity(); err != nil {
+		return out, err
+	}
 	if err := e.observe(s, r.Session, r.Epoch); err != nil {
 		return out, err
 	}
@@ -687,7 +799,7 @@ func (e *Executor) dropStarting(rec *toolwrap.Record) {
 	if toolwrap.Alive(rec.PID, rec.Start) {
 		_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
 	}
-	e.removeCall(rec.Session, rec.Call)
+	e.removeCall(rec.Session, rec.Call, rec.Output)
 }
 
 // markLost records a call whose toolwrap and tool are both gone as exited: with its end unknown

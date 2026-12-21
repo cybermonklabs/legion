@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
@@ -31,9 +34,6 @@ func init() {
 	registerHarnessCommand(newHarnessExecutorCommand)
 	registerHarnessCommand(newHarnessMigrateCommand)
 }
-
-// localExecutor is the id of `run`'s executor when --executor-id names none.
-const localExecutor = "local"
 
 // driverFlags are the flags of every harness command that drives sessions.
 type driverFlags struct {
@@ -138,35 +138,23 @@ func executors(log *sessionlog.PG, local executor.Commander, localID string) fun
 
 // executorFlags are the flags of a harness command that runs tools.
 type executorFlags struct {
-	dir      string
-	workdir  string
-	toolwrap string
+	recordDir string
+	outputDir string
+	workdir   string
+	toolwrap  string
 }
 
 func (f *executorFlags) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.dir, "executor-dir", "", "the directory of the executor's call records, which no other executor may use; <user cache dir>/legion/harness/executor when empty")
+	kind := cmd.Name()
+	cachePath := "<user cache dir>/legion/harness/" + kind + "/<executor id>"
+	cmd.Flags().StringVar(&f.recordDir, "record-dir", "", "the executor's exclusive call-record directory; "+cachePath+"/records when empty. For speed, set it to tmpfs. On hosts using $XDG_RUNTIME_DIR or /dev/shm, keep it across logout with loginctl enable-linger or logind's RemoveIPC=no, as appropriate. If it disappears, the executor exits; restart it to settle its calls")
+	cmd.Flags().StringVar(&f.outputDir, "output-dir", "", "the executor's exclusive tool-output directory, on disk because output may exceed memory; "+cachePath+"/output when empty, whatever --record-dir names")
 	cmd.Flags().StringVar(&f.workdir, "workdir", "", "the directory each tool process starts in; the current directory when empty")
 	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
 }
 
 // open starts an executor that writes to log as id.
 func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) (*executor.Executor, error) {
-	dir := f.dir
-	if dir == "" {
-		cache, err := os.UserCacheDir()
-		if err != nil {
-			return nil, fmt.Errorf("--executor-dir names no directory and there is no user cache directory: %w", err)
-		}
-		dir = filepath.Join(cache, "legion", "harness", "executor")
-	}
-	workdir := f.workdir
-	if workdir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		workdir = wd
-	}
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -177,10 +165,85 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 		return nil, err
 	}
 	return executor.New(executor.Config{
-		ID: id, Dir: dir, Workdir: workdir, Toolwrap: f.toolwrap,
+		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Workdir: f.workdir, Toolwrap: f.toolwrap,
 		Resolve: registry.Resolver(self), Log: log, Start: procgroup.NoReaper,
 		Logf: func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 	})
+}
+
+func harnessCache(kind string) (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("locate the harness's user cache directory: %w", err)
+	}
+	return filepath.Join(cache, "legion", "harness", kind), nil
+}
+
+func executorPathID(id string) string {
+	if id == "." || id == ".." {
+		return strings.ReplaceAll(id, ".", "%2E")
+	}
+	return url.PathEscape(id)
+}
+
+func (f *executorFlags) directories(cache, id string) {
+	base := filepath.Join(cache, executorPathID(id))
+	if f.recordDir == "" {
+		f.recordDir = filepath.Join(base, "records")
+	}
+	if f.outputDir == "" {
+		f.outputDir = filepath.Join(base, "output")
+	}
+}
+
+func (f *executorFlags) absoluteWorkdir() error {
+	if f.workdir == "" {
+		f.workdir = "."
+	}
+	path, err := filepath.Abs(f.workdir)
+	if err == nil {
+		f.workdir = path
+	}
+	return err
+}
+
+// holdRunID reserves the ID independently of the directories the executor holds. Sessions
+// name the ID, so changing only the directory flags must not let two runs take the same one.
+func holdRunID(cache, requested, absWorkdir string) (string, *os.File, error) {
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		return "", nil, err
+	}
+	base, attempts := requested, 1
+	if base == "" {
+		digest := sha256.Sum256([]byte(absWorkdir))
+		base, attempts = fmt.Sprintf("local-%x", digest[:6]), 16
+	}
+	for n := range attempts {
+		id := base
+		if n != 0 {
+			id = fmt.Sprintf("%s-%d", base, n)
+		}
+		path := filepath.Join(cache, executorPathID(id)+".lock")
+		lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return "", nil, err
+		}
+		if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == nil {
+			return id, lock, nil
+		}
+		_ = lock.Close()
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return "", nil, fmt.Errorf("lock %s: %w", path, err)
+		}
+	}
+	if requested != "" {
+		return "", nil, fmt.Errorf("another harness run holds executor ID %q", requested)
+	}
+	return "", nil, fmt.Errorf("all 16 harness executor IDs for workdir %s are held", absWorkdir)
+}
+
+func lostExecutor(dir string, err error) error {
+	return fmt.Errorf("the executor lost its record directory %s: %w; start it again", dir, err)
 }
 
 // newHarnessRunCommand is `legion harness run`: the gateway, a driver and an executor in this
@@ -196,6 +259,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	var df driverFlags
 	var ef executorFlags
 	hf.register(cmd)
+	cmd.Flags().Lookup("executor-id").Usage = "the ID this run's executor goes by, which its sessions' workspaces name; local-<workdir hash>, or local-<workdir hash>-<n> while another run holds it, when empty. A session runs tools only while some run holds its executor ID; a session made by a second run answers its calls as not run once that run has stopped"
 	df.register(cmd)
 	ef.register(cmd)
 	registerHarnessConfig(cmd, &df.models, &hf)
@@ -228,9 +292,20 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if _, err := log.Migrate(ctx); err != nil {
 		return fmt.Errorf("bring the log's schema forward: %w", err)
 	}
-	if hf.executorID == "" {
-		hf.executorID = localExecutor
+	if err := ef.absoluteWorkdir(); err != nil {
+		return err
 	}
+	cache, err := harnessCache("run")
+	if err != nil {
+		return err
+	}
+	id, idLock, err := holdRunID(cache, hf.executorID, ef.workdir)
+	if err != nil {
+		return err
+	}
+	defer idLock.Close()
+	hf.executorID = id
+	ef.directories(cache, id)
 	ex, err := ef.open(log, hf.executorID, logger)
 	if err != nil {
 		return err
@@ -238,6 +313,13 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	defer ex.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	go func() {
+		select {
+		case <-ex.Lost():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 	})
@@ -257,10 +339,14 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	go func() { driven <- d.Run(driverCtx) }()
 	served := serveGateway(ctx, g, endpoint, stdin, stdout, logger)
 	stopDriver()
-	if err := <-driven; err != nil && served == nil {
-		return err
+	driverErr := <-driven
+	if err := ex.Err(); err != nil {
+		return lostExecutor(ef.recordDir, err)
 	}
-	return served
+	if served != nil {
+		return served
+	}
+	return driverErr
 }
 
 // newHarnessDriverCommand is `legion harness driver`: a driver alone, which drives every session
@@ -369,6 +455,16 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		return err
 	}
 	defer log.Close()
+	if err := ef.absoluteWorkdir(); err != nil {
+		return err
+	}
+	if ef.recordDir == "" || ef.outputDir == "" {
+		cache, err := harnessCache("executor")
+		if err != nil {
+			return err
+		}
+		ef.directories(cache, id)
+	}
 	ex, err := ef.open(log, id, logger)
 	if err != nil {
 		return err
@@ -391,18 +487,23 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	}
 	logger.Info("legion harness executor: serving", "id", id, "url", url)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	stopped := make(chan struct{})
-	go func() {
-		<-ctx.Done()
-		shut, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shut)
-		close(stopped)
-	}()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	case <-ex.Lost():
+	}
+	shut, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shut)
+	if err := ex.Err(); err != nil {
+		return lostExecutor(ef.recordDir, err)
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	<-stopped
 	return nil
 }
 

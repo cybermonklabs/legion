@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -37,13 +38,13 @@ const (
 // output in chunks as it grows and, once the call has ended, its result. exited, when not nil,
 // closes when this executor's own toolwrap child of the call has been reaped.
 func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
-	key := sid.String() + "/" + call
+	key := callKey{sid, call}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.watching[key] || e.ctx.Err() != nil {
+	if _, followed := e.watching[key]; followed || e.ctx.Err() != nil {
 		return
 	}
-	e.watching[key] = true
+	e.watching[key] = false
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
@@ -53,7 +54,7 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 			e.mu.Unlock()
 		}()
 		if err := e.followCall(sid, call, exited); err != nil && e.ctx.Err() == nil {
-			e.cfg.Logf("executor: follow %s: %v", key, err)
+			e.cfg.Logf("executor: follow %s/%s: %v", sid, call, err)
 		}
 	}()
 }
@@ -66,9 +67,19 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 	defer tick.Stop()
 	for {
 		rec, err := toolwrap.ReadRecord(path)
-		if err != nil || rec == nil {
+		if err != nil && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.EISDIR) {
 			return err
 		}
+		if rec == nil {
+			e.mu.Lock()
+			removed := e.watching[callKey{sid, call}]
+			e.mu.Unlock()
+			if removed {
+				return nil
+			}
+			return e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
+		}
+		out.path = rec.Output
 		out.epoch = rec.Epoch
 		if rec.State == toolwrap.StateExited {
 			return out.finish(rec)
@@ -125,6 +136,7 @@ type output struct {
 	sid   uuid.UUID
 	call  string
 	epoch int64
+	path  string
 	file  *os.File
 	off   int64
 	sent  int
@@ -142,7 +154,7 @@ func (o *output) open() (bool, error) {
 	if o.file != nil {
 		return true, nil
 	}
-	f, err := os.Open(outputPath(o.e.cfg.Dir, o.sid, o.call))
+	f, err := os.Open(o.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -258,7 +270,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
 		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))
 	}
-	o.e.removeCall(o.sid, o.call)
+	o.e.removeCall(o.sid, o.call, rec.Output)
 	return nil
 }
 
