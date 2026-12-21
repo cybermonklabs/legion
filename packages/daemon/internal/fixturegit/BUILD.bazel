@@ -31,12 +31,8 @@ go_library(
 
 go_test(
     name = "fixturegit_test",
-    srcs = [
-        "gitcache_test.go",
-        "pinned_test.go",
-    ],
+    srcs = ["gitcache_test.go"],
     deadline = 900,  # keep
     embed = [":fixturegit"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
 )

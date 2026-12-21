@@ -30,23 +30,26 @@ func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 			t.Fatalf("%s: the rebuild answered %q, want the refusal in the words of an edit alone", name, text)
 		}
 	}
+	edit := func(meanwhile func()) (*lossCheck, error) {
+		return attemptRebuild(service, artifactID, capRebuildEdit, meanwhile)
+	}
 
 	gone := registerProcess(t, service.store, service.buildCommit)
-	_, err := attemptEditRebuild(service, artifactID, func() {})
+	_, err := edit(func() {})
 	refused("a live process that is no member", err, roomUnanswered, editAfterAnswer)
 	gone()
 	gone = registerProcess(t, service.store, service.buildCommit+"-next")
-	_, err = attemptEditRebuild(service, artifactID, func() {})
+	_, err = edit(func() {})
 	refused("a live process of another build", err, roomOtherBuild, editAfterDeploy)
 	gone()
 
 	// A rebuild that starts after the write's read: one that starts before it refuses the read
 	// itself (refuseIfRebuilding).
-	_, err = attemptEditRebuild(service, artifactID, func() { service.rebuilding.Store(artifactID, struct{}{}) })
+	_, err = edit(func() { service.rebuilding.Store(artifactID, struct{}{}) })
 	refused("another rebuild of the document", err, roomRebuilding, readThenEdit)
 	service.rebuilding.Delete(artifactID)
 
-	kept, err := attemptEditRebuild(service, artifactID, func() {})
+	kept, err := edit(func() {})
 	if err != nil {
 		t.Fatalf("with no room anywhere the rebuild answered %v, want it stored", err)
 	}
@@ -63,29 +66,4 @@ func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 	if len(retired) == 0 {
 		t.Fatal("the rebuild stored no retired client, want the replaced history's")
 	}
-}
-
-// attemptEditRebuild calls rebuildUpload, for an edit, on artifactID's document inside a joined
-// write of service, after a cold read of it, and runs meanwhile between that read and the
-// rebuild. The write carries a record of inserted text, as an edit's batch leaves one
-// (recordInsertedText); kept is what it carries once the rebuild has returned.
-func attemptEditRebuild(service *Service, artifactID string, meanwhile func()) (kept *lossCheck, err error) {
-	err = joinedWrite(service, func(ctx context.Context) error {
-		op, err := service.openLiveOperation(ctx, artifactID)
-		if err != nil {
-			return err
-		}
-		defer op.abandon()
-		meanwhile()
-		valid, err := service.readForkTree(op.fork)
-		if err != nil {
-			return err
-		}
-		op.write.loss = &lossCheck{client: op.write.clientID}
-		op.capRebuild = capRebuildEdit
-		_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
-		kept = op.write.loss
-		return err
-	})
-	return kept, err
 }

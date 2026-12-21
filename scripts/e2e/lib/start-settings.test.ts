@@ -2676,18 +2676,19 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // Two sources no reading of this tree can follow, by design. plan-pointer-drive.sh reads a
-  // stand-in's recorded arguments back with eval. dispatch-spec-job-container.sh is the body a
-  // Job's container runs with `bash -c` (dispatch-spec-job.sh writes it into the manifest), from
-  // the root of the tree the Job checked out, so the ci-tools.sh it sources by a relative path is
-  // that tree's, and the script has no file of its own there to name it by. The scan refuses each
-  // by name, and those refusals, exactly as the scan writes them but for their lines
-  // (withoutLines), are all it may refuse: a new refusal anywhere, in those scripts too, fails this
-  // row, and so does either one once it no longer occurs.
-  test("every library a script of scripts/e2e sources can be read, but for the two sources named here", () => {
+  // The scan cannot read these lines:
+  // plan-pointer-drive.sh evals arg.txt, the composer's whole --append-system-prompt argument
+  // as shell text, to split it into words.
+  // host-tools.sh's host_tool runs "$program" only after host_tool_end answers a path whose last
+  // component is mise, so it names neither `source` nor `.` and asks mise which program a shim names.
+  // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
+  // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
+  // there to name that path by.
+  test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
         "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
+        'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );
