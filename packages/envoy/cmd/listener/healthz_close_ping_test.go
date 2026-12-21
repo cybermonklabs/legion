@@ -21,9 +21,9 @@ import (
 
 // checkedBucket is a cache whose Ping is its watcher's check of its bucket (kvwatch.Watcher.Check),
 // the read of the bucket's stream every cache's Ping makes first, and whose watcher, never
-// started, has no end of its own to report (WatchErr): so /healthz's answer for it is the ping's
-// answer alone, whatever the close the row makes does to the watchers of the other caches. /healthz
-// calls no other method of a cache.
+// started, has no end of its own to report (WatchErr) and no read that has not completed
+// (ReadErr): so /healthz's answer for it is the ping's answer alone, whatever the close the row
+// makes does to the watchers of the other caches. /healthz calls no other method of a cache.
 type checkedBucket struct {
 	kvCache
 	watcher *kvwatch.Watcher
@@ -31,6 +31,7 @@ type checkedBucket struct {
 
 func (c checkedBucket) WatchErr() error { return nil }
 func (c checkedBucket) Ping() error     { return c.watcher.Check() }
+func (c checkedBucket) ReadErr() error  { return nil }
 
 // A KV ping the close of a running client's connection cut off keeps /healthz
 // 503 unhealthy. The ping reads its bucket's stream (bus.KeyValue.ReadStreamState), which takes the
