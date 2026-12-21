@@ -48,7 +48,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 		if !ok {
 			return ghPrivateGraphQL{}, false
 		}
-		fields, ok = privateGraphQLJSON(text)
+		fields, ok = DecodeGhGraphQLJSONBody(text)
 		if !ok {
 			return ghPrivateGraphQL{}, false
 		}
@@ -144,7 +144,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 			variables = value
 		case string:
 			// A server can decode JSON carried in a variables string. Scan the decoded strings, too.
-			variables, ok = privateGraphQLJSON(value)
+			variables, ok = DecodeGhGraphQLJSONBody(value)
 			if !ok {
 				return ghPrivateGraphQL{}, false
 			}
@@ -275,21 +275,25 @@ func privateGraphQLArrayObject(fields map[string]any, name, property string) (ma
 
 const privateGraphQLDepth = 128
 
-// GitHub uses the last JSON value of a repeated key to select operations and resolve
-// variables. The separate text scan still checks every value sent to GitHub.
-func privateGraphQLJSON(text string) (map[string]any, bool) {
+// DecodeGhGraphQLJSONBody keeps the last value of repeated keys as GitHub's GraphQL endpoint does.
+// The separate text scan still checks every value sent to GitHub.
+func DecodeGhGraphQLJSONBody(text string) (map[string]any, bool) {
+	return decodeGhJSONBody(text, true)
+}
+
+func decodeGhJSONBody(text string, allowDuplicateKeys bool) (map[string]any, bool) {
 	if !utf8.ValidString(text) {
 		return nil, false
 	}
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()
-	value, ok := privateGraphQLJSONValue(dec, 0)
+	value, ok := ghJSONValue(dec, 0, allowDuplicateKeys)
 	fields, object := value.(map[string]any)
 	_, end := dec.Token()
 	return fields, ok && object && end == io.EOF
 }
 
-func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
+func ghJSONValue(dec *json.Decoder, depth int, allowDuplicateKeys bool) (any, bool) {
 	if depth > privateGraphQLDepth {
 		return nil, false
 	}
@@ -306,7 +310,12 @@ func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
 			if err != nil || !ok {
 				return nil, false
 			}
-			value, ok := privateGraphQLJSONValue(dec, depth+1)
+			if !allowDuplicateKeys {
+				if _, duplicate := object[name]; duplicate {
+					return nil, false
+				}
+			}
+			value, ok := ghJSONValue(dec, depth+1, allowDuplicateKeys)
 			if !ok {
 				return nil, false
 			}
@@ -317,7 +326,7 @@ func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
 	case json.Delim('['):
 		var array []any
 		for dec.More() {
-			value, ok := privateGraphQLJSONValue(dec, depth+1)
+			value, ok := ghJSONValue(dec, depth+1, allowDuplicateKeys)
 			if !ok {
 				return nil, false
 			}

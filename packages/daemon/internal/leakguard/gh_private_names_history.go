@@ -116,7 +116,8 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 		if !ok {
 			return nil, unreadablePrivateHistoryContent()
 		}
-		fields, ok := privateGraphQLJSON(text)
+		// The GraphQL duplicate-key behavior does not establish what REST decodes.
+		fields, ok := decodeGhJSONBody(text, false)
 		if !ok {
 			return nil, unreadablePrivateHistoryContent()
 		}
@@ -145,7 +146,7 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 	return []Record{{Label: "the gh call's decoded history content", Text: decoded}}, nil
 }
 
-func (op ghPrivateOperation) commitAdditions(variables map[string]any, unprovenVariables bool) ([]Record, error) {
+func (op GhGraphQLOperation) commitAdditions(variables map[string]any, unprovenVariables bool) ([]Record, error) {
 	var records []Record
 	ok := op.visitFields(variables, func(field string, args map[string]any) bool {
 		if field != ghCreateCommitOnBranch {

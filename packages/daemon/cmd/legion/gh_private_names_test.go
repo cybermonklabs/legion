@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
@@ -501,6 +505,10 @@ regex = '''^zebracorn[-]fixture$'''
 	const duplicateMutation = `mutation M($id:ID!,$title:String!){createIssue(input:{repositoryId:$id,title:$title}){issue{id}}}`
 	const blockMutation = `mutation { createIssue(input:{repositoryId:"` + protectedID +
 		`",labelIds:["""example\"""""],title:"""` + "\r\n  " + fakePrivateName + "\r\n" + `"""}){issue{id}} }`
+	const fragmentWithBlock = `fragment F on Repository { issues(labels: ["""a`
+	const mutationAfterFragment = `""""""y"]) { totalCount } }
+mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + fakePrivateName + `"}) { issue { repository { ...F } } } }
+# """]) { totalCount } } query { viewer { login } }`
 	const duplicateVariables = `,"variables":{"id":"R_kgDOOther","id":"` + protectedID + `","title":"` + fakePrivateName + `"}`
 	for _, tc := range []struct {
 		name, body, diagnostic string
@@ -512,6 +520,10 @@ regex = '''^zebracorn[-]fixture$'''
 		{"block string read", `{"query":` + graphQLQueryJSON(t, intro+
 			` nodes(ids:["""example\""""I_Fixture"]) @skip(if:true) {id} }`) + `}`, "", false},
 		{"block string mutation", `{"query":` + graphQLQueryJSON(t, blockMutation) + `}`, "private-name rules match", true},
+		{"six quotes before mutation", `{"query":` + graphQLQueryJSON(t, fragmentWithBlock+mutationAfterFragment) + `}`,
+			"private-name rules match", true},
+		{"backslash six quotes before mutation", `{"query":` + graphQLQueryJSON(t, fragmentWithBlock+`\`+mutationAfterFragment) + `}`,
+			"private-name rules match", true},
 		{"unterminated block string mutation", `{"query":` + graphQLQueryJSON(t, `mutation { createIssue(input:{title:"""`+fakePrivateName) +
 			`}`, "cannot read the GraphQL request", false},
 	} {
@@ -566,8 +578,8 @@ func TestLegionGhDistinguishesLookupFromStdinMutation(t *testing.T) {
 		"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/other"}]}}`,
 	}
 	const id = "R_kgDOOutside"
-	const body = `{"query":"mutation($id:ID!,$title:String!){createIssue(input:{repositoryId:$id,title:$title}){issue{id}}}",` +
-		`"variables":{"id":"` + id + `","title":"` + fakePrivateName + `"}}` + "\n\n"
+	const body = `{"query":"query PrivateNamesRepositories($id:ID!){node(id:$id){id}} mutation Write($id:ID!,$title:String!){createIssue(input:{repositoryId:$id,title:$title}){issue{id}}}",` +
+		`"operationName":"Write","variables":{"id":"` + id + `","title":"` + fakePrivateName + `"}}` + "\n\n"
 	code, sent, stderr := run(t, env, body, "api", "graphql", "--input", "-")
 	if code != 0 || sent != "api graphql --input -\n"+body || stderr != "" {
 		t.Errorf("exit %d, sent %q, stderr %q; want the original mutation forwarded on stdin", code, sent, stderr)
@@ -577,7 +589,30 @@ func TestLegionGhDistinguishesLookupFromStdinMutation(t *testing.T) {
 	}
 }
 
-// The stand-in records only the final call, not help or visibility reads.
+func TestLegionGhLookupFixtureReadsFormattedJSON(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	record := filepath.Join(t.TempDir(), "lookup")
+	const response = `{"data":{"nodes":[]}}`
+	const body = `{
+  "query": "query PrivateNamesRepositories($ids:[ID!]!){nodes(ids:$ids){id}}",
+  "variables": {"ids":[]}
+}
+`
+	env := map[string]string{
+		"PRIVATE_NAMES_GITLEAKS_CONFIG": filepath.Join(t.TempDir(), "absent.toml"),
+		"GH_STANDIN_NODE_RECORD":        record,
+		"GH_STANDIN_NODE_RESPONSE":      response,
+	}
+	if code, sent, stderr := run(t, env, body, "api", "graphql", "--input", "-"); code != 0 || sent != response+"\n" || stderr != "" {
+		t.Errorf("exit %d, sent %q, stderr %q; want the lookup response", code, sent, stderr)
+	}
+	if got := readRecord(t, record); got != body {
+		t.Errorf("lookup %q; want the original JSON, including whitespace", got)
+	}
+}
+
+// privateNamesGh keeps destination lookups separate from the forwarded request.
 func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[string]string, string, ...string) (int, string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -593,7 +628,7 @@ func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[str
 		t.Fatal(err)
 	}
 	stub := filepath.Join(t.TempDir(), "gh")
-	const record = `
+	record := `
 if [ -n "${GH_STANDIN_REPLACE_BODY:-}" ]; then
   printf '%s\n' '` + fakePrivateName + `' >"$GH_STANDIN_REPLACE_BODY"
   for arg; do
@@ -602,22 +637,7 @@ if [ -n "${GH_STANDIN_REPLACE_BODY:-}" ]; then
   exit 1
 fi
 if [ "$*" = 'api graphql --input -' ]; then
-  payload=$(cat && printf '.') || exit 1
-  payload=${payload%.}
-  case "$payload" in
-    '{"query":"query PrivateNamesRepositories('*)
-      printf '%s' "$payload" >>"${GH_STANDIN_NODE_RECORD:?missing lookup fixture}"
-      response=$GH_STANDIN_NODE_RESPONSE
-      if [ -n "${GH_STANDIN_OUTSIDE_NODE_ID:-}" ]; then
-        case "$payload" in
-          *"\"$GH_STANDIN_OUTSIDE_NODE_ID\""*) response=$GH_STANDIN_OUTSIDE_NODE_RESPONSE ;;
-        esac
-      fi
-      printf '%s\n' "$response"
-      ;;
-    *) printf '%s\n%s' "$*" "$payload" ;;
-  esac
-  exit 0
+  exec ` + shellWord(legionCopy(t)) + ` --test-private-names-graphql-stdin
 fi
 printf '%s\n' "$*"
 cat
@@ -638,6 +658,47 @@ cat
 		}
 		return legionGhIn(t, t.TempDir(), env, stdin, args...)
 	}
+}
+
+func privateNamesGraphQLStdin() error {
+	payload, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return err
+	}
+	request, ok := leakguard.DecodeGhGraphQLJSONBody(string(payload))
+	if !ok {
+		return fmt.Errorf("GraphQL stand-in could not read the JSON request")
+	}
+	query, _ := request["query"].(string)
+	name, _ := request["operationName"].(string)
+	op, ok := leakguard.SelectGhGraphQLOperation(query, name)
+	if !ok {
+		return fmt.Errorf("GraphQL stand-in could not identify the selected operation")
+	}
+	if op.Kind != "query" || op.Name != "PrivateNamesRepositories" {
+		_, err := fmt.Fprintf(os.Stdout, "api graphql --input -\n%s", payload)
+		return err
+	}
+	file, err := os.OpenFile(os.Getenv("GH_STANDIN_NODE_RECORD"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(payload)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	response := os.Getenv("GH_STANDIN_NODE_RESPONSE")
+	variables, _ := request["variables"].(map[string]any)
+	ids, _ := variables["ids"].([]any)
+	if id := os.Getenv("GH_STANDIN_OUTSIDE_NODE_ID"); id != "" && slices.Contains(ids, any(id)) {
+		response = os.Getenv("GH_STANDIN_OUTSIDE_NODE_RESPONSE")
+	}
+	_, err = fmt.Fprintln(os.Stdout, response)
+	return err
 }
 
 func writeGhPrivateNamesTestFile(t *testing.T, path, text string) string {

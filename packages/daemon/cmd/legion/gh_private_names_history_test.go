@@ -138,6 +138,19 @@ func TestLegionGhChecksPrivateNamesBeforeWritingHistory(t *testing.T) {
 	}
 }
 
+func TestLegionGhRefusesDuplicateRESTHistoryKeys(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	body := `{"message":"Add contents","content":"` + base64.StdEncoding.EncodeToString([]byte(fakePrivateName)) +
+		`","content":"Y2xlYW4="}`
+	code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, body,
+		"api", "repos/cybermonklabs/legion/contents/docs/example.md", "-X", "PUT", "--input", "-")
+	if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the history content") {
+		t.Errorf("duplicate REST content: exit %d, sent %q, stderr %q; want a refusal before the write", code, sent, stderr)
+	}
+}
+
 func TestLegionGhChecksPrivateNamesBeforeReverting(t *testing.T) {
 	t.Parallel()
 	run := privateNamesGh(t)

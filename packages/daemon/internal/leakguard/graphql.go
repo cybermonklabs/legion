@@ -210,24 +210,30 @@ func graphQLHex(digits string) (rune, bool) {
 	return rune(value), true
 }
 
-// graphQLBlockString is the value of the block string whose text, past its opening `"""`, begins
-// s, and the length of that text with its closing `"""`. Its raw text is every character up to
-// that close, with each `\"""` read as `"""`.
+// graphQLBlockString decodes the text after the opening triple quote and returns its width
+// including the closing delimiter. As in graphql-ruby's BLOCK_STRING_REGEXP, an escaped run
+// of exactly three quotes does not close the block. A run of five or more keeps two quotes
+// in the value and closes on the next three.
+// https://github.com/rmosolgo/graphql-ruby/blob/master/lib/graphql/language/lexer.rb
 func graphQLBlockString(s string) (string, int, bool) {
 	for i := 0; i < len(s); {
-		switch {
-		case strings.HasPrefix(s[i:], `\"""`):
-			if next := i + len(`\"""`); next < len(s) && s[next] == '"' {
-				// GitHub leaves the backslash in the value and closes at the first three quotes.
-				i++
-				continue
-			}
-			i += len(`\"""`)
-		case strings.HasPrefix(s[i:], `"""`):
-			return graphQLBlockValue(strings.ReplaceAll(s[:i], `\"""`, `"""`)), i + len(`"""`), true
-		default:
+		if s[i] != '"' {
 			i++
+			continue
 		}
+		end := i + 1
+		for end-i < 5 && end < len(s) && s[end] == '"' {
+			end++
+		}
+		switch run := end - i; {
+		case run == 3 && i > 0 && s[i-1] == '\\':
+		case run >= 5:
+			i += 2
+			fallthrough
+		case run >= 3:
+			return graphQLBlockValue(strings.ReplaceAll(s[:i], `\"""`, `"""`)), i + 3, true
+		}
+		i = end
 	}
 	return "", 0, false
 }

@@ -24,6 +24,7 @@ For REST fields that use a placeholder, supply the complete text with `--raw-fie
 It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
 For duplicate keys in a GraphQL JSON body, the wrapper uses the last value to select the operation and resolve its destinations, as GitHub does.
 It reads GraphQL block strings with GitHub's delimiters and the GraphQL specification's whitespace rules.
+When at least five quotes end a block string, GitHub keeps the first two in the value and closes the block on the next three.
 It refuses a GraphQL call if it cannot identify the operation.
 On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
 It refuses an explicitly named Legion repository without a read.

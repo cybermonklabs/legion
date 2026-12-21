@@ -49,11 +49,11 @@ func (g *Guard) checkPrivateGraphQL(ctx context.Context, req GhRequest, sent *Gh
 	if !ok {
 		return unreadablePrivateGraphQL()
 	}
-	op, ok := selectedPrivateOperation(body.query, body.operation)
+	op, ok := SelectGhGraphQLOperation(body.query, body.operation)
 	if !ok {
 		return unreadablePrivateGraphQL()
 	}
-	if op.kind != "mutation" {
+	if op.Kind != "mutation" {
 		return nil
 	}
 	rules, problem := privateNamesRules(g.base())
