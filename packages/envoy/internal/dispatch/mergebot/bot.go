@@ -165,6 +165,7 @@ type Bot struct {
 	// pending keeps every judged evaluation in order until its group record succeeds.
 	pending        map[string][]evaluated
 	passes         map[string]time.Time
+	confirmed      map[string]readinessConfirmation
 	dropped        map[string]int
 	nextEvaluation uint64
 
@@ -235,11 +236,17 @@ type evaluated struct {
 	evaluation mergewindow.Evaluation
 }
 
+type readinessConfirmation struct {
+	input   string
+	started time.Time
+}
+
 func (b *Bot) init() {
 	b.once.Do(func() {
 		b.wake = make(chan struct{}, 1)
 		b.pending = map[string][]evaluated{}
 		b.passes = map[string]time.Time{}
+		b.confirmed = map[string]readinessConfirmation{}
 		b.lastSeen, b.latest, b.outcomes = map[string]time.Time{}, map[string]evaluated{}, map[string]*outcomeState{}
 	})
 }
@@ -304,6 +311,42 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Lock()
 	b.passes[repo] = at
 	b.mu.Unlock()
+}
+
+// OnReadinessConfirmed records the coverage of an unchanged evaluation without
+// refreshing an evaluation made from different inputs. It performs no I/O.
+func (b *Bot) OnReadinessConfirmed(repo, input string, started time.Time) {
+	if b.Modes.Of(repo) == ModeOff || input == "" || started.IsZero() {
+		return
+	}
+	b.init()
+	b.mu.Lock()
+	prev := b.confirmed[repo]
+	if prev.started.After(started) || prev.started.Equal(started) && prev.input == input {
+		b.mu.Unlock()
+		return
+	}
+	b.confirmed[repo] = readinessConfirmation{input: input, started: started}
+	b.mu.Unlock()
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *Bot) readinessCurrent(repo string, seen *evaluated) bool {
+	now := b.now()
+	if seen.snapshot.ReadinessCurrent(now) {
+		return true
+	}
+	if seen.snapshot.Unread != "" || seen.evaluation.InputFingerprint == "" {
+		return false
+	}
+	b.mu.Lock()
+	confirmed := b.confirmed[repo]
+	b.mu.Unlock()
+	return confirmed.input == seen.evaluation.InputFingerprint &&
+		now.Sub(confirmed.started) <= mergewindow.GitHubReadBound
 }
 
 // Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
@@ -418,7 +461,8 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	// allocation failure supersedes this process's previous snapshot but contributes no record of
 	// its own. Keeping it as latest prevents an old local judgement from being reused on the next
 	// recheck.
-	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
+	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
+		!b.readinessCurrent(repo, &seen) {
 		return true
 	}
 	log := b.log().With("repo", repo)
@@ -464,6 +508,9 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			return false, "left out of the group: " + string(group.LeftOut[i].Reason), true
 		}
 		return false, "", false
+	}
+	if !b.readinessCurrent(repo, &seen) {
+		return true
 	}
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {

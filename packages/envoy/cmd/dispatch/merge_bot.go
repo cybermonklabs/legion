@@ -46,9 +46,10 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			}
 			return snapshot, err
 		},
-		OnEvaluation:   bot.OnEvaluation,
-		OnPass:         bot.OnPass,
-		WantsJudgement: bot.WantsJudgement,
+		OnEvaluation:         bot.OnEvaluation,
+		OnPass:               bot.OnPass,
+		OnReadinessConfirmed: bot.OnReadinessConfirmed,
+		WantsJudgement:       bot.WantsJudgement,
 	}
 }
 

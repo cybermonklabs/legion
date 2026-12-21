@@ -261,6 +261,9 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 // own context (unitContext), with its merge's credential minted before its journal row and its
 // posts (PrepareMerge).
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
+	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		return false, "", nil
+	}
 	// The change lists are read first, so the reads of main and of the members below are the last
 	// reads before the post and the merge. A unit whose change list cannot be read writes nothing
 	// and waits for a later step: no merge takes a profile its read did not decide.
@@ -340,11 +343,17 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
+	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		return false, "", nil
+	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {
 		return false, "", err
 	}
 	for _, m := range unit {
+		if !l.b.readinessCurrent(l.s.Repo, &seen) {
+			return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
+		}
 		// A sweep's later read of this head must not take it as clear on what it read before.
 		delete(l.b.sweep[l.s.Repo], m.Head)
 		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
@@ -353,6 +362,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
+	}
+	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
 	}
 	if stack {
 		return l.mergeStack(ctx, unit, id, mainAt, workflows)

@@ -107,6 +107,12 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	return s
 }
 
+// ReadinessCurrent says whether a cached snapshot still has complete coverage at now.
+func (s *Snapshot) ReadinessCurrent(now time.Time) bool {
+	return s.Unread == "" && s.GitHubReadinessCompleteAt != nil &&
+		now.Sub(*s.GitHubReadinessCompleteAt) <= GitHubReadBound
+}
+
 // notReadYet is Snapshot.Unread for a repository with no complete read.
 const notReadYet = "GitHub not read yet"
 

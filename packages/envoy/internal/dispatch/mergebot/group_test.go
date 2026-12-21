@@ -78,10 +78,11 @@ func freeAdmission(p mergewindow.PullRequest) mergewindow.Admission {
 // botInput is one pass of the window as the bot reads it: prs with an admission each, every
 // issue's results passing, and the configured maximum group size.
 func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
+	stamp := botPassAt
 	in := mergebot.Input{
 		Repo: botRepo, ID: uuid.MustParse("019404f0-0000-7000-8000-00000000007a"), Now: botPassAt, Mode: mergebot.ModePrint,
 		Snapshot: mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
-			RequiredChecks: botRequired, PullRequests: prs},
+			RequiredChecks: botRequired, PullRequests: prs, GitHubReadinessCompleteAt: &stamp},
 		Evaluation: mergewindow.Evaluation{PassAt: botPassAt},
 		Results:    map[int]mergebot.IssueResults{},
 		Size:       size,

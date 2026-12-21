@@ -25,7 +25,8 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 // ready and names no member.
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged bool) {
 	seen, found := b.latest[s.Repo]
-	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
+	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
+		seen.evaluation.InputFingerprint == "" || !b.readinessCurrent(s.Repo, &seen) {
 		return nil, false, false
 	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
@@ -90,6 +91,9 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if r := Ready(pr, admission, results, seen.snapshot.DefaultBranch, bases[pr.BaseRef]); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 		}
+	}
+	if !b.readinessCurrent(s.Repo, &seen) {
+		return nil, false, false
 	}
 	return notReady, len(notReady) == 0, true
 }

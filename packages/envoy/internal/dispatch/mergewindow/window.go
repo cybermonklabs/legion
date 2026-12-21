@@ -798,16 +798,15 @@ func (w *window) unreadFact(q int) (string, string) {
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
-// judge is subject i's verdict before subjects at a shared head are combined. A subject of a
-// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way regardless of any hold,
-// with the repository's unread-since text first so the title remains stable. A repository not
-// read yet is Not judged within the bound; a queued subject stays queued either way.
+// judge is subject i's verdict before subjects at a shared head are combined. A queued
+// subject stays queued. After the outage bound a native window gives way, but the Legion
+// bot route reports an unread verdict rather than publishing a success.
 func (w *window) judge(i int, a Answers) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && !w.s.GiveWay {
+	if w.s.Unread != "" && (!w.s.GiveWay || w.s.Producer.Bot) {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
 	}
 	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {

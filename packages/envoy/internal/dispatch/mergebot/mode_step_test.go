@@ -98,6 +98,7 @@ func TestMergeBotExpiresAnEvaluationWithoutAnotherWindowPass(t *testing.T) {
 	}
 	in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
 	in.Evaluation.Judgement = 1
+	in.Evaluation.InputFingerprint = "unchanged-window"
 	in.Snapshot.GitHubReadinessCompleteAt = &started
 	bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
 	bot.Step(t.Context())
@@ -110,11 +111,14 @@ func TestMergeBotExpiresAnEvaluationWithoutAnotherWindowPass(t *testing.T) {
 		t.Fatalf("the cached evaluation admitted work after expiry: %+v", store.groups)
 	}
 	complete := now
-	in.Snapshot.GitHubReadinessCompleteAt = &complete
-	in.Evaluation.Judgement++
-	bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
+	bot.OnReadinessConfirmed(botRepo, "different-window", complete)
+	bot.Step(t.Context())
+	if len(store.groups) != 1 {
+		t.Fatalf("coverage for another input renewed the cached evaluation: %+v", store.groups)
+	}
+	bot.OnReadinessConfirmed(botRepo, "unchanged-window", complete)
 	bot.Step(t.Context())
 	if len(store.groups) != 2 || len(store.groups[1].Members) != 1 {
-		t.Fatalf("a fresh evaluated sweep did not restore admission: %+v", store.groups)
+		t.Fatalf("a complete sweep of the same input did not restore admission: %+v", store.groups)
 	}
 }
