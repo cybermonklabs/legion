@@ -339,9 +339,17 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 		output                          output
 		badBEP, missingRecord, badIndex bool
 		oversized                       bool
+		resultStatuses                  []string
+		summaryStatus                   string
 	}{
 		{name: "case-bearing log has no stream", why: "case-bearing runner output has no recognized structured case report",
 			output: output{name: "test.log", body: "=== RUN   TestHidden\n"}},
+		{name: "failed target with no case stream", why: "case-bearing runner output has no recognized structured case report",
+			output: output{name: "test.log", body: "=== RUN   TestHidden\n"}, resultStatuses: []string{"FAILED"}, summaryStatus: "FAILED"},
+		{name: "timed-out target with missing test log", why: "read test.log",
+			output: output{name: "test.log", missing: true}, resultStatuses: []string{"TIMEOUT"}, summaryStatus: "TIMEOUT"},
+		{name: "flaky target with unreadable retry cases keeps its failed attempt", why: "case-bearing runner output has no recognized structured case report",
+			output: output{name: "test.log", body: "=== RUN   TestHidden\n"}, resultStatuses: []string{"FAILED", "PASSED"}, summaryStatus: "FLAKY"},
 		{name: "empty harness stream", why: "empty Go", output: output{name: goOutput}},
 		{name: "empty associated stream", why: "empty Go", kind: "go_test rule", index: association},
 		{name: "empty Playwright stream", why: "malformed Playwright JSON", output: output{name: playwrightOutput}},
@@ -368,48 +376,57 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			directory, unit, commit := row.fixture, "test-arm64-4", "00cb4c43060d05ba0efdead67b2947a3a7eaf28c"
-			withheld, want := bad, healthy
+			unknownTarget, want := bad, healthy
 			if directory != "" {
-				withheld = "//.github/actions/setup-bazel:remote_cache_test"
+				unknownTarget = "//.github/actions/setup-bazel:remote_cache_test"
 				want = map[string]string{"//.github/scripts:check_ci_tools": "PASSED", "//.github/scripts:workflow_expressions_test": "FAILED"}
 			} else {
 				directory = t.TempDir()
 				var bep, records strings.Builder
-				addTarget := func(label, kind string, out output) {
-					id := fmt.Sprintf(`{"label":%q,"configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":1}`, label)
+				addTarget := func(label, kind string, out output, statuses []string, summaryStatus string) {
+					if len(statuses) == 0 {
+						statuses, summaryStatus = []string{"PASSED"}, "PASSED"
+					}
 					if kind == "" {
 						kind = "sh_test rule"
 					}
 					fmt.Fprintf(&bep, `{"id":{"targetConfigured":{"label":%q}},"configured":{"targetKind":%q}}`+"\n", label, kind)
-					outputs := "[]"
-					if out.name != "" {
-						_, target, _ := strings.Cut(label, ":")
-						rel := "example/" + target + "/" + out.name
-						outputs = fmt.Sprintf(`[{"name":%q,"uri":%q}]`, out.name, "file:///captured/testlogs/"+rel)
-						if !out.missing {
-							path := filepath.Join(directory, "testlogs", rel)
-							if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-								t.Fatal(err)
+					for i, status := range statuses {
+						id := fmt.Sprintf(`{"label":%q,"configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":%d}`, label, i+1)
+						attemptOutput := out
+						if i < len(statuses)-1 {
+							attemptOutput = output{name: playwrightOutput, body: playwright}
+						}
+						outputs := "[]"
+						if attemptOutput.name != "" {
+							_, target, _ := strings.Cut(label, ":")
+							rel := fmt.Sprintf("example/%s/attempt-%d/%s", target, i+1, attemptOutput.name)
+							outputs = fmt.Sprintf(`[{"name":%q,"uri":%q}]`, attemptOutput.name, "file:///captured/testlogs/"+rel)
+							if !attemptOutput.missing {
+								path := filepath.Join(directory, "testlogs", rel)
+								if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+									t.Fatal(err)
+								}
+								writeFile(t, path, attemptOutput.body)
 							}
-							writeFile(t, path, out.body)
+						}
+						fmt.Fprintf(&bep, `{"id":{"testResult":%s},"testResult":{"status":%q,"testActionOutput":%s}}`+"\n", id, status, outputs)
+						if label != bad || !row.missingRecord {
+							fmt.Fprintf(&records, `{"id":%s,"status":%q}`+"\n", id, status)
 						}
 					}
-					fmt.Fprintf(&bep, `{"id":{"testResult":%s},"testResult":{"status":"PASSED","testActionOutput":%s}}`+"\n", id, outputs)
-					fmt.Fprintf(&bep, `{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"PASSED","totalRunCount":1}}`+"\n", label)
-					if label != bad || !row.missingRecord {
-						fmt.Fprintf(&records, `{"id":%s,"status":"PASSED"}`+"\n", id)
-					}
+					fmt.Fprintf(&bep, `{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":%q,"totalRunCount":%d}}`+"\n", label, summaryStatus, len(statuses))
 				}
 				out := row.output
 				if row.badBEP || row.missingRecord || row.badIndex {
-					withheld, want = "", nil
+					unknownTarget, want = "", nil
 					out = output{name: playwrightOutput, body: playwright}
 				} else if row.oversized {
 					out.body = `{"Package":"example/pkg","Test":"` + strings.Repeat("x", contracts.JSONRequestMaxBytes) + `","Action":"pass"}`
 				}
-				addTarget("//example:healthy_a_test", "", output{name: playwrightOutput, body: playwright})
-				addTarget(bad, row.kind, out)
-				addTarget("//example:healthy_b_test", "", output{name: playwrightOutput, body: playwright})
+				addTarget("//example:healthy_a_test", "", output{name: playwrightOutput, body: playwright}, nil, "")
+				addTarget(bad, row.kind, out, row.resultStatuses, row.summaryStatus)
+				addTarget("//example:healthy_b_test", "", output{name: playwrightOutput, body: playwright}, nil, "")
 				if row.badBEP {
 					bep.WriteString("{\n")
 				}
@@ -427,19 +444,19 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 					writeFile(t, filepath.Join(directory, "cases", "events.jsonl"), " \n")
 				}
 			}
-			assertBazelWithholding(t, directory, unit, commit, withheld, row.why, want)
+			assertBazelWithholding(t, directory, unit, commit, unknownTarget, row.why, want, row.resultStatuses, row.summaryStatus)
 		})
 	}
 }
 
-func assertBazelWithholding(t *testing.T, directory, unit, commit, withheld, why string, want map[string]string) {
+func assertBazelWithholding(t *testing.T, directory, unit, commit, unknownTarget, why string, want map[string]string, wantAttempts []string, wantSummary string) {
 	t.Helper()
 	stub := newDispatchStub(t, storedAnswer)
 	got := runBazel(t, bazelReport{results: []string{directory}, unit: unit, commit: commit, project: "ACME", getenv: bazelEnv(stub.url)})
 	check := "Bazel report of " + filepath.Base(directory)
 	outcomes, posts := 1, 0
-	if withheld != "" {
-		check = "Bazel target " + withheld + " of " + filepath.Base(directory)
+	if unknownTarget != "" {
+		check = "Bazel target " + unknownTarget + " of " + filepath.Base(directory)
 		outcomes, posts = 2, 1
 	}
 	lines, requests := parseLines(t, got.stdout), stub.requests()
@@ -449,7 +466,7 @@ func assertBazelWithholding(t *testing.T, directory, unit, commit, withheld, why
 	unknown := lines[0]
 	if unknown.Outcome != "unknown" || unknown.Check != check || unknown.ResultID != "" ||
 		!strings.HasPrefix(unknown.Why, "UNKNOWN: ") || !strings.Contains(unknown.Why, why) ||
-		(withheld != "" && !strings.Contains(unknown.Why, withheld)) {
+		(unknownTarget != "" && !strings.Contains(unknown.Why, unknownTarget)) {
 		t.Errorf("want UNKNOWN for %s about %q; got %+v", check, why, unknown)
 	}
 	if posts == 0 {
@@ -463,14 +480,36 @@ func assertBazelWithholding(t *testing.T, directory, unit, commit, withheld, why
 	if err := json.Unmarshal(requests[0].body, &report); err != nil {
 		t.Fatal(err)
 	}
+	if err := citarget.ValidateReport(report.Records, report.Summaries); err != nil {
+		t.Fatalf("receiver would refuse the target report: %v", err)
+	}
+	var attempts []string
+	var summaryCount int
 	records, summaries := make(map[string]string), make(map[string]string)
 	for _, record := range report.Records {
+		if len(wantAttempts) > 0 && record.ID.Label == unknownTarget {
+			if record.ID.Attempt != len(attempts)+1 || record.Cases == nil || len(record.Cases) != 0 {
+				t.Errorf("want attempt %d with an empty cases array; got %+v", len(attempts)+1, record)
+			}
+			attempts = append(attempts, record.Status)
+			continue
+		}
 		records[record.ID.Label] = record.Status
 	}
 	for _, summary := range report.Summaries {
+		if len(wantAttempts) > 0 && summary.Label == unknownTarget {
+			summaryCount++
+			if summary.Status != wantSummary || summary.Total != len(wantAttempts) {
+				t.Errorf("want summary status %q and %d attempts, got %+v", wantSummary, len(wantAttempts), summary)
+			}
+			continue
+		}
 		summaries[summary.Label] = summary.Status
 	}
-	if len(report.Records) != len(want) || len(report.Summaries) != len(want) ||
+	if len(wantAttempts) > 0 && (summaryCount != 1 || !slices.Equal(attempts, wantAttempts) || !strings.Contains(unknown.Why, "report omits its cases")) {
+		t.Errorf("%s: got %v and %d summaries, want %v and one summary alongside the unknown cases; line: %+v", unknownTarget, attempts, summaryCount, wantAttempts, unknown)
+	}
+	if len(report.Records) != len(want)+len(wantAttempts) || len(report.Summaries) != len(want)+summaryCount ||
 		!maps.Equal(records, want) || !maps.Equal(summaries, want) {
 		t.Errorf("posted records %v and summaries %v; want exactly %v in each", records, summaries, want)
 	}
@@ -1158,6 +1197,63 @@ func TestTheBazelModesArguments(t *testing.T) {
 	}
 	if !bytes.Equal(requests[1].body, bytes.Replace(requests[0].body, []byte(`"invocation":"ordinary"`), []byte(`"invocation":"fresh"`), 1)) {
 		t.Errorf("the second invocation's body is not the first's under its own invocation:\n%s", requests[1].body)
+	}
+}
+
+func TestBazelInvocationUnits(t *testing.T) {
+	t.Parallel()
+	const jobUnit = "test-arm64"
+	const canaryUnit = "test-arm64 (12)"
+	const freshUnit = "test-arm64 (13)"
+	ordinary, err := filepath.Abs(recordedInvocation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canary := invocationCopy(t, "docker-canary")
+	fresh := invocationCopy(t, "fresh")
+	binary := cmdtest.Build(t, "ci-report")
+	baseArgs := []string{"--bazel-results", ordinary, "--bazel-results", canary, "--unit", jobUnit, "--commit", recordedCommit, "--project", "ACME"}
+	t.Run("units are set per invocation", func(t *testing.T) {
+		stub := newDispatchStub(t, storedAnswer)
+		args := slices.Concat(baseArgs, []string{"--bazel-results", fresh,
+			"--bazel-results-unit", canary + "=" + canaryUnit, "--bazel-results-unit", fresh + "=" + freshUnit})
+		got := runReporter(t, binary, t.TempDir(), []string{envVar(dispatchURL, stub.url), envVar(resultsToken, bazelToken)}, args...)
+		requests := stub.requests()
+		if got.code != 0 || len(requests) != 3 {
+			t.Fatalf("exit %d after %d posts, want exit 0 after three posts:\n%s%s", got.code, len(requests), got.stdout, got.stderr)
+		}
+		expectLines(t, got.stdout, []line{
+			{Check: "Bazel report 1 of ordinary", Test: jobUnit, Outcome: "reported", ResultID: "report-1"},
+			{Check: "Bazel report 1 of docker-canary", Test: canaryUnit, Outcome: "reported", ResultID: "report-2"},
+			{Check: "Bazel report 1 of fresh", Test: freshUnit, Outcome: "reported", ResultID: "report-3"},
+		})
+		for i, want := range []struct{ dir, unit string }{{"ordinary", jobUnit}, {"docker-canary", canaryUnit}, {"fresh", freshUnit}} {
+			var posted citarget.TargetReportInput
+			if err := json.Unmarshal(requests[i].body, &posted); err != nil {
+				t.Fatal(err)
+			}
+			if posted.Invocation != want.dir || posted.Unit != want.unit || len(posted.Records) == 0 {
+				t.Errorf("post %d: got invocation %q, unit %q and %d records; want %q, %q and records",
+					i+1, posted.Invocation, posted.Unit, len(posted.Records), want.dir, want.unit)
+			}
+		}
+	})
+	for _, row := range []struct {
+		name, why string
+		args      []string
+	}{
+		{"missing separator", "--bazel-results-unit requires <dir>=<unit>", []string{"--bazel-results-unit", canary}},
+		{"empty unit", "--bazel-results-unit requires <dir>=<unit>", []string{"--bazel-results-unit", canary + "="}},
+		{"unknown directory", "was not given to --bazel-results", []string{"--bazel-results-unit", fresh + "=" + canaryUnit}},
+		{"duplicate directory", "--bazel-results-unit repeats the directory", []string{"--bazel-results-unit", canary + "=" + canaryUnit, "--bazel-results-unit", canary + "=" + freshUnit}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stub := newDispatchStub(t, storedAnswer)
+			got := runReporter(t, binary, t.TempDir(), []string{envVar(dispatchURL, stub.url), envVar(resultsToken, bazelToken)}, slices.Concat(baseArgs, row.args)...)
+			if n := len(stub.requests()); got.code != 2 || n != 0 || got.stdout != "" || !strings.Contains(got.stderr, row.why) {
+				t.Fatalf("want exit 2 and no posts, with %q on stderr; got exit %d after %d posts:\n%s%s", row.why, got.code, n, got.stdout, got.stderr)
+			}
+		})
 	}
 }
 

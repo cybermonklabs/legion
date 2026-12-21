@@ -305,7 +305,7 @@ func TestActionsTokenVerifierWithoutCurrentOrigins(t *testing.T) {
 // wait, not after the five seconds a deployment spaces its discovery attempts by. The issuer is a
 // local stand-in.
 func TestActionsTokenVerifierTakesTheDiscoveryRetry(t *testing.T) {
-	// Not parallel: serveHostsLocally replaces http.DefaultClient's transport for discovery.
+	// Not parallel: discovery uses the process-wide default transport.
 	const audience = "https://dispatch.example.test"
 	issuer := oidctest.New(t)
 	issuer.AdvertiseIssuer(oidc.GitHubActionsIssuer)

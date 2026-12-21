@@ -811,6 +811,7 @@ jobs:
             ${{ steps.docker-canary.outputs.invoked == 'true' && format('{0}/leg/docker-canary', runner.temp) || '' }}
             ${{ github.job == 'test-x86_64' && steps.prepare.outputs.smoke-image == 'true' && format('{0}/leg/smoke-image', runner.temp) || '' }}
             ${{ github.job == 'test-x86_64' && steps.prepare.outputs.held-port-image == 'true' && format('{0}/leg/held-port-image', runner.temp) || '' }}
+          bazel-results-check-run-unit: ${{ steps.docker-canary.outputs.invoked == 'true' && format('{0}/leg/docker-canary', runner.temp) || '' }}
           unit: ${{ github.job }}
           use-bazel-build: 'true'
 

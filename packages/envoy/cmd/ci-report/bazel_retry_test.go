@@ -30,6 +30,10 @@ func TestBazelReportRetriesExplicitRefusals(t *testing.T) {
 		{"rate limited", http.StatusTooManyRequests, "BROKER_TOKEN_RATE_LIMITED", 1, 2, "reported", 0},
 		{"Actions issuer unavailable", http.StatusServiceUnavailable, "ACTIONS_ISSUER_UNAVAILABLE", 1, 2, "reported", 0},
 		{"unavailable", http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", 1, 2, "reported", 0},
+		{"check run unreadable", http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE", 1, 2, "reported", 0},
+		{"workflow unreadable", http.StatusServiceUnavailable, "WORKFLOW_UNREADABLE", 1, 2, "reported", 0},
+		{"repository IDs unreadable", http.StatusServiceUnavailable, "REPOSITORY_IDS_UNREADABLE", 1, 2, "reported", 0},
+		{"default branch unreadable", http.StatusServiceUnavailable, "DEFAULT_BRANCH_UNREADABLE", 1, 2, "reported", 0},
 		{"stays unavailable", http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", 3, 3, "failed", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,6 +95,15 @@ func TestBazelReportDoesNotRetryMayHaveStored(t *testing.T) {
 			w.Header().Set(proxyForwardedHeader, "unknown")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprint(w, `{"code":"BROKER_UNAVAILABLE","error":"rejected before writing"}`)
+		}},
+		{"identity refusal has a stored id", func(_ *testing.T, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"code":"CHECK_RUN_UNREADABLE","id":"already-stored"}`)
+		}},
+		{"proxy's own response names an identity refusal", func(_ *testing.T, w http.ResponseWriter) {
+			w.Header().Set(proxyCodeHeader, "UNAVAILABLE")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"code":"WORKFLOW_UNREADABLE","error":"proxy failed"}`)
 		}},
 		{"redirect", func(_ *testing.T, w http.ResponseWriter) {
 			w.Header().Set("Location", "/would-resend")

@@ -8,7 +8,7 @@
 //
 //	ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
 //	ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-//	ci-report --bazel-results <dir> [--bazel-results <dir>...] --unit <unit> --commit <sha> --project <key> [--deadline <time>]
+//	ci-report --bazel-results <dir> [--bazel-results <dir>...] --unit <unit> [--bazel-results-unit <dir>=<unit>]... --commit <sha> --project <key> [--deadline <time>]
 //	ci-report --bazel-selection <file> --commit <sha> --project <key> [--deadline <time>]
 //
 // The last two are its Bazel modes, which the last paragraph describes; the rest of this comment
@@ -153,28 +153,20 @@
 // (bep.json, test-results.jsonl, configs.json, testlogs/, and go-cases.jsonl with cases/; the
 // directory's base name is the invocation, and no two directories share one), it reads each
 // invocation's results and summaries (readBazelResults) into batches of
-// citarget.TargetReportInput for --unit, each under Dispatch's body bound, and sends each with
-// POST ${DISPATCH_URL%/}/api/v2/projects/<key>/ci-targets. With --bazel-selection, a file of the
-// selector's snapshots, one per declared configuration set (readSelectionFile), it sends each as
-// citarget.SelectionReportInput with POST .../ci-selections, its commit set to --commit and the
-// rest as the file gives it. It sends each body itself, as JSON with the bearer
-// DISPATCH_RESULTS_TOKEN holds, renewed as for a dispatch command's call (jobToken.forRequest), and
-// runs no dispatch command. --commit is required and only format-checked. A directory with no
-// build events, whose capture is partial, malformed or disagrees with itself, or that holds no
-// test result gives one line with outcome unknown, and nothing of that invocation is sent, never
-// a part of it or an empty report; the other directories still report. A test Bazel aborted, and
-// so posted no result of, is in no report. Each report gets one line, with check "Bazel report
-// <n> of <invocation>" or "Bazel selection configuration \"<c>\"" and exit null: reported, with
-// the stored report's id, for 201 {"id"}; not_reported, with a notice on standard error that
-// names the method and path and no host, for Dispatch's own router's 404 NO_ROUTE "no route for
-// …", the answer of a Dispatch older than the routes, which stored nothing; and failed for every
-// other answer, whose why names its status, code and words, for a 2xx with no id, and for a
-// request that got no whole answer, whose outcome is unknown. --deadline, an RFC 3339 time, is
-// the reporter's total deadline: no request starts at or after it, a request still out then is
-// ended, and each report it did not finish has a failed line that names it. A Bazel mode exits 0
-// when each report was reported or not_reported; 1 when one failed or was not sent, an invocation
-// was unknown, or a line could not be written; and 2, with no request, for arguments it does not
-// take, a DISPATCH_URL or DISPATCH_RESULTS_TOKEN it cannot use, or a selection file it refuses.
+// citarget.TargetReportInput for --unit or the directory's --bazel-results-unit override, each
+// under Dispatch's body bound, and sends each to /api/v2/projects/<key>/ci-targets.
+// With --bazel-selection it sends each snapshot as a citarget.SelectionReportInput to
+// /api/v2/projects/<key>/ci-selections, with its commit set to --commit. Both modes send JSON
+// directly with DISPATCH_RESULTS_TOKEN, renewed before a request as needed.
+// An invalid invocation capture sends nothing. Unreadable cases give
+// the target an unknown line: the reporter withholds that target if all its outcomes passed, or
+// sends its records and summaries without cases if any did not pass. The reporter retries only
+// failed dials and explicit 429 or 503 refusals that prove nothing was stored, at most two times
+// per report and within --deadline, if given. Retrying a request with an unknown outcome could
+// store a duplicate. Each report has an outcome of reported (with its stored ID), not_reported
+// (the Dispatch router does not serve that exact route), or failed. A Bazel mode exits 1 if a
+// report failed or was not sent, a target or invocation was unknown, or a line could not be written.
+// It exits 2 before posting if it refuses the arguments, URL, token input, or selection file.
 package main
 
 import (
@@ -206,7 +198,7 @@ import (
 
 const usage = `usage: ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
        ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-       ci-report --bazel-results <dir> [--bazel-results <dir>...] --unit <unit> --commit <sha> --project <key> [--deadline <time>]
+       ci-report --bazel-results <dir> [--bazel-results <dir>...] --unit <unit> [--bazel-results-unit <dir>=<unit>]... --commit <sha> --project <key> [--deadline <time>]
        ci-report --bazel-selection <file> --commit <sha> --project <key> [--deadline <time>]`
 
 // help is what -h prints after the usage, from a blank line on.
@@ -227,12 +219,19 @@ At one commit, a pass and a failure of one check make its state unknown,
 and a later pass does not end the report of the failure (R7).
 
 With --bazel-results, once for each invocation directory the job's capture wrote, it sends
-Bazel's own record of each test target of each invocation, per --unit, with
-POST <DISPATCH_URL>/api/v2/projects/<key>/ci-targets; with --bazel-selection, each snapshot
-of the selector's file, its commit set to <sha>, with POST .../ci-selections. It sends them
-itself with the bearer DISPATCH_RESULTS_TOKEN holds, and runs no dispatch command. A
-directory with no build events, a partial, malformed or self-contradictory capture, or no
-test result gives one line with outcome unknown, and nothing of that invocation is sent.
+Bazel's own record of each test target to POST <DISPATCH_URL>/api/v2/projects/<key>/ci-targets.
+--unit sets the default. --bazel-results-unit <dir>=<unit> overrides it for one directory
+exactly as spelled in --bazel-results. Give at most one override per directory.
+With --bazel-selection, it sends each snapshot from the file with POST .../ci-selections,
+setting its commit to <sha>. Both modes send requests with DISPATCH_RESULTS_TOKEN without running
+the dispatch command.
+
+An invocation with no build events, no test result, or a partial, malformed or
+self-contradictory capture gives one unknown line and sends nothing for that invocation.
+A target with unreadable cases gives an unknown line without withholding other targets.
+It is withheld if all its outcomes passed, or sent without cases if any did not pass.
+Retries are limited to two per report, only after a failed dial or an explicit 429 or 503
+refusal that proves nothing was stored.
 Dispatch's own 404 NO_ROUTE "no route for ..." gives not_reported, with a notice: that
 Dispatch does not serve the route yet. With --deadline, an RFC 3339 time, no request starts
 at or after it, a request still out then is ended, and each report not finished fails.
@@ -245,7 +244,7 @@ Exit status:
      output: each result stored before it stays stored, and no later check gets a call;
      a call not made for want of a new token of the job is a failed call, and a test that
      two of the reports hold fails the run; in a Bazel mode, a report failed or was not
-     sent before --deadline, or an invocation gave no report (unknown)
+     sent, or a target's cases or an invocation were unknown
   2  no call was made: an argument it does not take, a workflow file it cannot read, or a
      commit, a spec directory, a report, an outcomes file or a tree of spec files that it
      cannot read, that is over a bound of the spec set, or that the graph logic refuses;
@@ -286,10 +285,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	commitFlag := flags.String("commit", "", "the commit the results are for; spec-file modes read its spec files and default to the checkout's HEAD, Bazel modes require it and only check its form")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")
 	cliFlag := flags.String("dispatch-cli", "dispatch", "the dispatch command, split at white space")
-	var bazelResults bazelDirs
+	var bazelResults, bazelUnits bazelFlagValues
 	flags.Var(&bazelResults, "bazel-results", "one invocation directory of the job's Bazel capture, given once for each, in place of --dir")
+	flags.Var(&bazelUnits, "bazel-results-unit", "override --unit for one --bazel-results directory: <dir>=<unit>")
 	flags.String("bazel-selection", "", "a JSON file of the selector's snapshots, one per declared configuration set, in place of --dir")
-	flags.String("unit", "", "the CI unit of --bazel-results")
+	flags.String("unit", "", "the default CI unit of --bazel-results")
 	flags.String("deadline", "", "the reporter's total deadline in a Bazel mode, an RFC 3339 time")
 	if code, ok := parse(flags, args, stderr); !ok {
 		return code
@@ -303,6 +303,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		report.getenv, report.client = os.Getenv, http.DefaultClient
 		return runBazelReports(report, stdout, stderr)
+	}
+	if given["bazel-results-unit"] {
+		say(stderr, "--bazel-results-unit goes only with --bazel-results")
+		fmt.Fprintln(stderr, usage)
+		return 2
 	}
 	for _, name := range []string{"unit", "deadline"} {
 		if given[name] {

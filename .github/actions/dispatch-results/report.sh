@@ -98,6 +98,12 @@ elif [ -f "$work/bazel-results" ]; then
     given+=(--bazel-results "$directory")
   done
   [ "${#given[@]}" -eq 0 ] || given+=(--unit "$UNIT")
+  if [ -s "$work/bazel-results-check-run-unit" ]; then
+    check_run_name=$(<"$work/check-run-name")
+    while IFS= read -r -d '' directory; do
+      given+=(--bazel-results-unit "$directory=$check_run_name")
+    done < "$work/bazel-results-check-run-unit"
+  fi
 fi
 if [ "${#given[@]}" -gt 0 ]; then
   deadline=$(date -u -d "@$(($(cat "$work/started") + STEP_TIMEOUT_MINUTES * 60 - 15))" +%Y-%m-%dT%H:%M:%SZ)

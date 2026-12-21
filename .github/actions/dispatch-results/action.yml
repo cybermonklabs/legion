@@ -117,7 +117,12 @@ inputs:
       bep.json is reported as UNKNOWN. Beside `report` or `outcomes`, or alone; needs `unit`.
     default: ''
   unit:
-    description: The CI unit whose invocations `bazel-results` names, the job's own id.
+    description: The default unit for Bazel reports, normally the job ID.
+    default: ''
+  bazel-results-check-run-unit:
+    description: >-
+      Invocation directories that report under the check run's name instead of `unit`.
+      Each line must match a directory in `bazel-results`.
     default: ''
   bazel-selection:
     description: >-
@@ -151,6 +156,7 @@ runs:
         REPORT: ${{ inputs.report }}
         OUTCOMES: ${{ inputs.outcomes }}
         BAZEL_RESULTS: ${{ inputs.bazel-results }}
+        BAZEL_RESULTS_CHECK_RUN_UNIT: ${{ inputs.bazel-results-check-run-unit }}
         UNIT: ${{ inputs.unit }}
         BAZEL_SELECTION: ${{ inputs.bazel-selection }}
         JOIN_TAILNET: ${{ inputs.join-tailnet }}

@@ -568,7 +568,7 @@ class Routes(unittest.TestCase):
     SELECT = SCRIPTS / "ci-targets/select.sh"
 
     @classmethod
-    def selection_calls(cls, document, case, select=None, live=False):
+    def selection_calls(cls, document, case, *, select=None, live=False):
         """The commands targets' select step runs on this case's route, each with its arguments
         (printf %q): the step's own run, which runs select.sh (select: a planted copy of its text),
         with stand-ins for bazel, impacted.sh, live-times.sh and targets.py that record their
@@ -1920,6 +1920,12 @@ class EmptyLegs(unittest.TestCase):
                 self.assertTrue(runs(step, evaluator, job))
                 self.assertEqual(interpolate(step["with"]["bazel-results"], evaluator).split(),
                                  ["/test/runner/leg/" + run for run in expected])
+                override = step["with"].get("bazel-results-check-run-unit")
+                if job == "test-browser":
+                    self.assertIsNone(override)
+                else:
+                    self.assertEqual(interpolate(override or "", evaluator),
+                                     "/test/runner/leg/docker-canary" if "docker-canary" in expected else "")
                 self.assertEqual(step["with"].get("use-bazel-build"), None if job == "test-browser" else "true")
 
     def test_the_host_leg_builds_its_tools_before_the_canary_and_checks_postgres_before_testing(self):

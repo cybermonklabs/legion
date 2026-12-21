@@ -69,15 +69,16 @@ type configuredTarget struct {
 
 var errNoBuildEvents = errors.New("holds no build events")
 
-type withheldTarget struct {
-	label string
-	err   error
+type targetProblem struct {
+	label              string
+	err                error
+	reportWithoutCases bool
 }
 
 type bazelInvocation struct {
 	batches  []citarget.TargetReportInput
 	aborted  []string
-	withheld []withheldTarget
+	problems []targetProblem
 }
 
 func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
@@ -155,7 +156,7 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 	}
 	cases := bazelCases{directory: directory, goEvents: goEvents}
 	var invocation bazelInvocation
-	var withheld map[string]bool
+	var caseFailures map[string]int
 	for {
 		// Only identity and status are read: BEP alone gives the execution kind.
 		var captured struct {
@@ -198,15 +199,15 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 		}
 		record.Tags = slices.Clone(graph.tags)
 		slices.Sort(record.Tags)
-		if !withheld[record.ID.Label] {
+		if _, unreadable := caseFailures[record.ID.Label]; !unreadable {
 			record.Cases, err = cases.read(graph.kind, event)
 			if err != nil {
-				if withheld == nil {
-					withheld = make(map[string]bool)
+				if caseFailures == nil {
+					caseFailures = make(map[string]int)
 				}
-				withheld[record.ID.Label] = true
+				caseFailures[record.ID.Label] = len(invocation.problems)
 				failure := fmt.Errorf("%s run %d shard %d attempt %d: %w", record.ID.Label, record.ID.Run, record.ID.Shard, record.ID.Attempt, err)
-				invocation.withheld = append(invocation.withheld, withheldTarget{record.ID.Label, failure})
+				invocation.problems = append(invocation.problems, targetProblem{label: record.ID.Label, err: failure})
 			}
 		}
 		records = append(records, record.Canonical())
@@ -232,14 +233,39 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 		return invocation, nil
 	}
 	input := citarget.TargetReportInput{Commit: commit, Unit: unit, Configuration: citarget.ConfigurationKey(strings.Join(configurations, " ")), Invocation: filepath.Base(filepath.Clean(directory)), Records: records, Summaries: summaries}
+	if len(caseFailures) > 0 {
+		// Missing cases must not hide a known non-pass at the same commit.
+		for i := range records {
+			record := &records[i]
+			if problem, bad := caseFailures[record.ID.Label]; bad {
+				record.Cases = []citarget.Case{}
+				if record.Status != "PASSED" {
+					invocation.problems[problem].reportWithoutCases = true
+				}
+			}
+		}
+		for _, summary := range summaries {
+			if problem, bad := caseFailures[summary.Label]; bad && summary.Status != "PASSED" {
+				invocation.problems[problem].reportWithoutCases = true
+			}
+		}
+	}
 	batches, oversized, err := targetBatches(input)
 	if err != nil {
 		return bazelInvocation{}, err
 	}
 	for _, failure := range oversized {
-		if !withheld[failure.label] {
-			invocation.withheld = append(invocation.withheld, failure)
+		if problem, bad := caseFailures[failure.label]; bad {
+			issue := &invocation.problems[problem]
+			issue.err = fmt.Errorf("%v; %w", issue.err, failure.err)
+			issue.reportWithoutCases = false
+		} else {
+			invocation.problems = append(invocation.problems, failure)
 		}
+	}
+	withhold := func(label string) bool {
+		problem, bad := caseFailures[label]
+		return bad && !invocation.problems[problem].reportWithoutCases
 	}
 	// Validate publishable batches before withholding targets with unreadable
 	// cases. They cannot make contradictory Bazel evidence pass validation.
@@ -248,9 +274,9 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 		if err := citarget.ValidateReport(batch.Records, batch.Summaries); err != nil {
 			return bazelInvocation{}, err
 		}
-		if len(withheld) != 0 {
-			batch.Records = slices.DeleteFunc(batch.Records, func(record citarget.Record) bool { return withheld[record.ID.Label] })
-			batch.Summaries = slices.DeleteFunc(batch.Summaries, func(summary citarget.Summary) bool { return withheld[summary.Label] })
+		if len(caseFailures) > 0 {
+			batch.Records = slices.DeleteFunc(batch.Records, func(record citarget.Record) bool { return withhold(record.ID.Label) })
+			batch.Summaries = slices.DeleteFunc(batch.Summaries, func(summary citarget.Summary) bool { return withhold(summary.Label) })
 		}
 		if len(batch.Records) != 0 || len(batch.Summaries) != 0 {
 			invocation.batches = append(invocation.batches, batch)
@@ -261,7 +287,7 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 
 // targetBatches splits only between complete targets. One target's raw attempts
 // and completed summaries are never cut into contradictory partial identities.
-func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInput, []withheldTarget, error) {
+func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInput, []targetProblem, error) {
 	type targetGroup struct {
 		records   []citarget.Record
 		summaries []citarget.Summary
@@ -306,12 +332,12 @@ func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInp
 		return size > contracts.JSONRequestMaxBytes || records > citarget.MaxRecords || summaries > citarget.MaxRecords
 	}
 	var batches []citarget.TargetReportInput
-	var oversized []withheldTarget
+	var oversized []targetProblem
 	batch, elementBytes := frame, 0
 	for _, label := range labels {
 		group := groups[label]
 		if overBound(group.bytes, len(group.records), len(group.summaries)) {
-			oversized = append(oversized, withheldTarget{label, fmt.Errorf("target %s exceeds the %d-byte or %d-record atomic batch bound", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)})
+			oversized = append(oversized, targetProblem{label: label, err: fmt.Errorf("target %s exceeds the %d-byte or %d-record atomic batch bound", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)})
 			continue
 		}
 		if overBound(elementBytes+group.bytes, len(batch.Records)+len(group.records), len(batch.Summaries)+len(group.summaries)) {

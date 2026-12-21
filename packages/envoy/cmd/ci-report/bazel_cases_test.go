@@ -189,14 +189,14 @@ func TestGoResultAssociationsKeepIdentityAndErrors(t *testing.T) {
 			writeFile(t, filepath.Join(directory, "test-results.jsonl"), records.String())
 			loaded, err := readBazelResults(directory, "checks", otherSHA)
 			if row.badIndex {
-				if err == nil || !strings.Contains(err.Error(), row.want) || len(loaded.batches) != 0 || len(loaded.withheld) != 0 {
+				if err == nil || !strings.Contains(err.Error(), row.want) || len(loaded.batches) != 0 || len(loaded.problems) != 0 {
 					t.Fatalf("invalid shared index gave %+v, %v; want whole invocation refused with %q", loaded, err, row.want)
 				}
 				return
 			}
 			if row.want != "" {
-				if err != nil || len(loaded.batches) != 0 || len(loaded.withheld) != 1 ||
-					loaded.withheld[0].label != first.Label || !strings.Contains(loaded.withheld[0].err.Error(), row.want) {
+				if err != nil || len(loaded.batches) != 0 || len(loaded.problems) != 1 ||
+					loaded.problems[0].label != first.Label || !strings.Contains(loaded.problems[0].err.Error(), row.want) {
 					t.Fatalf("invalid target stream gave %+v, %v; want no rows and one withheld target with %q", loaded, err, row.want)
 				}
 				return

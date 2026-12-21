@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -549,6 +550,105 @@ func (s *resultsActionSuite) sendsBazelReportsPastASpecCheckRefusal(t *testing.T
 		}
 		rig.holds(t, 0)
 	})
+}
+
+func (s *resultsActionSuite) annotatesAFailedSpecBuild(t *testing.T) {
+	suite := *s
+	suite.specCheck = filepath.Join(t.TempDir(), "missing-spec-check")
+	rig, _ := suite.newRig(t)
+	server := resultsActionBazelReceiver(t, rig)
+	run := suite.runAction(t, rig, suite.repo.checkout(t, "queue"), "merge_group", suite.queueRunOf(resultsActionLegCheckRun),
+		suite.inputsOf(server.URL, actionsProject, resultsActionMixedInputs(t, suite.report)), true)
+	if code, ran := run.codes["report"]; run.codes["plan"] != 0 || !ran || code != 1 {
+		t.Errorf("plan exited %d, report ran=%t and exited %d; want 0, true and 1", run.codes["plan"], ran, code)
+	}
+	assertBothBazelReportsPosted(t, run)
+	annotated := false
+	for line := range strings.Lines(run.stderr["plan"]) {
+		if strings.HasPrefix(line, "::error title=Dispatch results not written::Spec planning failed") &&
+			strings.Contains(line, "build-envoy-command.sh") {
+			annotated = true
+		}
+	}
+	if !annotated {
+		t.Errorf("the plan did not annotate the failed spec build:\n%s", run.stderr["plan"])
+	}
+	rig.holds(t, 0)
+}
+
+func (s *resultsActionSuite) reportsSelectedInvocationsUnderTheCheckRun(t *testing.T) {
+	ordinary, second := resultsActionInvocation(t), resultsActionInvocation(t)
+	canary := filepath.Join(filepath.Dir(second), "docker-canary")
+	if err := os.Rename(second, canary); err != nil {
+		t.Fatal(err)
+	}
+	type reportedUnit struct{ Invocation, Unit string }
+	for _, row := range []struct {
+		name, override string
+		want           []reportedUnit
+	}{
+		{
+			name:     "the canary uses the leg name and ordinary keeps the job",
+			override: " \t" + canary + "\t ",
+			want:     []reportedUnit{{"ordinary", "envoy-go"}, {"docker-canary", "envoy-go / envoy-go (leg 3)"}},
+		},
+		{
+			name:     "an unlisted directory is refused before any write",
+			override: canary + "/.",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig, _ := s.newRig(t)
+			var mu sync.Mutex
+			var reports []reportedUnit
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /api/v2/projects/"+actionsProject+"/ci-targets", func(w http.ResponseWriter, r *http.Request) {
+				var report reportedUnit
+				if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+					t.Errorf("decode Bazel report: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				reports = append(reports, report)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"report-1"}`))
+			})
+			mux.Handle("/", rig.handler)
+			server := httptest.NewServer(mux)
+			testcleanup.Add(t, server.Close)
+
+			inputs := s.inputsOf(server.URL, actionsProject, map[string]string{
+				"bazel-results":                ordinary + "\n" + canary,
+				"bazel-results-check-run-unit": row.override,
+				"unit":                         "envoy-go",
+			})
+			if row.want == nil {
+				inputs["report"] = s.report
+			}
+			run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", s.queueRunOf(resultsActionLegCheckRun), inputs, true)
+			mu.Lock()
+			if !slices.Equal(reports, row.want) {
+				t.Errorf("Dispatch received reports %v, want %v", reports, row.want)
+			}
+			mu.Unlock()
+			if row.want == nil {
+				if _, ran := run.codes["report"]; run.codes["plan"] != 1 || ran || run.tokens != 0 {
+					t.Errorf("plan exited %d, report ran=%t, tokens=%d; want 1, false and 0", run.codes["plan"], ran, run.tokens)
+				}
+				want := "::error title=Dispatch results not written::bazel-results-check-run-unit names " + row.override + ", which is not in bazel-results"
+				if errs := run.annotations("::error"); !slices.Equal(errs, []string{want}) {
+					t.Errorf("the action annotated %q, want %q", errs, want)
+				}
+			} else if code, ran := run.codes["report"]; run.codes["plan"] != 0 || !ran || code != 0 {
+				t.Errorf("plan exited %d, report ran=%t and exited %d; want 0, true and 0\n%s%s",
+					run.codes["plan"], ran, code, run.stdout["report"], run.stderr["report"])
+			}
+			rig.holds(t, 0)
+		})
+	}
 }
 
 func resultsActionBazelReceiver(t *testing.T, rig *actionsResultsRig) *httptest.Server {
