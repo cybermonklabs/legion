@@ -215,6 +215,9 @@ type privateProjects struct {
 	// seen is set once an open of the bucket answered: from then on a missing bucket is a failed
 	// read, never absent.
 	seen bool
+	// leftAbsent is set when an open of the bucket dropped an absent reading, so the first list read
+	// after it logs privateProjectsFoundLine although the reading it replaces is no longer absent.
+	leftAbsent bool
 	// refusedOn is the connection the server last refused the read on, and refusedUntil when the
 	// copy asks on it again.
 	refusedOn    *nats.Conn
@@ -379,8 +382,11 @@ func (p *privateProjects) reportUnknown() {
 func (p *privateProjects) recordRead(projects []string, none string) {
 	last := p.view.Load()
 	p.view.Store(&privateProjectsView{projects: projects, readAt: p.now(), known: true})
-	if last != nil && last.absent && none == "" {
+	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
 		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
+	}
+	if none == "" {
+		p.leftAbsent = false
 	}
 	if p.failing {
 		p.logger.Info("listener reads the private projects again", slog.String("bucket", bus.PrivateProjectsBucket))
@@ -416,6 +422,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		// bucket, the copy holds no list rather than acting on "no project private".
 		if view := p.view.Load(); view != nil && view.absent {
 			p.view.Store(nil)
+			p.leftAbsent = true
 		}
 	}
 	state, err := p.kv.ReadStreamState(ctx)
