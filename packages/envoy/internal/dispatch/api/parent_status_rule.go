@@ -545,7 +545,8 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 // seenConflictIssues is issues without each issue of a private project that caller, the one
 // project the request's credential names, does not name (seenBy). The rule already judged every
 // issue, so a conflict refuses the write even if its answer lists none.
-// Every builder of a conflict answers through here (parentStatusConflictOf, createParentConflict).
+// parentStatusConflictOf answers through here. createParentConflict names only the parent, which
+// the create's readCreateParent has already refused as not found where the caller cannot see it.
 func seenConflictIssues(issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
 	return seenBy(caller, issues, func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private })
 }
@@ -728,18 +729,9 @@ func (rule ParentStatusRule) ancestorsToReopen(chain []string, rows map[string]i
 	}
 }
 
-// previewReopenAbove names the closed ancestors that a reopen would move. It filters the
-// answer for the caller and writes nothing.
-func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer issueWriter, rule ParentStatusRule, issue model.Issue) ([]statusChangeEntry, error) {
-	above, err := refs.IssueAncestors(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	if rule.childReopenNeedsController(writer, issue, above) {
-		if err := requireChildReopenController(projectStatusControllerMatches(ctx, tx, writer, issue.Project)); err != nil {
-			return nil, err
-		}
-	}
+// previewReopenAbove names the closed ancestors (above, parent first) that a reopen would move.
+// It filters the answer for the caller and writes nothing.
+func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer issueWriter, rule ParentStatusRule, above []string) ([]statusChangeEntry, error) {
 	rows, err := readIssueWriteRows(ctx, tx, above)
 	if err != nil {
 		return nil, err

@@ -365,17 +365,27 @@ func parentNotFound(parent string) error {
 // is the parent the lock's previous holder committed (store.LockOwnersAndRead): every writer of
 // parent_key holds the issue's lock.
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
+	var parent *string
+	err := lockIssueOwnersAndRead(ctx, tx, key, others, parentKeyRead, &parent)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return parent, nil
+}
+
+// parentKeyRead is the parent of the issue $1.
+const parentKeyRead = `select parent_key from issues where key = $1`
+
+// lockIssueOwnersAndRead takes the owner locks of key and of the issues in others, as
+// lockIssueOwners does, and scans into dest the one row of read, run with key in the statement
+// after the locks (store.LockOwnersAndRead).
+func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others []string, read string, dest ...any) error {
 	owners := make([]store.Owner, 0, len(others)+1)
 	owners = append(owners, store.IssueOwner(key))
 	for _, other := range others {
 		owners = append(owners, store.IssueOwner(other))
 	}
-	var parent *string
-	err := store.LockOwnersAndRead(ctx, tx, owners, `select parent_key from issues where key = $1`, []any{key}, &parent)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	return parent, nil
+	return store.LockOwnersAndRead(ctx, tx, owners, read, []any{key}, dest...)
 }
 
 // parentLockAttempts bounds how many times lockPatchOwnersAndParent reads the issue's parent and
@@ -397,14 +407,20 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 	checkChain := chainOnReopen || authorityChain
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
-		var parent *string
-		var closed bool
-		var chain []string
-		var err error
+		var (
+			parent, lockedParent *string
+			closed, lockedClosed bool
+			chain, lockedChain   []string
+			err                  error
+		)
+		read := lockChainRead
+		if authorityChain {
+			read = authorityLockChainRead
+		}
 		if checkChain {
-			parent, closed, chain, err = readLockChain(ctx, tx, key, authorityChain)
+			err = tx.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
 		} else {
-			err = tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent)
+			err = tx.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
 		}
 		if err != nil {
 			return nil, err
@@ -421,13 +437,8 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if err != nil {
 			return nil, err
 		}
-		var lockedParent *string
-		var lockedClosed bool
-		var lockedChain []string
 		if checkChain {
-			if err = lockIssueWriteOwners(ctx, attempt, append(rows, key)); err == nil {
-				lockedParent, lockedClosed, lockedChain, err = readLockChain(ctx, attempt, key, authorityChain)
-			}
+			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, read, &lockedParent, &lockedClosed, &lockedChain)
 		} else {
 			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
 		}
@@ -454,11 +465,18 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		key, parentLockAttempts)
 }
 
-// issueLockChainSQL reads an issue's parent, whether it is closed, and the chain lockPatchOwnersAndParent
-// locks: every issue above a closed issue, else with $2 the issues above it in its own project.
-var issueLockChainSQL = `select i.parent_key, i.closed_at is not null,
+// lockChainRead is the issue $1's parent, whether it is closed, and, when it is, every issue above
+// it, parent first, in one statement (refs.IssueAncestorsTerm); null for an open issue. An issue
+// no row has is pgx.ErrNoRows.
+var lockChainRead = `select i.parent_key, i.closed_at is not null,
+	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end
+	from issues i where i.key = $1`
+
+// authorityLockChainRead is lockChainRead for a write whose status authority rests on the chain:
+// for an open issue it answers the issues above it in its own project (sameProjectAncestorsTerm).
+var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
 	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + `
-		when $2 then ` + sameProjectAncestorsTerm("i.parent_key", "i.project_key") + ` end
+		else ` + sameProjectAncestorsTerm("i.parent_key", "i.project_key") + ` end
 	from issues i where i.key = $1`
 
 // sameProjectAncestorsTerm is the chain above the issue whose parent's key is parent, parent first,
@@ -470,14 +488,6 @@ func sameProjectAncestorsTerm(parent, project string) string {
 			from issues p where p.key = `+parent+` and p.project_key = `+project+`
 		`) + `
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
-}
-
-func readLockChain(ctx context.Context, q queryer, key string, authorityChain bool) (*string, bool, []string, error) {
-	var parent *string
-	var closed bool
-	var chain []string
-	err := q.QueryRow(ctx, issueLockChainSQL, key, authorityChain).Scan(&parent, &closed, &chain)
-	return parent, closed, chain, err
 }
 
 // validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a

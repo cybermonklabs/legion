@@ -21,7 +21,7 @@
 #                 v1-status-change-include-children     POST /api/v1/issues/{key}/status-change include_children
 #                 v1-status-change-include-children-dry-run  same as a dry run
 #                 v1-status-change-include-parent-ignored  POST /api/v1/issues/{key}/status-change with
-#                                                       include_parent, which Dispatch removed: taken as the
+#                                                       include_parent, which does nothing any more: taken as the
 #                                                       call without it, and nothing above moves
 #                 cli-issue-update-include-children     dispatch issue-update --status done --include-children
 #                 close-rule                            spawns a separate stack that keeps the parent-status
@@ -985,7 +985,7 @@ run_close() {
     fi
   fi
 
-  # 7. POST /api/v1/issues/{key}/status-change with include_parent, which Dispatch removed but
+  # 7. POST /api/v1/issues/{key}/status-change with include_parent, which does nothing any more but
   # clients of earlier releases still send: taken as the same call without it. The child moves to
   # in_progress and its closed parent stays done, since this stack keeps the parent-status rule in
   # no project and include_parent moves nothing any more.

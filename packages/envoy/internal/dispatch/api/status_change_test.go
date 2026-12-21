@@ -950,22 +950,21 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 }
 
 // TestIncludeParentIsAcceptedAndIgnored: include_parent, which moved each issue above the named
-// one into work, is removed: the state machine gives the status of a closed ancestor to rule 1's
-// reopen alone. Clients of earlier releases still send it - the web app's move into work of an
-// epic (issues-table-actions.ts's INTO_WORK at legion-envoy-v37.0.0), the dispatch command's
-// --include-parent and the dispatch_issue_update tool's include_parent, at the same tag and in
-// the plugins that bundle them - so a status change that sends it, with any value, under its own
-// name or in another letter case, on POST /api/v1/issues/{key}/status-change (its dry run too) or
-// on PATCH /api/v2/issues/{key}, is taken as the same call without it: the named issue takes its
-// status, and no issue above it moves.
+// one into work, does nothing any more: the state machine gives the status of a closed ancestor to
+// rule 1's reopen alone. Clients of earlier releases still send it - the web app's move into work
+// of an epic (issues-table-actions.ts's INTO_WORK at legion-envoy-v37.0.0), the dispatch command's
+// --include-parent and the dispatch_issue_update tool's include_parent, at the same tag and in the
+// plugins that bundle them - and the request schemas keep declaring it as the boolean they send.
+// So a status change that sends it, true or false, under its own name or in another letter case,
+// on POST /api/v1/issues/{key}/status-change (its dry run too) or on PATCH /api/v2/issues/{key},
+// is taken as the same call without it: the named issue takes its status, and no issue above it
+// moves.
 func TestIncludeParentIsAcceptedAndIgnored(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 	for index, body := range []map[string]any{
 		{"status": "todo", "include_parent": true},
-		{"status": "todo", "include_parent": "yes"},
-		{"status": "todo", "include_parent": 1},
-		{"status": "todo", "include_parent": map[string]any{}},
+		{"status": "todo", "include_parent": false},
 		{"status": "todo", "Include_Parent": true},
 	} {
 		for _, form := range []string{"v1", "v1 dry run", "v2"} {

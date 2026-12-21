@@ -177,10 +177,11 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 	daemon := liveDaemonToken(agent.jkt)
 	claimed := liveNamedToken(agent.jkt)
 	claimed.Session = daemon.Session
-	const ownDaemon, unscopedSession, otherDaemon = "proven-daemon", "session-without-daemon-scope", "other-project-daemon"
+	const ownDaemon, unscopedSession, otherDaemon, personAgent = "proven-daemon", "session-without-daemon-scope", "other-project-daemon", "person-scoped-token"
 	rig.broker.Says(ownDaemon, daemon)
 	rig.broker.Says(unscopedSession, claimed)
 	rig.broker.Says(otherDaemon, liveDaemonTokenOf(agent.jkt, ruleUnlistedProject))
+	rig.broker.Says(personAgent, personScopedTokenAnswer(agent.jkt))
 	createTestProject(t, rig.handler, brokerTestProject, ruleUnlistedProject)
 	issues := ruleRig{handler: rig.handler, database: rig.database}
 	parent := issues.fileIn(t, brokerTestProject, "Tree containing closed issues", "in_progress", "")
@@ -274,5 +275,37 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		undo(t, key)
 		setIssueStatus(t, rig.handler, key, "done")
 		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
+	})
+	// A person's close of an ancestor after the acceptance close keeps the ancestor closed, whatever
+	// credential the person writes with: a cookie records a user actor, and both bearers record a
+	// session actor.
+	t.Run("superseded-by-a-persons-later-close", func(t *testing.T) {
+		personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+		for _, closer := range []struct {
+			name  string
+			close func(t *testing.T, key string) *httptest.ResponseRecorder
+		}{
+			{"cookie", func(t *testing.T, key string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "done"}, "alice")
+			}},
+			{"person-scoped broker token", func(t *testing.T, key string) *httptest.ResponseRecorder {
+				return write(t, key, personAgent, map[string]any{"status": "done"})
+			}},
+			{"personal token holding person", func(t *testing.T, key string) *httptest.ResponseRecorder {
+				body := map[string]any{"status": "done", "actor": map[string]any{"kind": "session", "id": "ses_undo_personal"}}
+				return rig.serve(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+key, body, "Bearer "+personal, ""))
+			}},
+		} {
+			t.Run(closer.name, func(t *testing.T) {
+				ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person closes, "+closer.name, "in_progress", "")
+				key := issues.fileIn(t, brokerTestProject, "Acceptance below it, "+closer.name, "in_progress", ancestor)
+				body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, key), "refuse_open_foreign_children": true}
+				requireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
+				requireTaken(t, "the person's close of the ancestor", closer.close(t, ancestor), http.StatusOK)
+				requireRefused(t, write(t, key, ownDaemon, fenced(t, key, "in_progress")), http.StatusConflict, "ACCEPTANCE_UNDO_SUPERSEDED")
+				issues.requireIssue(t, key, "done", ancestor)
+				issues.requireIssue(t, ancestor, "done", "")
+			})
+		}
 	})
 }

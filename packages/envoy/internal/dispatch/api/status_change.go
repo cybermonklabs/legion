@@ -78,6 +78,10 @@ type statusChangeInput struct {
 	IncludeChildren bool `json:"include_children,omitempty"`
 	// UnlinkChildren unlinks each open child of the issue, so each one becomes a root.
 	UnlinkChildren bool `json:"unlink_children,omitempty"`
+	// IncludeParent is taken and ignored: clients of earlier releases still send it, and the
+	// request schema keeps declaring it so that their bodies stay valid against it. A reopen moves
+	// each closed issue above it in a listed project with no option (reopenAbove).
+	IncludeParent bool `json:"include_parent,omitempty"`
 	// DryRun answers what the call would change, and writes nothing.
 	DryRun bool `json:"dry_run,omitempty"`
 	// ExpectedSeq makes the call conditional, as on the PATCH: 409 ISSUE_CHANGED when the
@@ -166,9 +170,7 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	}, nil
 }
 
-// changeIssueStatus answers POST /api/v1/issues/{key}/status-change. Older clients still send
-// include_parent. The decoder ignores it, so the call writes the requested status without
-// selecting an ancestor move through that field.
+// changeIssueStatus answers POST /api/v1/issues/{key}/status-change.
 func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
 	var input statusChangeInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -539,16 +541,26 @@ func (s *server) planStatusChangeUnderLocks(
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	// The closed issues that the named issue's reopen will move to in_progress (reopenAbove),
-	// which the answer and the dry run name beside the steps' own issues, so that a caller sees
-	// every issue the call changes. The walk follows the setting, as the write does, also for a
-	// dry run, which judges the refusals as the rule would in every project (rule above): the
-	// write of a project no setting lists moves nothing.
+	// An option's step can write before the named issue's, so the named issue's reopen is refused
+	// here, before any step writes, when its writer may not reopen it (requireChildReopenAuthority).
+	// A dry run also names the closed issues the reopen would move to in_progress
+	// (previewReopenAbove) beside the steps' own issues, so that the caller sees every issue the call
+	// changes; a write's answer names those its reopen moved. The walk follows the setting, as the
+	// write does, also for a dry run, which judges the refusals as the rule would in every project
+	// (holds above): the write of a project no setting lists moves nothing.
 	var reopens []statusChangeEntry
-	if named.ClosedAt != nil && change.status != "done" && s.deps.ParentStatusRule.On() && !resumed.holds(key) {
-		reopens, err = previewReopenAbove(ctx, tx, writer, s.deps.ParentStatusRule, named)
-		if err != nil {
+	if rule := s.deps.ParentStatusRule; named.ClosedAt != nil && change.status != "done" && rule.On() && !resumed.holds(key) {
+		var above []string
+		if above, err = refs.IssueAncestors(ctx, tx, named.Key); err != nil {
 			return statusChangePlan{}, nil, err
+		}
+		if err = rule.requireChildReopenAuthority(ctx, tx, writer, named, above); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+		if change.dryRun {
+			if reopens, err = previewReopenAbove(ctx, tx, writer, rule, above); err != nil {
+				return statusChangePlan{}, nil, err
+			}
 		}
 	}
 	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
