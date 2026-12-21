@@ -159,10 +159,10 @@ func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
 
 // completedAt is where a completion stood as the completion line names it: task, the plan task it
 // was read against ("" of an issue with no plan rows), place, the place that task stands at, as
-// `step/3`, `retro/0` or `merge/0`, run, the completing claim's newest run at the issue's generation
-// as its task, place and entry, `a step/1#1`, "" where the claim runs none, and entry, the entry the
-// claim serves, the core reading the completion against the claim's run of it. All are empty for a
-// call answered before the route read the issue's position.
+// `step/3`, `retro/0` or `merge/0`, run, the run selected for the completion (of the claim's served
+// entry where it is of another task or step, else its open or latest run), as its task, place and
+// entry, `a step/1#1`, or "" if the claim runs none. Entry is the entry the claim serves. All are
+// empty for a call answered before the route read the issue's position.
 type completedAt struct {
 	task, place, run string
 	entry            int64

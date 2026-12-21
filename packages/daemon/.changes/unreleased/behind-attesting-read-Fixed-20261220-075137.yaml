@@ -6,15 +6,16 @@ body: >-
   entry it serves. Before, it was judged on the open run's task, and taken there as a completion
   behind that run's entry. The owed answer and the claimed record read the same run, and a review
   submission that names no pull request is posted to the own pull request of that run's task. At an
-  attesting step, a completion whose own entry stands for no entry of the run it is read against is
-  refused `ATTESTATION_STALE_READ`, unspent: both entries are above 0, as rule 8 requires, and the
-  completion's is neither the run's nor one below it that no run of another step raised. So another
-  step's or task's entry is refused, and an entry above the run's; a completion behind the run at
-  the pull request's head, whatever the distance, a claim that serves no entry, and a run whose
-  start raised none are taken, as rule 8 takes them. The route's ancestry read is of entry 0 where
-  the step's run is of an earlier generation, so the completion of a run a restore left uncounted
-  is taken rather than refused at every try. The refusal's words name the first field that differs,
-  with both values, and the run of another step that holds the entry.
+  attesting step, a completion behind its own step's run at the pull request's head is taken when
+  the ancestry read matches that run and the earlier completion rules admit it. The attestation
+  rule refuses an earlier entry known to belong to another step with `ATTESTATION_STALE_READ`,
+  unspent, when both entries are above 0. The current-step rule takes precedence: a report of the
+  task's current phase from another task's or step's run is refused `HANDOFF_NOT_CURRENT_STEP`,
+  unspent. The earlier entry rule still refuses an entry above the run's with `HANDOFF_STALE_ENTRY`.
+  A claim that serves no entry and a run whose start raised none are not compared by entry. The
+  ancestry read names entry 0 for the restored, uncounted run, so its completion is no longer
+  refused on every try. The stale-read refusal names the first difference and both values.
+  Where another step's run raised the entry, it names that run.
 time: 2026-12-20T07:51:37Z
 custom:
     Issue: behind-attesting-read
