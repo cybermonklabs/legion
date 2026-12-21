@@ -34,7 +34,7 @@ registered_commit() {
 # ask SECTION LOGIN WORDS: LOGIN's cookie asks the command bar WORDS of the project, and the answer
 # is the stored run, whose id goes to $asked.
 ask() {
-  request "cookie:$2" POST /api/v1/going/requests "$(jq -cn --arg w "$3" --arg p "$project" '{words: $w, project: $p}')"
+  request "cookie:$2" POST /api/v2/going-requests "$(jq -cn --arg w "$3" --arg p "$project" '{words: $w, project: $p}')"
   want_status 201 "$1" "$2 asks the command bar"
   asked="$(jq -er '.id' "$work/body")" || fail "$1" "$2 asks the command bar" "no id: $(body)"
   pass "$1" "$2 asked the command bar \"$3\" (run $asked)"
@@ -44,7 +44,7 @@ ask() {
 # terminal frame.
 read_stream() {
   status="$(curl -sS -N --max-time 60 -o "$work/stream" -w '%{http_code}' -b "$work/jar.$2" \
-    "$base/api/v1/going/requests/$3/stream" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base/api/v2/going-requests/$3/stream" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
   want_status 200 "$1" "$2 reads the stream of run $3"
   grep -Eq '^event: (end|error)$' "$work/stream" ||
     fail "$1" "$2 reads the stream of run $3 to its terminal frame" "the stream holds no terminal frame: $(head -c 600 "$work/stream")"

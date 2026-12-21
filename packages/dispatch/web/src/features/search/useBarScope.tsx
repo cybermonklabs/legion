@@ -64,7 +64,8 @@ export function useBarScope(
   const [pageProject] = useState(() =>
     unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
   );
-  const [blockScope] = useState(scopeAtCursor);
+  const [cursor] = useState(scopeAtCursor);
+  const blockScope = cursor?.label;
   const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   // The issues the issue list had selected as this open was made, so no render of the list
@@ -96,7 +97,7 @@ export function useBarScope(
   const targets = barTargets(scopeLevel, { block: blockScope, issue: pageIssue, project: pageProject });
   return {
     context: {
-      block: "",
+      block: targets.block === undefined ? "" : (cursor?.id ?? ""),
       issue: targets.issue ?? "",
       path: address.pathname,
       project: targets.project ?? "",

@@ -652,7 +652,7 @@ async function serve(
 /**
  * Dispatch's answer to the tool as Dispatch sent it: its status, its end-to-end headers and
  * its body, streamed as it arrives with no total deadline, since some routes stream
- * (`/api/v1/going/requests/{id}/stream`). {@link answeredHeaders} gives back Dispatch's
+ * (`/api/v2/going-requests/{id}/stream`). {@link answeredHeaders} gives back Dispatch's
  * `Content-Length` whatever the `Content-Encoding`, and leaves it out only where the answer also
  * carries `Transfer-Encoding`: a body with that length goes out unchunked, and any other body goes
  * out chunked. A redirect is given back, never followed.

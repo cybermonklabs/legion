@@ -244,7 +244,7 @@ seed() {
       "$(jq -cnS --arg p "$premortem" --arg c "$check" '{lens: $p, prevented_by: [$c]}')" \
       '{lens, prevented_by}'
 
-    request "cookie:$first" POST /api/v1/going/requests "$(jq -cn --arg p "$project" --arg w "$run_word" \
+    request "cookie:$first" POST /api/v2/going-requests "$(jq -cn --arg p "$project" --arg w "$run_word" \
       '{words: "Which run changed the comment, \($w)?", project: $p}')"
     want_status 201 "$section" "$first asks the command bar one question"
     run_id="$(jq -er '.id' "$work/body")" || fail "$section" "ask the command bar" "no id: $(body)"

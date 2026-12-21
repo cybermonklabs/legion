@@ -27,10 +27,20 @@ for (const [name, text] of [
       await page.route("**/api/v2/going-requests", (route) => route.fulfill({ status: 201, json: {
         id: "919ab0e4-3578-4b86-aa7d-3b7ac98459d0", created_at: new Date().toISOString(),
       } }));
-      await page.route("**/api/v2/going-requests/*/stream", (route) => route.fulfill({
-        contentType: "text/event-stream",
-        body: `id: 1\nevent: text\ndata: ${JSON.stringify({ text })}\n\nid: 2\nevent: end\ndata: {"items":0}\n\n`,
-      }));
+      const resumed: (string | undefined)[] = [];
+      await page.route("**/api/v2/going-requests/*/stream", (route) => {
+        const after = route.request().headers()["last-event-id"];
+        resumed.push(after);
+        const frame = (sequence: number, part: string) =>
+          `id: ${sequence}\nevent: text\ndata: ${JSON.stringify({ text: part })}\n\n`;
+        const end = 'id: 3\nevent: end\ndata: {"items":0}\n\n';
+        return route.fulfill({
+          body: name === "longer"
+            ? after === "1" ? frame(2, text.slice(20)) + end : frame(1, text.slice(0, 20))
+            : frame(1, text) + end,
+          contentType: "text/event-stream",
+        });
+      });
       await page.goto("/projects/CORE/issues");
       await expect(page.getByRole("link", { name: /Quasar log/u })).toBeVisible();
       await page.locator("body").focus();
@@ -43,6 +53,9 @@ for (const [name, text] of [
       const card = bar.getByTestId("going-answer");
       // The unmounted-card control must fail here, with the search hit still on screen.
       await expect(card.getByTestId("going-answer-text")).toHaveText(text.trim(), { timeout: 8000 });
+      await expect(card).toHaveAttribute("data-state", "ended");
+      // Opening again at id 0 repeats the prefix and never reaches the end frame.
+      expect(resumed).toEqual(name === "longer" ? ["0", "1"] : ["0"]);
       const cardBox = await card.boundingBox();
       const hitBox = await hit.boundingBox();
       expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(hitBox!.y);

@@ -1439,6 +1439,47 @@ step_test(
     ],
 )
 
+step_test(
+    name = "e2e_going_agent",
+    timeout = "moderate",
+    command = [_RUN_IDENTITY] + _BUILT + [
+        "bun",
+        "x",
+        "playwright",
+        "test",
+        "--config",
+        "e2e/playwright.config.ts",
+        "--project=chromium",
+        "--workers=1",
+        "e2e/going-agent-answer.e2e.ts",
+        "e2e/going-answer.e2e.ts",
+        "--output",
+        "e2e/test-results/e2e_going_agent",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        "e2e/going-agent-answer.e2e.ts",
+        "e2e/going-answer.e2e.ts",
+        ":e2e_harness_data",
+    ],
+    directory = "packages/dispatch",
+    env = {"DISPATCH_E2E_MODELS": "fake"},
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(
