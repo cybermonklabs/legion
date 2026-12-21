@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -197,7 +198,7 @@ func (r *run) startAnswerChild(cmd *exec.Cmd) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	started := time.Now().UTC()
+	ticks := answerChildStartTicks(cmd.Process.Pid)
 	kind := "omp"
 	if len(cmd.Args) > 1 && cmd.Args[1] == "answer-relay" {
 		kind = "relay"
@@ -205,11 +206,35 @@ func (r *run) startAnswerChild(cmd *exec.Cmd) (func(), error) {
 	return func() {
 		if state := cmd.ProcessState; state != nil {
 			r.log.Info("answers: RPC child exited", "question", r.req.Question.ID, "session", r.req.Agent.Session,
-				"child_kind", kind, "pid", state.Pid(), "process_started_at", started,
+				"child_kind", kind, "pid", state.Pid(), "process_start_ticks", ticks,
 				"exit_status", state.ExitCode(), "exit_result", state.String())
 		}
 		done()
 	}, nil
+}
+
+// /proc supplies the Linux start identity (field 22) independently of the wall clock.
+// A missing procfs observation is not a runtime failure.
+func answerChildStartTicks(pid int) string {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return ""
+	}
+	stat := string(raw)
+	end := strings.LastIndexByte(stat, ')')
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Fields(stat[end+1:])
+	const startTicks = 22 - 3
+	if len(fields) <= startTicks {
+		return ""
+	}
+	ticks := fields[startTicks]
+	if n, err := strconv.ParseUint(ticks, 10, 64); err != nil || n == 0 {
+		return ""
+	}
+	return ticks
 }
 
 // converse writes the answer's own settings, with the request's fallback chains
