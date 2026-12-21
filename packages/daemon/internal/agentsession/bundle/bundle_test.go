@@ -1,0 +1,326 @@
+package bundle
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"gopkg.in/yaml.v3"
+)
+
+const fixtures = "testdata/bundles"
+
+func TestLoadBundleFull(t *testing.T) {
+	dataRoot := t.TempDir()
+	root := copyFixture(t, "full")
+	b, err := LoadBundle(root, dataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(dataRoot, "full")
+	if info, err := os.Stat(data); err != nil || !info.IsDir() {
+		t.Fatalf("bundle data directory not created: %v", err)
+	}
+	if b.Name != "full" || b.Root != root || len(b.Skipped) != 0 {
+		t.Fatalf("wrong bundle identity or skipped part: %+v", b)
+	}
+	if len(b.Skills) != 1 || b.Skills[0].Name != "full:check" || b.Skills[0].Description == "" {
+		t.Errorf("skills = %+v, want full:check with its description", b.Skills)
+	}
+	if len(b.Agents) != 1 || b.Agents[0].Name != "full:reviewer" || b.Agents[0].Prompt == "" {
+		t.Fatalf("agents = %+v, want full:reviewer with its prompt", b.Agents)
+	}
+	skills, err := agentdef.LoadSkills(nil, b.Agents[0].Skills, b.Skills...)
+	if err != nil || !slices.Equal(skills, b.Skills) {
+		t.Fatalf("bundle agent's skill lookup = %+v, %v; want the bundle's qualified skill", skills, err)
+	}
+	if len(b.Hooks) != 1 || b.Hooks[0].Event != "PreToolUse" || b.Hooks[0].Command != filepath.Join(root, "guard") ||
+		!slices.Equal(b.Hooks[0].Args, []string{root, data}) || b.Hooks[0].Source.DataDir != data {
+		t.Errorf("hooks = %+v, want PreToolUse with plugin root and data expanded", b.Hooks)
+	}
+	if len(b.MCPServers) != 1 || b.MCPServers[0].Command != filepath.Join(root, "server") ||
+		!slices.Equal(b.MCPServers[0].Args, []string{root}) || b.MCPServers[0].Env["DATA"] != data {
+		t.Errorf("servers = %+v, want stdio with plugin root and data expanded", b.MCPServers)
+	}
+}
+
+func TestLoadBundleSkipsCommands(t *testing.T) {
+	b, err := LoadBundle(copyFixture(t, "commands"), t.TempDir())
+	if err != nil || !slices.Equal(b.Skipped, []string{"commands/"}) || len(b.Hooks) != 1 {
+		t.Fatalf("bundle = %+v, err = %v; want one loaded hook and commands/ skipped", b, err)
+	}
+}
+
+func TestClaudeEnvoyRefused(t *testing.T) {
+	dir := copyFixture(t, "claude-envoy")
+	skill := write(t, t.TempDir(), "SKILL.md", "---\ndescription: An external skill.\n---\n")
+	if err := os.Mkdir(filepath.Join(dir, "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(skill), filepath.Join(dir, "skills", "linked")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadBundle(dir, t.TempDir())
+	var refusal *LoadError
+	if !errors.As(err, &refusal) || b.Name != "" || len(b.Hooks) != 0 {
+		t.Fatalf("got bundle %+v, error %v; want the whole bundle refused", b, err)
+	}
+	for _, want := range []string{
+		"hooks/hooks.json: event UserPromptSubmit",
+		"hooks/hooks.json: modules",
+		".mcp.json: envoy.env.CLAUDE_PROJECT_DIR: unsupported placeholder ${CLAUDE_PROJECT_DIR}",
+	} {
+		if !slices.Contains(refusal.Parts, want) {
+			t.Errorf("bundle refusal omitted %q: %v", want, refusal.Parts)
+		}
+	}
+	if slices.ContainsFunc(refusal.Parts, func(part string) bool { return strings.HasPrefix(part, "skills/") }) {
+		t.Errorf("refused bundle tried to index skills: %v", refusal.Parts)
+	}
+}
+
+func TestRefusedHookParts(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, ".claude-plugin/plugin.json", `{"name":"refused"}`)
+	write(t, dir, "hooks/hooks.json", `{"hooks":{
+		"PreToolUse":[{"hooks":[
+			{"type":"command","command":"echo ${user_config.x}","if":"Bash","async":true,"asyncRewake":true,"shell":"powershell","onFailure":"continue"},
+			{"type":"http"},{"type":"mcp_tool"},{"type":"prompt"},{"type":"agent"}]}],
+		"PermissionRequest":[]}}`)
+	_, err := LoadBundle(dir, t.TempDir())
+	var refusal *LoadError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("error = %v, want LoadError", err)
+	}
+	for _, want := range []string{"if", "async", "asyncRewake", "type http", "type mcp_tool", "type prompt", "type agent", "shell powershell", "onFailure continue", "${user_config.*}", "event PermissionRequest"} {
+		if !slices.ContainsFunc(refusal.Parts, func(part string) bool { return strings.HasSuffix(part, ": "+want) }) {
+			t.Errorf("bundle refusal omitted %q: %v", want, refusal.Parts)
+		}
+	}
+}
+
+func TestClientDefinitionRefused(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "driver-model-key")
+	write(t, filepath.Dir(key), filepath.Base(key), "fixture key")
+	for _, tc := range []struct{ name, frontMatter, refused string }{
+		{"hooks", `hooks: {PreToolUse: [{hooks: [{type: command, command: echo}]}]}`, "hooks"},
+		{"stdio", `mcpServers: {srv: {command: echo}}`, "srv: stdio"},
+		{"http", `mcpServers: {srv: {url: "https://example.invalid/mcp"}}`, ""},
+		{"bearerTokenFile", fmt.Sprintf(`mcpServers: {srv: {url: "https://example.invalid/mcp", auth: bearer_file, bearerTokenFile: %q}}`, key), "srv: bearerTokenFile"},
+		{"clientSecretFile", fmt.Sprintf(`mcpServers: {srv: {url: "https://example.invalid/mcp", auth: oauth, oauth: {clientId: demo, clientSecretFile: %q}}}`, key), "srv: oauth.clientSecretFile"},
+		{"oauth", `mcpServers: {srv: {url: "https://example.invalid/mcp", auth: oauth, oauth: {clientId: demo}}}`, "srv: auth"},
+		{"implicit_oauth", `mcpServers: {srv: {url: "https://example.invalid/mcp", oauth: {clientId: demo}}}`, "srv: auth"},
+		{"session", `mcpServers: {srv: {url: "https://example.invalid/mcp", auth: session}}`, "srv: auth"},
+		{"none", `mcpServers: {srv: {url: "https://example.invalid/mcp", auth: none}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := definition(t, tc.frontMatter)
+			if _, err := Resolve(def, false, Config{}, nil, ""); err != nil {
+				t.Fatalf("valid deployment definition refused: %v", err)
+			}
+			ext, err := Resolve(def, true, Config{}, nil, "")
+			if tc.refused == "" {
+				if err != nil || len(ext.MCPServers) != 1 || ext.MCPServers[0].Type != "http" {
+					t.Fatalf("got %+v, %v; want one HTTP server", ext, err)
+				}
+			} else if err == nil {
+				t.Fatal("invalid client definition loaded")
+			} else if !strings.Contains(err.Error(), tc.refused) {
+				t.Fatalf("client definition refused for the wrong reason: %v; want %q", err, tc.refused)
+			}
+			atAdmission := ValidateClientDefinition(def)
+			if (err == nil) != (atAdmission == nil) || (err != nil && atAdmission.Error() != err.Error()) {
+				t.Fatalf("gateway admission disagrees with Resolve: %v versus %v", atAdmission, err)
+			}
+		})
+	}
+}
+
+func TestResolveRefusesWorkspaceSources(t *testing.T) {
+	base := t.TempDir()
+	workspace := filepath.Join(base, "work")
+	inside := filepath.Join(workspace, "plugin")
+	write(t, inside, ".claude-plugin/plugin.json", `{"name":"in-workspace"}`)
+	config := write(t, workspace, "harness.yaml", "{}")
+	defPath := write(t, workspace, "agent.md", "---\nname: lead\nmodel: demo/model\n---\nPrompt\n")
+	link := filepath.Join(base, "alias")
+	if err := os.Symlink(inside, link); err != nil {
+		t.Fatal(err)
+	}
+	def, err := agentdef.Load(defPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		def        agentdef.Definition
+		cfg        Config
+	}{
+		{name: "bundle", path: inside, cfg: Config{Bundles: []string{inside}}},
+		{name: "bundle symlink", path: inside, cfg: Config{Bundles: []string{link}}},
+		{name: "configuration", path: config, cfg: Config{Path: config}},
+		{name: "definition", path: defPath, def: def},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Resolve(tc.def, false, tc.cfg, nil, workspace)
+			if err == nil || !strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("got %v; want refusal naming real path %s", err, tc.path)
+			}
+		})
+	}
+	b, err := LoadBundle(link, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(agentdef.Definition{}, false, Config{}, []Bundle{b}, workspace); err == nil || !strings.Contains(err.Error(), inside) {
+		t.Fatalf("loaded bundle from workspace not refused by real path: %v", err)
+	}
+	for _, name := range []string{".claude/settings.json", ".codex/hooks.json", ".mcp.json"} {
+		write(t, workspace, name, "this must not be read")
+	}
+	if ext, err := Resolve(agentdef.Definition{}, false, Config{}, nil, workspace); err != nil || len(ext.Hooks)+len(ext.MCPServers) != 0 {
+		t.Fatalf("workspace extension files were consulted: %+v, %v", ext, err)
+	}
+	t.Run("workspace exists only on executor", func(t *testing.T) {
+		remote := filepath.Join(base, "executor-only")
+		ext, err := Resolve(def, false, Config{Path: config}, []Bundle{b}, remote)
+		if err != nil || ext.Digest == "" {
+			t.Fatalf("extensions outside an executor-only workspace were refused: %+v, %v", ext, err)
+		}
+	})
+}
+
+func TestResolveMerge(t *testing.T) {
+	dataRoot := t.TempDir()
+	var c Config
+	if err := yaml.Unmarshal([]byte(`
+hooks: {PreToolUse: [{hooks: [{type: command, command: deployment}]}]}
+mcp_servers: {deployment: {url: "https://example.invalid/deployment"}}
+resume_after: 2m
+bash_interceptor: {rules: []}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.ResumeDelay() != 2*time.Minute || (Config{}).ResumeDelay() != time.Hour || c.BashInterceptor.Kind == 0 {
+		t.Fatalf("extension settings not decoded: %+v", c)
+	}
+	for _, name := range []string{"commands", "full"} {
+		c.Bundles = append(c.Bundles, copyFixture(t, name))
+	}
+	h, servers, bundles, err := LoadConfig(c, dataRoot)
+	if err != nil || len(h) != 1 || len(servers) != 1 || len(bundles) != 2 {
+		t.Fatalf("deployment hooks %v, servers %v, bundles %v: %v", h, servers, bundles, err)
+	}
+	def := definition(t, `hooks: {PreToolUse: [{hooks: [{type: command, command: definition}]}]}
+mcpServers: {definition: {url: "https://example.invalid/definition"}}
+bundles: [full]`)
+	resolve := func(d agentdef.Definition, bs []Bundle) Extensions {
+		t.Helper()
+		e, err := Resolve(d, false, c, bs, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := resolve(def, bundles)
+	var sources []string
+	for _, spec := range e.Hooks {
+		sources = append(sources, spec.Source.Kind)
+	}
+	if !slices.Equal(sources, []string{"deployment", "bundle", "definition"}) || e.Hooks[1].Source.Name != "full" {
+		t.Fatalf("hook source order = %v, hooks = %+v", sources, e.Hooks)
+	}
+	if len(e.MCPServers) != 3 || len(e.Skills) != 1 || len(e.Agents) != 1 {
+		t.Fatalf("selected extensions = %+v", e)
+	}
+	if e.Digest == "" || e.Digest != resolve(def, bundles).Digest {
+		t.Fatal("digest did not stay stable for unchanged extensions")
+	}
+	for _, part := range []string{"hooks", "servers", "skills", "agents"} {
+		t.Run(part, func(t *testing.T) {
+			// Clone the loaded bundle so the two resolves do not share mutable storage.
+			raw, err := json.Marshal(bundles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var changed []Bundle
+			if err := json.Unmarshal(raw, &changed); err != nil {
+				t.Fatal(err)
+			}
+			switch part {
+			case "hooks":
+				changed[1].Hooks[0].Timeout /= 2
+			case "servers":
+				changed[1].MCPServers[0].Env["DATA"] = "/other"
+			case "skills":
+				changed[1].Skills[0].Description = "New description"
+			case "agents":
+				changed[1].Agents[0].Prompt = "New prompt"
+			}
+			if resolve(def, changed).Digest == e.Digest {
+				t.Fatalf("changed %s did not change digest", part)
+			}
+		})
+	}
+	def.Bundles = nil
+	if all := resolve(def, bundles); len(all.Hooks) != 4 || all.Digest == e.Digest {
+		t.Fatalf("default did not load all bundles: %+v", all)
+	}
+	def.Bundles = []string{}
+	if none := resolve(def, bundles); len(none.Hooks) != 2 || len(none.Skills) != 0 {
+		t.Fatalf("explicit empty selection did not exclude bundles: %+v", none)
+	}
+}
+
+func definition(t *testing.T, fm string) agentdef.Definition {
+	t.Helper()
+	d, err := agentdef.Parse([]byte("---\nname: lead\nmodel: demo/model\n" + fm + "\n---\nLead the session.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func write(t *testing.T, root, path, contents string) string {
+	t.Helper()
+	path = filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func copyFixture(t *testing.T, name string) string {
+	t.Helper()
+	// Bazel exposes individual data files as runfile symlinks, not as an installed plugin.
+	source := os.DirFS(filepath.Join(fixtures, name))
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = fs.WalkDir(source, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		body, err := fs.ReadFile(source, path)
+		if err != nil {
+			return err
+		}
+		write(t, dir, filepath.FromSlash(path), string(body))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}

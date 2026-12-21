@@ -1,0 +1,1 @@
+{"mcpServers":{"fixture":{"command":"${CLAUDE_PLUGIN_ROOT}/server","args":["${CLAUDE_PLUGIN_ROOT}"],"env":{"DATA":"${CLAUDE_PLUGIN_DATA}"}}}}

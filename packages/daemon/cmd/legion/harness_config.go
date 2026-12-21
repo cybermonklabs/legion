@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -52,8 +53,7 @@ type harnessConfig struct {
 		Callers    []harnessCaller `yaml:"callers"`
 		ExecutorID string          `yaml:"executor_id"`
 	} `yaml:"gateway"`
-	// Extensions preserves the YAML for commands that consume extension settings.
-	Extensions yaml.Node `yaml:"extensions"`
+	Extensions bundle.Config `yaml:"extensions"`
 }
 
 type harnessCaller struct {
@@ -83,6 +83,10 @@ func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gat
 
 // loadHarnessConfig reads the file at path, refusing a key it does not know.
 func loadHarnessConfig(path string) (harnessConfig, error) {
+	path, err := bundle.CheckSource(path, "")
+	if err != nil {
+		return harnessConfig{}, fmt.Errorf("--config: %w", err)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return harnessConfig{}, fmt.Errorf("--config: %w", err)
@@ -94,6 +98,7 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 	if err := dec.Decode(&file); err != nil {
 		return harnessConfig{}, fmt.Errorf("--config %s: %w", path, err)
 	}
+	file.Harness.Extensions.Path = path
 	return file.Harness, nil
 }
 
