@@ -56,8 +56,10 @@ func (p *holderPublisher) Publish(_ context.Context, topic, message string, payl
 	return published.holder, err
 }
 
-func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	published := outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true}
+	kept, err := p.answer(&published)
+	return kept, published.holder, err
 }
 
 // unmarked is a fake listener's reading of a publish's payload: the notice where the outbox

@@ -2422,6 +2422,9 @@ const workerIdentity = {
   session: nonEmptyString,
 };
 
+export const WORKER_TEXT_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const workerTextSHA256 = z.string().regex(WORKER_TEXT_SHA256_PATTERN);
+
 export const legionWorkerMessage = z.object({
   project: z.string().regex(PROJECT_KEY_PATTERN),
   run: z.uuid(),
@@ -2473,6 +2476,24 @@ export const legionWorkerMessage = z.object({
         }),
         z.object({ kind: z.literal("release"), ...workerIdentity, pod: z.string() }),
         z.object({ kind: z.literal("end"), ...workerIdentity }),
+        z.object({
+          kind: z.literal("notice"),
+          issue: issueKey,
+          role: z.union([stepRole, z.literal("controller")]),
+          session: nonEmptyString.optional(),
+          notice: nonEmptyString,
+          reason: nonEmptyString,
+          text_sha256: workerTextSHA256,
+        }),
+        z.object({
+          kind: z.literal("send_back"),
+          issue: issueKey,
+          role: stepRole,
+          from: z.enum(LEGION_WORKFLOW_PHASES),
+          to: z.enum(LEGION_WORKFLOW_PHASES),
+          reason: nonEmptyString,
+          text_sha256: workerTextSHA256,
+        }),
       ])
     )
     .min(1),

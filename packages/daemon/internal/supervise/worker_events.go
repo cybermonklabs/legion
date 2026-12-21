@@ -249,3 +249,17 @@ func (m *Machine) writeWorkerEvent(ctx context.Context, event workerevent.Event)
 	}
 	return err
 }
+
+func (m *Machine) writePromptEvent(ctx context.Context, event workerevent.Event, delivery Delivery, text string) error {
+	if m.deps.WorkerPrompt == nil || !delivery.PhaseAssignment {
+		return m.writeWorkerEvent(ctx, event)
+	}
+	bounded, cancel := m.bounded(ctx)
+	defer cancel()
+	err := m.deps.WorkerPrompt(bounded, event, delivery, text)
+	if err != nil {
+		m.logStoreFailure(ctx, err, slog.LevelError, storeFailureLines{workerEventWriteLine, workerEventWriteLine},
+			"kind", event.Kind, "session", event.Session, "delivery", event.Delivery, "send", event.Send)
+	}
+	return err
+}

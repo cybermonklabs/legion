@@ -1564,6 +1564,7 @@ type Deps struct {
 	Limits        Limits
 	Timeouts      Timeouts
 	WorkerEvent   func(context.Context, workerevent.Event) error
+	WorkerPrompt  func(context.Context, workerevent.Event, Delivery, string) error
 	WorkerRelease string
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the

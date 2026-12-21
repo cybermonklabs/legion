@@ -94,6 +94,9 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	if w.stateRun != "" {
+		runner.queueWorkerEvent = w.queueWorkerEvent
+	}
 	return runner
 }
 

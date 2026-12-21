@@ -543,9 +543,9 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	return "", answer
 }
 
-func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
-	_, err := l.Publish(ctx, topic, message, payload, key)
-	return false, err
+func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	holder, err := l.Publish(ctx, topic, message, payload, key)
+	return false, holder, err
 }
 
 // read is the notice the architect's session holds under key, the forward stored first, and

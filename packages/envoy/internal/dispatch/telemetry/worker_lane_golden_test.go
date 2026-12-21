@@ -30,7 +30,7 @@ func contractsFixture(name string) string {
 
 // workerKinds are the kinds of worker event the lane carries (REFERENCE.md,
 // events.legion_worker_events): a case of every kind holds each of them.
-var workerKinds = []string{"launch", "prompt", "prompt_result", "prompt_confirmed", "prompt_refused", "release", "end"}
+var workerKinds = []string{"launch", "prompt", "prompt_result", "prompt_confirmed", "prompt_refused", "release", "end", "notice", "send_back"}
 
 // The worker-events case publishes the message the daemon's outbox publishes for a worker row:
 // through the listener's publish route, on the worker subject of the daemon's token

@@ -85,6 +85,24 @@
         "image": "worker:v1",
         "start": "resume",
         "resumes": "session-1"
+      },
+      {
+        "kind": "notice",
+        "issue": "LEGION-1",
+        "role": "architect",
+        "session": "session-2",
+        "notice": "phase-finished",
+        "reason": "phase finished",
+        "text_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "kind": "send_back",
+        "issue": "LEGION-1",
+        "role": "tester",
+        "from": "testing",
+        "to": "implementing",
+        "reason": "tester_failed",
+        "text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       }
     ]
   }

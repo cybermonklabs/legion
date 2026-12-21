@@ -259,3 +259,41 @@ test("a worker event names a role a plan defines, and no name outside the step g
     ).toBe(false);
   }
 });
+
+test("role notices and send-backs carry a digest but no text", () => {
+  const digest = "a".repeat(64);
+  const notice = {
+    kind: "notice",
+    issue: "LEGION-1",
+    role: "controller",
+    notice: "child-status",
+    reason: "child started",
+    text_sha256: digest,
+  } as const;
+  const sendBack = {
+    kind: "send_back",
+    issue: "LEGION-1",
+    role: "tester",
+    from: "testing",
+    to: "implementing",
+    reason: "tester_failed",
+    text_sha256: digest,
+  } as const;
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [notice, { ...notice, session: "s1" }, sendBack],
+  };
+  expect(api.legionWorkerMessage.parse(message)).toEqual(message);
+  for (const event of [notice, sendBack]) {
+    for (const fields of [{ reason: "" }, { text_sha256: digest.toUpperCase() }]) {
+      const changed = { ...message, events: [{ ...event, ...fields }] };
+      expect(api.legionWorkerMessage.safeParse(changed).success).toBe(false);
+    }
+    const received = { ...message, events: [{ ...event, text: "private" }] };
+    expect(api.legionWorkerMessage.parse(received).events).toEqual([event]);
+  }
+  const missingPhase = { ...message, events: [{ ...sendBack, to: undefined }] };
+  expect(api.legionWorkerMessage.safeParse(missingPhase).success).toBe(false);
+});

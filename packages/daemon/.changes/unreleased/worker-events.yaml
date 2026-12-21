@@ -3,7 +3,7 @@ body: |-
   Publish the launches, prompts, idle releases and ends of the workers of issues on the project's
   worker event lane. Each message names the project of its events' issue: a claim the daemon runs
   of another project's issue is published under that issue's project. Each event names its issue,
-  role and session; a launch names its requested
+  role and, for worker session events, the session; a launch names its requested
   model selector and daemon release, and a pod launch also names its worker image where the daemon
   could read it. Each prompt names the reason it is sent, its delivery and its send (the stream
   request id of that send); its result names the same send, with `timeout` when its wait ran out
@@ -22,5 +22,8 @@ body: |-
   Error. The lane publishes a project's rows in order, so a worker event the listener refuses for
   good (a denied topic or a refused message) ends its row rather than holding the project's later
   worker events; such a failure is classified under its own operation, `envoy_worker_publish`.
+  The lane also records a `notice` when the listener accepts an issue's role message and a
+  `send_back` when the daemon records a prompt that starts work again in an earlier phase.
+  Both carry the digest of the exact text, not the text.
 custom:
   Issue: worker-events

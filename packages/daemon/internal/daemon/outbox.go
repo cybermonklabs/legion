@@ -107,15 +107,16 @@ type outbox struct {
 	// connection while its transaction holds one is refused at that call
 	// (poolguard.ErrNestedAcquire). A transaction whose body calls a transaction-owning trees method
 	// opens on trees.Pool(), so that method joins it even in a rig whose tree store is separate.
-	pool       *store.Pool
-	records    record.Store
-	dispatch   dispatch.Client
-	notices    outboxNotices
-	catchUps   *catchUpPacing
-	supervisor *supervisor
-	trees      outboxTrees
-	tokens     appauth.Tokens
-	handlers   []intake.Handler
+	pool             *store.Pool
+	records          record.Store
+	dispatch         dispatch.Client
+	notices          outboxNotices
+	queueWorkerEvent workerEventQueue
+	catchUps         *catchUpPacing
+	supervisor       *supervisor
+	trees            outboxTrees
+	tokens           appauth.Tokens
+	handlers         []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
@@ -478,15 +479,15 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // listener names a daemon's stored message by its dedupe key and a digest of its summary and
 // payload, so the retry of a publish it may have stored is the same message only if those bytes
 // are the same.
-func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) error {
-	_, err := r.publishTo(ctx, row, topic, message, payload, dedupeKey)
+func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string, roles ...claim.Role) error {
+	_, err := r.publishTo(ctx, row, topic, message, payload, dedupeKey, roles...)
 	return err
 }
 
 // publishTo is publish answering the session the listener stored the message for, "" where its
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
 // a held message bound to its role's launch reads (deliverHeld).
-func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) (string, error) {
+func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string, roles ...claim.Role) (string, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return "", err
 	}
@@ -494,13 +495,17 @@ func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, mes
 	if err != nil {
 		return "", err
 	}
-	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	holder, err := r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	if err != nil {
+		return holder, err
+	}
+	return holder, r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
 }
 
 // publishKept is publish with keep (notify.Publisher.PublishKept), the publish every kept role
 // message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
 // published, kept or not, and answers the gate's notify.ErrNoHolder.
-func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) (bool, error) {
+func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string, roles ...claim.Role) (bool, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return false, err
 	}
@@ -508,7 +513,11 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 	if err != nil {
 		return false, err
 	}
-	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+	kept, holder, err := r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+	if err != nil {
+		return kept, err
+	}
+	return kept, r.recordRoleNotice(ctx, row, topic, message, holder, payload, roles)
 }
 
 // firstPublish is the summary, payload and dedupe key this attempt of row sends. A row that kept its
@@ -3449,8 +3458,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, publishKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
+	role := claim.RoleArchitect
+	if payload.Kind == "review-stuck" && payload.Topic != "" {
+		role = claim.RoleReviewer
+	}
 	recipient, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect),
-		noticeSummary(payload.Kind, row.Issue), notice, publishKey)
+		noticeSummary(payload.Kind, row.Issue), notice, publishKey, role)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err
@@ -3530,6 +3543,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	// not owed.
 	var stopped int64
 	var woken bool
+	var recipientRole claim.Role
 	if r.supervisor != nil {
 		// Role messages reach their role in the order they were made: each retries on its own
 		// backoff, so a newer one, with fewer attempts, can come due before an older one still owed
@@ -3553,6 +3567,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		if err != nil {
 			return err
 		}
+		recipientRole = held.Claim.Role
 		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
 			return err
 		}
@@ -3580,7 +3595,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			return nil
 		}
 	}
-	err := r.publish(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	err := r.publish(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxPublishKey(row.ID, row.CreatedAt), recipientRole)
 	if errors.Is(err, notify.ErrNoHolder) && stopped == 0 && !woken && r.supervisor != nil {
 		held, readErr := r.heldClaim(ctx, nil, claim.Token(payload.Role))
 		if readErr != nil {
@@ -4008,7 +4023,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
 	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
-		return r.publishToRole(ctx, row, record.UpdateAskKey(token, row.ID, row.CreatedAt), topic, payload.Message(row.Issue),
+		return r.publishToRole(ctx, row, record.UpdateAskKey(token, row.ID, row.CreatedAt), topic, payload.Role, payload.Message(row.Issue),
 			"outbox update ask finished undelivered: no live session holds the role", fields...)
 	})
 	switch {
@@ -4089,8 +4104,8 @@ func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project,
 // publisher gave it: a message the listener refuses for itself ends the row at that run with one
 // ERROR line and no follow-up (messageRefused, permanentRefusal, finishRefused), and every other
 // failure keeps its retry. The answer is true when the publisher took the message.
-func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, topic, message, noHolder string, fields ...any) (bool, error) {
-	err := r.publish(ctx, row, topic, message, message, key)
+func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, topic string, role claim.Role, message, noHolder string, fields ...any) (bool, error) {
+	err := r.publish(ctx, row, topic, message, message, key, role)
 	if errors.Is(err, notify.ErrNoHolder) {
 		r.log.Info(noHolder, append(fields, "error", err)...)
 		return false, nil
@@ -4268,7 +4283,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 	}
-	err := r.publish(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
+	err := r.publish(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), marked, key, claim.RoleController)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)

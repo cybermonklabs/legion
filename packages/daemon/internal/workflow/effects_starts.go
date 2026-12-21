@@ -193,6 +193,11 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if err != nil {
 		return err
 	}
+	if begun.StartMovedBack || begun.StepWaitFrom == phase.Held {
+		if err := record.BindSendBack(ctx, tx, s.issue, s.pullRequestTask(), role, s.walk.placePhase(), entry); err != nil {
+			return err
+		}
+	}
 	marks.roundNamed, marks.readmission = true, begun.Readmission
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
