@@ -757,12 +757,47 @@ func TestLean_MergedGate_revoke_skips_merged(t *testing.T) {
 }
 
 var witnessesMergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedGate",
+	"Workflow.Witnesses.MergedGate.co_read_recursion_refuted",
+	"Workflow.Witnesses.MergedGate.broad_gate_refuted",
+	"Workflow.Witnesses.MergedGate.finished_attester_rejoins",
+	"Workflow.Witnesses.MergedGate.skipping_finished_rejoin_stalls",
+	"Workflow.Witnesses.MergedGate.stale_gate_does_not_advance",
+	"Workflow.Witnesses.MergedGate.two_gates_owe_one_rejoin",
+	"Workflow.Witnesses.MergedGate.on_main_requests_only_the_union_of_ready_reads",
 	"Workflow.Witnesses.MergedGate.merged_lacking_moves",
 	"Workflow.Witnesses.MergedGate.merged_holding_moves",
 	"Workflow.Witnesses.MergedGate.open_lacking_returns",
 	"Workflow.Witnesses.MergedGate.issue_base_lacking_returns",
 	"Workflow.Witnesses.MergedGate.merged_unread_moves",
 	"Workflow.Witnesses.MergedGate.issue_base_passed_returns")
+
+func TestLean_Witnesses_MergedGate_co_read_recursion_refuted(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.co_read_recursion_refuted")
+}
+
+func TestLean_Witnesses_MergedGate_broad_gate_refuted(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.broad_gate_refuted")
+}
+
+func TestLean_Witnesses_MergedGate_finished_attester_rejoins(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.finished_attester_rejoins")
+}
+
+func TestLean_Witnesses_MergedGate_skipping_finished_rejoin_stalls(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.skipping_finished_rejoin_stalls")
+}
+
+func TestLean_Witnesses_MergedGate_stale_gate_does_not_advance(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.stale_gate_does_not_advance")
+}
+
+func TestLean_Witnesses_MergedGate_two_gates_owe_one_rejoin(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.two_gates_owe_one_rejoin")
+}
+
+func TestLean_Witnesses_MergedGate_on_main_requests_only_the_union_of_ready_reads(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.on_main_requests_only_the_union_of_ready_reads")
+}
 
 func TestLean_Witnesses_MergedGate_merged_lacking_moves(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.merged_lacking_moves")
@@ -1751,7 +1786,12 @@ func TestLean_Faults_GateReadAfterOthers_refutes(t *testing.T) {
 }
 
 var r3gWorkflowGateRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateRules",
+	"Workflow.SettleAttest.gate_iff",
 	"Workflow.SettleAttest.mergeAttested_reads")
+
+func TestLean_GateRules_gate_iff(t *testing.T) {
+	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.gate_iff")
+}
 
 func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
 	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.mergeAttested_reads")

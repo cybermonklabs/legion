@@ -7302,13 +7302,14 @@ def failTask (s : State) (t : Core.Time) (r : Report) : Task := (failBase s t r)
 
 /--
 The return of the failed input `id` from the stepping `B`, for the attesting task `t` whose row at its place is `row`
-(doc.go "To return"): an input that is not revocable (its steps did not pass, or its work is on main by its own pull
-request, `revocable`) or has no implementing place stays as it is. Else it leaves its place for its last implementing
-place (`LeavesFor`: to another place, each start still owed to it at its own is mooted no longer wanted, LEGION
-2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass count raised, and that place is entered
-moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold
-and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
-it failed (`FailureMark`). The allocator and the agent waits are left to the effects.
+(doc.go "To return"): an input that is not revocable (it has not passed, neither by its steps nor at its merge's gate,
+`inputPassed`, or its work is on main, `onMain`: `revocable`) or has no implementing place stays as it is. Else it
+leaves its place for its last implementing place (`LeavesFor`: to another place, each start still owed to it at its
+own is mooted no longer wanted, LEGION 2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass
+count raised, and that place is entered moved back with no notice told (`Entry`, whose cases are the owe, the agent
+wait, the children wait, the retro hold and the merge). Of that entry's effects only the last `owe_task` or
+`await_agent` of the input changes, to carry why it failed (`FailureMark`). The allocator and the agent waits are left
+to the effects.
 -/
 def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
     (s' : State) (effs : List Effect) : Prop :=
@@ -8726,8 +8727,8 @@ def gated : State :=
         id := "z", «at» := 1, state := TaskRunning, line := [stepOf Planning Planner "q"] }],
     runs := [run 1 Implementer "i" 1, run 2 Tester "t" 1] }
 
-/-- A held pass leaves the task at testing, asks its ancestry read and ends the reporting run. The gate, which task
-`z` keeps shut, asks `a`'s read wherever it is read (doc.go:569-574, as LEGION ruled on 2026-12-15, 22:33Z). -/
+/-- A held pass stays at testing, asks for its current ancestry read and ends the reporting run.
+The request is emitted even when the gate cannot open. -/
 theorem attesting_pass_waits :
     Valid gated (tester VerdictPass) ∧ Passing gated 200 (tester VerdictPass) ∧
     (step gated (NewReport 200 (tester VerdictPass))).1.tasks.map (fun u => (u.«at», u.wait)) =

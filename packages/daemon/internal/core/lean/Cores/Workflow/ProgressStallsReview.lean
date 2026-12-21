@@ -133,7 +133,8 @@ theorem rvBefore_progressing (reaches : Notice → Prop) : Progressing reaches r
   have hm : NextMove reaches rvBefore (rvBefore.tasks.getD 1 default) := .report (by decide +kernel) (by decide +kernel)
   refine rv_two (P := NextMove reaches rvBefore) (by decide +kernel) ?_ hm t ht
   exact .waitsOn (u := rvBefore.tasks.getD 1 default) (by decide +kernel)
-    (WaitsFor.attester (x := (rvBefore.tasks.getD 0 default).id) (by decide +kernel) (by decide +kernel)
+    (WaitsFor.attester (x := (rvBefore.tasks.getD 0 default).id) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel)
       (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)) hm
 
 /-- Fact 1 meets the fact's contract: the handler's write is an engine write (`reviewHandler`, `m` loaded) whose result

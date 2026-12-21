@@ -14,7 +14,7 @@ theorem implementation_pass_records_commit (st : Stepping) (i : Nat)
       (stepAt (st.s.tasks.getD i default) (st.s.tasks.getD i default).«at»).1.role).commit ≠ "") :
     (SettleFrame.passRecorded st i).1.passedHead = (rowAt st.s.rows (st.s.tasks.getD i default).id
       (st.s.tasks.getD i default).«at» (stepAt (st.s.tasks.getD i default) (st.s.tasks.getD i default).«at»).1.role).commit := by
-  simp only [SettleFrame.passRecorded, Id.run, pure, bind]
+  simp only [SettleFrame.passRecorded, Id.run, pure]
   have mayRecord := bne_iff_ne.mpr fresh
   have notReview := beq_eq_false_iff_ne.mpr phase
   have notEmpty := beq_eq_false_iff_ne.mpr head
@@ -31,8 +31,8 @@ theorem later_pass_keeps_implementation_head (st : Stepping) (i : Nat)
   unfold SettleFrame.passRecorded
   dsimp only [Id.run, pure, bind]
   split
-  · simp only [beq_eq_false_iff_ne.mpr later, impl, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-    all_goals repeat' split <;> rfl
+  · simp only [beq_eq_false_iff_ne.mpr later, impl, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+      apply_ite Prod.fst, apply_ite Task.passedHead, ite_self]
   · rfl
 
 /-- The held implementation has a head on any of the three on-main routes, once the

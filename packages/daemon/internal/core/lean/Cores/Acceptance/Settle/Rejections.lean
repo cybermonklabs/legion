@@ -34,6 +34,9 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
+  have hS : settleWith id completeCase.s 0 =
+      ((rejoinStaleFinishedAttesters (returnLacking D)).s, (rejoinStaleFinishedAttesters (returnLacking D)).effects) :=
+    hS
   have hK := hA.kept
   have hid := hA.ids
   have hAc := hA.is_the_copy (by decide)
@@ -84,8 +87,13 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     rw [ht, joinedTask_state, haS]
   have hD0 : returnLacking D = D :=
     returnLacking_none fun t ht => returnsLacking_state (by rw [hts t ht]; decide) (by rw [hts t ht]; decide)
+  -- The final pass finds no stale finished attester: the one task implements.
+  have hDr : rejoinStaleFinishedAttesters D = D := by
+    apply rejoinStale_of_noMoves
+    rw [hD', hCB, hB', hAc]
+    decide +kernel
   have hT : ((settleWith id completeCase.s 0).1.tasks.getD 0 default).state = TaskPassed := by decide +kernel
-  rw [hS, hD0] at hT
+  rw [hS, hD0, hDr] at hT
   have := hDt.symm.trans hT
   exact absurd this (by decide)
 
