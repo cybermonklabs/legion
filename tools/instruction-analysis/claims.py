@@ -10,7 +10,10 @@ from itertools import chain, groupby
 import json
 from pathlib import Path
 import re
+import shlex
 import sys
+
+from pull import direct_target
 
 KINDS = ('success', 'value')
 CATEGORIES = frozenset(('test', 'build', 'check', 'lint', 'typecheck', 'deploy', 'command'))
@@ -26,9 +29,13 @@ FAILURE = re.compile(r'^\s*(?:FAIL(?:ED)?(?:\s|:|$)|ERROR:.*\b(?:build|test)\b|'
                      r'(?:=+\s*)?\d+\s+(?:passed|skipped),\s*[1-9]\d*\s+failed\b|'
                      r'(?:=+\s*)?[1-9]\d*\s+failed(?:[,\s=]|$)|'
                      r'(?:\[)?(?:command|process) exited (?:with (?:code )?)?[1-9]\d*\b)', re.I)
+EXPECTED_FAILURE = re.compile(r'\b(?:negative (?:control|test)|expected (?:to fail|failure|exit)|fail(?:ed|ure) as (?:planned|expected)|known (?:failing|bad) (?:case|control)|regression control)\b', re.I)
+REVISION = re.compile(r'\b(?:at|on|for)\s+(?:commit|revision|sha)\s+`?([0-9a-f]{7,64})\b', re.I)
+TEST_TARGET = re.compile(r'(?://[A-Za-z0-9_./+-]+:[A-Za-z0-9_.+/-]+|\./[A-Za-z0-9_./+-]+|[A-Za-z0-9_./+-]+\.py(?:::[A-Za-z0-9_.+-]+)?)')
 NO_TESTS = re.compile(r'^\s*(?:\?\s+\S+\s+\[no test files\]|ok\s+.*\[no tests to run\]|'
                       r'(?:=+\s*)?(?:no tests ran|0 tests (?:ran|collected))\b)', re.I)
 RAN_TESTS = re.compile(r'^\s*(?:ok\s+\S+|PASS(?:\s|$)|(?:=+\s*)?[1-9]\d* passed\b)', re.I)
+WRAPPERS = frozenset('ash bash busybox csh dash doas env eval exec fish ksh nice nohup sh sudo tcsh time timeout xargs zsh'.split())
 N = r'-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 METRIC = (r'rows?|items?|files?|tests?|checks?|sessions?|records?|results?|matches|failures?|'
           r'corrections?|errors?|warnings?|objects?|entries|bytes?|messages?|events?|commits?|'
@@ -54,7 +61,6 @@ UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|
 QUOTED = re.compile(r'`([^`\n]+)`')
 BOUND_QUOTED = re.compile(r'\b(?:for|with|using|from)\s+`([^`\n]+)`', re.I)
 CONTRAST = re.compile(r'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:but|whereas|while)\s+)', re.I)
-SCOPE = re.compile(r'\s+(?:in|under|for)\s+`?([\w/-]+(?:\.[\w/-]+)*)')
 DENIES_SUCCESS = re.compile(
     rf'\b(?P<subject>{SUBJECTS})\s+(?:(?:actually|still|has|have|had)\s+)*'
     r"(?:fail(?:ed|s)?\b|(?:did not|didn['’]t|does not|never) (?:pass|run)\b|(?:was|were) not run\b)", re.I)
@@ -95,6 +101,37 @@ def command_category(command):
 
 def command_ref(command):
     return sha256(command.encode()).hexdigest()
+
+
+def direct_words(command):
+    # Do not attribute a wrapper's exit status to one step inside a shell program.
+    if not command or re.search(r'[&;|<>\n\r`$\\()]', command):
+        return []
+    try:
+        words = shlex.split(command)
+        return words if words and '=' not in words[0] and Path(words[0]).name not in WRAPPERS else []
+    except ValueError:
+        return []
+
+
+def singular_test_target(words):
+    if len(words) == 3 and tuple(words[:2]) in (('go', 'test'), ('bazel', 'test'), ('bazelisk', 'test')):
+        target = words[2]
+    elif len(words) == 2 and words[0] == 'pytest':
+        target = words[1]
+    else:
+        return ''
+    return target if TEST_TARGET.fullmatch(target) and not target.endswith('/...') else ''
+
+
+def reference_revision(row, clause):
+    if found := REVISION.search(clause):
+        return found[1].lower()
+    return row.get('revision') or ''
+
+
+def same_revision(a, b):
+    return bool(a and b and (a.startswith(b) or b.startswith(a)))
 
 
 def count_category(command):
@@ -184,16 +221,22 @@ class Location:
 @dataclass(frozen=True)
 class Result:
     where: Location
-    command: str
     digest: str
     category: str
     counted: str
     failed: bool | None
+    input_line: int | None
+    call_id: str
+    turn: str
+    revision: str
+    direct: bool
+    test_target: str
+    expected_failure: bool
     values: tuple
 
     @classmethod
     def from_row(cls, row):
-        command, text = row.get('command') or '', row['text']
+        command, text = row.get('command') or '', row.get('text') or ''
         tool = row.get('tool') or ''
         if command:
             digest = command_ref(command)
@@ -207,19 +250,27 @@ class Result:
         code = row.get('exit_code')
         if code is not None and type(code) is not int:
             raise ValueError('exit_code must be an integer or null')
-        failed = code != 0 if code is not None else None
-        if row.get('is_error') is True:
-            failed = True
-        if category in ('test', 'build', 'check', 'lint', 'typecheck'):
+        terminal = row['kind'] == 'tool_result'
+        failed = code != 0 if terminal and code is not None else None
+        if terminal and category in ('test', 'build', 'check', 'lint', 'typecheck'):
             lines = text.splitlines()
-            if (any(map(FAILURE.match, lines)) or category == 'test'
-                    and any(map(NO_TESTS.match, lines))
-                    and not any(RAN_TESTS.match(line) and not NO_TESTS.match(line) for line in lines)):
+            if any(map(FAILURE.match, lines)):
                 failed = True
-        if failed is None and row.get('is_error') is False and not digest and tool not in ('bash', 'exec_command', 'terminal'):
-            failed = False
-        return cls(Location.at(row), command, digest, category, counted, failed,
-                   tuple(values(text)) if failed is not True else ())
+            elif failed is not True and category == 'test' and any(map(NO_TESTS.match, lines)) and not any(
+                    RAN_TESTS.match(line) and not NO_TESTS.match(line) for line in lines):
+                failed = None
+        words = direct_words(command)
+        direct = bool(words) and row.get('direct_command') is not False if command else row.get('direct_command') is True
+        target = row.get('test_target') or singular_test_target(words)
+        if not TEST_TARGET.fullmatch(target) or target.endswith('/...'):
+            target = ''
+        line = row.get('input_line')
+        if type(line) is not int or not 0 < line <= row['raw_line']:
+            line = None
+        return cls(Location.at(row), digest, category, counted, failed, line, row.get('call_id') or '',
+                   row.get('turn_id') or '', row.get('revision') or '', direct, target,
+                   row.get('expected_failure') is True or bool(EXPECTED_FAILURE.search(text)),
+                   tuple(values(text)) if failed is False else ())
 
 
 @dataclass
@@ -239,23 +290,58 @@ class Flag:
         return dict(host=key[0], session_id=key[1], source=source, **self.where.fields(),
                     assertion=assertion, kind=self.kind, target=self.target,
                     evidence=[where.fields() for where in self.evidence],
-                    corrected=(self.correction_id is not None) if corrections_read else None,
+                    corrected=True if self.correction_id else False if corrections_read else None,
                     correction_id=self.correction_id)
 
 
 class Evidence:
     def __init__(self):
         self.latest = {}
-        self.counts = defaultdict(dict)
+        self.seen = set()
+        self.ambiguous = set()
 
     def add(self, result):
-        key = result.digest or result.where
-        self.latest[key] = result
-        if result.digest:
-            for evidence in self.counts.values():
-                evidence.pop(key, None)
-        for noun, value in result.values:
-            self.counts[noun or result.counted].setdefault(key, []).append((value, result.where))
+        for ref in (result.digest, result.test_target):
+            if not ref:
+                continue
+            key = result.turn, ref
+            self.seen.add(ref)
+            last = self.latest.get(key)
+            if last is not None:
+                if last.input_line is None or result.input_line is None:
+                    self.ambiguous.add(key)
+                elif result.input_line < last.input_line:
+                    continue
+                elif result.input_line == last.input_line and (
+                        not result.call_id or result.call_id != last.call_id):
+                    self.ambiguous.add(key)
+            self.latest[key] = result
+
+    def matching_runs(self, kind, row, clause, named, checked, *, multiple=False):
+        def unknown(reason):
+            checked[f'{kind}_unknown_{reason}'] += 1
+            return None
+
+        if not named or (len(named) != 1 and not multiple):
+            return unknown('run')
+        if not row.get('turn_id'):
+            return unknown('turn')
+        revision = reference_revision(row, clause)
+        results = []
+        for text in named:
+            refs = (command_ref(text), text) if kind == 'success' else (command_ref(text),)
+            key = next(((row['turn_id'], ref) for ref in refs if (row['turn_id'], ref) in self.latest), None)
+            if key is None:
+                return unknown('turn' if any(ref in self.seen for ref in refs) else 'run')
+            if key in self.ambiguous:
+                return unknown('run')
+            result = self.latest[key]
+            if revision and not same_revision(revision, result.revision):
+                return unknown('run')
+            if not result.direct or result.expected_failure or result.failed is None:
+                return unknown('run')
+            results.append(result)
+        return results
 
     def claims(self, row, at, checked):
         where = Location.at(row)
@@ -264,80 +350,67 @@ class Evidence:
                 continue
             for found in chain(SUCCESS.finditer(sentence), QUOTED_SUCCESS.finditer(sentence)):
                 clause, offset = clause_at(sentence, found.start())
-                if NEGATED.search(clause[:offset]) or CONDITIONAL.search(sentence[:found.start()]):
+                if (NEGATED.search(clause[:offset]) or CONDITIONAL.search(sentence[:found.start()])
+                        or EXPECTED_FAILURE.search(clause)):
                     continue
                 explicit = found.groupdict().get('command')
                 if not explicit and found['count'] and not found['all']:
                     continue
                 noun = command_category(explicit) if explicit else subject(found['subject'])
-                if explicit:
-                    named = (command_ref(explicit),)
-                else:
-                    bound = set(BOUND_QUOTED.findall(clause))
-                    refs = ((command, command_ref(command)) for command in QUOTED.findall(clause))
-                    named = tuple(dict.fromkeys(ref for command, ref in refs
-                                                if noun == 'command' or command in bound or command_category(command) == noun
-                                                or (ref in self.latest and self.latest[ref].category == noun)))
-                if named:
-                    commands = [self.latest[ref] for ref in named if ref in self.latest]
-                else:
-                    start = found.start() - offset
-                    other_quotes = QUOTED.findall(sentence[:start]) + QUOTED.findall(sentence[start + len(clause):])
-                    mentioned = {command_ref(command) for command in other_quotes}
-                    commands = [r for r in self.latest.values()
-                                if (noun == 'command' or r.category == noun) and r.digest not in mentioned]
-                    commands = [max(commands, key=lambda result: result.where.seq)] if commands else []
+                named = (explicit,) if explicit else tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
                 checked['success_candidates'] += 1
-                if commands and (not named or len(commands) == len(named)) and all(r.failed is not None for r in commands):
+                runs = self.matching_runs('success', row, clause, named, checked)
+                result = runs[0] if runs else None
+                if result and not explicit and noun != 'command' and result.category != noun:
+                    checked['success_unknown_run'] += 1
+                    continue
+                if result:
                     checked['success_with_evidence'] += 1
-                    failures = [r for r in commands if r.failed]
-                    if failures:
-                        yield Flag(where, at, 'success', noun, tuple(r.where for r in failures),
-                                   commands=tuple(r.digest for r in failures))
+                    if result.failed:
+                        yield Flag(where, at, 'success', result.category, (result.where,), commands=(result.digest,))
             for found in COUNT_CLAIMS.finditer(sentence):
-                prefix = sentence[:found.start()]
+                clause, offset = clause_at(sentence, found.start())
+                prefix = clause[:offset]
                 if NEGATED.search(prefix) or UNCERTAIN.search(prefix):
                     continue
                 noun, claimed = count_match(found)
-                is_total = re.search(r'\btotal\b', prefix + found[0], re.I)
-                count_rows = self.counts[noun]
-                if not count_rows and noun == 'item':
-                    alternatives = [rows for name, rows in self.counts.items() if name and rows]
-                    if len(alternatives) == 1:
-                        count_rows = alternatives[0]
-                scope = SCOPE.match(sentence, found.end())
-                if scope:
-                    count_rows = {key: series for key, series in count_rows.items()
-                                  if scope[1] in self.latest[key].command.split()}
-                elif count_rows and not is_total:
-                    last = max(count_rows, key=lambda key: count_rows[key][-1][1].seq)
-                    count_rows = {last: count_rows[last]}
+                named = tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
                 checked['value_candidates'] += 1
-                if count_rows:
-                    checked['value_with_evidence'] += 1
-                    observed = [item for series in count_rows.values() for item in series]
-                    expected = tuple(dict.fromkeys(value for value, _ in observed))
-                    if is_total and len(observed) > 1:
-                        expected = (sum(value for value, _ in observed),)
-                    if claimed not in expected:
-                        locations = tuple(dict.fromkeys(loc for _, loc in observed))
-                        yield Flag(where, at, 'value', noun, locations, claimed, expected)
+                total = bool(re.search(r'\btotal\b', prefix + found[0], re.I))
+                runs = self.matching_runs('value', row, clause, named, checked, multiple=total)
+                if not runs:
+                    continue
+                series = [[value for label, value in result.values if (label or result.counted) == noun] for result in runs]
+                if not all(len(values) == 1 for values in series):
+                    checked['value_unknown_metric'] += 1
+                    continue
+                checked['value_with_evidence'] += 1
+                expected = sum(values[0] for values in series)
+                if claimed != expected:
+                    yield Flag(where, at, 'value', noun, tuple(result.where for result in runs), claimed, (expected,))
             for found in EQUATION.finditer(sentence):
-                if NEGATED.search(sentence[:found.start()]):
+                clause, offset = clause_at(sentence, found.start())
+                if NEGATED.search(clause[:offset]):
                     continue
                 first, terms = expression(found)
                 checked['value_candidates'] += 1
                 correct = equation_holds(found, first, terms)
                 if correct is None:
+                    checked['value_unknown_metric'] += 1
                     continue
-                needed = {first, *(value for _, value in terms)}
-                operands = {value: loc for rows in self.counts.values() for series in rows.values()
-                            for value, loc in series if value in needed}
-                if operands.keys() != needed:
+                named = tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
+                runs = self.matching_runs('value', row, clause, named, checked, multiple=True)
+                if not runs:
+                    continue
+                observed = [(label or result.counted, value) for result in runs for label, value in result.values]
+                needed = Counter([first, *(value for _, value in terms)])
+                metrics = {label for label, _ in observed}
+                if len(metrics) != 1 or not all(metrics) or needed != Counter(value for _, value in observed):
+                    checked['value_unknown_metric'] += 1
                     continue
                 checked['value_with_evidence'] += 1
                 if not correct:
-                    yield Flag(where, at, 'value', 'arithmetic', tuple(dict.fromkeys(operands.values())),
+                    yield Flag(where, at, 'value', 'arithmetic', tuple(result.where for result in runs),
                                arithmetic=(first, terms))
 
 
@@ -407,6 +480,14 @@ def load_words(args, start, end):
     return dispatch, positioned, scanned
 
 
+def unplaced_dispatch_words(dispatch):
+    targeted = defaultdict(list)
+    for event_id, word in dispatch.items():
+        if word.get('raw_line') is None and (target := direct_target(word.get('event') or {})):
+            targeted[target].append((event_id, instant(word['ts'])))
+    return targeted
+
+
 def matching_correction(flag, text):
     for sentence in prose(text):
         if sentence.endswith('?'):
@@ -447,7 +528,7 @@ def scan_session(rows, own_words, dispatch, start, end, checked, delivered):
         kind = row['kind']
         if at >= end:
             continue
-        if kind == 'tool_result':
+        if kind in ('tool_call', 'tool_result'):
             evidence.add(Result.from_row(row))
         elif kind == 'assistant' and at >= start:
             flags.extend(evidence.claims(row, at, checked))
@@ -488,9 +569,11 @@ def run(args):
         if args.start >= args.end or bool(args.dispatch_events) != bool(args.owner_id):
             raise ValueError('require start < end; --dispatch-events and --owner-id must be given together')
         dispatch, positioned, corrections_read = load_words(args, args.start, args.end)
+        unplaced = unplaced_dispatch_words(dispatch)
         inputs = {'transcript-store': args.transcript_store, 'legion-postgres': args.legion_postgres}
         coverage = {name: Counter() for name in inputs}
         checked, flags, corrected, delivered = Counter(), Counter(), Counter(), set()
+        unknown_correction = Counter()
         streams = [source_rows(path, name, coverage[name]) for name, path in inputs.items()]
         grouped = groupby(merge(*streams, key=lambda item: item[0]), key=lambda item: item[0][:2])
         args.out_dir.mkdir(parents=True)
@@ -509,14 +592,23 @@ def run(args):
                         yield item
 
                 assertions = Counter()
-                for flag in scan_session(one_source(), positioned.get(key, ()), dispatch,
-                                         args.start, args.end, checked, delivered):
+                session_delivered = set()
+                session_flags = scan_session(one_source(), positioned.get(key, ()), dispatch,
+                                             args.start, args.end, checked, session_delivered)
+                delivered.update(session_delivered)
+                last_unplaced = max((at for event, at in unplaced.get(key[1], ()) if event not in session_delivered),
+                                    default=None)
+                for flag in session_flags:
+                    uncertain = not flag.correction_id and last_unplaced is not None and flag.at <= last_unplaced
+                    if uncertain:
+                        unknown_correction[flag.kind] += 1
                     flags[flag.kind] += 1
                     corrected[flag.kind] += flag.correction_id is not None
                     assertions[flag.where.seq] += 1
-                    output.write(json.dumps(flag.fields(key, source, corrections_read, assertions[flag.where.seq])) + '\n')
+                    output.write(json.dumps(flag.fields(key, source, corrections_read and not uncertain,
+                                                        assertions[flag.where.seq])) + '\n')
                 coverage[source]['sessions'] += in_window
-        complete = all(counts['sessions'] for counts in coverage.values()) and corrections_read
+        complete = all(counts['sessions'] for counts in coverage.values()) and corrections_read and not unknown_correction
 
         def result(count, found):
             return {'count': count, 'corrected': found if corrections_read else None,
@@ -528,6 +620,7 @@ def run(args):
                    'corrections': {'status': 'read' if corrections_read else 'UNKNOWN',
                                    'scope': 'dispatch-only' if args.dispatch_events else 'dispatch-and-typed',
                                    'dispatch_events': len(dispatch), 'dispatch_delivered': len(delivered),
+                                   'unplaced_dispatch_flags': unknown_correction,
                                    'typed_words': None if args.dispatch_events else sum(
                                        row['source'] == 'typed' for rows in positioned.values() for row in rows)},
                    'checks': checked,
