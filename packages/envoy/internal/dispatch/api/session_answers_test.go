@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -51,12 +49,8 @@ const (
 type answersFixture struct {
 	handler  http.Handler
 	database *store.Store
-	deps     Deps
-	// served is the server Register mounted, whose Background.RelayIntent the fixture's outbox
-	// relays each delivery intent through (dispatch://INFRA-7343), as cmd/dispatch wires it.
-	served *server
-	issue  string
-	title  string
+	issue    string
+	title    string
 }
 
 func newAnswersFixture(t *testing.T) *answersFixture {
@@ -92,12 +86,12 @@ func newAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publish
 		{"session_id":"`+answersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+answersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: c, outboxPublisher: publisher, relay: true,
 	})
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
-	return &answersFixture{handler: handler, database: database, deps: deps, served: served, issue: issue.Key, title: title}
+	return &answersFixture{handler: handler, database: database, issue: issue.Key, title: title}
 }
 
 func answersActor(session string) map[string]any {
@@ -269,31 +263,6 @@ func (f *answersFixture) publishOutbox(t *testing.T) {
 	})
 }
 
-// publishOutboxItself runs an outbox of its own until publishOutbox's wait is answered, for a
-// test whose server has no relay beside it (newAsOfRig): it relays that server's
-// delivery intents too, as cmd/dispatch wires Deps.Intents, and it stops before the test reads,
-// so an event written after it stays unpublished. Its wait for that outbox to stop is the
-// shared wait's (testwait.Receive).
-func (f *answersFixture) publishOutboxItself(t *testing.T) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		outbox.New(outbox.Deps{
-			Store: f.database, Publisher: acceptingPublisher{}, Broker: f.deps.Events,
-			Listen:     f.database.Pool.Listener,
-			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
-			Intents: f.served.background().RelayIntent,
-		}).Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		testwait.Receive(t, "the outbox to stop once cancelled", stopped)
-	}()
-	f.publishOutbox(t)
-}
-
 // destinations is the published_destinations of the one eventType event about id.
 func (f *answersFixture) destinations(t *testing.T, eventType, id string) []string {
 	t.Helper()
@@ -304,6 +273,22 @@ func (f *answersFixture) destinations(t *testing.T, eventType, id string) []stri
 		t.Fatalf("read %s destinations for %s: %v", eventType, id, err)
 	}
 	return topics
+}
+
+// publishedRecipient writes the row of event_recipients that the catch-up pass writes for session
+// on the one eventType event about id, whose published_destinations hold session's topic as their
+// one session subject: a person's words, of reason published, not written at the commit, at the
+// event's time.
+func (f *answersFixture) publishedRecipient(t *testing.T, eventType, id, session string) {
+	t.Helper()
+	tag, err := f.database.Pool.Exec(context.Background(), `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select e.id, $3, $4, $5, 1, true, false, e.created_at
+		from events e where e.type = $1 and e.payload->>'id' = $2
+	`, eventType, id, model.RecipientKindSession, session, model.RecipientReasonPublished)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the published row of %s on the %s of %s: %v %v", session, eventType, id, tag, err)
+	}
 }
 
 // sentCommentDelivery says whether a mention of comment was delivered to session.
@@ -600,148 +585,6 @@ func TestSessionAnswersListsACommentOnAnIssueRoutedToTheSession(t *testing.T) {
 	f.issuePlace(t, item, "comment")
 }
 
-// The outbox can reach the session after the cut without appending any event. The route then
-// cannot distinguish that delivery from one reached before the cut and settled after it.
-func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
-	t.Parallel()
-	rig := newAsOfRig(t)
-	issue := createInteractionIssue(t, rig.handler, "ANS", "Publication at a cut", "The issue's spec.")
-	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
-	f.route(t, "session:"+answersSession)
-	confirmed := f.comment(t, map[string]any{"body": "Delivered before the cut."}, "alice")
-	f.publishOutboxItself(t)
-	settledCut := databaseCut(t, f.database)
-
-	const lateWords = "Written before the cut, delivered after."
-	late := f.comment(t, map[string]any{"body": lateWords}, "alice")
-	rig.settle(t)
-	cut := databaseCut(t, f.database)
-	ctx := t.Context()
-	topic := contracts.LegacyAgentSubject(answersSession)
-	publication := func(id string) (created time.Time, published *time.Time, topics []string) {
-		t.Helper()
-		if err := f.database.Pool.QueryRow(ctx, `
-			select created_at, published_at, published_destinations from events
-			where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2
-		`, f.issue, id).Scan(&created, &published, &topics); err != nil {
-			t.Fatalf("read the comment %s event: %v", id, err)
-		}
-		return
-	}
-	_, confirmedAt, topics := publication(confirmed)
-	if confirmedAt == nil || confirmedAt.After(settledCut.Time()) || !slices.Contains(topics, topic) {
-		t.Fatalf("control publication = %v on %v, want publication to %s by %s", confirmedAt, topics, topic, settledCut)
-	}
-	created, published, topics := publication(late)
-	if !created.After(settledCut.Time()) || created.After(cut.Time()) || published != nil || slices.Contains(topics, topic) {
-		t.Fatalf("late event created %s, published %v on %v, want an unpublished event written between %s and %s",
-			created, published, topics, settledCut, cut)
-	}
-	eventCount := func() int {
-		t.Helper()
-		var count int
-		if err := f.database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1`, f.issue).Scan(&count); err != nil {
-			t.Fatalf("count issue events: %v", err)
-		}
-		return count
-	}
-	eventsBefore := eventCount()
-	target := "/api/v1/agents/" + answersSession + "/answers"
-	sinceQuery := func(since time.Time) string {
-		return "?" + url.Values{"since": {since.Format(time.RFC3339Nano)}}.Encode()
-	}
-	read := func(target string, at asof.Cut) *httptest.ResponseRecorder {
-		t.Helper()
-		response := dispatchRequest(t, f.handler, http.MethodGet, withAsOf(t, target, at), nil, "alice")
-		if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != at.String() {
-			t.Fatalf("GET %s at %s = %d %v %s", target, at, response.Code, response.Header(), response.Body)
-		}
-		return response
-	}
-	expectItems := func(response *httptest.ResponseRecorder, want ...string) {
-		t.Helper()
-		list := decodeBody[model.SessionAnswersResponse](t, response)
-		var ids []string
-		for _, item := range list.Items {
-			ids = append(ids, item.ID)
-		}
-		if absent := response.Header().Get(contracts.DispatchAsOfAbsentHeader); absent != "" ||
-			list.Items == nil || list.Total != len(want) || !slices.Equal(ids, want) {
-			t.Fatalf("items = %v (total %d, absent %q), want %v as an array and nothing absent: %s",
-				ids, list.Total, absent, want, response.Body)
-		}
-		if len(want) == 0 && string(decodeBody[map[string]json.RawMessage](t, response)["total"]) != "0" {
-			t.Fatalf("empty list must give total: %s", response.Body)
-		}
-	}
-	expectOmitted := func(header http.Header, body []byte, wantSince time.Time) {
-		t.Helper()
-		var got map[string]json.RawMessage
-		if err := json.Unmarshal(body, &got); err != nil {
-			t.Fatalf("decode omitted answer: %v", err)
-		}
-		var since time.Time
-		if err := json.Unmarshal(got["since"], &since); err != nil || !since.Equal(wantSince) {
-			t.Fatalf("the omitted answer should keep since %s: %s", wantSince, body)
-		}
-		if absent := header.Get(contracts.DispatchAsOfAbsentHeader); absent != "/items,/total" ||
-			len(got) != 2 || string(got["session_id"]) != `"`+answersSession+`"` {
-			t.Fatalf("expected only session_id and since, with exactly /items,/total absent: %v %s", header, body)
-		}
-	}
-
-	// Until the exact topic is recorded, an unsettled event is not a reason to omit the list.
-	expectItems(read(target, cut), confirmed)
-	f.publishOutboxItself(t)
-	_, published, topics = publication(late)
-	if published == nil || !published.After(cut.Time()) || !slices.Contains(topics, topic) {
-		t.Fatalf("late event publication = %v on %v, want publication to %s after %s", published, topics, topic, cut)
-	}
-	if count := eventCount(); count != eventsBefore {
-		t.Fatalf("outbox changed the issue event count from %d to %d", eventsBefore, count)
-	}
-	if got := f.list(t, answersSession, ""); got.Total != 2 || len(got.Items) != 2 || got.Items[0].ID != late || got.Items[0].Text != lateWords {
-		t.Fatalf("present list = %+v, want the late comment followed by the confirmed comment", got)
-	}
-	atPublication := asof.CutAt(*published)
-	expectItems(read(target, atPublication), late, confirmed) // published_at == cut counts.
-	expectItems(read(target, settledCut), confirmed)          // The late event did not exist yet.
-	expectItems(read(target+sinceQuery(created.Add(time.Microsecond)), cut))
-	expectItems(read(target+sinceQuery(cut.Time().Add(time.Microsecond)), cut))
-	expectItems(read("/api/v1/agents/"+answersOther+"/answers", cut))
-
-	// Test the inclusive lower bound, and a window also containing the confirmed item. The
-	// answer must never give a partial list, even when max_chars would stop it early.
-	targetSince := target + sinceQuery(created)
-	response := read(targetSince, cut)
-	expectOmitted(response.Header(), response.Body.Bytes(), created)
-	partial := read(target+"?max_chars=1", cut)
-	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-sessionAnswersWindow))
-	token := rig.cutCaller(t, cut)
-	answered := rig.read(t, token, withAsOf(t, targetSince, atPublication), false)
-	if answered.status != http.StatusOK || answered.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
-		t.Fatalf("token should answer at %s, not %s: %d %v %s", cut, atPublication, answered.status, answered.header, answered.body)
-	}
-	expectOmitted(answered.header, answered.body, created)
-
-	// A partial outbox attempt can record the destination without settling the event. Keep
-	// the real destination and simulate that state by removing only the settlement stamp.
-	if tag, err := f.database.Pool.Exec(ctx, `
-		update events set published_at = null
-		where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2
-	`, f.issue, late); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("clear the late comment's settlement: %s %v", tag, err)
-	}
-	response = read(targetSince, cut)
-	expectOmitted(response.Header(), response.Body.Bytes(), created)
-	expectItems(read("/api/v1/agents/"+answersOther+"/answers", cut))
-	// The older and newer servers can share these rows. The present feed still includes a
-	// reached destination even if the event has not settled.
-	if got := f.list(t, answersSession, ""); got.Total != 2 || len(got.Items) != 2 || got.Items[0].ID != late {
-		t.Fatalf("present list after recording only the destination = %+v, want both comments", got)
-	}
-}
-
 func TestSessionAnswersListsAMention(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -1028,8 +871,9 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	}
 	// The outbox gives a message that has a target no route copy, so neither message to the role
 	// reached the session's topic, and the list reads each by its delivery alone. For the message
-	// sent to the session, the session's topic is put among the event's destinations here: the list
-	// then reads that message by its delivery and by its event alike, and lists it once.
+	// sent to the session, the session's topic is put among the event's destinations here, with
+	// the row of event_recipients that the catch-up pass writes for it: the list then reads that
+	// message by its delivery and by its event alike, and lists it once.
 	for _, sent := range []struct{ eventType, id string }{{"message.created", roleRoot}, {"message.answered", roleReply}} {
 		if topics := f.destinations(t, sent.eventType, sent.id); slices.Contains(topics, topic) {
 			t.Fatalf("the %s of %s, sent to %s, reached %v, want no copy on the session's own topic", sent.eventType, sent.id, toRole, topics)
@@ -1044,6 +888,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
 	}
+	f.publishedRecipient(t, "message.created", bothSources, answersSession)
 
 	evidence := newAnswersEvidence(t)
 	kept, err := json.MarshalIndent(cases, "", "  ")
@@ -1220,8 +1065,10 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	f.answer(t, old, nil, "Old answer.", nil)
 	f.answer(t, recent, nil, "Recent answer.", nil)
 	f.publishOutbox(t)
-	// Move each answer, and its event, back in time: 73 hours is outside the default window, and
-	// 71 hours, the negative control, inside it.
+	// Move each answer, its event and the event's rows of event_recipients back in time, as an
+	// answer written then holds them (each writer of a row copies its event's created_at into
+	// event_at): 73 hours is outside the default window, and 71 hours, the negative control,
+	// inside it.
 	for askID, age := range map[string]time.Duration{old: 73 * time.Hour, recent: 71 * time.Hour} {
 		at := now.Add(-age)
 		stamp := at.Format(time.RFC3339Nano)
@@ -1230,11 +1077,16 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 		`, askID, stamp); err != nil {
 			t.Fatalf("age ask %s: %v", askID, err)
 		}
-		if _, err := f.database.Pool.Exec(context.Background(), `
-			update events set created_at = $2, payload = jsonb_set(payload, '{answer,at}', to_jsonb($3::text))
-			where type = 'ask.answered' and payload->>'id' = $1
-		`, askID, at, stamp); err != nil {
-			t.Fatalf("age ask %s's answer event: %v", askID, err)
+		aged, err := f.database.Pool.Exec(context.Background(), `
+			with aged as (
+				update events set created_at = $2, payload = jsonb_set(payload, '{answer,at}', to_jsonb($3::text))
+				where type = 'ask.answered' and payload->>'id' = $1
+				returning id
+			)
+			update event_recipients set event_at = $2 where event_id in (select id from aged)
+		`, askID, at, stamp)
+		if err != nil || aged.RowsAffected() == 0 {
+			t.Fatalf("age ask %s's answer event and its rows: %d rows (%v), want the asker's row at least", askID, aged.RowsAffected(), err)
 		}
 	}
 
@@ -1479,30 +1331,30 @@ func TestSessionAnswersRefusesABadSessionID(t *testing.T) {
 }
 
 // declineIndex is the partial btree index of a person's events of the five types by time
-// (20261111002444). The read of the release before this one finds a session's events in its window
-// through it, by time alone, and tests the session's topic with = any on each row. This release
-// keeps it for two reasons: its own read takes it where the window holds far fewer of a person's
-// events, reading them all by time and keeping the session's, and a pod of the release before
-// still serves through it while this release rolls out.
+// (20261111002444). The reads of the releases before 20261125131000 find a session's events in
+// their window through it, by time alone, and test the session's topic with = any on each row,
+// and the read of the release before this one takes it where the window holds far fewer of a
+// person's events.
 const declineIndex = "events_person_words_with_declines"
 
 // destinationsIndex is the partial GIN index of the same events by (published_destinations,
-// created_at) (20261125131000), which this release's read finds a session's events in its window
-// through on a window that holds many of a person's events, as production's does and as
-// seedEvents makes this fixture's: its test of the topic is published_destinations @>
-// array[...], which GIN serves.
+// created_at) (20261125131000), which the read of the release before this one finds a session's
+// events in its window through on a window that holds many of a person's events, as production's
+// does and as seedEvents makes this fixture's: its test of the topic is published_destinations @>
+// array[...], which GIN serves. That release serves beside this one while this one rolls out;
+// this one reads a session's rows of event_recipients instead (sessionanswers).
 const destinationsIndex = "events_person_words_destinations"
 
 // A person who declines an ask closes it with no answer, and every session the decline reached -
 // the asker and every follower - reads it on its own list: an item of its own kind, under a
 // relation of its own, at the resolution's own time, carrying the four sentences Dispatch wrote
 // and the person's note in parts of their own. No other resolution is listed at all. The plans at
-// the end hold the rolling update: this release's read, the five types by @>, reads
-// destinationsIndex over this fixture's window, which seedEvents fills with other sessions'
-// events, as a window of production's size and shape is filled, and the read of the release
-// before it, the five types by = any, still reads declineIndex, which this release keeps. The
-// read of the releases before 20261111002444, which names four types, reads declineIndex too,
-// since 20261111002445 dropped the four-type index.
+// the end hold the rolling update: the read of the release before this one, the five types by @>,
+// still reads destinationsIndex over this fixture's window, which seedEvents fills with other
+// sessions' events, as a window of production's size and shape is filled; the read of the release
+// before that, the five types by = any, reads declineIndex; and the read of the releases before
+// 20261111002444, which names four types, reads declineIndex too, since 20261111002445 dropped the
+// four-type index.
 func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -1628,8 +1480,8 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	f.seedEvents(t, 2000)
 	const personWords = `'ask.answered', 'comment.created', 'message.created', 'message.answered'`
 	for _, read := range []struct{ name, types, topic, index string }{
-		{"the five types by @>, which this release reads", personWords + `, 'ask.resolved'`, `e.published_destinations @> array[$2::text]`, destinationsIndex},
-		{"the five types by = any, which the release before it reads", personWords + `, 'ask.resolved'`, `$2 = any(e.published_destinations)`, declineIndex},
+		{"the five types by @>, which the release before this one reads", personWords + `, 'ask.resolved'`, `e.published_destinations @> array[$2::text]`, destinationsIndex},
+		{"the five types by = any, which the release before that reads", personWords + `, 'ask.resolved'`, `$2 = any(e.published_destinations)`, declineIndex},
 		{"the four types by = any, which the releases before 20261111002444 read", personWords, `$2 = any(e.published_destinations)`, declineIndex},
 	} {
 		statement := `
@@ -1654,10 +1506,11 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 // seedEvents fills events with rows no list of this test reads, so the plans above are costed over
 // a table worth an index rather than over the handful of rows this fixture writes: rows of a type
 // no partial index of this read holds, and as many events of the five types that a person wrote in
-// the window to the topics of 20 other sessions, which both partial indexes hold. Without the
-// second kind, the window holds this fixture's own events alone, and a read of them by time alone
-// costs less than a read by the session's topic, whatever the statement tests. It analyzes after,
-// without which the planner costs every index off the same default estimate. The seeded rows are
+// the window to the topics of 20 other sessions, which both partial indexes hold, each with the
+// row of event_recipients that the catch-up pass writes for its session. Without the second kind,
+// the window holds this fixture's own events alone, and a read of them by time alone costs less
+// than a read by the session's topic, whatever the statement tests. It analyzes after, without
+// which the planner costs every index off the same default estimate. The seeded rows are
 // published and notify nobody, so no outbox run of this test has anything to do with them.
 func (f *answersFixture) seedEvents(t *testing.T, rows int) {
 	t.Helper()
@@ -1670,16 +1523,24 @@ func (f *answersFixture) seedEvents(t *testing.T, rows int) {
 		t.Fatalf("seed %d events: %v", rows, err)
 	}
 	if _, err := f.database.Pool.Exec(context.Background(), `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
-		select $1::text, 100000 + $2::int + n,
-		       (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5],
-		       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text), false, now(),
-		       now() - make_interval(mins => n), array[$3::text || (n % 20)]
-		from generate_series(1, $2::int) n
-	`, f.issue, rows, contracts.LegacyAgentSubject("session-seed-")); err != nil {
+		with seeded as (
+			select n, 'session-seed-' || (n % 20) as session from generate_series(1, $2::int) n
+		), written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
+			select $1::text, 100000 + $2::int + n,
+			       (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5],
+			       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text), false, now(),
+			       now() - make_interval(mins => n), array[$3::text || session]
+			from seeded
+			returning id, seq, created_at
+		)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select written.id, $4, seeded.session, $5, 1, true, false, written.created_at
+		from written join seeded on 100000 + $2::int + seeded.n = written.seq
+	`, f.issue, rows, contracts.AgentTopicPrefix, model.RecipientKindSession, model.RecipientReasonPublished); err != nil {
 		t.Fatalf("seed %d events of other sessions: %v", rows, err)
 	}
-	if _, err := f.database.Pool.Exec(context.Background(), "analyze events"); err != nil {
+	if _, err := f.database.Pool.Exec(context.Background(), "analyze events, event_recipients"); err != nil {
 		t.Fatalf("analyze the seeded events: %v", err)
 	}
 }

@@ -17,7 +17,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",

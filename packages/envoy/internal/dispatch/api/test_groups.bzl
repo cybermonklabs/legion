@@ -3799,7 +3799,6 @@ GROUPS = [
         "TestServiceTokenActorCarriesVerifiedSubject",
         "TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken",
         "TestServiceTokenWhoamiNamesTheSubject",
-        "TestSessionAnswersAtACutRequiresPublicationByTheCut",
         "TestSessionAnswersCarriesAMessagesEditTimeAndItsDeletedMark",
         "TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce",
         "TestSessionAnswersLeavesOutADeliveryToARoleRoute",

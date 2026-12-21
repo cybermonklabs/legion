@@ -699,10 +699,10 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
   );
 }
 
-/** What people wrote that Dispatch delivered to one session (`GET
- *  /api/v1/agents/{session_id}/answers`): read from the events whose published_destinations hold
- *  the session's own topic, so an item is there once the outbox has recorded the batch that
- *  published it there. */
+/** What people wrote that Dispatch addressed to one session (`GET
+ *  /api/v1/agents/{session_id}/answers`): read from the rows of `event_recipients` that name the
+ *  session, which each write records at its commit, and from the session's pending and taken
+ *  deliveries, so an item is there once the write that addressed it has committed. */
 export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
   return get("/api/v1/agents/{session_id}/answers", { params: { session_id: sessionID } }, options);
 }

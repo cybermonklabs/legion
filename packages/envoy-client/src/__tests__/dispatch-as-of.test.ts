@@ -690,6 +690,11 @@ const ABSENT_FIELDS = join(
  *  key once `AbsentFields` names it; the roster test fails until then. */
 const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 
+/** The keys of `ABSENT_FIELD_WORDS` this reader still words after `AbsentFields` stopped naming
+ *  them: the server of the release before still leaves them out at a cut while both serve, so the
+ *  clients deployed then keep reading its answers. Remove a key once no serving release names it. */
+const OLDER_SERVER_WORDS = ["/items", "/total"];
+
 describe("the words of the Left out at line", () => {
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
@@ -712,10 +717,20 @@ describe("the words of the Left out at line", () => {
       ].filter((pointer) => !pointers.includes(pointer)),
       withoutWords: pointers.filter((pointer) => absentFieldWords(pointer) === pointer),
       wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter(
-        (end) => !READER_FIRST_WORDS.includes(end) && !namesAField(end)
+        (end) =>
+          !READER_FIRST_WORDS.includes(end) &&
+          !OLDER_SERVER_WORDS.includes(end) &&
+          !namesAField(end)
       ),
+      olderServerNamed: OLDER_SERVER_WORDS.filter(namesAField),
       readerFirstNamed: READER_FIRST_WORDS.filter(namesAField),
-    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [], readerFirstNamed: [] });
+    }).toEqual({
+      notRead: [],
+      withoutWords: [],
+      wordsOfNoField: [],
+      readerFirstNamed: [],
+      olderServerNamed: [],
+    });
   });
 
   test("word a version token and an option id by their own field, keep a whole pointer and a block token, and name a pointer of no field as itself", () => {

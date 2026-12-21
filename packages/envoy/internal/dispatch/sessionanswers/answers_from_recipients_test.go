@@ -414,7 +414,7 @@ func (f *answersFixture) intent(postKind, id, target, addressee, reason, deliver
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id,
 		                              state, created_at, settled_at)
 		values ($1, $2::uuid, $3, 1,
-		        (select e.id from events e where e.type in ('comment.created', 'message.created') and e.payload->>'id' = $2),
+		        (select e.id from events e where e.type in ('comment.created', 'message.created') and e.payload->>'id' = $2::text),
 		        $4, $5, $6, $7, $8, $9, $10)
 	`, postKind, id, target, addressee, reason, delivery, key, state, createdAt, settledAt)
 }
@@ -533,6 +533,9 @@ const (
 // person's issue.updated, which are no person's words. It answers the items the base's read lists
 // for the reader and for the other session.
 func (f *answersFixture) writeBaseShapes(read time.Time) (reader, other map[answerItem]bool) {
+	rowless := f.rowless
+	f.rowless = true
+	defer func() { f.rowless = rowless }()
 	since := read.Add(-72 * time.Hour)
 	at := read.Add(-2 * time.Hour)
 	toReader, toOther := agentTopic(backfillReader), agentTopic(backfillOther)
@@ -729,6 +732,8 @@ func TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill(t *testing.T) {
 func TestAnIntentCountsAtACutWhereItsEventDoes(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
+	// The test writes each row of event_recipients it reads itself (recipient).
+	f.rowless = true
 	const session = "session-at-a-cut"
 	target := "session:" + session
 	cut := f.now.Add(-2 * time.Hour)

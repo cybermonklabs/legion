@@ -21,10 +21,9 @@ type AbsentField struct {
 // L: reasonLiveness.
 // G: reasonGraph.
 // M: reasonComponents.
-// E: reasonNoEvent, reasonPullRequest, reasonDeliveryState, reasonSessionPublication,
-// reasonReplyBlock, reasonAnchorBlock, reasonNoToken, reasonUntypedBlockID,
-// reasonUndatedBlockIndex, reasonAnchorOrphaned, reasonAnchorBlockID, reasonAskWording and
-// reasonReviewHashFill and reasonRewrite.
+// E: reasonNoEvent, reasonPullRequest, reasonDeliveryState, reasonReplyBlock, reasonAnchorBlock,
+// reasonNoToken, reasonUntypedBlockID, reasonUndatedBlockIndex, reasonAnchorOrphaned,
+// reasonAnchorBlockID, reasonAskWording and reasonReviewHashFill and reasonRewrite.
 // P: reasonParts.
 // D: reasonProjectDefault.
 // B: reasonMigrationFill.
@@ -39,12 +38,6 @@ const (
 	reasonPullRequest = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	// reasonDeliveryState applies to a delivery attempt.
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
-	// reasonSessionPublication leaves out both items and total when the window contains a
-	// matching human-authored event whose published_destinations name the session's topic
-	// but whose published_at is unset or later than the cut. The outbox dates settlement,
-	// not publication to each topic (sessionanswers.ErrPublicationAtCutUnknown).
-	reasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
-		"No event records when the outbox reached that topic."
 	// reasonReplyBlock covers text, removed and, for Dispatch-Trees: 1, text_tree. Reconciliation
 	// dates its rewrite by the post's last edit (refs.IndexOwedItemBlocks), so an unchanged post
 	// gives no proof either. A post deleted at any time gives a removed block with no text, not
@@ -204,9 +197,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
 	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {
-		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},
-		{"/total", reasonSessionPublication},
 	},
 
 	// A document gives the id of an approval request's ask and no wording. A version's markdown,

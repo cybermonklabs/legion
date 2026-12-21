@@ -40,6 +40,10 @@ const messageReplyPreviewRunes = 160
 // oldDeliverySpan is how far back the old session's deliveries before the window reach.
 const oldDeliverySpan = 60 * 24 * time.Hour
 
+// recipientColumns are the columns of each event_recipients row writeDeliveries copies beside a
+// delivery's event.
+var recipientColumns = []string{"event_id", "addressee_kind", "addressee", "reason", "place", "person_words", "at_commit", "event_at"}
+
 // eventOwner is the row an event is appended on: an issue, or a document no issue owns the item
 // on. Each is an index into the plan, and exactly one of the two is at least zero.
 type eventOwner struct {
@@ -263,7 +267,13 @@ func shuffle(random *rand.Rand, values []int) {
 // is what the outbox records for it (outbox's eventDestinations): the owner's topic first, then
 // each session's own topic (contracts.LegacyAgentSubject). It notifies, as a person's event does,
 // and is published (published_at set), so a server started on the seeded database publishes
-// nothing of it.
+// nothing of it. Beside each event the batch writes one event_recipients row for each session it
+// reached, as the catch-up pass writes the rows of an event a build before the static recipients
+// published (store.CatchUpRecipients): reason published, a person's words, not written at the
+// commit, at the event's time, its place the session's position among the event's sessions. The
+// agents' answers read lists a session's items from those rows, so without them it lists none of
+// the seed's deliveries. A schema migrated from a release before event_recipients holds none, and
+// the seed writes no row there (schemaCarriesTable).
 //
 // Each batch takes the owner lock of every ask it answers or declines before any other statement,
 // in one store.LockOwners call, as writeAsks takes its asks' owners (seedRun.askOwner), and as the
@@ -297,6 +307,10 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	hasRecipients, err := schemaCarriesTable(ctx, r.database, "event_recipients")
+	if err != nil {
+		return err
+	}
 	columns := append(slices.Clone(eventColumns), "published_destinations")
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -313,6 +327,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				return fmt.Errorf("the answered and declined asks' owners: %w", err)
 			}
 			rows := make([][]any, 0, to-from)
+			var recipients [][]any
 			for _, planned := range deliveries[from:to] {
 				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
 				if err != nil {
@@ -324,8 +339,14 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				}
 				destinations := make([]string, 0, 1+len(planned.sessions))
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
-				for _, session := range planned.sessions {
+				for place, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
+					if hasRecipients {
+						recipients = append(recipients, []any{
+							planned.id, model.RecipientKindSession, session, model.RecipientReasonPublished, place + 1,
+							true, false, planned.at,
+						})
+					}
 				}
 				issueKey, artifactID := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
@@ -333,7 +354,13 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 					string(encoded), true, planned.at, planned.at, destinations,
 				})
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows)); err != nil {
+				return err
+			}
+			if len(recipients) == 0 {
+				return nil
+			}
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"event_recipients"}, recipientColumns, pgx.CopyFromRows(recipients))
 			return err
 		}); err != nil {
 		return err

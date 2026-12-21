@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,10 @@ type answersFixture struct {
 	t        failer
 	database *store.Store
 	batch    *pgx.Batch
+	// rowless makes event write each event as a build before event_recipients wrote it, with
+	// no row of that table: the shapes a test holds the catch-up pass to (writeBaseShapes), or
+	// whose rows a test writes itself (recipient).
+	rowless bool
 	answersValues
 }
 
@@ -181,11 +186,12 @@ func (v answersValues) copy() answersValues {
 // statistics, which the clone copies with the template's files. It keeps what it wrote in
 // answersWritten.
 //
-// Besides the items each session's list holds (writeItems), it writes three sets of events that
+// Besides the items each session's list holds (writeItems), it writes four sets of events that
 // the read must not read (writeNoise): events delivered to the reader in the window that are an
 // agent's or of another type (issue.updated); 4,000 person events of the five types in the
-// window, delivered to 20 other sessions and never to the reader; and 300 person events of the
-// five types, 4 to 6 days old, delivered to the reader.
+// window, delivered to 20 other sessions and never to the reader; 300 person events of the five
+// types, 4 to 6 days old, delivered to the reader; and earlierNoiseEvents person events of the
+// five types, 8 to 50 days old, delivered to earlierNoiseSessions sessions (writeEarlierNoise).
 func writeAnswersFixture(ctx context.Context, database *store.Store) (err error) {
 	// The fixture's writes fail through fillFailer, whose panic is the Fill's error.
 	defer func() {
@@ -205,11 +211,13 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	}
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	// AN-1 is routed to the reader; AN-2 is routed to a role and claimed by the reader. AN-3
-	// holds the other sessions' deliveries, and AN-4 the reader's deliveries before the window.
+	// holds the other sessions' deliveries in the window, AN-4 the reader's deliveries before the
+	// window, and AN-5 the earlier deliveries of writeEarlierNoise.
 	f.issue("AN-1", 1, "The queue's database", new("session:"+answersReader), nil)
 	f.issue("AN-2", 2, "The queue's pool", new("role:reviewer"), &reader)
 	f.issue("AN-3", 3, "The other sessions' work", new("role:reviewer"), nil)
 	f.issue("AN-4", 4, "The reader's earlier work", new("session:"+answersReader), nil)
+	f.issue("AN-5", 5, "The other sessions' earlier work", new("role:reviewer"), nil)
 	f.items = f.writeItems()
 	f.writeNoise()
 	f.send()
@@ -375,6 +383,49 @@ func (f *answersFixture) writeNoise() {
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Look at old shard %d.", i), at: at}), topics...)
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Thanks (%d).", i), inReplyTo: moved, at: at}), topics...)
 	}
+
+	f.writeEarlierNoise()
+}
+
+// earlierNoiseEvents is how many events writeEarlierNoise writes, and earlierNoiseSessions how
+// many sessions they reach.
+const (
+	earlierNoiseEvents   = 20_000
+	earlierNoiseSessions = 2_000
+)
+
+// writeEarlierNoise writes earlierNoiseEvents person events of the five types, 8 to 50 days old,
+// on AN-5, each delivered to one of earlierNoiseSessions sessions that hold no other row, with the
+// row of event_recipients that the catch-up pass writes for each. They give the rows the shape of
+// production's, which reach back months and name thousands of sessions. The planner prices a
+// session's rows in the window as the session's share of all rows times the window's share of
+// all rows, the two taken as independent, and a generic plan prices them as the rows over the
+// number of sessions they name. Without these the window holds nearly every row and the rows name
+// 22 sessions, so the planner prices the reader's rows in the window at nearly all of its 300 and
+// more, where the window holds a dozen, and plans the read to scan every event rather than look
+// up the reader's. They are one statement, since as many writes of their own would double the
+// fixture's time, and are no events of f.events: no test counts a delivery older than a week.
+func (f *answersFixture) writeEarlierNoise() {
+	owner := issueOwner("AN-5")
+	f.seqs[owner.key] = earlierNoiseEvents
+	f.exec(`
+		with noise as (
+			select n, (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5] as type,
+			       'session-earlier-' || lpad((n % $9::int)::text, 4, '0') as session,
+			       $2::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+			from generate_series(1, $1::int) n
+		), written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+			select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at, at,
+			       array[$5 || type, $6 || session]
+			from noise
+			returning id, seq, created_at
+		)
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select written.id, $7, noise.session, $8, 1, true, false, written.created_at
+		from written join noise on noise.n = written.seq
+	`, earlierNoiseEvents, f.now, owner.key, f.encode(bob), owner.topicStem, contracts.AgentTopicPrefix,
+		model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions)
 }
 
 // delivered counts the events the fixture delivered to session since since that the read must
@@ -453,7 +504,11 @@ func (f *answersFixture) document(issueKey *string, slug, name, session string) 
 // published_at at its time, and published_destinations the owner's topic and then topics, in the
 // order eventDestinations (outbox/publisher.go) sends them. notify is set for a person's event,
 // since an agent's own write wakes no route. An event with no owner has no topic of its own, so
-// its published_destinations hold topics alone.
+// its published_destinations hold topics alone. Beside a person's event of the five types it
+// writes the rows of event_recipients that the catch-up pass writes from those destinations
+// (store.CatchUpRecipients), one for each session's own topic among them (publishedSessions), so
+// the read, which lists a session's items from those rows, holds the same items as main's read
+// over published_destinations; a rowless fixture writes none.
 func (f *answersFixture) event(owner eventOwner, eventType string, actor model.Actor, payload any, at time.Time, topics ...string) {
 	seq := 0
 	destinations := []string{}
@@ -469,7 +524,34 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`, owner.issueKey, owner.artifactID, seq, eventType, f.encode(actor), f.encode(payload), actor.Kind == "user", at, publishedAt, destinations)
+	if sessions := publishedSessions(destinations); !f.rowless && len(sessions) > 0 && actor.Kind == "user" && slices.Contains(personWordTypes, eventType) {
+		f.exec(`
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select `+store.LatestEventID+`, $2, s.addressee, $3, s.place, true, false, $4
+			from unnest($1::text[]) with ordinality s (addressee, place)
+		`, sessions, model.RecipientKindSession, model.RecipientReasonPublished, at)
+	}
 	f.events = append(f.events, fixtureEvent{eventType: eventType, actor: actor, at: at, topics: destinations})
+}
+
+// publishedSessions is each session whose own topic destinations hold, in their order and each
+// once, as the catch-up pass reads a published event's subjects: the form of a topic
+// (contracts.TopicForms) that is a session's own topic of one token. An owner's, a role's or an
+// intent's topic names no session.
+func publishedSessions(destinations []string) []string {
+	var sessions []string
+	for _, topic := range destinations {
+		for _, form := range contracts.TopicForms(topic) {
+			session, found := strings.CutPrefix(form, contracts.AgentTopicPrefix)
+			if found && session != "" && !strings.Contains(session, ".") {
+				if !slices.Contains(sessions, session) {
+					sessions = append(sessions, session)
+				}
+				break
+			}
+		}
+	}
+	return sessions
 }
 
 // fixtureAsk is an ask the fixture wrote, with the owner of its events.

@@ -15,15 +15,14 @@ import (
 //
 // It is protocol 1: the two texts differ in SQL alone, and one schema runs both, since the schema
 // keeps events_person_words_with_declines, which main's text reads, beside
-// events_person_words_destinations, which the read reads on the window of the --scale 1 seed;
-// on a smaller seed, whose window holds fewer deliveries (cmd/dispatch-seed's sizes,
-// WindowDeliveries), the plan for its values can read events_person_words_with_declines instead.
-// The test reads whichever database DISPATCH_BENCH_DATABASE_URL names. There is one pair for each
-// of the three sessions benchtime binds by the rule the seed's report prints them by
-// (answerswindow.Read): the session with old deliveries, and the sessions with the most and the
-// fewest deliveries in the window. Each side is bound as List binds the read: the session, the
-// start of the seed's answers window, read from the database by its one rule, and the session's
-// topic.
+// event_recipients_session, which the read reads, and the seed writes the rows of
+// event_recipients beside its deliveries (cmd/dispatch-seed's writeDeliveries), as the catch-up
+// pass writes those of the events a build before it published. The test reads whichever database
+// DISPATCH_BENCH_DATABASE_URL names. There is one pair for each of the three sessions benchtime
+// binds by the rule the seed's report prints them by (answerswindow.Read): the session with old
+// deliveries, and the sessions with the most and the fewest deliveries in the window. Each side is
+// bound as its List binds the read: the session and the start of the seed's answers window, read
+// from the database by its one rule, and for main's text the session's topic (mainsArguments).
 //
 // For each session, the two texts must answer the same rows, at least one, compared as
 // TestTheAnswersReadAnswersMainsRows compares them (requireTheSameAnswerRows); the pair is timed
@@ -41,9 +40,8 @@ func TestStatementTimings(t *testing.T) {
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
-		arguments := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}
-		mains := benchtime.Statement{SQL: mainQuery, Args: arguments}
-		reads := benchtime.Statement{SQL: query, Args: arguments}
+		mains := benchtime.Statement{SQL: mainQuery, Args: mainsArguments(session.Session, subjects.AnswersSince)}
+		reads := benchtime.Statement{SQL: query, Args: []any{session.Session, subjects.AnswersSince}}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})
@@ -61,8 +59,8 @@ func TestStatementTimings(t *testing.T) {
 // something and the pair beside it times a read that lists items.
 func requireTheSameAnswerRows(t *testing.T, database *store.Store, session benchtime.AnswerSession, since time.Time) {
 	t.Helper()
-	want := readAnswerRows(t, database, mainQuery, session.Session, since)
-	got := readAnswerRows(t, database, query, session.Session, since)
+	want := readAnswerRows(t, database, mainQuery, session.Session, mainsArguments(session.Session, since))
+	got := readAnswerRows(t, database, query, session.Session, []any{session.Session, since})
 	t.Logf("%s, since %s: main's read answers %d rows, and the read %d",
 		session, since.Format(time.RFC3339Nano), len(want.raw), len(got.raw))
 	if len(want.raw) == 0 {
