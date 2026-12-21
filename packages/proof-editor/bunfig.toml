@@ -1,0 +1,4 @@
+[test]
+# packages/contracts/generated is present and fresh (docs/contracts.md): a run with an output
+# missing or stale fails at once, naming `bun run contracts`.
+preload = ["../contracts/scripts/stamp-preload.ts"]

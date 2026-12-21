@@ -2,6 +2,7 @@
 // running them. The driver decides which turn frames to publish and how to answer Stop.
 import { readFileSync } from "node:fs";
 import { clearInterval, setInterval } from "node:timers";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import {
   type JetStreamManager,
   type NatsConnection,
@@ -19,7 +20,6 @@ import {
   parseAgentStreamInterrupt,
   AGENT_STREAM_PROTOCOL as v,
 } from "../../../packages/contracts/src/agent-stream";
-import { DELIVERY_CAPABILITIES } from "../../../packages/contracts/src/dispatch-api-constants";
 import { AGENT_TOPIC_PREFIX, legacyAgentSubject } from "../../../packages/contracts/src/subject";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer";
 import { RelayHeader } from "../../../packages/envoy-client/src/relay-frame";

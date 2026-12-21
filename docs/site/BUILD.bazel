@@ -2,9 +2,9 @@ load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# Job test-x86_64: the site's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
-# tsconfig.tools.json's scripts, generators and media scripts). The site's build and its screenshots
-# are a target of their own, :build below.
+# Job test-x86_64: the site's typecheck (`bun run typecheck`: the root contract command, then tsc
+# over tsconfig.tools.json's scripts, generators and media scripts). The site's build and its
+# screenshots are a target of their own, :build below.
 bun_script_test(
     name = "typecheck",
     data = glob(
@@ -15,13 +15,17 @@ bun_script_test(
             "media/.work/**",
         ],
     ) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:srcs",
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
         "//packages/test-fixtures:srcs",
     ],
-    tags = ["x86_64"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # Job test-x86_64: the site's build and its screenshots, out of the sandbox: the build of the
@@ -64,7 +68,7 @@ step_test(
         "//.github/scripts:check-private-names.sh",
         "//.github/scripts:repo-paths.sh",
         "//:go_work",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/scripts:lib/pg-url.sh",

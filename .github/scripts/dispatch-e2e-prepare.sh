@@ -58,10 +58,10 @@ if [[ -d node_modules ]]; then
 else
   bun install --frozen-lockfile --ignore-scripts
 fi
-# The Dispatch Playwright targets' Node runner reads the generated OpenAPI documents and the
-# contracts bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
+# The Dispatch Playwright targets' Node runner reads the registered generated outputs and the
+# contracts bundle: build:dispatch runs the root contract command (`bun run contracts`), then the
+# bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
 if [[ $playwright == true || $dispatch_host == true ]]; then
-  bun packages/contracts/scripts/gen-api.ts
   (cd packages/contracts && bun run build:dispatch)
 fi
 

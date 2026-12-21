@@ -120,7 +120,7 @@
 #                                                       the fake Envoy records no unsubscribe of it
 #   kept        c-kept: the refusals that stay. First the OpenAPI comparison, the base's documents
 #               (git show 51af16d8 in WRITER_REFUSALS_HEAD_TREE, default this repository) against the
-#               documents committed there, x-oauth-scopes and each x-authorities rule's scopes of
+#               current documents of that tree, x-oauth-scopes and each x-authorities rule's scopes of
 #               every operation in both; an operation only at the base is taken where main's
 #               documents at the merge base of HEAD and WRITER_REFUSALS_MAIN_REF (default
 #               origin/main) lack it too; each difference is printed as a DIFF: line:
@@ -193,7 +193,7 @@
 #                 marks-unchanged                       the same publication again: the same
 #   text        c-text (plan.md R10): reads every command's --help from
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
-#               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
+#               decoded GET /api/v1 and GET /api/v2, both current OpenAPI documents,
 #               the dispatch-readme source: packages/envoy/cmd/dispatch/README.md and the pages and
 #               code comments its sections moved to, except the homes of its "Database migrations"
 #               section, which stay unread: the migration headers, pgmigrate's doc.go, the store
@@ -313,7 +313,7 @@ readonly repo_root
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly head_tree="${WRITER_REFUSALS_HEAD_TREE:-$repo_root}"
 # The ref of main whose merge base with HEAD in $head_tree holds the OpenAPI operations main still
-# has, which the kept section reads from either committed snapshot layout.
+# has.
 readonly main_ref="${WRITER_REFUSALS_MAIN_REF:-origin/main}"
 # The commit this change starts from: the base whose files the spec-inventory, kept and text
 # sections read with git show in $head_tree.
@@ -2343,19 +2343,21 @@ run_reads() {
 
 # --- section: kept -------------------------------------------------------------------------------
 
-# The two OpenAPI documents, as paths in a tree.
 readonly -a openapi_documents=(
   packages/contracts/schemas/dispatch-openapi.json
   packages/contracts/schemas/dispatch-openapi-v2.json
 )
 
-# openapi_snapshot TREE DOCUMENT OUT [COMMIT]: read the complete committed snapshot layout, not
-# a served route response or a stale ignored aggregate. Old trees keep DOCUMENT itself; new
-# trees keep its per-entry directory. A historical tree is read from that commit alone.
-# The reference tree supplies the assembler even when the executing checkout predates it.
-# Reject empty snapshots before a caller can flatten them into an empty search.
+# Ignored aggregates can be stale. Historical fragments need their own assembler, and a
+# build-output-only tree needs its own native emitter and pins, not this checkout's serializer.
 openapi_snapshot() {
-  local tree="$1" document="$2" out="$3" commit="${4:-}" listed snapshot
+  local tree="$1" document="$2" out="$3" commit="${4:-}" listed="" snapshot version
+  local -a sources=(packages/envoy)
+  case "$document" in
+    packages/contracts/schemas/dispatch-openapi.json) version=1 ;;
+    packages/contracts/schemas/dispatch-openapi-v2.json) version=2 ;;
+    *) fixture_fail "read ${document}" "unknown OpenAPI document" ;;
+  esac
   if [[ -n "$commit" ]]; then
     listed="$(git -C "$tree" ls-tree --name-only "$commit" -- "$document" 2>"$work/openapi-error")" ||
       fixture_fail "find ${document} at ${commit}" "$(<"$work/openapi-error")"
@@ -2366,24 +2368,45 @@ openapi_snapshot() {
         fixture_fail "read ${document} at ${commit}" "empty snapshot"
       return
     fi
+    listed="$(git -C "$tree" ls-tree --name-only "$commit" -- "${document%.json}" \
+      2>"$work/openapi-error")" ||
+      fixture_fail "find ${document%.json} at ${commit}" "$(<"$work/openapi-error")"
+    if [[ -n "$listed" ]]; then
+      sources=("${document%.json}" packages/contracts/scripts/openapi-files.ts)
+    fi
     require_commands tar
     snapshot="$(mktemp -d "$work/openapi-source.XXXXXX")"
-    if ! { git -C "$tree" archive "$commit" -- "${document%.json}" | tar -x -C "$snapshot"; } \
+    if ! { git -C "$tree" archive "$commit" -- "${sources[@]}" | tar -x -C "$snapshot"; } \
       2>"$work/openapi-error"; then
-      fixture_fail "read ${document%.json} at ${commit}" "$(<"$work/openapi-error")"
+      fixture_fail "read OpenAPI source at ${commit}" "$(<"$work/openapi-error")"
     fi
     tree="$snapshot"
+  elif [[ ! -d "$tree/${document%.json}" ]]; then
+    listed="$(git -C "$tree" ls-files -- "$document" 2>"$work/openapi-error")" ||
+      fixture_fail "find tracked ${document} in ${tree}" "$(<"$work/openapi-error")"
   fi
   if [[ -d "$tree/${document%.json}" ]]; then
     bun -e '
       const { openAPISource } = await import(process.argv[1]);
       process.stdout.write(openAPISource(process.argv[2]));
-    ' "$head_tree/packages/contracts/scripts/openapi-files.ts" "$tree/$document" \
+    ' "$tree/packages/contracts/scripts/openapi-files.ts" "$tree/$document" \
       >"$out" 2>"$work/openapi-error" ||
       fixture_fail "assemble ${document} in ${tree}" "$(<"$work/openapi-error")"
-  else
+  elif [[ -n "$listed" ]]; then
     cat "$tree/$document" >"$out" 2>"$work/openapi-error" ||
       fixture_fail "read ${document} in ${tree}" "$(<"$work/openapi-error")"
+  else
+    require_commands go
+    (
+      cd -- "$tree/packages/envoy" || exit 1
+      if [[ -n "$commit" ]]; then
+        export GOWORK=off
+      else
+        unset GOWORK
+      fi
+      go run ./cmd/dispatch openapi --version "$version" --out -
+    ) >"$out" 2>"$work/openapi-error" ||
+      fixture_fail "render ${document} in ${tree}" "$(<"$work/openapi-error")"
   fi
   [[ -s "$out" ]] ||
     fixture_fail "read ${document} in ${tree}" "empty snapshot"
@@ -2511,10 +2534,7 @@ openapi_control() {
   fi
 }
 
-# kept_openapi: the row openapi-compare, the base's snapshots at 51af16d8 in $head_tree against
-# the snapshots committed in $head_tree, main's snapshots at the merge base of HEAD and $main_ref
-# naming the operations main still has. Each snapshot may use either layout. Each difference is
-# printed as a DIFF: line before the row's own; then its two controls change one head scope each.
+# Main's merge-base documents distinguish a removed operation from one only this branch lost.
 kept_openapi() {
   local document verdict text main_commit
   local -a base_documents=() head_documents=() main_documents=()

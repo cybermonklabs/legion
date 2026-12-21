@@ -5,7 +5,7 @@ import type {
   AskEditWithTrees,
   AskResolution,
   AskWithTrees,
-} from "./dispatch-api.generated";
+} from "../generated/dispatch-api-v1/index";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import {
   ActorActSchema,

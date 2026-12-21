@@ -3,7 +3,7 @@ import {
   NO_LIVE_SESSION,
   RECEIPT_TIMEOUT_CAUSE,
   SETTLED_DELIVERY_STATES,
-} from "../../../packages/contracts/src/dispatch-api";
+} from "@legion/contracts/dispatch-api";
 import {
   COUNT_KEYS,
   type Comment,

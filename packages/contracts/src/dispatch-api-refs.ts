@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { GitHubSnippetAnswer } from "./dispatch-api.generated";
+import type { GitHubSnippetAnswer } from "../generated/dispatch-api-v1/index";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
 import type { GitHubSnippetMetadata } from "./dispatch-api-limits";
 

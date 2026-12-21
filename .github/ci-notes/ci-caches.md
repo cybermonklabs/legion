@@ -76,6 +76,15 @@ Reading the tree and the caches is all ci-caches.yaml does except in its five cl
 The cache scope needs no token scope of its own, and nothing in it reports a check or writes an artifact.
 Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`, `prepush-strace-superseded` and `bazel-superseded` take `actions: write`, to delete entries a fill replaced or this repository keeps no more, and build nothing.
 
+## Why a job that writes the contract files restores go-envoy-test
+
+The registered OpenAPI emitter compiles the Dispatch server and the Go packages it imports.
+A workflow that restores `go-envoy-test` reuses objects built by the native Envoy test-cache fill, rather than the listener-only cache.
+A workflow that already restores another Go family keeps that family and restores it before generation.
+Copied Bun targets inherit the host Go cache paths through setup-bazel's export-go-env input, because their runner gives each copy a HOME of its own.
+Installation generates no contract files.
+The public build, typecheck and test scripts run `bun run contracts` before reading its outputs, after the job restores its Go caches.
+
 ## The Go families, their readers and their runners
 
 The Go families are keyed on the runner's OS and architecture and the Go version the family's
@@ -1432,4 +1441,3 @@ The cleanup runs at most once per fill, only when the fill saves a missing key.
 Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
 The net hosted runner bill is $0/day for these standard public-repository runners.
 That does not make their runner minutes free in a gross-cost comparison.
-

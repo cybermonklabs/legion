@@ -199,10 +199,10 @@ The Deployment's progress deadline reports a failed rollout but does not itself 
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
 
-The same two-build rule applies to request bodies and routes, query values, socket frames, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings.
-**Messages:** envelope and payload members are additive, and every consumer ignores a member it does not know;
-a consumer ignores an event type or `kind` it does not know, and acks it;
-a member or a kind is removed only after no running build reads it.
+Contract changes across the surfaces the two builds share follow [the contract-change agreement rule](../../../../../docs/contracts.md#agreeing-a-change-with-each-readers-owner).
+The two-build test exercises request bodies and routes, query values, socket frames, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings (`go test -tags twobuild ./cmd/dispatch`).
+**Messages:** every consumer ignores a member it does not know.
+A consumer ignores an event type or `kind` it does not know, and acks it.
 The decoders that make this true are the listener's (`cmd/listener/delivery.go`), the session plugins' (`packages/envoy-client/src/delivery.ts`, `renderInbound`), the Legion daemon's (`packages/daemon/internal/intake/decode.go`) and the delivery intakes' (`internal/dispatch/delivery/intake.go` and `jobs.go`).
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) has the rule for each surface.

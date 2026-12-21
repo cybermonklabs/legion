@@ -1,7 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { DispatchWritingBox } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CommentBodyBlockV2,
+  CommentBodyV2,
+} from "@legion/contracts/generated/dispatch-api-v2";
 import {
   type MutationKey,
   onlineManager,

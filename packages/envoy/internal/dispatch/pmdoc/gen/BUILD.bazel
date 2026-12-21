@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -20,13 +20,13 @@ bun_script_test(
 # Job test-x86_64: `bunx tsc --noEmit -p internal/dispatch/pmdoc/gen` from packages/envoy, which
 # checks every generator script, those the fixture check does not run among them. gen/engine.ts and
 # gen/gen.ts import the proof editor's headless and reading entry points, whose sources import
-# @legion/contracts and its Dispatch API modules. The root postinstall writes them, and the install
-# of bazel/bun/repositories.bzl does not run it (--ignore-scripts), so the copy holds them
-# (API_GENERATED). tsconfig.json maps no path of a package it resolves through that package's manifest,
-# so the proof editor's sources are read through its exports. gen/gen.ts also imports
+# @legion/contracts and its Dispatch API modules (the root contract command writes them in this
+# copy); tsconfig.json maps no path of a package it resolves through that package's manifest, so
+# the proof editor's sources are read through its exports. gen/gen.ts also imports
 # packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
+    before = GENERATE_CONTRACTS,
     command = [
         "bun",
         "x",
@@ -36,14 +36,17 @@ bun_script_test(
         "internal/dispatch/pmdoc/gen",
     ],
     data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
     deadline = 600,
     directory = "packages/envoy",
-    overlay = API_GENERATED,
-    tags = ["x86_64"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
@@ -24,6 +24,7 @@ _PACKAGE = glob(
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
 # client to, the skills a notice cites and the guide for agents.
 _TEST_DATA = _PACKAGE + [
+    "//:contracts_generation_inputs",
     "//docs/site:src/content/docs/dispatch/for-agents.md",
     "//packages/cipher-client:srcs",
     "//packages/contracts:reads_envoy_client",
@@ -44,11 +45,9 @@ _LONG = [
 ]
 
 # Job test-arm64: the test script's first run (`bun run test:main`), with LEGION_E2E on, which turns
-# on the suites that run the NATS image (test/nats-server.ts) from //bazel/images, so the result is
-# cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
-# suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
-# import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy holds it (API_GENERATED).
+# on the suites that run the NATS image (test/nats-server.ts) from //bazel/images. Its TMPDIR must be
+# empty when it ends (tmpdir_left_empty). The session-stall suites skip here: the two stack
+# variables are unset. The public scripts generate the document their route-answer helpers read.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -63,32 +62,37 @@ bun_test(
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
     },
     images = ["//bazel/images:ci_nats_2_10"],
-    overlay = API_GENERATED,
     script = "test:main",
     tags = ["requires-docker"],
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the test script's second run (`bun run test:long`), with the API document
-# held as for bun_test (API_GENERATED). Its two files answer each request from a server they start
-# on loopback or from a fetch they pass the client, and start no Docker, so it runs in the
-# sandbox with the network blocked and its result is cached.
+# Job test-arm64: the test script's second run (`bun run test:long`), with its own generation. Its
+# two files answer each request from a server they start on loopback or from a fetch they pass the
+# client, and start no Docker.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
-    overlay = API_GENERATED,
     script = "test:long",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job test-arm64: the typecheck (`bun run typecheck`: the root contract command, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -96,8 +100,13 @@ bun_script_test(
 bun_script_test(
     name = "build",
     data = _PACKAGE + [
+        "//:contracts_generation_inputs",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -158,6 +167,7 @@ bun_test(
 bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = [
         "--preload",
         "@legion/test-fixtures/row-deadline",
@@ -176,6 +186,7 @@ bun_test(
 bun_test(
     name = "bun_test_nats_credential",
     srcs = ["src/__tests__/nats-credential.test.ts"],
+    before = GENERATE_CONTRACTS,
     bun_args = [
         "src/__tests__/nats-credential.test.ts",
         "-t",
@@ -190,14 +201,15 @@ bun_test(
 )
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
-# ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
-# test/route-answers.ts, so the copy holds the API document (API_GENERATED).
+# ci-report and spec-check beside the broker's stack. Its direct Bun invocation prepares the
+# registered inputs in its own copy.
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
+    before = GENERATE_CONTRACTS,
     bun_args = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -206,7 +218,6 @@ bun_test(
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
-    overlay = API_GENERATED,
     script = None,
     tags = _STALL_TAGS,
 )
@@ -231,6 +242,7 @@ bun_test(
     bun_test(
         name = "bun_test_" + lane,
         srcs = [test],
+        before = GENERATE_CONTRACTS,
         bun_args = [test],
         data = _STALL_DATA,
         deadline = 900,
@@ -316,7 +328,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/test-fixtures:srcs",
     ],

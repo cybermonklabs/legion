@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import document from "../schemas/dispatch-openapi.json";
+import document from "../generated/dispatch-api-v1/openapi.json";
 import {
   IssueEventPayloadSchema,
   IssueSchema,

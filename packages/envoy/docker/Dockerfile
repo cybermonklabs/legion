@@ -1,7 +1,35 @@
 # Build context is the repo root (bun workspace + Go module in packages/envoy).
 
-# Dispatch SPA build + Go contract codegen. Both come from the bun workspace,
-# so they share one stage keyed off the root lockfile.
+# The web stage copies this Go toolchain's /usr/local/go for contract generation (docs/contracts.md).
+# The go-dispatch and build stages name the same pinned image instead of this stage because the
+# smoke job pulls every FROM operand as a registry image. Go version must match go.mod.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
+
+# Dispatch's cold Go compile is the long step, so it runs beside the web stage's installs.
+# Contract generation in the web stage reuses its packages through id=envoy-go-build, and the
+# marker makes that stage wait for this compile before mounting the cache; no binary is kept.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-dispatch
+
+WORKDIR /src
+
+# The build stage's proxy line and git, for the reasons that stage gives below.
+ENV GOPROXY=https://proxy.golang.org|direct
+RUN apk add --no-cache git
+COPY packages/envoy/go.mod packages/envoy/go.sum ./
+RUN go mod download
+COPY packages/envoy ./
+RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
+    export GOCACHE=/root/.cache/go-build \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -trimpath -o /dev/null ./cmd/dispatch \
+    && touch /tmp/go-dispatch-compiled
+
+# Dispatch SPA build, which writes the contract outputs first: `build:web` runs `bun run contracts`
+# and then `vite build`, whose first plugin fails the build when packages/contracts/generated is
+# missing or stale. Both come from the bun workspace, so they share one stage keyed off the root
+# lockfile.
 # Bun is pinned to the version the repo locks, like packages/daemon/docker/worker.Dockerfile:
 # bundler output differs across Bun releases, so a published SPA must not be built by whatever
 # 1.x is newest that day. The web stage runs the copy of that Bun, named by digest;
@@ -46,17 +74,17 @@ COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
 COPY scripts/package.json scripts/package.json
-# What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, the root workspace and the
-# scripts workspace, which together supply what scripts/third-party-notices.ts imports (that script
-# is imported by packages/dispatch/web/vite.config.ts): zod from scripts/package.json, the spdx
-# packages from the root's. Every manifest is still copied above: the lockfile
-# resolves against all of them. packages/design, a workspace dependency of packages/dispatch, is
-# linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
-# nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
-# and the three packages are named @legion/dispatch-web, @legion/contracts and
-# @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
-# `Cannot find package 'spdx-expression-parse'`.
+# What this stage installs, because the SPA build and the contract generation before it read no
+# more: packages/dispatch, packages/contracts (its devDependencies hold the pinned generators),
+# packages/proof-editor, the root workspace and the scripts workspace, which together supply what
+# scripts/third-party-notices.ts imports (that script is imported by
+# packages/dispatch/web/vite.config.ts): zod from scripts/package.json, the spdx packages from the
+# root's. Every manifest is still copied above: the lockfile resolves against all of them.
+# packages/design, a workspace dependency of packages/dispatch, is linked with no filter of its
+# own: the SPA reads only its theme stylesheet, which imports nothing. Each pattern begins with ./
+# because Bun reads a pattern without one as a package name, and the three packages are named
+# @legion/dispatch-web, @legion/contracts and @legion/proof-editor. Remove `--filter './'` and
+# `bun run build:web` below fails with `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -72,6 +100,34 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './packages/proof-editor' \
     --filter './scripts'
 
+# `bun run contracts` runs go and gofmt: the toolchain stage's Go, which runs on this Debian base
+# as built. GOTOOLCHAIN=local keeps a go.mod or go.work bump from downloading another Go here, and
+# the proxy line is the build stage's, for its reason below. git is the `direct` fallback's.
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+    && go version && printf 'package main\n' | gofmt
+# The root workspace is the module selector. As in worker.Dockerfile's go-modules stage, leave
+# the uncopied Pulumi and tools source modules out, while keeping their declared pin inputs.
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+COPY packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/
+COPY tools/go.mod tools/go.sum tools/
+RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools \
+    && cd packages/envoy && go mod download
+
+# What `bun run contracts` reads (contracts/register names each input): the register, the
+# command, the generator scripts and their sources in packages/contracts, and the Envoy module,
+# whose ./cmd/dispatch the emitter steps compile and into which gen-go.ts writes the committed Go
+# outputs, byte for byte as the commit holds them. The SPA compiles in the document schema
+# manifest the server embeds (web/src/features/doc/schema.ts), which the module holds too.
+COPY bunfig.toml bunfig.toml
+COPY contracts contracts
+COPY scripts/contracts.ts scripts/contracts.ts
+COPY scripts/contracts scripts/contracts
+COPY packages/envoy packages/envoy
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
@@ -80,19 +136,20 @@ COPY packages/proof-editor packages/proof-editor
 # manifest that resolves the name is copied above. The rest of the package, its checks and its
 # consumer page, is no input of this image.
 COPY packages/design/src/theme.css packages/design/src/theme.css
-# The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
-COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The stage ends with its working directory at /repo/packages/dispatch, which reaches nothing:
 # every later stage copies out of it by absolute path (`COPY --from=web /repo/…`).
-WORKDIR /repo/packages/contracts
-RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
-RUN bun run build:web
+# Wait for go-dispatch only after the web stage's installs, so the emitter steps reuse its cache.
+# Go keys packages on build flags, cgo and (without -trimpath) their directory. This stage builds
+# in the root workspace at /repo/packages/envoy, while go-dispatch uses /src in module mode.
+# Matching CGO_ENABLED=0 and -trimpath lets the two reuse packages without changing generated
+# contract bytes. The variables are this RUN's alone.
+COPY --from=go-dispatch /tmp/go-dispatch-compiled /tmp/go-dispatch-compiled
+RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
+    GOCACHE=/root/.cache/go-build CGO_ENABLED=0 GOFLAGS=-trimpath bun run build:web
 
-# Go version must match go.mod.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
 WORKDIR /src
@@ -123,34 +180,21 @@ RUN go mod download
 # Dockerfile's own ignore file, Dockerfile.dockerignore beside it, which BuildKit reads in place of
 # the root .dockerignore, leaves out what no image compiles: test files, internal/integration,
 # internal/smoke, deploy, the changelog fragments, and of infra (the envoy-infra module) all but
-# its module files and Go sources.
+# its module files and Go sources. The generated Go files are the committed ones, which
+# `bun run contracts:check` holds to their generators.
 COPY packages/envoy ./
 # A module-mode build of infra applies none of the Envoy module's replaces, and its `go list -m`
 # names only infra, so the notices step would treat the Envoy module as third-party code. This
 # workspace of the two, in infra alone, leaves the four Envoy binaries on packages/envoy's go.mod.
 RUN cd infra && go work init . ..
-# The Go contracts files are generated from packages/contracts/schemas; never
-# trust the copy checked into the tree over a fresh regeneration.
-COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
-COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
-# /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
-# the Go modules the five binaries below compile in (with the build's CGO_ENABLED and the image's
-# own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
-# and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
-# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
-# package's license cannot be determined.
-COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
-RUN mkdir -p /out \
-    && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
-    && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
-    && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
-      "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
-      "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
-      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
-      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
+# The Go part of the image's third-party notices: the licenses of the Go modules the five binaries
+# below compile in (with the build's CGO_ENABLED and the image's own GOARCH, which decide them).
+# It reads only the modules copied above, so it can run while go-dispatch compiles and the web
+# stage installs. Fails the build when a module's license cannot be determined.
+RUN CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
+    ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
+    && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra)
 
 # The legion commit this image is built from, which envoy-dispatch's /healthz reports as
 # `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below
@@ -162,10 +206,16 @@ RUN mkdir -p /out \
 # envoy-broker names `(devel)`, and no connection names a build; anything else must be a full
 # commit sha, so no placeholder is ever reported as a commit.
 ARG LEGION_COMMIT=
-RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
+# These builds take no -trimpath, as main's do: Go records a binary's -ldflags, and so the
+# buildversion stamp the smoke image's test reads (internal/smoke), only without it. So they reuse
+# none of go-dispatch's cache. They can link while the web stage generates contracts and builds the
+# SPA; only the notices assembly below waits for that stage.
+RUN --mount=type=cache,id=envoy-go-build,target=/root/.cache/go-build \
+    if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && export GOCACHE=/root/.cache/go-build \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
@@ -176,6 +226,20 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
+
+# /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the Go modules'
+# licenses collected above, then those of the npm packages the SPA inlines and the typeface it
+# ships, and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
+# (internal/dispatch/writingcheck/plainwords/skill/LICENSE). This assembly is the build stage's
+# only wait for the web stage, so the copy of that stage's notices comes after the five binaries.
+# A missing or empty part fails the build.
+COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
+RUN assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
+      "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
+      "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
+      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.

@@ -34,9 +34,8 @@ go_test(
         "overlays_test.go",
         "paneuser_bound_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//:.claude-code-pin",  # keep
-        "//packages/contracts:fixtures/capability-redaction.json",  # keep
         "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
@@ -46,6 +45,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities/capabilitiestest",
+        "//packages/daemon/internal/capabilities/fixturetext",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/paneuser",
@@ -53,5 +53,29 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/envoy/contracttest",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/cases/capability-redaction-branches.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities/sameoutput:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/cases/capability-redaction-patterns.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/capabilities/sameoutput:__pkg__",
     ],
 )

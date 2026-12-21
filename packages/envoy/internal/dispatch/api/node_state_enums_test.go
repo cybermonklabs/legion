@@ -20,14 +20,13 @@ import (
 // is every one of them on a schema the API answers; a request body (a schema named `...Input`)
 // may take fewer, the states its route writes, and none the store does not hold. A `state` enum
 // of something else - an ask's, a check's, a pinned block's - names no node state and is passed
-// over. Both the document the emitter writes now and the one committed beside the clients are
-// read.
+// over. Both the emitter's document and the production writer's build output are read.
 func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 	t.Parallel()
 	states := slices.Sorted(slices.Values(graphstore.NodeStates()))
 	visibilities := slices.Sorted(slices.Values([]string{graphstore.VisibilityProject, graphstore.VisibilityAuthor}))
 	rendered, _ := readOpenAPI(t, apiV1)
-	for name, document := range map[string][]byte{"the emitted document": rendered, "the committed document": committedOpenAPI(t)} {
+	for name, document := range map[string][]byte{"the emitted document": rendered, "the written document": writtenOpenAPI(t)} {
 		var tree any
 		if err := json.Unmarshal(document, &tree); err != nil {
 			t.Fatalf("decode %s: %v", name, err)

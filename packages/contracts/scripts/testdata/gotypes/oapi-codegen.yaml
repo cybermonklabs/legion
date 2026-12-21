@@ -1,0 +1,8 @@
+# What oapi-codegen writes from the fixture contract's document for this module: the Go type of
+# each component schema, every one of them kept, in package fixture. The contracts-fixture entry's
+# step (packages/contracts/scripts/testdata/register/contracts-fixture.yaml) names the file with -o.
+package: fixture
+generate:
+  models: true
+output-options:
+  skip-prune: true

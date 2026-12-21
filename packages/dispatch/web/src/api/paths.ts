@@ -8,7 +8,7 @@
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
 import type { paths as PathsV1 } from "@legion/contracts";
-import type { paths as PathsV2 } from "@legion/contracts/dispatch-api-v2";
+import type { paths as PathsV2 } from "@legion/contracts/generated/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 
 /** The route patterns of both documents, which `e2e/api.ts` types its own calls by. */

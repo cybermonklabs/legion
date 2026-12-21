@@ -92,6 +92,8 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        "bun_test_record.py",
+        "bun_test_run.py",
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",

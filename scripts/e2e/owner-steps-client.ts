@@ -56,9 +56,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-// By path: the root package does not depend on @legion/contracts. It is this checkout's, whatever
-// tree the client comes from: a tree of a commit before daemonContract() has a manifest that
-// declares its contract, which daemonContract() answers first.
+// By path, so the contract is this checkout's whatever tree the client comes from: a tree of a
+// commit before daemonContract() has a manifest that declares its contract, which daemonContract()
+// answers first.
 import { daemonContract } from "../../packages/contracts/src/daemon-contract";
 import type { StepCopy } from "../../packages/pi-shared/src/handoff-record";
 

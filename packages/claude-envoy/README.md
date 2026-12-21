@@ -597,11 +597,11 @@ Of this package's targets only `bun_test_alone` sets `LEGION_TEST_CODEX`; outsid
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run it from the repository root with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
+Run it from the repository root with the contract generation, guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts
+bun run --cwd ../.. contracts && LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
@@ -905,11 +905,20 @@ every third-party package they inline, written from Bun's metafile by
   the plugin twice into a scratch directory outside the repository and says so when the two builds
   differ, packs the two directories into `<tar>`, which must be outside the repository, and runs
   `release-push.sh check-built` over it, the member checks a build must pass before the job
-  extracts it into the checkout it packs. It writes no file of the checkout, so running it on a
-  pull request's tree changes
-  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`. The jobs that
-  run it are named in its header, and the jobs that extract the checked tar into their own CI
-  checkout in `release-push.sh`'s `extract-built` paragraph. Pull-request CI runs it, so a skill
+  extracts it into the checkout it packs.
+  The package script runs `bun run contracts` at the repository root first, so the build reads the
+  generated contract files of the tree it builds, in a fresh checkout too, and never a missing or
+  stale copy.
+  That command writes every output the register names, the committed Go files among them: it
+  leaves an output that already holds its render alone and rewrites one that differs
+  (`docs/contracts.md`, "The commands"), so on a tree whose committed Go output is stale it
+  changes a file jj records.
+  `scripts/verify-build.sh` itself writes no file of the checkout: its two builds go into a
+  scratch directory outside the repository and `<tar>` must be outside it too, so nothing a person
+  runs locally writes `dist/` or `legion/`.
+  The jobs that run it are named in its header, and the jobs that extract the checked tar into
+  their own CI checkout in `release-push.sh`'s `extract-built` paragraph.
+  Pull-request CI runs it, so a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
   release on main. Pull-request CI runs the private-name check of the build public-only in
@@ -1253,13 +1262,14 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun run --cwd ../.. contracts && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
-`bun run --cwd packages/claude-envoy verify-build "$(mktemp -d)/built.tar"` builds the plugin
-twice and compares the two builds, which is what the release's build job runs; nothing in a
-checkout holds a built copy to compare against.
+`bun run --cwd packages/claude-envoy verify-build "$(mktemp -d)/built.tar"` runs
+`bun run contracts` at the repository root, then builds the plugin twice and compares the two
+builds, which is what the release's build job runs; nothing in a checkout holds a built copy to
+compare against.
 `bun packages/claude-envoy/scripts/build.ts --codex-out <dir>` builds the Codex plugin ("Codex
 CLI" above).
 The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
@@ -1288,5 +1298,5 @@ To run `tests/answers-claude.test.ts` locally:
 
 ```bash
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"
-cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test tests/answers-claude.test.ts
+cd packages/claude-envoy && bun run --cwd ../.. contracts && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/answers-claude.test.ts
 ```

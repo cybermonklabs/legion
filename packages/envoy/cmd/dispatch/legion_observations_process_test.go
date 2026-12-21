@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -40,16 +39,14 @@ import (
 // that adds an API route. The route's own contract is its row description in the generated OpenAPI
 // documents; this comment is the run guide.
 //
-// Generate the OpenAPI entries first, since the scenario validates both generated operations and
-// their response schemas against the real HTTP bodies:
+// The scenario emits both whole OpenAPI documents into test-owned scratch, then validates their
+// operations and response schemas against the real HTTP bodies; no prior generation is needed:
 //
 //	cd packages/envoy
-//	go run ./cmd/dispatch openapi
 //	DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" \
 //	DISPATCH_OBSERVATIONS_EVIDENCE_DIR="${TMPDIR:?}/observation-history-evidence" \
 //	DISPATCH_OBSERVATIONS_BASE_BINARY="${OBSERVATIONS_BASE_BINARY:?}" \
 //	GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch
-//	go run ./cmd/dispatch openapi --check
 //
 // DISPATCH_OBSERVATIONS_BASE_BINARY is an optional absolute path to a separately built baseline
 // Dispatch that does not serve the observation route. The scenario starts it only after stopping
@@ -90,7 +87,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 	}
 	proof := newObservationHistoryProof(t)
 	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
-	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
+	t.Log("OpenAPI documents are emitted into test-owned scratch for operation and response-schema validation")
 	database := storetest.Open(t)
 	binary, commit := observationsBuild(t)
 	dsn := databaseURLOf(t, database)
@@ -769,10 +766,16 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 
 func (proof *observationHistoryProof) contracts(t *testing.T) {
 	t.Helper()
-	// The repository's root from the package's directory, the working directory of the test: the
-	// checkout's under go test, and under Bazel the runfiles' main tree, which holds the committed
-	// entries the target declares.
-	root := filepath.Join("..", "..", "..", "..")
+	root := t.TempDir()
+	files, err := api.RenderOpenAPI()
+	if err != nil {
+		t.Fatalf("render whole OpenAPI documents: %v", err)
+	}
+	for _, file := range files {
+		if err := api.WriteDocument(filepath.Join(root, file.Path), file.Bytes); err != nil {
+			t.Fatalf("write emitted v%d OpenAPI document: %v", file.Version, err)
+		}
+	}
 	for _, version := range []string{"v1", "v2"} {
 		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary[version]))
 		if err != nil {
@@ -782,9 +785,9 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		if version == "v2" {
 			path = api.OpenAPIV2DocumentPath
 		}
-		raw, err := openapifiles.Read(filepath.Join(root, path))
+		raw, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {
-			t.Fatalf("read generated %s entries; run the OpenAPI producer before this scenario: %v", version, err)
+			t.Fatalf("read emitted %s OpenAPI document: %v", version, err)
 		}
 		read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 		if err != nil {
@@ -795,7 +798,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		paths := document["paths"].(map[string]any)
 		entry, ok := paths[route].(map[string]any)
 		if !ok {
-			t.Fatalf("generated %s has no observation route; run the OpenAPI producer", version)
+			t.Fatalf("emitted %s OpenAPI document has no observation route", version)
 		}
 		operation := entry["get"].(map[string]any)
 		proof.keepJSON(t, version+"-generated-operation.json", operation)

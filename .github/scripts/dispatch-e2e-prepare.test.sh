@@ -40,7 +40,6 @@ prepare() {
 echo "case: a host Dispatch target, under a name no list holds"
 prepare '["//new:renamed_host_test"]' true true false
 check "exits 0" "$(is "$status" 0)"
-check "generates the documents the checkout reads" "$(contains "$calls" '^bun packages/contracts/scripts/gen-api.ts (in root)$')"
 check "builds the contracts bundle" "$(contains "$calls" '^bun run build:dispatch (in contracts)$')"
 check "installs packages/dispatch's Chromium" "$(contains "$calls" '^bunx playwright install chromium (in dispatch)$')"
 check "pulls the Postgres image by its literal reference" "$(contains "$calls" "^$pg_pull")"

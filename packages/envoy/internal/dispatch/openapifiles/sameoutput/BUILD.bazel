@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# The shared inputs written by the Go comparison and read by its TypeScript twin.
+# keep
+filegroup(
+    name = "comparison_inputs",
+    srcs = ["testdata/generated-documents.json"],
+    visibility = ["//visibility:public"],
+)
+
+go_library(
+    name = "sameoutput",
+    srcs = ["files.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "sameoutput_test",
+    srcs = ["compare_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":sameoutput"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/openapifiles/comparisondata",
+    ],
+)

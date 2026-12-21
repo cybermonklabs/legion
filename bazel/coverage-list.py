@@ -131,7 +131,10 @@ with services), and one with neither fails the list. Then, by its rule:
                        them), its own gotags added, and its own race where it sets on or off;
   bun_test             (bazel/bun/runner.sh with --junit) the test files of its data its `bun test`
                        picks, as bun does: the words after `bun test`, through the package.json
-                       script `bun run <script>` runs, are path filters from its directory;
+                       script `bun run <script>` runs, are path filters from its directory; a
+                       script that is one `bun test` after the contracts prefix its directory's
+                       depth allows runs that `bun test` alone, as .github/scripts/bun_test_run.py
+                       runs it;
   bun_script_test      (the runner without --junit: a build, typecheck or lint, which runs no test
                        file) each *.sh of its data its command or script runs, a harness;
   python-unittest.sh   each module its args name, in the directory they name;
@@ -148,7 +151,7 @@ and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Each job of ci.yaml that runs in a merge group (its `if:` holds in a merge group's context, or
 reads what this reader cannot settle) and runs no unit also holds the tests its own steps run,
 through local workflow calls with their typed inputs.
-Native Bun commands use their package.json script and path filters.
+Native Bun commands use their package.json script, read as a bun_test's is, and path filters.
 A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
 projects from Playwright itself, listed as `browser` tests.
 --units reads the units from a JSON file instead ({job: {unit: {patterns, runs: [{steps:
@@ -189,6 +192,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / ".github" / "scripts")]
 import bazel_patterns  # noqa: E402  (beside this script)
 import leg_selection  # noqa: E402  (in .github/scripts, on the path above)
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
+from bun_test_run import CONTRACTS_PREFIX, ONE_BUN_TEST  # noqa: E402  (the wrapper's script grammar)
 
 DEFAULT_ROOT = HERE.parent
 
@@ -1115,7 +1119,10 @@ def holds(label, rule, modes, checkout, rules):
 
 def script_words(checkout, directory, command):
     """The words a Bun target's command runs: those of the package.json script `bun run <script>`
-    names, up to its first shell operator, then the command's own; else the command itself."""
+    names, then the command's own; else the command itself. A script that is one `bun test` after
+    the contracts prefix its directory's depth below the checkout's root allows runs that
+    `bun test` alone, as bun_test_run.py reads it (CONTRACTS_PREFIX, ONE_BUN_TEST); any other
+    script is read up to its first shell operator."""
     if command[:2] != ["bun", "run"] or len(command) < 3:
         return list(command)
     try:
@@ -1123,6 +1130,12 @@ def script_words(checkout, directory, command):
         words = shlex.split(script)
     except (OSError, ValueError, KeyError, TypeError):
         return list(command)
+    where = os.path.relpath(checkout.root / directory, checkout.root)
+    if where != ".." and not where.startswith("../"):
+        prefix = CONTRACTS_PREFIX.get(0 if where == "." else len(Path(where).parts))
+        test = script.strip(" \t")
+        if prefix is not None and test.startswith(prefix) and ONE_BUN_TEST.fullmatch(test[len(prefix):]):
+            return shlex.split(test[len(prefix):]) + command[3:]
     for at, word in enumerate(words):
         if word in SHELL_OPERATORS:
             words = words[:at]

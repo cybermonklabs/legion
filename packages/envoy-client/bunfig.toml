@@ -1,7 +1,8 @@
 [test]
-# Each test starts with no secret held (`@legion/contracts/held-secrets`) and takes the row-deadline
-# marks (`@legion/test-fixtures/row-deadline`), so a bare `bun test <file>` in this package counts
-# each wait from its row's start, as the package's commands do. Bun reads no `[test] timeout` from
+# packages/contracts/generated is present and fresh (docs/contracts.md), each test starts with no
+# secret held (`@legion/contracts/held-secrets`) and takes the row-deadline marks
+# (`@legion/test-fixtures/row-deadline`), so a bare `bun test <file>` in this package counts each
+# wait from its row's start, as the package's commands do. Bun reads no `[test] timeout` from
 # here: a row that needs more than its 5000 ms default takes a guard of its own, its command's
 # (`test/command-guards.ts`) or its file's HANG_GUARD_MS (package.json's notes name each).
-preload = ["../contracts/src/held-secrets-test-preload.ts", "@legion/test-fixtures/row-deadline"]
+preload = ["../contracts/scripts/stamp-preload.ts", "../contracts/src/held-secrets-test-preload.ts", "@legion/test-fixtures/row-deadline"]

@@ -1,6 +1,6 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
@@ -12,9 +12,9 @@ load(":e2e/population.bzl", "e2e_population")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
-# The package's `test` script is four `bun run`s: the contracts build (the cached harness
-# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
-# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
+# The package's `test` script is four `bun run`s: the contracts build (which test:harness also
+# runs first), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and the harness
+# lane (bun_test_harness's two tests). Each lane's `before` holds the script to
 # those four commands, so a command the script gains fails here rather than running in no target.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
@@ -25,6 +25,7 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 # with the fixture table beside it, and the notices script web/vite.config.ts imports (which the
 # scripts program, web/tsconfig.scripts.json, lists).
 _LANE_LABELS = [
+    "//:contracts_generation_inputs",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/design:srcs",
@@ -60,7 +61,6 @@ _WEB_DATA = _LANE_DATA + glob([
 ]) + [
     "//.github/scripts:edited-migrations-base.sh",
     "//.github/scripts:fetch-main-history.sh",
-    "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
@@ -70,11 +70,8 @@ _WEB_DATA = _LANE_DATA + glob([
 # web/src/app-sign-out.test.tsx`), four workers in random order (bunfig.toml), one for each CPU of a
 # test leg's runner, so the target asks for those four (cpu:4). Bazel 8.9.0 counts a CPU request at
 # 0.6 to admit it (ResourceManager.java), so cpu:4 starts beside at most one running one-CPU action;
-# cpu:8 asked for 4.8 of the leg's 4 and waited until the leg ran nothing else (INFRA-6469). Its
-# web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
-# packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
-# of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
-# copy (API_GENERATED).
+# cpu:8 asked for 4.8 of the leg's 4 and waited until the leg ran nothing else (INFRA-6469). The
+# public script emits its own registered inputs.
 # resources:memory: its processes held 2,458 MB at once (run 50592398535's test-arm64 (8), its
 # leg's `ci-leg: machine` line at 07:12:30Z), with a tenth more (INFRA-6469).
 bun_test(
@@ -94,10 +91,11 @@ bun_test(
         "web/src/app-sign-out.test.tsx",
     ],
     data = _WEB_DATA,
-    overlay = API_GENERATED,
     script = "test:web",
     tags = [
         "cpu:4",
+        "no-sandbox",
+        "requires-network",
         "resources:memory:2800",
     ],
 )
@@ -116,8 +114,11 @@ bun_test(
         "web/src/app-sign-out.test.tsx",
     ],
     data = _WEB_DATA,
-    overlay = API_GENERATED,
     script = "test:web",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), four workers in random
@@ -135,9 +136,7 @@ bun_test(
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
 # what the checkout's does, with the root's .gitignore; editor-import-rule.test.ts copies biome.json
 # into each tree it lints; manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as
-# tsc does. stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy holds it (API_GENERATED).
+# tsc does. The public harness script builds Node-compatible contracts in this target's own copy.
 _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
@@ -169,7 +168,7 @@ bun_test(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS + _PREVIEW_POSTGRES_TESTS + [_POPULATION_TEST],
     ),
-    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
+    before = _SAME_TEST_SCRIPT,
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",
@@ -200,11 +199,12 @@ bun_test(
     ],
     deadline = 1620,
     git_index = True,
-    overlay = API_GENERATED,
     script = "test:harness",
     services = ["postgres_bun"],
     tags = [
         "cpu:4",
+        "no-sandbox",
+        "requires-network",
         "resources:memory:3100",
     ],
 )
@@ -258,6 +258,10 @@ bun_test(
 # the harness sandboxed and cacheable.
 test_suite(
     name = "bun_test_harness",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     tests = [
         ":bun_test_harness_blackhole",
         ":bun_test_harness_cached",
@@ -270,8 +274,9 @@ test_suite(
 # e2e/tsconfig.json), so the four run at once. A program that references another reads that
 # program's declarations under .tsbuild/, not its sources: the scripts program the app's, the test
 # program the app's and the scripts', the e2e program all three. :typecheck_declarations writes
-# those three programs' declarations without checking them (`bun run typecheck:declarations`:
-# contracts' gen-api.ts, then `tsc -b --clean` and `tsc -b --noCheck` over web/tsconfig.test.json,
+# those three programs' declarations without checking them (`bun run
+# typecheck:declarations:generated` over the generation action's outputs: `tsc -b --clean` and
+# `tsc -b --noCheck` over web/tsconfig.test.json,
 # keeping the declarations alone; TypeScript 5.6 added --noCheck so a build can write outputs apart
 # from the type check), and each target checks its own program alone (`tsc -p <program>
 # --noEmit`), as `tsc -b` checks a program once it has built the programs it references. A
@@ -281,8 +286,8 @@ test_suite(
 # not define: the types are the same, and only a type that depends on that order reads them
 # differently.
 #
-# A target holds every file of the package, test-named files among them, with the contracts files
-# gen-api.ts reads and the contracts fixtures the tests import (reads_dispatch_web: the live
+# A target holds every file of the package, test-named files among them, with the contract
+# generation inputs and the contracts fixtures the tests import (reads_dispatch_web: the live
 # frames, the decision blocks, the stop stream); the scripts program lists the root's
 # scripts/third-party-notices.ts (in _LANE_DATA). It holds no narrower list: one written by hand
 # from a program's include and exclude patterns could leave out a file the program lists, and tsc
@@ -296,10 +301,7 @@ test_suite(
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
-]) + [
-    "//packages/contracts:api_documents",
-    "//packages/contracts:reads_dispatch_web",
-]
+]) + ["//packages/contracts:reads_dispatch_web"]
 
 _TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/")]
 
@@ -317,17 +319,19 @@ filegroup(
 bun_build(
     name = "typecheck_declarations",
     srcs = _TYPECHECK_WEB_DATA,
+    contracts = "//packages/contracts:generated",
     memory = 2300,
     out_dir = ".tsbuild",
-    script = "typecheck:declarations",
+    script = "typecheck:declarations:generated",
 )
 
-# The `before` of a target whose program references others: the declarations put where the
-# program's references name them, in a writable copy, which holds the API's generated modules
-# (API_GENERATED). The declarations hold no .tsbuildinfo (the script deletes it), so each target
-# works out its own program's declaration diagnostics: with the --noCheck build's record there, tsc
-# would reuse that build's diagnostics for every file the record says is unchanged.
-_WITH_DECLARATIONS = """
+# The `before` of a target whose program references others: the root contract command, then the
+# declarations put where the program's references name them, in a writable copy. The declarations
+# hold no .tsbuildinfo (the script deletes it), so each target works out its own program's
+# declaration diagnostics: with the --noCheck build's record there, tsc would reuse that build's
+# diagnostics for every file the record says is unchanged. Each typecheck target runs the root
+# contract command, which reuses the generation action's outputs, outside the sandbox.
+_WITH_DECLARATIONS = GENERATE_CONTRACTS + """
 cd packages/dispatch
 mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
@@ -338,6 +342,7 @@ chmod -R u+w .tsbuild
 # leg's `ci-leg: machine` line at 08:30:04Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_app",
+    before = GENERATE_CONTRACTS + "\n",
     command = [
         "bun",
         "x",
@@ -348,8 +353,11 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA,
-    overlay = API_GENERATED,
-    tags = ["resources:memory:2700"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:2700",
+    ],
 )
 
 # Job test-arm64: every planted fault of this package applies to a copy of the tree and leaves a
@@ -371,6 +379,7 @@ bun_script_test(
 # one at a time, so each reserves that with a tenth more (INFRA-6469).
 bun_script_test(
     name = "e2e_planted_faults_apply",
+    before = GENERATE_CONTRACTS + "\n",
     command = [
         "bash",
         "packages/dispatch/e2e/tools/apply-planted-faults.sh",
@@ -385,12 +394,16 @@ bun_script_test(
     ) + [
         "e2e/tools/apply-planted-faults.sh",
         ":typecheck_web_files",
+        "//:contracts_generation_inputs",
         "//packages/envoy/internal/dispatch/docs:schema_admission.go",
     ],
     directory = ".",
-    overlay = API_GENERATED,
     shard_count = 4,
-    tags = ["resources:memory:2600"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:2600",
+    ],
 )
 
 # Job test-arm64: the scripts program.
@@ -407,7 +420,10 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
-    overlay = API_GENERATED,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job test-arm64: the unit tests' program.
@@ -426,8 +442,11 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
-    overlay = API_GENERATED,
-    tags = ["resources:memory:4400"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:4400",
+    ],
 )
 
 # Job test-arm64: the browser tests' program.
@@ -446,8 +465,11 @@ bun_script_test(
         "--noEmit",
     ],
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
-    overlay = API_GENERATED,
-    tags = ["resources:memory:3200"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:3200",
+    ],
 )
 
 # Job test-arm64: the census of the programs CI typechecks (`bun run check:programs`,
@@ -581,13 +603,18 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
-    tags = ["resources:memory:3400"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:3400",
+    ],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
 # hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
-# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
-# (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
+# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web:generated` on the
+# pinned Bun (bazel/bun/defs.bzl, bun_build), from what the build reads and the generation action's
+# outputs (`bun run build:web` runs the root contract command first). The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
 # it, and the targets that read it keep their keys. A deployment's entry chunk stays distinct:
@@ -599,10 +626,11 @@ bun_script_test(
 bun_build(
     name = "web_dist",
     srcs = _BUILD_DATA,
+    contracts = "//packages/contracts:generated",
     env = {"DISPATCH_BUILD": "bazel"},
     memory = 5600,
     out_dir = "web/dist",
-    script = "build:web",
+    script = "build:web:generated",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
@@ -751,7 +779,7 @@ filegroup(
     srcs = [
         ":e2e_group_inputs",
         "//:bun_install_inputs",
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
     ],
@@ -832,12 +860,14 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # The host browser targets, which run in the sandbox through bazel/bun/runner.sh (bun_script_test),
 # each in a copy of the files it declares with the declared install's node_modules, so Bazel may
 # reuse a result whose inputs did not change. Playwright's Node resolution reads what no file of the
-# tree holds: the API documents and modules the install's postinstall would assemble, which the
-# copy holds (API_GENERATED, each target's overlay), and contracts' dist/, which
-# _HOST_BROWSER_BEFORE builds first in that copy (the harness lane's `before`). _HOST_BROWSER_TOOLS
-# are what the stacks run beside the built programs, each a declared input (bazel/tools/defs.bzl):
-# Playwright's Chromium as its install lays it out, and the PostgreSQL 18 tree, with pgvector and
-# pg_textsearch, each stack's Postgres starts from.
+# tree holds: the generated contracts, which the copy receives from the generation action
+# (//:contracts_generation_inputs in each target's data), and contracts' dist/, which
+# _HOST_BROWSER_BEFORE builds first in that copy (the harness lane's `before`), its contract
+# command checking the received tree's stamp. _HOST_BROWSER_TOOLS are what the stacks and that
+# command run beside the built programs, each a declared input (bazel/tools/defs.bzl): Go, which
+# the contract command asks for before it reads the stamp, Playwright's Chromium as its install
+# lays it out, and the PostgreSQL 18 tree, with pgvector and pg_textsearch, each stack's Postgres
+# starts from.
 # The tree's PGBIN is what each target's script hands the harness as DISPATCH_E2E_PG_BIN
 # (e2e/harness-postgres.ts's binaries provider), and its psql is first on PATH. So such a target
 # reads no job service, no Docker image, no browser a leg installs and no network: it carries
@@ -846,6 +876,7 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 _HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
+    "go",
     "playwright_chromium",
     "postgresql_server",
 ]
@@ -1317,13 +1348,13 @@ bun_script_test(
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
         ":e2e_harness_data",
+        "//:contracts_generation_inputs",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
         "LANG",
         "LC_ALL",
     ],
-    overlay = API_GENERATED,
     tags = [
         "exclusive",
         "x86_64",
@@ -1414,6 +1445,7 @@ bun_script_test(
         _RUN_IDENTITY_DATA,
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",
+        "//:contracts_generation_inputs",
     ],
     directory = "packages/dispatch",
     env = _WITNESS_SERVER_ENV,
@@ -1421,7 +1453,6 @@ bun_script_test(
         "LANG",
         "LC_ALL",
     ],
-    overlay = API_GENERATED,
     tags = [
         "exclusive",
         "x86_64",

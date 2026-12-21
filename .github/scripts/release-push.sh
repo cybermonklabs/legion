@@ -3,12 +3,12 @@
 #
 # The workflows split each release into a build job, which runs the
 # dependencies' code and holds no credential, and a publish job, which holds
-# the credentials and runs no dependency code. `version`, `check-built`,
-# `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
-# `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `restart`, `push-tag`, `push-pin`, `hand-over`, `plugin-pair` and
-# `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
-# `fold-orphans`, `fold-check` and `version-paths` are a pull request's; `pin-commit` is for
+# the credentials and runs no dependency code. `check-built`, `extract-built`,
+# `no-credential`, `fold-notes`, `pair-version` and `legion-targets` are the
+# build job's; `release`, `add-asset`, `release-section`, `restart`, `tag`,
+# `push-tag`, `push-pin`, `hand-over`, `plugin-pair` and `legion-assets` the
+# publish job's; `version`, `tagged` and `handed` serve both; `fold-orphans`,
+# `fold-check` and `version-paths` are a pull request's; `pin-commit` is for
 # whoever opens or updates the release-pin pull request.
 #
 # version:   the one version step every build job calls: print the release
@@ -139,7 +139,7 @@
 #            `pi_legion_version=`, which the caller appends to $GITHUB_OUTPUT,
 #            on exit 0, and nothing otherwise: a released version that is not
 #            X.Y.Z is `pair-version`'s ::error:: and exit 1.
-# why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
+# why: .github/ci-notes/release.md#plugin-pair
 # release:   make the GitHub release of <tag>, in $GITHUB_REPOSITORY, carry
 #            this run's <asset>s and be published. A release that does not
 #            exist is created (`--verify-tag`, with generated notes, or the
@@ -302,7 +302,7 @@
 #            <version> that is not X.Y.Z is refused before the checkout moves.
 #            The Codex plugin has no tag of its own: its step passes
 #            claude-envoy-v, and the steps after it read only name and stem.
-# why: .github/ci-notes/release.md#what-the-envoy-plugins-hand-over-check-refuses
+# why: .github/ci-notes/release.md#plugin-handover
 # legion-targets: print the targets .github/go-release-targets.json lists for
 #            legion, one <os>/<arch> a line in the list's order, and nothing
 #            else. Every script and workflow step of this repository that
@@ -341,7 +341,7 @@
 #            refused before the checkout moves; a list `legion-targets`
 #            refuses, and archives `handed` refuses, are their ::error:: and
 #            exit 1, with no SHA256SUMS written.
-# why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
+# why: .github/ci-notes/release.md#legion-handover
 # no-credential: the tripwire a build job runs last: fail when a credential is
 #            reachable from the job. It prints presence and names, never a
 #            value: git configuration matching credential, insteadOf,
@@ -502,9 +502,12 @@ on_exit_remove() {
 # archive is pinned by the sha256 its own gitleaks_8.30.1_checksums.txt gives
 # for it. It is fetched here, by this script, rather than installed by a step or
 # an action of the publish job, because .github/scripts/check-release-credentials.sh
-# refuses a credentialed job that runs any `scripts/` program but this one and
-# every `uses:` outside its five-action allow-list, while curl, tar and
-# sha256sum are not dependency commands.
+# exempts only .github/scripts/release-push.sh (except fold-notes) and
+# .github/scripts/check-private-names.sh from its scripts/ dependency-code rule,
+# each run by a path prefixed by $GITHUB_WORKSPACE/ or ${GITHUB_WORKSPACE}/, and
+# lets a credentialed job use only actions/checkout, actions/download-artifact,
+# actions/setup-node, actions/attest-build-provenance and docker/login-action;
+# curl, tar and sha256sum are not dependency commands.
 leak_engine_url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
 leak_engine_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 # gitleaks exits 0 for a scan that found nothing and the --exit-code value for

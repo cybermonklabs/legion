@@ -6,7 +6,7 @@ import type {
   AskApproval,
   DispatchEvent,
   Issue,
-} from "../../packages/contracts/src/dispatch-api";
+} from "@legion/contracts/dispatch-api";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import {
   DISPATCH_TOOL_DEADLINE_MS,

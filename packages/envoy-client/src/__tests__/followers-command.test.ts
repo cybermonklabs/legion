@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadFollower, Subscriber } from "@legion/contracts";
+import type { CommentRead, CommentThreadFollower, Subscriber } from "@legion/contracts";
 import { type FakeDispatchFetch, fakeDispatchFetch } from "../../test/fake-dispatch";
+import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { messageFor } from "../errors";
@@ -57,7 +58,11 @@ const subscriber: Subscriber = {
 };
 
 /** The comment as `GET /api/v1/comments/{id}` answers it, by its id or by a prefix of it. */
-const commentRead = { comment: { id: COMMENT, issue_key: "LEG-1" }, replies: [] };
+const commentRead = routeAnswer<CommentRead>(
+  "GET /api/v1/comments/{id}",
+  { comment: { id: COMMENT, issue_key: "LEG-1" }, replies: [] },
+  200
+);
 
 /** `dispatch followers` with `args` over `dispatch`, a fake Dispatch as a fetch, in a checkout
  *  whose environment is `env`. The client waits no time before it asks again. */

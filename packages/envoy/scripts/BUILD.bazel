@@ -1,6 +1,6 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -895,9 +895,10 @@ go_srcs(
 # What the count-filters HTTP driver (count-filters/) reads: its files, the Dispatch stack
 # launcher of envoy-client's test support (count-filters/run.ts starts startDispatchStack), the
 # dashboard's sources whose count rules count-filters/count-filters.ts imports, with what they
-# import, and the contracts' Dispatch API modules, which the copy holds (API_GENERATED).
+# import, and the contracts' generation inputs, whose generated tree the runner places in the copy
+# before GENERATE_CONTRACTS checks its stamp.
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
-    "//packages/contracts:api_documents",
+    "//:contracts_generation_inputs",
     "//packages/contracts:srcs",
     "//packages/dispatch:count_filters_reads",
     "//packages/envoy-client:test_support",
@@ -910,6 +911,7 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
+    before = GENERATE_CONTRACTS,
     command = [
         "bun",
         "x",
@@ -921,7 +923,6 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA,
     deadline = 900,
     directory = "",
-    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the count-filters HTTP driver against a real Dispatch
@@ -935,6 +936,7 @@ bun_script_test(
 # 900-second deadline.
 bun_script_test(
     name = "count_filters",
+    before = GENERATE_CONTRACTS,
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
@@ -946,7 +948,6 @@ bun_script_test(
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
-    overlay = API_GENERATED,
     tags = [
         "no-sandbox",
         "requires-network",

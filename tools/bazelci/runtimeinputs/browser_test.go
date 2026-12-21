@@ -26,8 +26,8 @@ func browserFixture(t *testing.T) Browser {
 		mode           os.FileMode
 	}{
 		{"packages/contracts/dist/index.js", "contracts\n", 0o644},
-		{"packages/contracts/src/dispatch-api.generated.ts", "export {}\n", 0o644},
-		{"packages/contracts/schemas/dispatch-openapi.json", "{\"openapi\":\"3.1.0\"}\n", 0o644},
+		{"packages/contracts/generated/dispatch-api-v1/types.ts", "export {}\n", 0o644},
+		{"packages/contracts/generated/dispatch-api-v1/openapi.json", "{\"openapi\":\"3.1.0\"}\n", 0o644},
 		{"packages/dispatch/web/dist/index.html", "<html></html>\n", 0o644},
 		{"packages/envoy/out/dispatch-e2e-broker/dispatch", "#!/bin/sh\necho dispatch\n", 0o755},
 		{"pg/bin/postgres", "postgres\n", 0o755},
@@ -98,10 +98,10 @@ func TestBrowserServiceFollowsEachInput(t *testing.T) {
 			writeFixture(t, b.Root+"/packages/contracts/dist/index.js", "other contracts\n", 0o644)
 		}},
 		{"generated API types", func(t *testing.T, b *Browser) {
-			writeFixture(t, b.Root+"/packages/contracts/src/dispatch-api.generated.ts", "export const x = 1\n", 0o644)
+			writeFixture(t, b.Root+"/packages/contracts/generated/dispatch-api-v1/types.ts", "export const x = 1\n", 0o644)
 		}},
 		{"OpenAPI document", func(t *testing.T, b *Browser) {
-			writeFixture(t, b.Root+"/packages/contracts/schemas/dispatch-openapi.json", "{}\n", 0o644)
+			writeFixture(t, b.Root+"/packages/contracts/generated/dispatch-api-v1/openapi.json", "{}\n", 0o644)
 		}},
 		{"tool", func(t *testing.T, b *Browser) {
 			writeFixture(t, b.Root+"/tools/weed", "#!/bin/sh\n# another weed\n", 0o755)
@@ -142,8 +142,8 @@ func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 			removeFixture(t, b.Root+"/packages/contracts/dist")
 		}, "browser runtime input is missing or empty: packages/contracts/dist"},
 		{"missing OpenAPI document", func(t *testing.T, b *Browser) {
-			removeFixture(t, b.Root+"/packages/contracts/schemas/dispatch-openapi.json")
-		}, "dispatch-openapi.json"},
+			removeFixture(t, b.Root+"/packages/contracts/generated/dispatch-api-v1/openapi.json")
+		}, "packages/contracts/generated/dispatch-api-v1/openapi.json"},
 		{"missing tool", func(t *testing.T, b *Browser) { removeFixture(t, b.Root+"/tools/weed") }, "browser runtime tool is missing: weed"},
 		{"missing PostgreSQL server", func(t *testing.T, b *Browser) {
 			b.PostgreSQLBin = b.Root + "/pg/missing"

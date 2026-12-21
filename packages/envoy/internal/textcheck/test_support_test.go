@@ -90,6 +90,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/openapifiles/comparisondata",
+		reason: "The shared corpus generator read only by the old-versus-new OpenAPI comparison tests.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/dispatch/text/fencecases",
 		reason: "The fence table's row schema and decoder that the tests of every fence reader share; no production code imports it.",
 	},
@@ -197,6 +202,16 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "contracttest/internal/fixturedoc/cmd/emit",
+		reason: "Writes the fixture contract as the emitter step of the fixture register's contracts-fixture entry, which only tests run.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "contracttest/internal/replayfixture/cmd/record",
+		reason: "Writes the recordings of the fixture register's contracts-test-replay entry as its record command; only tests read them.",
 	},
 	{
 		kind:   entryNamedMain,

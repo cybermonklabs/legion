@@ -82,15 +82,11 @@ its apt archive cache was restored under: those two jobs run in the image this r
 builds now, which carries the three browsers and every host package they need, so both of
 those scripts are gone with the steps that called them (dispatch://INFRA-1443).
 
-The budget rule every job and step of dispatch-browser.yaml follows, this file being where it is written down now
-that ci.yaml's dispatch job is gone: a step's budget is its measured maximum plus 15 per cent,
-rounded up to the next whole minute, with a floor of two minutes; a job's budget is the sum of
-its step budgets plus the measured maximum of every step without one. The budgets sit on the
-steps and not on the job alone, because a step the runner cancels at its own budget fails that
-step and names it (`The action '<step name>' has timed out after <N> minutes.`), where a job
-budget cancels the job. So the `if: always()` and `if: failure()` upload steps still run and the
-report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
-A job budget is the backstop above the sum of its step budgets, so it never fires first.
+The step-budget rule is the measured maximum plus 15 per cent, rounded up to the next whole minute, with a floor of two minutes.
+The job accounting adds those step bounds and the measured maximum of each unbounded step.
+Each job's `timeout-minutes` remains its hard end-to-end deadline, not a reservation for every step to spend its maximum sequentially.
+A step cut at its own bound fails by name (`The action '<step name>' has timed out after <N> minutes.`), so later `if: always()` and `if: failure()` uploads can still keep its report and samples.
+The job deadline cancels the job and can stop those uploads.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
@@ -100,9 +96,8 @@ the same minute. Its budget is that factor times the p90 of the measured legs of
 leg count, times the worst drift a row-time table up to a week old was measured to give, and
 [the step's section](#shard-browser-budget)
 holds the derivation.
-Under Bazel a browser step's bound is held to what its job's ceiling leaves it; this one keeps its
-hang guard, 9 s past what its ceiling leaves:
-[the section on the Bazel steps](#bazel-budgets) says why.
+The shard's unchanged 34-minute hang guard and the alone job's unchanged bounds exceed what their job ceilings leave after the contracts-artifact steps are counted.
+[The section on the Bazel steps](#bazel-budgets) states the known subtotals and the missing measurements.
 
 No permissions: block, and that is not what decides this workflow's scopes. A called workflow
 runs under the calling job's `permissions:`, and a caller that declares none hands it the
@@ -154,6 +149,8 @@ The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The layout row is the nesting-layout target's: its browser step's longest is read as its 681 s attempt in run 50108911372 and the 62 s Bazel spent before that leg's first attempt ([its section](#layout-budget)).
+Neither subtotal assigns a measured maximum to the new contracts-placement step.
+The other job sums retain their existing measurements and arithmetic.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess). Before the dashboard was split, the sum of the three steps' longest GitHub readings was 216 s, 202 s and 13 s, or 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD. The dashboard selection then runs as two concurrent Playwright shards, each with one worker and its own two-server stack and Postgres, and the sign-in runs last.
 The dashboard selection runs as two concurrent Playwright shards because a two-process run refuses more than one worker and the target is `exclusive`. The first GitHub run of the split step sets the measured budget; until then the step keeps its bound.
@@ -280,8 +277,8 @@ every host package they need under /ms-playwright - where its PLAYWRIGHT_BROWSER
 points. The Dockerfile adds PostgreSQL 18, pgvector, pg_textsearch 1.5.1, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
 of .github/ci-tools.yaml, in the second-source step of ./.github/actions/setup-bun, which
-runs before any browser step here - flock, a C/C++ toolchain for the dependency whose
-install falls back to a source build, and a DejaVu core font added. So this job downloads
+runs before any browser step here - flock, a C/C++ toolchain for Bazel's rules_cc builds, and
+a DejaVu core font added. So this job downloads
 no browser and installs no browser host package from Ubuntu's mirror pool at run time
 (dispatch://INFRA-1443). The digest is written out as a literal rather than through an
 expression because .github/scripts/check-ci-images.sh reads a `container:` image out of
@@ -473,16 +470,29 @@ count, since the drift of the placement is a larger share of a smaller leg.
 
 ## Why every job that runs the suite builds contracts first
 
-WHY EVERY JOB THAT RUNS THE SUITE BUILDS CONTRACTS FIRST.
+Every browser runtime has a contracts build before Playwright loads its configuration.
 Playwright loads packages/dispatch/e2e/playwright.config.ts before it runs anything of this suite's own, and that config imports e2e/api.ts, which imports `@legion/contracts`.
-Playwright's runner is Node, which takes that package's `default` export condition - `dist/`, which is gitignored - so a checkout that has never built it dies while the config loads, with `Cannot find module @legion/contracts/dist/index.js`.
+Playwright's runner is Node, which takes that package's `default` export condition: the ignored `dist/src/` output.
 No hook of the suite can be early enough: `globalSetup` runs after the config has loaded.
 A workstation gets the build from `bun run e2e`, which carries `build:contracts`; every job of this workflow that runs Playwright itself builds the contracts before its browser step.
 The verified GitHub and two-process witness targets build them themselves, in the copy of their declared files they run in, before their command (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`, packages/dispatch's `build:contracts`), so their jobs build none.
 It runs `build:dispatch`, the contracts entries Dispatch imports and no other.
+`build:dispatch` runs `bun run contracts` first, whose emitter steps compile Dispatch's Go with the host go, so each such job sets up Go (`packages/envoy/go.mod`'s version) before it (docs/contracts.md).
 `packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds that list to every contracts
 subpath the dashboard and the proof editor import, so it compiles no contracts module Dispatch does not import.
 packages/dispatch's `build:contracts` runs the same `build:dispatch`.
+
+## Container contracts
+
+`build:dispatch` starts with the root contract command, whose emitter requires Go.
+The shard and alone containers run no Go command.
+The dashboard job therefore builds the Node exports and generated contract documents with its own Go setup.
+It uploads `dispatch-contracts.tar`, containing both `packages/contracts/dist` and `packages/contracts/generated`, as `<job>-contracts`.
+Each container leg downloads that artifact into an attempt-specific directory, then extracts the completed attempt into its own contracts package.
+The guard refuses pre-existing `dist` or `generated` outputs.
+The artifact supplies the documents read by the visual guard as well as the Node exports.
+Host jobs keep their own generation-bearing build command.
+
 
 ## Shard Postgres
 
@@ -643,8 +653,8 @@ The shard job calls Playwright directly so it serves the dashboard Bazel built
 `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts). Before Playwright loads, the shard places the
+dashboard job's explicit contracts artifact, including its Node exports and generated documents.
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-shard-suite.sh.
 
@@ -905,7 +915,7 @@ figure, in seconds:
   Browser-test dispatch dashboard                    116            111           141
   every other step summed                             74             72            82
 
-The latest is run 48080947203, ci.yaml's full lane on a pull request labelled
+Run 48080947203 measured an earlier selection on ci.yaml's full lane on a pull request labelled
 `lane:dispatch_browser`, after `block-places` and `selection-in-view-cost` joined
 `chromium-alone`: chromium-alone's browser step took 159 s (job 147541760988), and in the same
 run firefox-alone's took 31 s, webkit-alone's 50 s and chromium-bus's 25 s. chromium-alone's
@@ -1082,14 +1092,13 @@ and the outbox's publish and record of it, and the answer box's row, a walk of t
 list's box with a question back and an answer. Its browser step took 25 s in run 48080947203
 (the jobs API's time for the browser step of `alone (chromium-bus)`, the job's name in that
 run), under the 3 minutes of the browser step and the 18 of the job that the alone job's
-budget gives every leg. That is well under one shard leg, whose browser step took a median
-428 s over the legs its budget was read from.
+budget gives every leg. That is well under one shard leg: for comparison, the shard browser
+step's median was 428 s in the 2026-11-27 cohort, and the later 2026-12-05 census recorded 843 s.
 
 ## Alone contracts
 
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs.
+Like the shard, each alone container places the dashboard job's explicit contracts artifact
+before Playwright loads its configuration. It builds nothing with Go inside the container.
 
 ## Alone Postgres
 
@@ -1106,8 +1115,8 @@ The alone job calls Playwright directly so it serves the dashboard Bazel built
 `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts). The placed contracts artifact supplies the Node
+exports Playwright loads and the generated documents its guards read.
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-alone-suite.sh.
 
@@ -1161,10 +1170,11 @@ the shard job's upload of this name is and for the reason it gives.
 
 ## What the alone job collects after a run
 
-What the run left behind: the stack's own server logs, in the job's own log and collected
-into the one directory the `${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}` artifact takes, beside the sampler's two files, which
-the browser step already wrote there. No file store runs on this machine, so there is no
-store log to collect.
+What the run left behind: the alone run's server output goes to the harness process's stderr,
+in the job's own log, rather than to per-worker log files. The record artifact,
+`${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}`, contains the
+sampler's two files, which the browser step already wrote there, and any matching worker log
+files that exist. No file store runs on this machine, so there is no store log to collect.
 
 Always, not `if: failure()`: a green leg's logs are worth as much as a red one's here,
 since they say what the stack's servers did while the clock was read, and the memory and
@@ -1220,9 +1230,10 @@ The deadline counts the attempt alone, so it fires before the step's bound where
 
 The nightly `layout` job never ran at that head, since the nightly runs main's tip, so its ceiling stands on measured steps of the alone and shard jobs, which run the same commands in the same container.
 440 s for the steps without a budget: the 433 s that [the alone job's budget](#alone-budget) counts for them (its nine legs of nightly runs 42481269619, 42483357068 and 42487610878, the image pull at the 355 s of run 44213916667, and checkout and install at the 26 s and 18 s of run 48960447382), less the 3 s of its one-copy PostgreSQL reading, plus the 10 s of the shard job's four-copy reading of the same script (run 44495468251, job 135462529348, [the shard job's table](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
+9 s for `Set up Go for the contracts command`, which `Build contracts for dispatch e2e` needs since `build:dispatch` runs `bun run contracts` first ([why](#why-every-job-that-runs-the-suite-builds-contracts-first)): the visual job's measured maximum of its setup-go step ([its table](#the-visual-review-its-docker-run-and-its-budgets)).
 2 s for `Build contracts for dispatch e2e`, the shard job's maximum (the same job of run 44495468251).
 360 s for the three Bazel steps at their maxima, 32 + 32 + 296 s ([the Bazel steps' section](#bazel-budgets), whose cold run is 49238021681).
-900 + 440 + 2 + 360 = 1,702 s, 28 min 22 s, rounded up to a ceiling of 29 minutes, 38 s above the sum.
+900 + 440 + 9 + 2 + 360 = 1,711 s, 28 min 31 s, rounded up to a ceiling of 29 minutes, 29 s above the sum.
 
 ## Multiprocess rows
 
@@ -1231,8 +1242,8 @@ Its [Bazel budget](#bazel-budgets) accounts for those three parts together.
 
 The browser suite's two-process mode (packages/dispatch/e2e/harness-processes.ts): two
 envoy-dispatch processes against one Postgres, behind e2e/round-robin-proxy.ts, which is what a
-rolling release puts in front of a browser. In the two-builds step B serves the previous
-release's web dist, so a tab of one build meets the other build's process; in the steps after it
+rolling release puts in front of a browser. In the two-builds phase B serves the previous
+release's web dist, so a tab of one build meets the other build's process; in the phases after it
 B serves the same dashboard as A. It runs only the *.multiprocess.e2e.ts specs, in Chromium, in a
 job of its own so the default suite's job does not wait on the previous release's build and two
 more servers. The two-process witness file is the one such spec it leaves out, which runs in a job
@@ -1307,7 +1318,7 @@ above the 107 s median of 2026-11-22 (.github/ci-notes/ci-caches.md#the-two-disp
 Run 47309483970 (job 144978598086, 2026-12-04) measured this job's build on a miss at 88 s, below
 that figure as well, and the rule in this file's head takes the measured maximum, so the 140 s
 stays while no run measures a miss above it.
-The retention step's 3 minutes and the two-builds step's 5 minutes rest on pod figures too, which
+The retention step's 3 minutes and the two-builds rows' former 5 minutes rest on pod figures too, which
 their own sections give.
 
 So the steps without a budget count at 135 + 1 + 3 + 140 = 279 s: every other step, the
@@ -1323,11 +1334,17 @@ are measurements of another machine, two CPUs against the runner's four. Each is
 reading of its step, and the rule takes the measured maximum, so a CI run replaces one only by
 measuring its step above it.
 
-The dashboard step keeps the 4 minutes its 202 s derives from. It ran the two-builds spec's walk
-and focus rows until the two-builds step took that spec, and it now runs the cross-build spec's
-two kept-write rows. Run 47309483970 (job 144978598086) measured the step at 40 s with those two
-rows in it, and the 202 s is still the step's measured maximum, so by the rule in this file's head
-the budget stays at 4 minutes.
+`//packages/dispatch:e2e_multiprocess` first runs the two-builds rows with the previous release's
+dashboard as B and without `DISPATCH_E2E_PG_STALL_DIR`; it then runs the remaining multiprocess
+dashboard rows with B serving A's dashboard, and finally runs the OIDC sign-in rows. These are
+sequential Playwright runs within one browser step, not separate workflow steps. Each run starts
+its own harness Postgres.
+
+The dashboard rows' former step had the 4 minutes its 202 s derives from. It ran the two-builds
+spec's walk and focus rows until the two-builds step took that spec, and then ran the cross-build
+spec's two kept-write rows. Run 47309483970 (job 144978598086) measured that former step at 40 s
+with those two rows in it, and the 202 s stayed its measured maximum; the combined step's
+longest counts that 202 s ([Bazel budgets](#bazel-budgets)).
 
 ## Why the two-process job fetches main's history and the release tags
 
@@ -1375,13 +1392,12 @@ server nor its `dispatch` command, which the script builds with it, so a miss pa
 
 ## Multiprocess contracts
 
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs. The steps
-"Browser-test the two-builds rows against the previous release's dashboard" and
-"Browser-test dispatch dashboard against two server processes" run `bun run e2e:multiprocess:run`,
-which makes that build no second time; `bun run e2e:multiprocess`, the command a person runs,
-makes it (packages/dispatch's build:contracts).
+This host job builds the Node exports with `build:dispatch` and its own Go toolchain before
+Playwright loads its configuration. The entries Dispatch imports are all it needs. Within the
+combined target, the two-builds and dashboard phases use `bun run e2e:multiprocess:run`, which
+does not rebuild contracts, and the sign-in phase invokes Playwright directly;
+`bun run e2e:multiprocess`, the command a person runs, makes the build (packages/dispatch's
+build:contracts).
 
 ## Retention pair
 
@@ -1491,7 +1507,7 @@ Its roll rows stop every process of one build through the stack's control
 left. Its retention rows roll over the build the retention step took
 (DISPATCH_E2E_RETENTION_BUILD) where the pair lacks a witness, and skip otherwise.
 
-It is a step of its own because only this spec reads a B of the previous release. The other
+It is a phase of its own because only this spec reads a B of the previous release. The other
 multiprocess specs hold a page to this tree's preconditions: a released page is read-only on a
 fleet whose creatable elements grew (`pageWritable`, e2e/cross-build.multiprocess.e2e.ts), and
 e2e/schema-switch.multiprocess.e2e.ts needs two servers on this tree's schema. So the dashboard
@@ -1499,18 +1515,20 @@ step after it runs them with B serving A's dist, and e2e/playwright.config.ts ru
 spec only in a run that names a B. The cross-build targets run against a previous release's
 server and dist.
 
-Its Postgres image and connection limit are the dashboard step's, for the reasons the two sections
+Its Postgres image and connection limit are the combined browser step's, for the reasons the two sections
 above give. It sets no DISPATCH_E2E_PG_STALL_DIR, which only
 e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
 
-The budget: run 47309483970 (job 144978598086, 2026-12-04) measured this step at 88 s, with the
-retention rows skipped because the pair holds witnesses both ways. The pod figures below are above
-that reading, and the rule in this file's head takes the measured maximum, so the 5 minutes stay
+The former step's budget: run 47309483970 (job 144978598086, 2026-12-04) measured the two-builds
+rows' former step at 88 s, with the retention rows skipped because the pair holds witnesses both
+ways. The pod figures below are above that reading, and the rule in this file's head takes the
+measured maximum, so that step's 5 minutes came
 from them. In a two-CPU pod on 2026-12-04, with B legion-envoy-v35.108.1's dist, the file took
 156 s whole with the retention rows skipped: the walks 43.9 s and 41.1 s, the focus rows 1.3 s and
 1.0 s, the rolls 19.2 s and 19.8 s and the missing asset 0.3 s. The two retention rolls add 60 s
 where they run. (156 s + 60 s) x 1.15 = 248 s -> 5 min. Those pod figures are of another machine,
-two CPUs against the runner's four.
+two CPUs against the runner's four. The combined browser step counts their 216 s in its longest
+([Bazel budgets](#bazel-budgets)).
 
 ## Multiprocess dashboard
 
@@ -1739,10 +1757,10 @@ runs, makes both (packages/dispatch/package.json).
 
 ## The visual review, its docker run and its budgets
 
-The containerised visual review: every page of packages/dispatch/e2e/review-routes.ts's shot
-set compared against a committed baseline, in light and in dark, at a desktop width and two
-of them again at a phone width. Eighteen pages and two, so forty comparisons, which is the
-number of PNGs under `packages/dispatch/e2e/__screenshots__`.
+The containerised visual review compares every route in
+`packages/dispatch/e2e/review-routes.ts#shotRoutes` against committed light and dark baselines,
+and repeats the routes in `packages/dispatch/e2e/review-routes.ts#phoneShotRoutes` at phone width.
+A phone page that cannot fit one shot uses a baseline for each screen.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
 or a layout regression is refused at the merge rather than found the next morning, and the
@@ -1760,7 +1778,7 @@ keeping the same shape as the shard job's browser step.
 The browser step's body, those exports included, is .github/scripts/dispatch-browser-visual-suite.sh.
 
 It writes no blob report. The merge job's row accounting reads legs out of the job names with
-a capture that knows `shard (N)` and `alone (P)` alone, and it fails the run when the merged
+a capture that knows `shard-share (N)` and `alone-share (P)` alone, and it fails the run when the merged
 report holds rows no leg printed; the multiprocess job writes none for the same reason. This
 job joins `merge`'s `needs:` and the verdict step's pair list instead, which is what makes a
 red visual job fail the workflow.
@@ -1805,7 +1823,7 @@ the browser step is 78-106 s over three runs and the 15 per cent the rule adds c
 rest.
 
 The job budget was 5 min on the first three columns, where setup-bun read 1-2 s because the
-runner image carried the pinned Bun. The last two columns are runs during a GitHub release
+runner image carried the pinned Bun. The fourth and fifth columns are runs during a GitHub release
 CDN outage on 2026-11-08, where that same step downloaded Bun in 218 s and 131 s, and the
 5-minute job budget cancelled both jobs - one in `setup-bun`, one in the dashboard build -
 before any step budget could fire. That inverts this file's rule, which says the job budget
@@ -1834,10 +1852,9 @@ browser step (32, 32 and 296 s) 992 s, or 16 min 32 s, 28 s under the job's ceil
 ## Visual contracts
 
 The e2e helpers the visual specs import read some of contracts' values from its built
-dist/, through Playwright's own Node resolution (the shard job's step of the same name,
-which says why no hook of the suite can make this build, and why the entries Dispatch
-imports are the ones it builds). The run inside the container reads it from this same
-checkout, mounted there at its own path.
+dist/, through Playwright's own Node resolution. The visual job is a host job and builds
+these Node exports through `build:dispatch` with its Go setup before it starts the container.
+The run inside the container reads the outputs from this same checkout, mounted there at its own path.
 
 ## Visual browsers
 
@@ -1887,7 +1904,7 @@ of four documents sent as it loaded, with no person typing (job 137537803811).
 
 What a page cannot stop is a write the server makes while it answers. Three things close that.
 Each row resolves every API read its page made to the GET route the table serves it by (the
-committed OpenAPI document, which openapi_test.go holds to the table, a literal segment over a
+generated OpenAPI document, which openapi_test.go holds to the table, a literal segment over a
 wildcard), and fails on a read of a route, or of no route, on a sign-in read, and on a live view
 kind, that packages/envoy/internal/dispatch/api/testdata/visual-shot-reads.json does not name. The
 Go test TestTheVisualShotReadsWriteOnlyTheirCaches (visual_shot_reads_test.go) sends every route
@@ -2110,9 +2127,9 @@ fault from a failing row, so it is named apart.
 Reading four. What a row of each layer costs, which nothing published before: the merge
 job printed rows and the flake rate and no duration statistic at all, so
 dispatch://INFRA-1407's k1 and dispatch://INFRA-983's R13 had no repeatable command to
-read. The two classes are the `stub` and `stub-phone` projects' rows and every other
-row, which is what "the project or tag the configuration gives them" names after that
-change.
+read. The two classes are rows whose project name starts with `stub`, including `stub`,
+`stub-phone` and `stub-layout`, and rows from every other project, which is what "the project
+or tag the configuration gives them" names after that change.
 
 Read from the merged report's passing results alone, as the per-test budget in
 e2e/playwright.config.ts is: a failed row's duration is the time it took to fail or to

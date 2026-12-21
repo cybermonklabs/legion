@@ -45,6 +45,10 @@ A test with `git_index` makes its copy a git repository whose index holds the de
 files the copy holds: `<name>_tracked`, a tracked_paths list of the main repository's source files
 among the target's data, is a declared input of the test, so a change to which files the target
 declares changes its key, and the run reads no checkout's own index.
+
+A copied target that declares //:contracts_generation_inputs or //:contracts_fixture_inputs also
+receives //packages/contracts:generated, the one generation action's tree and stamp. The runner
+places those outputs before its script runs; checkout targets never receive this preparation.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -86,19 +90,10 @@ _MANIFESTS = {
     "packages/test-fixtures": "//packages/test-fixtures:package.json",
 }
 
-# A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
-# the package's built modules): the contracts build in the target's own copy, which then holds
-# //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
-BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
-
-# The `overlay` of a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
-# the OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json) assembled from their
-# committed entries, and runs no gen-api.ts of its own (the typechecks of the script directories,
-# the test lanes of packages/dispatch and the suites that import envoy-client's route-answers.ts
-# among them): the root manifest's postinstall, which the install of bazel/bun/repositories.bzl
-# does not run (--ignore-scripts), built once by a cached action and copied onto the target's copy
-# at its paths, in place of running gen-api.ts in each copy.
-API_GENERATED = "//packages/contracts:api_generated"
+# The registered command still runs before every consumer. Copied targets receive the shared
+# generated tree first, so this command checks its stamp without running a generator.
+# A fixture test additionally holds //:contracts_fixture_inputs.
+GENERATE_CONTRACTS = "bun run contracts"
 
 def same_test_script(package, want):
     """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
@@ -177,6 +172,12 @@ _DEADLINE = "//bazel/sh:deadline.sh"
 
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
     options = []
+    if not checkout and any([label in data for label in [
+        "//:contracts_generation_inputs",
+        "//:contracts_fixture_inputs",
+    ]]):
+        data = data + ["//packages/contracts:generated"]
+        options += ["--contracts-tree", "$(rlocationpath //packages/contracts:generated)"]
     if junit:
         options.append("--junit")
     if check:
@@ -448,6 +449,55 @@ def bun_script_test(
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
 
+def _contracts_generation_impl(ctx):
+    tree = ctx.actions.declare_directory(ctx.label.name + ".tree")
+    sources = ctx.actions.declare_file(ctx.label.name + ".sources")
+    ctx.actions.write(
+        sources,
+        "".join(["%s\t%s\n" % (file.path, file.short_path) for file in ctx.files.srcs]),
+    )
+    ctx.actions.run_shell(
+        inputs = depset(ctx.files.srcs + [sources, ctx.file._install, ctx.file._runner]),
+        tools = [ctx.file._bun, ctx.file._dispatch],
+        outputs = [tree],
+        arguments = [
+            ctx.file._runner.path,
+            ctx.file._bun.path,
+            ctx.file._install.path,
+            sources.path,
+            tree.path,
+            ctx.file._dispatch.path,
+        ],
+        command = """
+export TEST_SRCDIR="$PWD"
+TEST_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/bun-contracts.XXXXXX")
+export TEST_TMPDIR
+trap 'rm -rf -- "$TEST_TMPDIR"' EXIT
+bash "$1" "$2" "$3" . --sources "$4" --contracts-output "$5" --dispatch-bin "$6" -- bun run contracts
+""",
+        use_default_shell_env = True,
+        execution_requirements = {
+            "no-sandbox": "1",
+            "requires-network": "1",
+        },
+        mnemonic = "ContractsGeneration",
+        progress_message = "Generating registered contracts once",
+    )
+    return [DefaultInfo(files = depset([tree]), runfiles = ctx.runfiles(files = [tree]))]
+
+contracts_generation = rule(
+    implementation = _contracts_generation_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        # Target configuration shares Dispatch's compile cache with the services build.
+        "_dispatch": attr.label(default = "//packages/envoy/cmd/dispatch:dispatch", allow_single_file = True),
+        "_install": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
+        "_runner": attr.label(default = "//bazel/bun:runner.sh", allow_single_file = True),
+    },
+    doc = "The registered generated outputs and stamp, from one copy of the declared generation inputs.",
+)
+
 # The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
 # Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
 # run holds gigabytes, which Bazel would not count. A resource_set callback must be a top-level
@@ -475,6 +525,7 @@ def _bun_build_impl(ctx):
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
+    contracts = ctx.files.contracts
     ctx.actions.run(
         executable = ctx.executable._build,
         arguments = [
@@ -486,9 +537,9 @@ def _bun_build_impl(ctx):
             ctx.attr.out_dir,
             output.path,
             listing.path,
-        ] + ctx.attr.command,
+        ] + [contracts[0].path if contracts else ""] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + contracts,
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -513,6 +564,10 @@ bun_build = rule(
         "command": attr.string_list(doc = "A command and its arguments, run as it is with the pinned Bun first on PATH; or else script."),
         "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
         "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
+        "contracts": attr.label(
+            allow_files = True,
+            doc = "//packages/contracts:generated, for a script that reads the registered generated outputs: build.sh copies the one generation action's tree and stamp onto the copy's root before the script. The action has no Go toolchain, so the script must not run the root contract command itself; srcs then hold //:contracts_generation_inputs, which the stamp's freshness check reads.",
+        ),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
         "memory": attr.int(
             default = 0,

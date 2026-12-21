@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -162,6 +161,23 @@ func openAPILiveBodies(t *testing.T, description string, got, want []byte) {
 	}
 }
 
+// renderedOpenAPIV2 is the /api/v2 document api.RenderOpenAPI renders: the bytes `bun run
+// contracts` writes to api.OpenAPIV2DocumentPath.
+func renderedOpenAPIV2(t *testing.T) []byte {
+	t.Helper()
+	files, err := api.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file.Path == api.OpenAPIV2DocumentPath {
+			return file.Bytes
+		}
+	}
+	t.Fatalf("api.RenderOpenAPI rendered no %s", api.OpenAPIV2DocumentPath)
+	return nil
+}
+
 // openAPILiveCookie sends a session cookie without the attributes that only Set-Cookie carries.
 func openAPILiveCookie(cookie *http.Cookie) string {
 	return (&http.Cookie{Name: cookie.Name, Value: cookie.Value}).String()
@@ -204,15 +220,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 			compareOpenAPILiveInventory(t, index, plain.body, mount.hooks)
 
 			if mount.hooks {
-				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				committed, err := openapifiles.Read(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
+				openAPILiveBodies(t, "hooked server and rendered document", plain.body, renderedOpenAPIV2(t))
 				again, _ := startOpenAPILive(t, head, settings, true)
 				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
 					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")

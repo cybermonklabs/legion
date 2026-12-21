@@ -5,7 +5,9 @@
 **/build
 **/.lake
 **/coverage
-# Generated from committed OpenAPI entries; image builds generate their own copies.
+# What `bun run contracts` writes, and where installation wrote it before; image builds generate
+# their own copies.
+packages/contracts/generated
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
 packages/contracts/src/dispatch-api.generated.ts
@@ -41,6 +43,12 @@ skills/AGENTS.md
 **/testdata/**
 
 packages/daemon/**/*_test.go
+
+# The files `bun run contracts` writes and its stamp, which .gitignore ignores: each image writes
+# its own in the stage that runs that command (docs/contracts.md), and a host's copy, which Docker
+# would otherwise send, could stand in for that stage's or make its freshness check pass.
+packages/contracts/generated/
+
 # The worker image builds legion-carry from tools/moves/cmd and tools/moves/internal; only tests
 # import testrepo and splittest.
 tools/**/*_test.go
@@ -51,14 +59,13 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The envoy-infra Pulumi plugin's module, which no image built through this file compiles, so the
-# context leaves it out. The worker image's target (//packages/daemon:worker_image) still holds it
-# in its data, through //packages/envoy:context_tree. No route selects that target by its data: a
-# test-x86_64 leg of ci.yaml builds it in every merge group whatever the change, so this costs no
-# run. On main, release.yaml's push paths match it (packages/envoy/**), and every release.yaml run
-# on main builds the worker image. The Envoy image, which builds envoy-infra from it, reads
-# packages/envoy/docker/Dockerfile.dockerignore in place of this file; change the two together.
-packages/envoy/infra/
+# Keep only this module's selection inputs: generation stages use the root workspace's module
+# selection convention without copying the Pulumi sources into their contexts. The Envoy image,
+# which builds envoy-infra from the module, reads packages/envoy/docker/Dockerfile.dockerignore in
+# place of this file; change the two together.
+packages/envoy/infra/*
+!packages/envoy/infra/go.mod
+!packages/envoy/infra/go.sum
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release

@@ -50,10 +50,16 @@ jobs:
       - &publish_install
         name: Publish the declared Bun checkout install
         run: bazel run --config=ci //bazel/tools:publish_bun_checkout
-      # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
-      # The job's sum counts it at its measured maximum, 2 s.
-      - name: Generate Dispatch API types
-        run: bun packages/contracts/scripts/gen-api.ts
+      # The contracts command compiles Dispatch's emitter with the host go before it builds.
+      # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
+      - &setup_go_contracts
+        name: Set up Go for the contracts command
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -121,6 +127,7 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
+      - *setup_go_contracts
       # why: .github/ci-notes/dispatch-browser.md#alone-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -173,7 +180,7 @@ jobs:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
+    timeout-minutes: 29 # 900 + 440 + 9 + 2 + 360 = 1,711 s -> 29 min.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,6 +190,7 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
+      - *setup_go_contracts
       # why: .github/ci-notes/dispatch-browser.md#alone-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -418,6 +426,7 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
+      - *setup_go_contracts
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#embedder-contracts
         run: bun run build:dispatch
@@ -442,7 +451,6 @@ jobs:
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
-      # why: .github/ci-notes/dispatch-browser.md#embedder
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
@@ -462,10 +470,7 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
-      # The job's sum counts it at its measured maximum, 2 s.
-      - name: Generate Dispatch API types
-        run: bun packages/contracts/scripts/gen-api.ts
+      - *setup_go_contracts
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#visual-contracts
         run: bun run build:dispatch

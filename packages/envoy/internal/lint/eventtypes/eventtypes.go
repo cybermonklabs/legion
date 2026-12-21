@@ -153,7 +153,7 @@ func run(pass *analysis.Pass, writers []Writer) error {
 		for _, write := range pkg.Writes {
 			written = true
 			if list != nil && !slices.Contains(list.List, write.Type) {
-				reportSite(pass, write.Into, "Dispatch writes %q (from %s), which contracts.DispatchEventTypes does not list: add the type, with its payload, to the DispatchEvent union and to EVENT_TYPE_MEMBERS in packages/contracts, and run `bun run gen:go` there",
+				reportSite(pass, write.Into, "Dispatch writes %q (from %s), which contracts.DispatchEventTypes does not list: add the type, with its payload, to the DispatchEvent union and to EVENT_TYPE_MEMBERS in packages/contracts, and run `bun run contracts` at the repository root",
 					write.Type, write.From)
 			}
 		}

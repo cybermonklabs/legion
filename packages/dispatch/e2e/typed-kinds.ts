@@ -4,7 +4,7 @@
  *  records the mounted editor's frames over them, and
  *  `e2e/ordinary-edits-checked.multiprocess.e2e.ts` edits them on two processes. */
 import { readFileSync } from "node:fs";
-import type { BlockSchema } from "@legion/contracts";
+import type { BlockSchema } from "@legion/contracts/generated/block-schema";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue } from "./api";
 

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { dispatchToolSpecs } from "../src/dispatch-tools";
+import { type DispatchToolSpec, dispatchToolSpecs } from "../src/dispatch-tools";
 import { renderDispatchTools } from "./gen-go-tools";
 
 // A description edit must not rewrite any other tool or a shared aggregate.
@@ -73,9 +73,9 @@ test("two scratch commits adding different tools merge to the exact combined ren
   if (!template) throw new Error("no tool template");
   const left = { ...template, name: "dispatch_hotspot_left" };
   const right = { ...template, name: "dispatch_hotspot_right" };
-  const a = [...dispatchToolSpecs];
+  const a: DispatchToolSpec[] = [...dispatchToolSpecs];
   a.splice(1, 0, left);
-  const b = [...dispatchToolSpecs];
+  const b: DispatchToolSpec[] = [...dispatchToolSpecs];
   b.splice(4, 0, right);
   const both = [...a];
   both.splice(5, 0, right);

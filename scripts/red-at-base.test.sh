@@ -795,7 +795,7 @@ run_tool() {
   local list=$1
   shift
   set +e
-  (cd "$repo" && env TMPDIR="$tool_tmp" "$@" bash "$tool" --base "$base_commit" --list "$list" \
+  (cd "$repo" && env TMPDIR="$tool_tmp" "$@" bash "$tool" --base "${tool_base:-$base_commit}" --list "$list" \
     >"${scratch}/out" 2>"${scratch}/err")
   status=$?
   set -e
@@ -1067,6 +1067,68 @@ expect_verdict 9 RED 'totals an empty list beside a checking teardown'
 expect_verdict 10 RED 'a hook failed, which bun counts as a failed test named (unnamed): error: the setup fails'
 # Each file runs on its own, and the line reads the more red of the two.
 expect_verdict 11 BUILD-FAILED "web/src/count.test.ts: the file does not load at the base"
+expect_nothing_left
+
+# A base whose root package.json has the `contracts` script, as the repository's does after its
+# generated contract files left git: its web/bunfig.toml names a preload that refuses until that
+# command has written them, as the repository's do (docs/contracts.md). Each such base is a commit
+# on the base, made without moving HEAD. The older base above has no such script, so the same line
+# runs there as before.
+# based <message> <path> <text> [<path> <text>]...: a commit on the base holding the files given.
+based() {
+  local message=$1 index="${scratch}/based-index" blob tree
+  shift
+  GIT_INDEX_FILE="$index" scratch_git read-tree "$base_commit"
+  while (($# > 0)); do
+    blob="$(printf '%s\n' "$2" | scratch_git hash-object -w --stdin)"
+    GIT_INDEX_FILE="$index" scratch_git update-index --add --cacheinfo 100644 "$blob" "$1"
+    shift 2
+  done
+  tree="$(GIT_INDEX_FILE="$index" scratch_git write-tree)"
+  rm -f -- "$index"
+  scratch_git commit-tree "$tree" -p "$base_commit" -m "$message"
+}
+preloaded_web=(
+  web/bunfig.toml '[test]
+preload = ["./preload.ts"]'
+  web/preload.ts 'import { existsSync } from "node:fs";
+if (!existsSync(`${import.meta.dir}/../generated/written.txt`)) {
+  throw new Error("generated/ is missing: run `bun run contracts` at the root");
+}'
+)
+contracts_base="$(based 'a base that writes its contract files' \
+  package.json '{ "name": "scratch", "private": true, "scripts": { "contracts": "bun scripts/write-contracts.ts" } }' \
+  scripts/write-contracts.ts 'import { mkdirSync, writeFileSync } from "node:fs";
+mkdirSync("generated", { recursive: true });
+writeFileSync("generated/written.txt", "written\n");' \
+  "${preloaded_web[@]}")"
+failing_base="$(based 'a base whose contract files cannot be written' \
+  package.json '{ "name": "scratch", "private": true, "scripts": { "contracts": "bun scripts/write-contracts.ts" } }' \
+  scripts/write-contracts.ts 'console.error("the generator refuses"); process.exit(3);' \
+  "${preloaded_web[@]}")"
+empty_list="$(list contracts-base 'bun web total\sof\san\sempty\slist\sis\szero web/src/total.test.ts')"
+
+case_name='bun: a base that has the contracts script writes its contract files before the line runs'
+tool_base=$contracts_base run_tool "$empty_list"
+expect_status 0
+expect_lines 1
+expect_verdict 1 RED 'total of an empty list is zero'
+grep -q -F 'bun run contracts' "${scratch}/err" || fail "the run names no bun run contracts on stderr"
+expect_nothing_left
+
+case_name='bun: a base whose contract files cannot be written reads NO-TEST, naming that'
+tool_base=$failing_base run_tool "$empty_list"
+expect_status 1
+expect_lines 1
+expect_verdict 1 NO-TEST "the base's contract files could not be written (bun run contracts exited 3)"
+expect_nothing_left
+
+case_name='bun: an older base, without the contracts script, runs the line as before'
+run_tool "$empty_list"
+expect_status 0
+expect_lines 1
+expect_verdict 1 RED 'total of an empty list is zero'
+! grep -q -F 'bun run contracts' "${scratch}/err" || fail "the run of an older base names bun run contracts"
 expect_nothing_left
 
 case_name='cmd: each verdict of a cmd line'

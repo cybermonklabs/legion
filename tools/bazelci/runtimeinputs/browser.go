@@ -60,8 +60,8 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 		return nil, nil, err
 	}
 	for _, file := range [...][2]string{
-		{"generated_api", "packages/contracts/src/dispatch-api.generated.ts"},
-		{"openapi", "packages/contracts/schemas/dispatch-openapi.json"},
+		{"generated_api", "packages/contracts/generated/dispatch-api-v1/types.ts"},
+		{"openapi", "packages/contracts/generated/dispatch-api-v1/openapi.json"},
 	} {
 		digest, err := r.digest(at(file[1]), nil)
 		if err != nil {

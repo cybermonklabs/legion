@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import baseAnswersSchema from "../fixtures/my-answers-v1-f0f64168.schema.json";
 import recordedAnswers from "../fixtures/my-answers-v1-head.json";
-import apiDocument from "../schemas/dispatch-openapi.json";
+import apiDocument from "../generated/dispatch-api-v1/openapi.json";
 import {
   AccessGroupChangedEventPayloadSchema,
   type Actor,

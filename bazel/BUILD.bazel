@@ -25,12 +25,16 @@ exports_files(
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), the tests the
 # steps of a job that runs no unit hold (testdata/coverage-list-native), and --compare over lists and
 # checkouts the harness writes. coverage-list.py reads the workflows with the declared PyYAML.
+# coverage-list.py reads a Bun script's contracts prefix and its one `bun test` with the grammar of
+# .github/scripts/bun_test_run.py, which it imports, and that imports bun_test_record.py.
 tool_harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
         "//.github/scripts:leg_selection.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",
@@ -52,6 +56,8 @@ tool_harness_test(
         "bazel_patterns.py",
         "coverage-list.py",
         "testdata/coverage-list/graphs.sh",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_run.py",
         "//.github/scripts:leg_selection.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",

@@ -15,6 +15,6 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
   Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 
 - Two builds serve one database while a release rolls ([Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md), "Two builds at once").
-  Remove a route only in the release after the one that stops calling it, and expand a migration in one release and contract it in the next (the store's README, "Rolling releases").
+  Change a route as `docs/contracts.md` says, and expand a migration in one release and contract it in the next (the store's README, "Rolling releases").
 
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.

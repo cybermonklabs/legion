@@ -1,6 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts/dispatch-api";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import type { DispatchEvent } from "../../../packages/contracts/src/dispatch-api";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer.ts";
 import {
   DISPATCH_TOOL_DEADLINE_MS,

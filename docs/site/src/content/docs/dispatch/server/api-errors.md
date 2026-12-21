@@ -8,4 +8,4 @@ Clients should branch on `code`, not the message in `error`.
 The codes, their HTTP statuses and their meanings are defined in [`packages/envoy/internal/dispatch/api/apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go).
 Each code that needs more than its name has a doc comment.
 From `packages/envoy`, run `go doc ./internal/dispatch/api/apicode` for the package documentation.
-A v2 operation that lists its refusal codes and their statuses does so in `x-refusal-codes`, in its file under [`packages/contracts/schemas/dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+A v2 operation that lists its refusal codes and their statuses does so in `x-refusal-codes`, in the `/api/v2` document `bun run contracts` writes at the repository root, `packages/contracts/generated/dispatch-api-v2/openapi.json`.

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The writer-refusals acceptance driver's kept and text sections read fresh whole-document
+  OpenAPI outputs from the selected tree's native emitter. Historical aggregates are read from
+  their commit, historical fragments use that commit's own assembler, and build-output-only
+  commits use their own emitter and module pins. Ignored files cannot replace a fresh native
+  document. Scope comparisons, their negative controls, historical text assertions and raw
+  fragment-metadata coverage remain in place.
+time: 2026-12-13T06:55:00Z
+custom:
+  Issue: contracts-command

@@ -31,17 +31,22 @@
 #     page: it prints no receipt line and writes no receipt file;
 #   - a --receipt with no value, --receipt '', --repo with --resolve, and --archive with --repo,
 #     exit 2 with the usage before any work: they print no receipt and create no file.
+# The receipt rules apply to both generations, so each case uses a legacy manifest and a
+# registered-generation manifest. Real Bun evaluates the probe so its source need not be copied.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly here
+# The manifest probe runs real Bun; only installs and builds are stand-ins.
+bun="$(command -v bun)"
+readonly bun
 # mktemp on a line of its own, so that set -e ends the script if it fails: inside the `cd` below,
 # its failure would leave `cd ""`, which stays in the current directory, for the trap to delete.
 work="$(mktemp -d)"
 # The physical path: the script names <dir> by its physical path (pwd -P) in its receipt.
 work="$(cd "$work" && pwd -P)"
-readonly work
-trap 'rm -rf "$work"' EXIT
+readonly scratch=$work
+trap 'rm -rf "$scratch"' EXIT
 
 # Bazel gives this harness an undeclared outputs directory of its own: the runs below use only
 # their own fixture paths, or no ambient output directory.
@@ -58,6 +63,7 @@ mkdir -p "$fx/packages/envoy/scripts" "$fx/packages/contracts" "$fx/packages/dis
   "$fx/packages/envoy-client/scripts" "$dispatch_dir/pmdoc/testdata/corpus" \
   "$dispatch_dir/pmdoc/schema" "$dispatch_dir/text/testdata"
 cp "$here/build-dispatch-build.sh" "$fx/packages/envoy/scripts/build-dispatch-build.sh"
+printf '{"scripts":{}}\n' >"$fx/package.json"
 printf '{}\n' >"$fx/packages/contracts/package.json"
 printf '{}\n' >"$fx/packages/dispatch/package.json"
 printf '# A corpus document\n' >"$dispatch_dir/pmdoc/testdata/corpus/one.md"
@@ -74,12 +80,15 @@ fixture_git init -q -b main
 fixture_git add -A
 fixture_git commit -q -m fixture
 fixture_git tag legion-envoy-v30.11.0
-sha="$(fixture_git rev-parse HEAD)"
-readonly sha
 
+bin="$work/bin"
+readonly bin
 mkdir -p "$work/bin"
 cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == -e ]]; then
+  exec "$RECEIPT_TEST_BUN" "$@"
+fi
 case "$*" in
 'install --frozen-lockfile --ignore-scripts' | 'run gen:go' | 'run build') ;;
 'run build:web')
@@ -122,7 +131,7 @@ chmod +x "$work/bin/bun" "$work/bin/go"
 run() {
   local name=$1 outputs=$2
   shift 2
-  local environment=("PATH=$work/bin:$PATH")
+  local environment=("PATH=$bin:$PATH" "RECEIPT_TEST_BUN=$bun")
   [[ "$outputs" == - ]] || environment+=("TEST_UNDECLARED_OUTPUTS_DIR=$outputs")
   mkdir -p "$work/cwd/$name"
   status=0
@@ -184,7 +193,13 @@ receipt_refused() {
   ! printed_receipt "$1" || fail "the run printed a line of a receipt" "$1"
 }
 
-readonly out="$work/out"
+check_receipts() {
+local work=$1 sha
+sha="$(fixture_git rev-parse HEAD)"
+readonly work sha
+mkdir -p "$work"
+
+local -r out="$work/out"
 printf 'not a directory\n' >"$work/a-file"
 
 # --- --resolve builds nothing, so it has no receipt to print or write. ---
@@ -322,13 +337,14 @@ printf 'PASS: a --web-only run on a directory that holds a full build lists only
 # no repository and no git on PATH: a pinned commit fetched alone (dispatch_release_source). It
 # needs neither the floor release nor this checkout's history. Without --archive, the same commit
 # is refused as no commit of this checkout. ---
-readonly other="$work/other.git"
+local -r other="$work/other.git"
 git clone -q --bare "$fx" "$other"
 git -C "$other" tag -d legion-envoy-v30.11.0 >/dev/null
 git clone -q "$other" "$work/other-work"
 git -C "$work/other-work" -c user.name=fixture -c user.email=fixture@example.invalid \
   commit -q --allow-empty -m "a commit this checkout lacks"
 git -C "$work/other-work" push -q origin HEAD:refs/heads/pinned
+local other_sha
 other_sha="$(git -C "$work/other-work" rev-parse HEAD)"
 readonly other_sha
 git -C "$other" archive --format=tar "$other_sha" > "$work/source.tar"
@@ -356,7 +372,7 @@ case "\$*" in
 install*) echo "stand-in bun: --node-modules gave the install, so no bun install runs" >&2; exit 3 ;;
 'run gen:go') [[ -f ../../node_modules/marker ]] || { echo "stand-in bun: no node_modules/marker in the archive" >&2; exit 3; } ;;
 esac
-exec "$work/bin/bun" "\$@"
+exec "$bin/bun" "\$@"
 EOF
 chmod +x "$work/bin-installed/bun"
 # installed <name> <argument>...: run's call with the refusing stand-in bun first on PATH.
@@ -365,7 +381,7 @@ installed() {
   shift
   mkdir -p "$work/cwd/$name"
   status=0
-  (cd "$work/cwd/$name" && env "PATH=$work/bin-installed:$work/bin:$PATH" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+  (cd "$work/cwd/$name" && env "PATH=$work/bin-installed:$bin:$PATH" "RECEIPT_TEST_BUN=$bun" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
     >"$work/$name.out" 2>"$work/$name.err" || status=$?
 }
 installed installed --commit "$other_sha" --archive "$work/source.tar" --node-modules "$work/install.tar" --out "$work/installed-out"
@@ -378,8 +394,8 @@ printf 'PASS: --node-modules extracts the given install and runs no bun install;
 
 # --- --archive needs no git at all: the same build with a PATH that holds none. ---
 mkdir -p "$work/nogit-bin"
-ln -sf "$work/bin/bun" "$work/nogit-bin/bun"
-ln -sf "$work/bin/go" "$work/nogit-bin/go"
+ln -sf "$bin/bun" "$work/nogit-bin/bun"
+ln -sf "$bin/go" "$work/nogit-bin/go"
 for c in tar sha256sum bash sed grep find cp mkdir rm readlink printf cat ls env dirname basename chmod; do
   p=$(command -v "$c") && ln -sf "$p" "$work/nogit-bin/$c"
 done
@@ -388,7 +404,7 @@ nogit() {
   shift
   mkdir -p "$work/cwd/$name"
   status=0
-  (cd "$work/cwd/$name" && env -i "PATH=$work/nogit-bin" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+  (cd "$work/cwd/$name" && env -i "PATH=$work/nogit-bin" "RECEIPT_TEST_BUN=$bun" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
     >"$work/$name.out" 2>"$work/$name.err" || status=$?
 }
 nogit archived --commit "$other_sha" --archive "$work/source.tar" --node-modules "$work/install.tar" --out "$work/archived-out"
@@ -443,3 +459,10 @@ printf 'PASS: --repo without --web-only exits 2 with the usage: a full build of 
 run archive-and-repo - --commit "$other_sha" --archive "$work/source.tar" --repo "$other" --out "$work/aar-out"
 usage_refused archive-and-repo "--archive with --repo"
 printf 'PASS: --archive with --repo exits 2 with the usage\n'
+}
+
+check_receipts "$work/legacy"
+printf '{"scripts":{"contracts":"bun scripts/contracts.ts"}}\n' >"$fx/package.json"
+fixture_git add package.json
+fixture_git commit -q -m 'registered contract generation'
+check_receipts "$work/registered"

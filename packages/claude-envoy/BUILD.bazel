@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -13,6 +13,7 @@ _PACKAGE = glob(
 # plugin is built from, and
 # .github/scripts/release-push.sh, whose check-built it runs.
 _BUILD_DATA = _PACKAGE + [
+    "//:contracts_generation_inputs",
     "//:reads_claude_envoy_build",
     "//.github/scripts:reads_claude_envoy_build",
     "//packages/contracts:daemon_api_fixtures",
@@ -77,15 +78,19 @@ bun_script_test(
     data = _PACKAGE + ["//:biome_sleep_plugin"],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job test-arm64: the typecheck (`bun run typecheck`: the root contract command, then tsc).
 # resources:memory: its processes held 1,084 MB at once (run 50601219288's test-arm64 (12), its
 # leg's `ci-leg: machine` line at 08:27:56Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
     ],
-    tags = ["resources:memory:1200"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:1200",
+    ],
 )
 
 # Job test-arm64: the release's build and check of the plugin
@@ -97,6 +102,10 @@ bun_script_test(
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
@@ -213,10 +222,15 @@ bun_test(
 bun_test(
     name = "bun_test_build_inputs",
     srcs = [_BUILD_INPUTS_TEST],
+    before = GENERATE_CONTRACTS,
     bun_args = [_BUILD_INPUTS_TEST],
     data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     tmpdir_left_empty = True,
 )
 
@@ -236,6 +250,10 @@ bun_script_test(
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

@@ -15,7 +15,8 @@ Dispatch's document editor.
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`) take one range each from the root `package.json`'s `catalog`, and every workspace declares them as `catalog:`:
   a bump changes the catalog alone, and a new package of the stack joins the catalog before a workspace declares it.
 
-- `maxBlockNesting` in `src/block-nesting.ts` equals `maxNesting` in `packages/envoy/internal/dispatch/pmdoc/nesting.go`; change both together.
+- `maxBlockNesting` in `src/block-nesting.ts` and `maxNesting` in `packages/envoy/internal/dispatch/pmdoc/nesting.go` are handwritten limits: change both together.
+  Migrate them to one exported constant as [the shared-limit rule](../../docs/contracts.md#a-limit-both-sides-enforce) requires.
 
 ## Tools run by hand
 

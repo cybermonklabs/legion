@@ -10,6 +10,9 @@ The rules they serve are in `docs/testing/`, indexed by `docs/testing.md`; this 
 
 - Scratch state: temporary directories, a test's own PostgreSQL database, environment restores, ports, sockets and the host programs a test runs.
 
+- Contracts: `contracts.ts`, the TypeScript twin of the Go package `packages/envoy/contracttest`.
+  `answer` checks a stand-in's answer against a server's emitted OpenAPI document, `cases` runs a case table both languages share, and `replay` runs a reader over the recordings under `contracts/replay/<id>/`.
+
 Its `package.json`'s `exports` lists the modules a test of another package may import.
 
 ## Invariants

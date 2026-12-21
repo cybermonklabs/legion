@@ -21,32 +21,31 @@
 // the Go types that its rows declare. Each document marks its test hook operations with
 // x-test-hook.
 //
-// The committed v1 entries are in packages/contracts/schemas/dispatch-openapi/. They use each
-// route's declared Shape or the equivalent columns of a row that serves both versions.
+// The v1 document uses each route's declared Shape or the equivalent columns of a row that serves
+// both versions.
 //
-// The committed v2 entries are in packages/contracts/schemas/dispatch-openapi-v2/. They use each
-// row's declared query, body and response types.
+// The v2 document uses each row's declared query, body and response types.
 //
-// Each directory holds one file per path and component, with fixed metadata in a separate file.
-// The command also writes the ignored aggregates dispatch-openapi.json and dispatch-openapi-v2.json.
-// packages/contracts/scripts/gen-api.ts assembles these aggregates from the committed entries
-// before generating TypeScript. A developer's root bun install with lifecycle scripts enabled runs
-// it as the root postinstall, and bun run gen:api in packages/contracts runs it explicitly; CI's
-// workspace installs pass --ignore-scripts, so they run no postinstall.
+// Run bun run contracts at the repository root to generate
+// packages/contracts/generated/dispatch-api-v1/openapi.json and
+// packages/contracts/generated/dispatch-api-v2/openapi.json, the command's default output paths.
+// These complete documents and their generated TypeScript types are ignored build outputs;
+// no install script generates them. See docs/contracts.md for the generation and commit rules.
 //
-// The --check flag writes nothing. It compares the committed entries with a new render.
-// It exits with status 1 for a changed, missing or extra entry and names that entry.
+// With --check, envoy-dispatch openapi writes no files. It compares the selected complete documents
+// byte for byte with a fresh render. It exits with status 1 and names a missing or unreadable file.
+// For a difference, it prints a unified diff and a regeneration command, then exits with status 1.
 //
 // Use --version 1 or --version 2 to select one document. With --version, use --out <path> to write
-// or compare a different file. Use --out - to write to standard output.
+// or compare a different file. Without --check, --out - writes to standard output.
 //
 // Each decoded v2 operation lists the refusal codes and statuses that can reach it in
 // x-refusal-codes. The components.x-refusal-codes map lists the codes for the version once. Test
 // hook operations list no refusal codes.
 //
-// The contracts package generates TypeScript types from the assembled OpenAPI documents. Import v1
-// types from @legion/contracts and v2 types from @legion/contracts/dispatch-api-v2. Do not write a
-// second set of types when you add a route.
+// The contracts package generates TypeScript types from the emitted OpenAPI documents. Import v1
+// types from @legion/contracts and v2 types from @legion/contracts/generated/dispatch-api-v2. Do not
+// write a second set of types when you add a route.
 //
 // # Route files and the route adopter
 //

@@ -4,13 +4,15 @@
 # directory.
 #
 # Usage (the rule writes it):
-#   build.sh <bun> <bun-checkout.sh> <install.tar> <directory> <script> <out_dir> <output> <files> [<command>...]
+#   build.sh <bun> <bun-checkout.sh> <install.tar> <directory> <script> <out_dir> <output> <files> <contracts> [<command>...]
 # <bun> is the pinned Bun; <bun-checkout.sh> and <install.tar> the declared install's publisher
 # and archive (@bun_checkout//:install, with its install.sha256, members.txt and workspaces.txt);
 # <directory> the one, from the root, the script runs in; <script> the package script, or empty
 # for the <command> that runs instead; <out_dir> the directory, from <directory>, the script
 # writes; <output> the declared directory it goes to; <files> a file listing every declared input,
-# one path from the execution root a line.
+# one path from the execution root a line; <contracts> the generation action's tree
+# (//packages/contracts:generated) when the target names one, else empty, whose files go onto the
+# copy's root under their paths, writable, before the script runs.
 #
 # The script, or the command, runs on the Bun runtime (`bun --bun run`, or the pinned Bun first on
 # PATH), and `node` on PATH is the same Bun, as in
@@ -30,6 +32,7 @@ script=$5
 out_dir=$6
 output=$PWD/$7
 files=$8
+contracts=${9:+$PWD/$9}
 
 work=$(mktemp -d "$PWD/bun-build.XXXXXX")
 # A package can ship a directory without its write bit, which rm needs to empty it.
@@ -37,6 +40,10 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
+if [ -n "$contracts" ]; then
+  cp -RL "$contracts/." "$ws/"
+  (cd "$contracts" && find . -mindepth 1 -print0) | (cd "$ws" && xargs -0 chmod u+w)
+fi
 
 bash "$publisher" publish "$install" "$ws"
 
@@ -51,14 +58,14 @@ export NO_COLOR=1
 if [[ -n "$script" ]]; then
   (cd "$ws/$directory" && "$bun" --bun run "$script")
 else
-  (($# > 8)) || {
+  (($# > 9)) || {
     echo "build.sh: no script and no command to run" >&2
     exit 2
   }
-  (cd "$ws/$directory" && "${@:9}")
+  (cd "$ws/$directory" && "${@:10}")
 fi
 [ -d "$ws/$directory/$out_dir" ] || {
-  echo "build.sh: ${script:+bun run $script}${script:-${*:9}} wrote no $directory/$out_dir" >&2
+  echo "build.sh: ${script:+bun run $script}${script:-${*:10}} wrote no $directory/$out_dir" >&2
   exit 1
 }
 mkdir -p "$output"
