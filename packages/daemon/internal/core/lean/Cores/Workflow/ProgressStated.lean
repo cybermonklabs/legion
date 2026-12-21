@@ -49,7 +49,7 @@ namespace Progress
 agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go); every core event keeps it
 (`ProgressEntry.waitAgent_keeps`). Its part `RerunPlaces` (every place a task still has to run again is a step that is
 no merge) is the loader premise 'loaded reruns are non-merge steps' (LEGION's yes, 2026-12-20 18:32Z; `Progress.lean`'s
-`RerunPlaces` cites the Go and its test); every core event keeps it. Three more loader premises stand beside it, each
+`RerunPlaces` cites the Go and its test); every core event keeps it. Four more loader premises stand beside it, each
 named, and every core event keeps each part they load (`Progress.lean` cites the Go that keeps it):
 - 'loaded owes are fresh' (`OwesFresh`): every start owed is owed at an entry not below that of any run of its task,
   place and role of an entry above 0. S3's Go loads the owes from the obligation table and the runs from the run rows
@@ -62,12 +62,23 @@ named, and every core event keeps each part they load (`Progress.lean` cites the
 - 'loaded reruns stand at the merge' (`RerunsAtMerge`): a task with a stale step still to run again stands at its merge.
   S3's Go loads a task's reruns and its standing from the same plan row (`corerun/workflowcore/load.go:297-299` at
   c4ff4dda), and the core joins reruns only to a task standing at its merge (`core/workflow/approval.go:311, 395`).
-  LEGION's yes 2026-12-21 02:06Z; Go test by CoreDeletions-2. -/
+  LEGION's yes 2026-12-21 02:06Z; Go test by CoreDeletions-2.
+- 'a loaded passed task merges nothing' (`PassedMergesNothing`, stated as `DoneKept.MergeContract`'s `notPassed`, the
+  same invariant at load: `passedMergesNothing_of_mergeContract`): a task that merges is not passed. The core passes
+  only a task that merges nothing (`doneState`, Go `core/workflow/attest.go:777-782` at c4ff4dda), and a plan version
+  that would give the merge to a passed task is refused (`mergeMovedToPassed`, `workflow/plan_given.go:438-450` on
+  main). LEGION's yes 2026-12-21 04:46Z; backed by `TestAVersionThatGivesTheMergeToAPassedTaskIsRefused`
+  (`workflow/plan_merge_passed_test.go`, failing with `mergeMovedToPassed` removed) and a core test that a merging task
+  past its last place is done, not passed (failing with `doneState`'s `!Merges` removed; CoreDeletions-2 names it). -/
 def ContractL (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
-    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s) ∧
+    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+
+/-- The loader premise 'a loaded passed task merges nothing' is `DoneKept.MergeContract`'s `notPassed`. -/
+theorem passedMergesNothing_of_mergeContract {s : State} (h : DoneKept.MergeContract s) : PassedMergesNothing s :=
+  h.notPassed
 
 /-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
 hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/

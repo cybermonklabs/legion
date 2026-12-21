@@ -51,34 +51,35 @@ theorem holdRetro_fields (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    (awaitChildren st ti t mb c n).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
-      Kept st.s (awaitChildren st ti t mb c n).s := by
-  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c n
+theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (n : Notice) :
+    (awaitChildren st ti t mb c reason n).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
+      Kept st.s (awaitChildren st ti t mb c reason n).s := by
+  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c reason n
   rw [h]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A start `holdsStart` holds: the task at its index is put, of its id, in a state other than running. -/
-theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
-    (hh : (holdsStart st t mb c default).1 = true) :
-    ∃ t' : Task, (holdsStart st t mb c default).2.s.tasks = st.s.tasks.set (taskIndex st.s.tasks t.id).1 t' ∧
-      t'.id = t.id ∧ t'.state ≠ TaskRunning ∧ Kept st.s (holdsStart st t mb c default).2.s := by
+theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    (hh : (holdsStart st t mb c reason default).1 = true) :
+    ∃ t' : Task, (holdsStart st t mb c reason default).2.s.tasks = st.s.tasks.set (taskIndex st.s.tasks t.id).1 t' ∧
+      t'.id = t.id ∧ t'.state ≠ TaskRunning ∧ Kept st.s (holdsStart st t mb c reason default).2.s := by
   cases hr : (retroHoldOf st.s t).2
   · cases hc : childrenHold st t (default : Notice).phase
     · rw [holdsStart_none rfl hr hc] at hh
       simp at hh
     · rw [holdsStart_children rfl hr hc]
-      obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default
+      obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c reason default
       exact ⟨_, h1, rfl, awaitingChildren_ne_running, h2⟩
   · rw [holdsStart_retro rfl hr]
     obtain ⟨t', h1, h2, h3, h4⟩ := holdRetro_fields st (taskIndex st.s.tasks t.id).1 t (retroHoldOf st.s t).1
     exact ⟨t', h1, h2, by rw [h3]; exact heldForChildren_ne_running, h4⟩
 
 /-- A start `holdsStart` does not hold: at most the told record of the task's retro hold is reset. -/
-theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
-    (hh : (holdsStart st t mb c default).1 = false) :
-    (holdsStart st t mb c default).2 = st ∨
-      (holdsStart st t mb c default).2 =
+theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    (hh : (holdsStart st t mb c reason default).1 = false) :
+    (holdsStart st t mb c reason default).2 = st ∨
+      (holdsStart st t mb c reason default).2 =
         { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } } := by
   cases hr : (retroHoldOf st.s t).2
   · cases hc : childrenHold st t (default : Notice).phase
@@ -414,11 +415,11 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
 
 /-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant where
 `holdsStart` holds the task: its retro waits for children, or it waits for its open children. -/
-theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff}
+theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
     (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
     (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
-    (hh : (holdsStart st3 { t with wait := "" } mb c default).1 = true) :
-    AgentInv (rememberHeldRetroAgent (holdsStart st3 { t with wait := "" } mb c default).2
+    (hh : (holdsStart st3 { t with wait := "" } mb c reason default).1 = true) :
+    AgentInv (rememberHeldRetroAgent (holdsStart st3 { t with wait := "" } mb c reason default).2
       ({ t with wait := "" } : Task).id).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
   have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
@@ -428,7 +429,7 @@ theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bo
   obtain ⟨t', hHt, h'id0, h'st, hHk⟩ := holdsStart_held hh
   have h'id : t'.id = t.id := h'id0
   rw [hidx] at hHt
-  generalize (holdsStart st3 { t with wait := "" } mb c default).2 = H at hHt hHk ⊢
+  generalize (holdsStart st3 { t with wait := "" } mb c reason default).2 = H at hHt hHk ⊢
   dsimp only at hHt
   rw [h3t, List.set_set] at hHt
   show AgentInv (rememberHeldRetroAgent H t.id).s
@@ -463,17 +464,17 @@ theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : B
     (hclaim : claimOf B t t.«at» = claim)
     (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false)
-    (hh : (holdsStart st3 { t with wait := "" } mb c default).1 = false) :
-    AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c default).2
-      ((holdsStart st3 { t with wait := "" } mb c default).2.s.tasks.getD ti default) (stepAt t t.«at»).1 claim mb c
-      reason default true failed).s := by
+    (hh : (holdsStart st3 { t with wait := "" } mb c reason default).1 = false) :
+    AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c reason default).2
+      ((holdsStart st3 { t with wait := "" } mb c reason default).2.s.tasks.getD ti default) (stepAt t t.«at»).1 claim
+      mb c reason default true failed).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
   have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
   have hidx : taskIndex st3.s.tasks ({ t with wait := "" } : Task).id = (ti, true) := by
     rw [h3t]
     exact index_set hd hti hidB.symm
   have hfacts := holdsStart_free hh
-  generalize (holdsStart st3 { t with wait := "" } mb c default).2 = H at hfacts ⊢
+  generalize (holdsStart st3 { t with wait := "" } mb c reason default).2 = H at hfacts ⊢
   obtain ⟨t2, hHt, h2id, h2at, h2line, h2or, hHk⟩ : ∃ t2 : Task, H.s.tasks = B.tasks.set ti t2 ∧ t2.id = t.id ∧
       t2.«at» = t.«at» ∧ t2.line = t.line ∧ t2.ownersRetro = t.ownersRetro ∧ Kept B H.s := by
     rcases hfacts with rfl | rfl
@@ -879,8 +880,9 @@ theorem roundAfter_keeps (st : Stepping) (ti : Nat) (by_ : String) (hti : ti < s
       | exact hT _ (settleRound_keeps _ _ _ _ _ _ _ _ hti (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h))
   · exact hT _ h
 
-/-- S3's widened pull request event keeps the invariant: the implementing gate's own event, or the review or the
-change, then the round after it, which a passed task on main skips (`roundEvent`'s guard). -/
+/-- S3's widened pull request event keeps the invariant: nothing at a fact only the round reads where no round stands or
+is held (`roundOnly`), the implementing gate's own event, or the review or the change, then the round after it, which a
+passed task on main skips (`roundEvent`'s guard). -/
 theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (roundEvent s at_ p).1 := by
   unfold roundEvent
@@ -907,6 +909,8 @@ theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
     split
     · exact hY
     · exact roundAfter_keeps _ _ _ (hlen _ hids) hY
+  split
+  · exact h
   split
   · exact pullRequest_keeps s at_ p h
   · refine hE _ ?_ ?_ _ _

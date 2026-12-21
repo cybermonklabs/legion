@@ -697,13 +697,13 @@ theorem KeepsStarts.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Ret
   ok_unfold [Workflow.holdRetro]
   repeat' keeps_step
 
-theorem KeepsStarts.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c n) := by
+theorem KeepsStarts.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' keeps_step
 
-theorem KeepsStarts.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsP a (holdsStart x t mb c n) := by
+theorem KeepsStarts.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsStarts a x) : KeepsP a (holdsStart x t mb c reason n) := by
   show KeepsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' keeps_step
@@ -1207,14 +1207,17 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
        repeat' keeps_step)
 
 set_option maxHeartbeats 1000000 in
-/-- S3: the widened `pull_request` event: the review event or the change, then the round, which a passed task on main
-skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, then the round, which a passed task on main skips (`roundEvent`'s
+guard, LEGION 2026-12-17 22:52Z). -/
 theorem keptBy_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) : KeptBy s (roundEvent s t p) := by
   unfold roundEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
   split
   · exact keptBy_same rfl
   · split
+    · exact keptBy_same rfl
+    split
     · exact keptBy_pullRequestEvent _ _ _
     · exact keptBy_of (keeps_ite
         (keeps_ite (KeepsStarts.reviewOn (KeepsStarts.refl _)) (KeepsStarts.changeOn (KeepsStarts.refl _)))

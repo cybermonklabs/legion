@@ -893,14 +893,14 @@ theorem KeepsMain.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | kmn_close ht
     | (split <;> kmn_close ht)
 
-theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (awaitChildren x ti t mb c n) := by
+theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kmn_step
   all_goals kmn_close ht
 
-theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMainP a (holdsStart x t mb c n) := by
+theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMainP a (holdsStart x t mb c reason n) := by
   have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
   show KeepsMainP a _
   ok_unfold [Workflow.holdsStart]
@@ -1339,11 +1339,17 @@ theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.1, ← h.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kmn_step
+  -- The return enters the task running (Go 3b377c07): not passed, not done, waiting for nothing (`TaskMain.plain`),
+  -- which `kmn_step` may already close, leaving the stepping the return starts from (`hr`).
   all_goals first
+    | exact hr
     | exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec)
+    | exact TaskMain.plain (hr.task ti) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
     | (show TaskMain a.s (taskIndex a.s.tasks _).1 _
        rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
-       exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec))
+       first
+         | exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec)
+         | exact TaskMain.plain (hr.task ti) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec))
 
 theorem KeepsMain.releaseHeldRetro {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]

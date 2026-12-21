@@ -92,7 +92,7 @@ theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
   intro h
   obtain ⟨hc, ho, hn, hI, hp, -, -, -, -, -, -, -, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h passedCase 5 event.pullRequest 0 ho hcr hn hI hp
+  have h1 := h passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hI hp
   rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at] at h1
   exact hne h1
 
@@ -101,7 +101,7 @@ theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
   obtain ⟨hc, ho, hn, hI, hp, -, -, -, -, -, -, -, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hcr hn hI hp
+  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hI hp
   have h1 := h passedCase event rfl hc
   rw [← pull_request_event_rule passedCase event rfl hc, endsPassed_at] at h1
   exact hne (h1.trans hs)

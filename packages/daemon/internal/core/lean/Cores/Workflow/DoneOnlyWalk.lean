@@ -627,14 +627,14 @@ theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | exact TaskOK.notDone ht rfl (by dsimp only; decide)
     | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
 
-theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (awaitChildren x ti t mb c n) := by
+theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kd_step
   all_goals exact TaskOK.notDone ht rfl (by dsimp only; decide)
 
-theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c n) := by
+theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c reason n) := by
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KeepsDoneP a _
   ok_unfold [Workflow.holdsStart]
@@ -958,7 +958,12 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+  -- The return enters the task running (Go 3b377c07), so it is entered as no done task (`EnterOK.notDone`), which
+  -- `kd_step` may already close, leaving the stepping the return starts from (`hr`).
+  all_goals first
+    | exact hr
+    | exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+    | exact EnterOK.notDone (KeepsDone.fresh_at hr hti') rfl (by dsimp only; decide)
 
 theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)
     (hti : ti < x.s.tasks.length) : KeepsDone a (endHold x ti reason w) := by

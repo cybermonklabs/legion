@@ -630,14 +630,14 @@ theorem Stays.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
     | exact HoldsOf.live ht rfl rfl rfl rfl (by dsimp only; decide)
     | (split <;> exact HoldsOf.live ht rfl rfl rfl rfl (by dsimp only; decide))
 
-theorem Stays.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Stays id x) (ht : HoldsOf id t) : Stays id (awaitChildren x ti t mb c n) := by
+theorem Stays.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Stays id x) (ht : HoldsOf id t) : Stays id (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ms_step
   all_goals exact HoldsOf.live ht rfl rfl rfl rfl (by dsimp only; decide)
 
-theorem Stays.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Stays id x)
-    (ht : HoldsOf id t) : StaysP id (holdsStart x t mb c n) := by
+theorem Stays.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Stays id x) (ht : HoldsOf id t) : StaysP id (holdsStart x t mb c reason n) := by
   show StaysP id _
   ok_unfold [Workflow.holdsStart]
   repeat' ms_step
@@ -1489,8 +1489,9 @@ theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent
        simp_all)
 
 set_option maxHeartbeats 1000000 in
-/-- S3's widened `pull_request` event: the review event or the change, from the input's tasks (`AllAt`), then the round,
-which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, from the input's tasks (`AllAt`), then the round, which a passed task
+on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (roundEvent s t p) := by
   have hS : StaysIn id s.tasks := AllAt.stays hA
@@ -1499,6 +1500,8 @@ theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA 
   split
   · exact hS
   · split
+    · exact hS
+    split
     · exact stays_pullRequestEvent hS
     · have hE : ∀ (Y : Stepping) (c : Prop) [Decidable c] (by_ : String), Stays id Y →
           Stays id (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_) := by

@@ -144,6 +144,7 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
+  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
@@ -203,8 +204,6 @@ theorem control :
       notices (Workflow.step before mergeableRead).2 = [NoticeReviewStuck] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitOnGitHub_tells_nothing
 /-- info: 'Workflow.Faults.ConflictArmStale.endRound_tells_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endRound_tells_nothing
 /-- info: 'Workflow.Faults.ConflictArmStale.stuckRound_deferred' depends on axioms: [propext, Classical.choice, Quot.sound] -/

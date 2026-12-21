@@ -1,4 +1,5 @@
 import Cores.Workflow.ApprovalKept
+import Cores.Workflow.PullRequestRules
 
 /-!
 # The approval is yes or no: what one step of the copy does to it
@@ -359,12 +360,14 @@ def OwnReview (s : State) (rv : Review) : Prop :=
   s.pullRequest.state ≠ "" ∧ rv.repo = s.pullRequest.repo ∧ rv.number = s.pullRequest.number
 
 /-- The reset events of R13 (v117, the owner's answer to D7) as an event of the copy carries them, for a task of the
-state: a change of the task's own pull request that `resetBy` names (new work at a new head); a dismissal of a review of
-it; a request for changes of it that decides (R27). -/
+state: a change of the task's own pull request that `resetBy` names (new work at a new head), no fact only the review
+round reads of a task whose round neither stands nor is held (`roundSkips`: `roundEvent` changes nothing there); a
+dismissal of a review of it; a request for changes of it that decides (R27). -/
 def ResetEvent (s : State) (e : Event) : Prop :=
   e.kind = EventPullRequest ∧ (taskIndex s.tasks e.pullRequest.task).2 = true ∧
   ((e.pullRequest.cause ≠ CauseReview ∧ State.ownsPullRequest s e.pullRequest.pullRequest = true ∧
-      (resetBy (.change s.pullRequest e.pullRequest.pullRequest e.pullRequest.newWork)).isSome = true) ∨
+      (resetBy (.change s.pullRequest e.pullRequest.pullRequest e.pullRequest.newWork)).isSome = true ∧
+      roundSkips s e.pullRequest = false) ∨
     (e.pullRequest.cause = CauseReview ∧ OwnReview s e.pullRequest.review ∧
       (e.pullRequest.review.state = "dismissed" ∧ e.pullRequest.review.id ≠ 0 ∨
         e.pullRequest.review.state = DecisionChangesRequested ∧
@@ -520,19 +523,22 @@ theorem pullRequestEvent_kept (s : State) (t : Core.Time) (p : PullRequestEvent)
     simp only [hf, Bool.false_eq_true, ↓reduceIte]
     exact ⟨rfl, fun _ => Or.inl rfl⟩
 
-/-- The widened event of a change (any cause but a review, `roundEvent`): the gate's own event at implementing, else
-`changeOn` and the round's settle. -/
-theorem roundEvent_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview) :
+/-- The widened event of a change (any cause but a review, `roundEvent`) that the round's guard does not skip
+(`roundSkips`): the gate's own event at implementing, else `changeOn` and the round's settle. -/
+theorem roundEvent_change_read (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview)
+    (hk : roundSkips s p = false) :
     KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true then
         changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩ (roundEvent s t p) := by
   have hcb : (p.cause == CauseReview) = false := by simpa using hc
+  unfold roundSkips at hk
   unfold roundEvent
   cases hx : taskIndex s.tasks p.task with
   | mk ti found =>
+    simp only [hx] at hk
     cases found
     · simp only [Bool.not_false, ↓reduceIte, Id.run, id_pure, id_run, Bool.false_eq_true, and_false]
       exact ⟨rfl, fun _ => Or.inl rfl⟩
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run, hcb,
+    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run, hcb, hk,
         bne_iff_ne, ne_eq, and_true, Bool.and_true]
       by_cases hs : (standing (s.tasks.getD ti default) == Implementing && p.cause != CauseReview) = true
       · simp only [hs, ↓reduceIte]
@@ -541,17 +547,57 @@ theorem roundEvent_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc
         have h := changeOn_frame { s, effects := [], «at» := t } ti p (m0 := s.pullRequest.mergerTold) (Or.inl rfl)
         exact keptAs_of (ak_ite h (Ak.roundAfter h))
 
-/-- The output of a change of a pull request as the frame reads it. -/
+/-- The widened event of a change (any cause but a review, `roundEvent`): nothing where the round's guard skips it
+(`roundSkips`, a fact only the round reads where no round stands or is held), else `roundEvent_change_read`. Restated
+for Go 8b3e3a2f (old form: the condition `owns ∧ found`). -/
+theorem roundEvent_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview) :
+    KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true ∧
+        roundSkips s p = false then changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩
+      (roundEvent s t p) := by
+  cases hk : roundSkips s p
+  · have h := roundEvent_change_read s t p hc hk
+    by_cases ho : State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true
+    · rw [ite_eq_left ho] at h
+      rw [ite_eq_left ⟨ho.1, ho.2, rfl⟩]
+      exact h
+    · rw [ite_eq_right ho] at h
+      rw [ite_eq_right fun h' => ho ⟨h'.1, h'.2.1⟩]
+      exact h
+  · rw [roundEvent_skips hk, ite_eq_right fun h' => Bool.noConfusion h'.2.2]
+    exact ⟨rfl, fun _ => Or.inl rfl⟩
+
+/-- The output of a change of a pull request as the frame reads it. Restated for Go 8b3e3a2f (old form: the condition
+`owns ∧ (cause = "" ∨ found)`): a fact only the round reads where no round stands or is held changes nothing. -/
 theorem pullRequestStep_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview) :
-    KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (p.cause = "" ∨ (taskIndex s.tasks p.task).2 = true) then
-        changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩ (pullRequestStep s t p) := by
+    KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (p.cause = "" ∨ (taskIndex s.tasks p.task).2 = true) ∧
+        roundSkips s p = false then changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩
+      (pullRequestStep s t p) := by
   unfold pullRequestStep
   by_cases hc0 : p.cause = ""
-  · simp only [hc0, beq_self_eq_true, ↓reduceIte, true_or, and_true]
-    exact pullRequestEvent_kept s t p
-  · have hc0' : (p.cause == "") = false := by simpa using hc0
-    simp only [hc0', Bool.false_eq_true, ↓reduceIte, hc0, false_or]
-    exact roundEvent_change s t p hc
+  · have hk : roundSkips s p = false := by
+      unfold roundSkips
+      rw [hc0, roundOnly_gate, Bool.false_and, Bool.false_and]
+    have hc0b : (p.cause == "") = true := by simpa using hc0
+    rw [ite_eq_left hc0b]
+    have h := pullRequestEvent_kept s t p
+    by_cases ho : State.ownsPullRequest s p.pullRequest = true
+    · rw [ite_eq_left ho] at h
+      rw [ite_eq_left ⟨ho, Or.inl hc0, hk⟩]
+      exact h
+    · rw [ite_eq_right ho] at h
+      rw [ite_eq_right fun h' => ho h'.1]
+      exact h
+  · have hc0' : ¬ (p.cause == "") = true := by simpa using hc0
+    rw [ite_eq_right hc0']
+    have h := roundEvent_change s t p hc
+    by_cases ho : State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true ∧
+        roundSkips s p = false
+    · rw [ite_eq_left ho] at h
+      rw [ite_eq_left ⟨ho.1, Or.inr ho.2.1, ho.2.2⟩]
+      exact h
+    · rw [ite_eq_right ho] at h
+      rw [ite_eq_right fun h' => ho ⟨h'.1, h'.2.1.resolve_left hc0, h'.2.2⟩]
+      exact h
 
 /-- The widened event of a review: `reviewOn` and the round's settle, where the event names a task. -/
 theorem roundEvent_review (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause = CauseReview) :
@@ -568,7 +614,7 @@ theorem roundEvent_review (s : State) (t : Core.Time) (p : PullRequestEvent) (hc
       exact ⟨trivial, by first | trivial | rfl⟩
     · right
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, id_bind, id_run, hc,
-        bne_self_eq_false, Bool.and_false, beq_self_eq_true]
+        roundOnly_review, Bool.false_and, bne_self_eq_false, Bool.and_false, beq_self_eq_true]
       refine ⟨trivial, _, rfl, fun A h => ?_⟩
       exact ak_ite h (Ak.roundAfter h)
 
@@ -633,9 +679,9 @@ theorem step_reset_reads_no (s : State) (e : Event) (h : ResetEvent s e) :
     (step s e).1.pullRequest.approval.yes = false := by
   obtain ⟨hk, hf, hr⟩ := h
   rw [step_pull s e hk]
-  rcases hr with ⟨hc, ho, hreset⟩ | ⟨hc, ho, hrv⟩
+  rcases hr with ⟨hc, ho, hreset, hsk⟩ | ⟨hc, ho, hrv⟩
   · rw [(pullRequestStep_change s e.«at» e.pullRequest hc).1]
-    simp only [ho, hf, or_true, and_self, ↓reduceIte]
+    rw [ite_eq_left ⟨ho, Or.inr hf, hsk⟩]
     exact changed_no hreset
   · have hc0 : (e.pullRequest.cause == "") = false := by rw [hc]; decide
     unfold pullRequestStep

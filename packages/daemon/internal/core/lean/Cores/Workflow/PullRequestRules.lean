@@ -551,6 +551,31 @@ theorem pull_request_round_event (s : State) (e : Event) (hk : e.kind = EventPul
   unfold step pullRequestStep
   simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
 
+/-- The widened event `p` is a fact only the review round reads (`roundOnly`) of the task it names, whose round neither
+stands nor is held from its place: `roundEvent`'s first guard, which returns the state with no effects (Go
+`core/workflow/approval.go:714-749` at CoreDeletions-2's 1d26d7c0; 8b3e3a2f and bd5c72a4). -/
+def roundSkips (s : State) (p : PullRequestEvent) : Bool :=
+  roundOnly p.cause && !roundStands (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
+    !roundHeld (s.tasks.getD (taskIndex s.tasks p.task).1 default)
+
+/-- A review event or the implementing gate's own event (no cause) is no fact only the round reads. -/
+theorem roundOnly_review : roundOnly CauseReview = false := by decide
+
+theorem roundOnly_gate : roundOnly "" = false := by decide
+
+/-- `roundEvent` changes nothing at a fact only the review round reads where the task's round neither stands nor is
+held. -/
+theorem roundEvent_skips {s : State} {t : Core.Time} {p : PullRequestEvent} (hk : roundSkips s p = true) :
+    roundEvent s t p = (s, []) := by
+  unfold roundSkips at hk
+  unfold roundEvent
+  cases hx : taskIndex s.tasks p.task with
+  | mk ti found =>
+    simp only [hx] at hk
+    cases found
+    · simp only [Bool.not_false, ↓reduceIte, Id.run_pure]
+    · simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+
 /-! ## Coverage: each case of the rule occurs on the copy -/
 
 namespace PullRequestRules

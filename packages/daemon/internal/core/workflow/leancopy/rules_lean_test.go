@@ -2602,7 +2602,9 @@ var heldCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldComp
 	"Workflow.HeldCompletion.Cases.merged_to_main_applies",
 	"Workflow.HeldCompletion.Cases.closed_on_main_applies",
 	"Workflow.HeldCompletion.onMainApplied_passedHead",
-	"Workflow.HeldCompletion.review_at_implementing_keeps")
+	"Workflow.HeldCompletion.review_at_implementing_keeps",
+	"Workflow.HeldCompletion.round_only_keeps",
+	"Workflow.HeldCompletion.round_only_at_implementing")
 
 func TestLean_HeldCompletion_attestationOf_rule(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.attestationOf_rule")
@@ -2714,6 +2716,90 @@ func TestLean_HeldCompletion_onMainApplied_passedHead(t *testing.T) {
 
 func TestLean_HeldCompletion_review_at_implementing_keeps(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.review_at_implementing_keeps")
+}
+
+func TestLean_HeldCompletion_round_only_keeps(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.round_only_keeps")
+}
+
+func TestLean_HeldCompletion_round_only_at_implementing(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.round_only_at_implementing")
+}
+
+var faultsRoundOnlyGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundOnlyGate",
+	"Workflow.Faults.RoundOnlyGate.fires",
+	"Workflow.Faults.RoundOnlyGate.refutes",
+	"Workflow.Faults.RoundOnlyGate.refutes_push",
+	"Workflow.Faults.RoundOnlyGate.refutes_merging",
+	"Workflow.Faults.RoundOnlyGate.control",
+	"Workflow.Faults.RoundOnlyGate.control_here")
+
+func TestLean_Faults_RoundOnlyGate_fires(t *testing.T) {
+	faultsRoundOnlyGate.Check(t, "Workflow.Faults.RoundOnlyGate.fires")
+}
+
+func TestLean_Faults_RoundOnlyGate_refutes(t *testing.T) {
+	faultsRoundOnlyGate.Check(t, "Workflow.Faults.RoundOnlyGate.refutes")
+}
+
+func TestLean_Faults_RoundOnlyGate_refutes_push(t *testing.T) {
+	faultsRoundOnlyGate.Check(t, "Workflow.Faults.RoundOnlyGate.refutes_push")
+}
+
+func TestLean_Faults_RoundOnlyGate_refutes_merging(t *testing.T) {
+	faultsRoundOnlyGate.Check(t, "Workflow.Faults.RoundOnlyGate.refutes_merging")
+}
+
+func TestLean_Faults_RoundOnlyGate_control(t *testing.T) {
+	faultsRoundOnlyGate.Check(t, "Workflow.Faults.RoundOnlyGate.control")
+}
+
+func TestLean_Faults_RoundOnlyGate_control_here(t *testing.T) {
+	faultsRoundOnlyGate.Check(t, "Workflow.Faults.RoundOnlyGate.control_here")
+}
+
+var faultsReturnKeepsState = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReturnKeepsState",
+	"Workflow.Faults.ReturnKeepsState.fires",
+	"Workflow.Faults.ReturnKeepsState.refutes",
+	"Workflow.Faults.ReturnKeepsState.control",
+	"Workflow.Faults.ReturnKeepsState.control_here")
+
+func TestLean_Faults_ReturnKeepsState_fires(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.fires")
+}
+
+func TestLean_Faults_ReturnKeepsState_refutes(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.refutes")
+}
+
+func TestLean_Faults_ReturnKeepsState_control(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.control")
+}
+
+func TestLean_Faults_ReturnKeepsState_control_here(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.control_here")
+}
+
+var faultsHoldReasonDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldReasonDropped",
+	"Workflow.Faults.HoldReasonDropped.fires",
+	"Workflow.Faults.HoldReasonDropped.refutes",
+	"Workflow.Faults.HoldReasonDropped.control",
+	"Workflow.Faults.HoldReasonDropped.control_here")
+
+func TestLean_Faults_HoldReasonDropped_fires(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.fires")
+}
+
+func TestLean_Faults_HoldReasonDropped_refutes(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.refutes")
+}
+
+func TestLean_Faults_HoldReasonDropped_control(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.control")
+}
+
+func TestLean_Faults_HoldReasonDropped_control_here(t *testing.T) {
+	faultsHoldReasonDropped.Check(t, "Workflow.Faults.HoldReasonDropped.control_here")
 }
 
 var faultsNoPullRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.NoPullRefused",

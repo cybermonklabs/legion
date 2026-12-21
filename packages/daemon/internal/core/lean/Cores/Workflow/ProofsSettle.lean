@@ -713,8 +713,9 @@ theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · refine Frame.same ?_ (same_tellEnded _ _)
     exact frame_set _ _ _ hid
 
-theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
-    (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c n) := by
+theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (n : Notice) (hid : (st.s.tasks.getD ti default).id = t.id) :
+    Frame ti st (awaitChildren st ti t mb c reason n) := by
   unfold awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -723,9 +724,9 @@ theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     refine Frame.same ?_ (same_emit _ _)
     exact frame_of_set { t with state := TaskAwaitingChildren } rfl hid rfl rfl ⟨[], by simp⟩
 
-theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) :
-    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c n).2 := by
+    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c reason n).2 := by
   have hid := taskIndex_found hf
   unfold holdsStart
   dsimp only [Id.run, pure, bind]
@@ -738,7 +739,7 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
   repeat' split
   all_goals first
     | exact frame_holdRetro _ _ _ _ _ hid
-    | exact frame_awaitChildren _ _ _ _ _ _ hid
+    | exact frame_awaitChildren _ _ _ _ _ _ _ hid
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
 
@@ -830,13 +831,14 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
   have hid := taskIndex_found hf
-  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := by
-    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [forgetRunningAgent_tasks]; exact hf)
+  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 := by
+    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c reason n
+      (by rw [forgetRunningAgent_tasks]; exact hf)
     rw [forgetRunningAgent_tasks] at h
     exact ((same_forgetRunningAgent st t.id).whole.frame _).trans h
   unfold enter
   dsimp only [Id.run, pure, bind]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = p at hH ⊢
   obtain ⟨b, st'⟩ := p
   cases b
   · dsimp only at hH ⊢

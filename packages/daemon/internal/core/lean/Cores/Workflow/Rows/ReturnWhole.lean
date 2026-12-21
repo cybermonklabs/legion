@@ -39,14 +39,15 @@ set_option linter.unusedSimpArgs false
 
 /-- doc.go 349-352 and 602-654: what entering `t` moved back adds to the effects of `st`, by the cause that answers
 first, as `enter_exact` (`Rows/EnterExact.lean`) states it. The causes are read on `st` before the return writes
-`t` back at its own index, which changes none of them (`enteredAs_put`). -/
+`t` back at its own index, which changes none of them (`enteredAs_put`). Restated for Go 839b3874 (old form: the
+await_children owe with no reason): the wait on open children carries the move's reason. -/
 def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (A : List Effect) : Prop :=
   let step := (stepAt t t.«at»).1
   (ChildrenHold st.s t ended.phase →
     ∃ aw n, A = [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
       aw.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-        movedBack := true, report := c } ∧
+        movedBack := true, report := c, reason } ∧
       n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
   (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
     ∃ ms aa op tail, A = ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ aa.kind = EffectAwaitAgent ∧
@@ -269,8 +270,8 @@ theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : St
   opens_since
 
 theorem opensSince_awaitChildren {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
-    (mb : Bool) (c : Handoff) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (awaitChildren st ti t mb c ended) := by
+    (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (awaitChildren st ti t mb c reason ended) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_since
@@ -283,15 +284,15 @@ theorem opensSince_holdRetro {issue owner : String} {pre : List Effect} (st : St
   opens_since
 
 theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
-    (c : Handoff) (ended : Notice) (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (holdsStart st t mb c ended).2 := by
+    (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (holdsStart st t mb c reason ended).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
   all_goals first
     | exact h
     | exact opensSince_holdRetro _ _ _ _ _ h
-    | exact opensSince_awaitChildren _ _ _ _ _ _ h
+    | exact opensSince_awaitChildren _ _ _ _ _ _ _ h
 
 theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool)
@@ -352,10 +353,10 @@ words it. -/
 theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (enter st t mb c reason ended) := by
-  have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensSince_forget _ _ h)
+  have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c reason ended (opensSince_forget _ _ h)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_since
@@ -441,12 +442,13 @@ theorem return_exact : ReturnExact returnWork := by
   let P := returnPlace T rt
   obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P
   have heq' : returnWork st ti rt c reason ended worked =
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+      tailOf (leftFrom st T P) ti { T with wait := "", state := TaskRunning, «at» := P, pass := T.pass + 1 } c reason
+        ended
         { worked with result := ResultFailed, returnedTo := P } := heq
   rw [hL] at heq'
   let L : Stepping := leftShape st ow M
   have hLs : L.s = { st.s with owed := ow, lastEffect := st.s.lastEffect + Int64.ofNat M.length } := rfl
-  let T2 : Task := { T with wait := "", «at» := P, pass := T.pass + 1 }
+  let T2 : Task := { T with wait := "", state := TaskRunning, «at» := P, pass := T.pass + 1 }
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let st1 : Stepping := { L with s.tasks := putTask L.s.tasks ti T2 }
   let E := enter st1 T2 true c reason ended

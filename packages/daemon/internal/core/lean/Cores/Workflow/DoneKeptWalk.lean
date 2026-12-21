@@ -613,14 +613,14 @@ theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | exact TaskPast.notDone ht rfl (by dsimp only; decide)
     | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
 
-theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c n) := by
+theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kp_step
   all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide)
 
-theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c n) := by
+theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c reason n) := by
   have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KeepsPastP a _
   ok_unfold [Workflow.holdsStart]
@@ -853,14 +853,20 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.1, ← h.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kp_step
-  all_goals
-    rename_i hret _
-    have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
-    first
-      | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
-      | (show TaskPast a.s (taskIndex a.s.tasks _).1 _
-         rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
-         exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst))
+  -- The return enters the task running (Go 3b377c07): a task that is not done (`TaskPast.notDone`), which `kp_step`
+  -- may already close, leaving the stepping the return starts from (`hr`).
+  all_goals first
+    | exact hr
+    | (rename_i hret _
+       have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
+       first
+         | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
+         | exact TaskPast.notDone (hr.task ti) rfl (by dsimp only; decide)
+         | (show TaskPast a.s (taskIndex a.s.tasks _).1 _
+            rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
+            first
+              | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
+              | exact TaskPast.notDone (hr.task ti) rfl (by dsimp only; decide)))
 
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, at its place and in
 its state, entered again there. -/

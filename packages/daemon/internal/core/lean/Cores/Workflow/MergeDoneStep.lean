@@ -525,8 +525,9 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact (impl_facts ‹_›).2
     | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
-/-- S3's widened `pull_request` event: at implementing the gate's own event; elsewhere the review event or the change,
-then the round after it, which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`); at implementing the gate's own event; elsewhere the review event or the change, then the round after it,
+which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
     (hm : MergeContract s) : MainOut s (roundEvent s t p) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
@@ -542,6 +543,8 @@ theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
     exact mainOut_same hc hm []
   have hti := hfound rfl
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  split
+  · exact mainOut_same hc hm []
   split
   · exact mainOut_pullRequestEvent s t p hc hm
   have hE : ∀ X : Stepping, KeepsMain { s, effects := [], «at» := t } X → ∀ by_ : String,

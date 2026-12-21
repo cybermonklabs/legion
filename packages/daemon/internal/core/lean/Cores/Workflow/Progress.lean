@@ -407,6 +407,19 @@ def RerunsAtMerge (s : State) : Prop :=
 
 instance (s : State) : Decidable (RerunsAtMerge s) := by unfold RerunsAtMerge; infer_instance
 
+/-- A passed task merges nothing (S3, 2026-12-21; the clause E's keep reads), stated as `DoneKept.MergeContract`'s
+`notPassed`: a task that merges is not passed. A task passes only by `doneState`, which passes a task that merges
+nothing and makes every other done (the copy's `doneState`, `Attest.lean:883-884`; Go `core/workflow/attest.go:777-782`
+at S3's head c4ff4dda), and a later plan version that would give the merge to a passed task is refused (Go
+`mergeMovedToPassed`, `workflow/plan_given.go:438-450` on main, `:405` at c4ff4dda). So a passed task stands at no
+merge (`standing` reads its step, Go `core/workflow/step.go:659-665`), and by `RerunsAtMerge` it owes no rerun: the
+write that makes it done (`finishAttested`) keeps E. The loaded state has it by the loader premise 'a loaded passed
+task merges nothing' (`ContractL`, `ProgressStated.lean`). -/
+def PassedMergesNothing (s : State) : Prop :=
+  ∀ t ∈ s.tasks, merges t = true → t.state ≠ TaskPassed
+
+instance (s : State) : Decidable (PassedMergesNothing s) := by unfold PassedMergesNothing; infer_instance
+
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
@@ -458,11 +471,11 @@ contract keeps its shape for the proofs that read its parts by position), and ev
 (`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). Since S3 every place a task
 still has to run again at its merge is a step of its line that is no merge (`RerunPlaces`), and beside it (S3, Main's
 decision of 2026-12-21; kept in the pair's place so that `OneMerge` keeps its position): every start owed is fresh
-against the runs of its place and role (`OwesFresh`, C1), one held start per task (`WaitsOnePerTask`), and a task with
-reruns stands at its merge (`RerunsAtMerge`, E). -/
+against the runs of its place and role (`OwesFresh`, C1), one held start per task (`WaitsOnePerTask`), a task with
+reruns stands at its merge (`RerunsAtMerge`, E), and a passed task merges nothing (`PassedMergesNothing`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
-    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s) ∧
+    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
