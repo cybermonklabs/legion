@@ -71,7 +71,8 @@ instance (s : State) (t : Task) : Decidable (OpenTask s t) := by unfold OpenTask
 
 instance (s : State) : Decidable (PassReadHead s) := by unfold PassReadHead; infer_instance
 instance (s : State) : Decidable (Kept s) :=
-  decidable_of_iff (PassReadHead s ∧ VerifyingGuardIdle s) ⟨fun h => ⟨h.1, h.2⟩, fun h => ⟨h.1, h.2⟩⟩
+  decidable_of_iff (PassReadHead s ∧ VerifyingGuardIdle s ∧ VerifyingMerges s)
+    ⟨fun h => ⟨h.1, h.2.1, h.2.2⟩, fun h => ⟨h.1, h.2, h.3⟩⟩
 
 /-! ## Deciding the stall's configurations (`ProgressClose.lean`) -/
 

@@ -3,10 +3,11 @@ import Cores.Workflow.DoneKept
 /-!
 # The walk for 7a(3): a task is made done only past its last step, or by the settle of a plan that attests
 
-`KeepsPast a b`: `b` keeps `a`'s plan, task count and each task's shape (`DoneOnly.shape`), and holds a task done only
-where `a` holds it done, `a`'s plan attests, or the task stands past its last step (`DoneKept.TaskPast`). Every
-function of the copy keeps it (`KeepsPast.f` for each function `f`, through its body by `kp_step`, the walk
-`kd_step` takes in `DoneOnlyWalk.lean`), with what each needs of its arguments:
+`KeepsPast a b`: `b` keeps `a`'s plan, task count and each task's shape (`DoneOnly.shape`), holds a task done only
+where `a` holds it done, `a`'s plan attests, or the task stands past its last step, and holds a task verifying only
+where `a` holds it verifying or it merges (`DoneKept.TaskPast`). Every function of the copy keeps it (`KeepsPast.f`
+for each function `f`, through its body by `kp_step`, the walk `kd_step` takes in `DoneOnlyWalk.lean`), with what
+each needs of its arguments:
 
 - the settle's finish (`finishPass`, `finishAttested`, and the merge's gate `mergeAttested` that calls it) makes done
   a passed task whose attestation is complete; it runs only on a plan that attests (`settleAttestations`'s first
@@ -14,7 +15,10 @@ function of the copy keeps it (`KeepsPast.f` for each function `f`, through its 
 - a move on (`moveOn`) makes its task done only past its line (`doneState`, `Step.lean:290`), and moves it one place on
   only where it does not stand past its line, so a done task it moves was done where the reference says so;
 - a return of the step's own task (`returnWork`) writes it at an earlier place, keeping its state: it takes `hst`,
-  that the task, where done, is done in the reference or the plan attests.
+  that the task, where done, is done in the reference or the plan attests;
+- the take of a merge (`takeMerge`), the one write of the copy that makes a task verifying, takes that the task
+  merges (`hm`); a move's entry (`enterReady`) takes it only at a step whose phase is the merge, which its callers
+  read off the task's own line (`merges_of_phase`).
 
 The statement over every step is `DoneKeptStep.lean`.
 -/
@@ -27,11 +31,33 @@ open DoneOnly DoneKept
 
 namespace DoneKept
 
-/-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape, and done only where `a`'s task there
-is done, `a`'s plan attests, or `T` stands past its last step. -/
+/-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape, done only where `a`'s task there is
+done, `a`'s plan attests, or `T` stands past its last step, and verifying only where `a`'s task there verifies or `T`
+merges. -/
 def TaskPast (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
-    (T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ a.attests = true ∨ PastLast T)
+    (T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ a.attests = true ∨ PastLast T) ∧
+    (T.state = TaskVerifying → (a.tasks.getD i default).state = TaskVerifying ∨ merges T = true)
+
+theorem merges_of_shape {T T' : Task} (h : shape T' = shape T) : merges T' = merges T := by
+  unfold merges; rw [(shape_eq h).2.2]
+
+/-- A task that stands, at some place, at a step whose phase is the merge has a merge on its line (`merges`), as
+`Progress.merges_of_phase` says for the progress proof, which this walk does not import. -/
+theorem merges_of_phase {t : Task} {p : Int64} (h : (stepAt t p).1.phase = Merging) : merges t = true := by
+  unfold stepAt at h
+  split at h
+  · exact absurd h (by decide)
+  · rw [List.getD_eq_getElem?_getD] at h
+    rcases hx : t.line[((p - 1).toNatClampNeg)]? with _ | y
+    · rw [hx] at h; exact absurd h (by decide)
+    · rw [hx, Option.getD_some] at h
+      exact List.any_eq_true.mpr ⟨y, List.mem_of_getElem? hx, by simpa using h⟩
+
+/-- The move one place past the line writes `doneState`, which is never verifying. -/
+theorem doneState_ne_verifying (s : State) (t : Task) : doneState s t ≠ TaskVerifying := by
+  unfold doneState
+  split <;> decide
 
 theorem pastLast_congr {T T' : Task} (hsh : shape T' = shape T) (hat : T'.«at» = T.«at») (h : PastLast T) :
     PastLast T' := by
@@ -39,29 +65,42 @@ theorem pastLast_congr {T T' : Task} (hsh : shape T' = shape T) (hat : T'.«at»
   rw [hat, (shape_eq hsh).2.2]
   exact h
 
+/-- The verifying clause of a task that keeps the shape and state of one `TaskPast` holds of. -/
+theorem TaskPast.verOf {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
+    (hst : T'.state = T.state) :
+    T'.state = TaskVerifying → (a.tasks.getD i default).state = TaskVerifying ∨ merges T' = true := fun hv => by
+  rcases hT.2.2 (hst ▸ hv) with h | h
+  · exact Or.inl h
+  · exact Or.inr (by rw [merges_of_shape hsh]; exact h)
+
 theorem TaskPast.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
     (hst : T'.state = T.state) (hat : T'.«at» = T.«at») : TaskPast a i T' := by
-  refine ⟨hsh.trans hT.1, fun hd => ?_⟩
-  rcases hT.2 (hst ▸ hd) with h | h | h
+  refine ⟨hsh.trans hT.1, fun hd => ?_, hT.verOf hsh hst⟩
+  rcases hT.2.1 (hst ▸ hd) with h | h | h
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
   · exact Or.inr (Or.inr (pastLast_congr hsh hat h))
 
 theorem TaskPast.notDone {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
-    (hst : T'.state ≠ TaskDone) : TaskPast a i T' :=
-  ⟨hsh.trans hT.1, fun hd => absurd hd hst⟩
+    (hst : T'.state ≠ TaskDone) (hv : T'.state ≠ TaskVerifying) : TaskPast a i T' :=
+  ⟨hsh.trans hT.1, fun hd => absurd hd hst, fun h => absurd h hv⟩
 
-/-- A task written past its last step, in any state. -/
+/-- A task written verifying, where it merges (the take of its merge). -/
+theorem TaskPast.verifying {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
+    (hst : T'.state ≠ TaskDone) (hm : merges T' = true) : TaskPast a i T' :=
+  ⟨hsh.trans hT.1, fun hd => absurd hd hst, fun _ => Or.inr hm⟩
+
+/-- A task written past its last step, in any state but verifying. -/
 theorem TaskPast.past {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
-    (hp : PastLast T') : TaskPast a i T' :=
-  ⟨hsh.trans hT.1, fun _ => Or.inr (Or.inr hp)⟩
+    (hp : PastLast T') (hv : T'.state ≠ TaskVerifying) : TaskPast a i T' :=
+  ⟨hsh.trans hT.1, fun _ => Or.inr (Or.inr hp), fun h => absurd h hv⟩
 
 /-- A task written in the state of a task done where the reference says so, or of a plan that attests, at any
 place. -/
 theorem TaskPast.strict {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T) (hsh : shape T' = shape T)
     (hst : T'.state = T.state)
     (hs : T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ a.attests = true) : TaskPast a i T' := by
-  refine ⟨hsh.trans hT.1, fun hd => ?_⟩
+  refine ⟨hsh.trans hT.1, fun hd => ?_, hT.verOf hsh hst⟩
   rcases hs (hst ▸ hd) with h | h
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
@@ -70,23 +109,24 @@ theorem TaskPast.strict {a : State} {i : Nat} {T T' : Task} (hT : TaskPast a i T
 theorem TaskPast.next {a : State} {i : Nat} {T : Task} (hT : TaskPast a i T) (hn : ¬ PastLast T) :
     TaskPast a i { T with «at» := T.«at» + 1 } := by
   refine TaskPast.strict hT rfl rfl fun hd => ?_
-  rcases hT.2 hd with h | h | h
+  rcases hT.2.1 hd with h | h | h
   · exact Or.inl h
   · exact Or.inr h
   · exact absurd h hn
 
 end DoneKept
 
-/-- `b` keeps `a`'s plan, task count and shapes, and holds a task done only as `TaskPast` says. -/
+/-- `b` keeps `a`'s plan, task count and shapes, and holds a task done and verifying only as `TaskPast` says. -/
 def KeepsPast (a b : Stepping) : Prop :=
   (a.s.tasks.map (·.id)).Nodup ∧ b.s.attests = a.s.attests ∧ b.s.tasks.length = a.s.tasks.length ∧
     ∀ i, TaskPast a.s i (b.s.tasks.getD i default)
 
-/-- A task the stepping from `a` enters: `a`'s task of its id in shape, and done only as `TaskPast` says. -/
+/-- A task the stepping from `a` enters: `a`'s task of its id in shape, and done and verifying only as `TaskPast`
+says. -/
 abbrev EnterPast (a : Stepping) (t : Task) : Prop := TaskPast a.s (taskIndex a.s.tasks t.id).1 t
 
 theorem KeepsPast.refl (a : Stepping) (hN : (a.s.tasks.map (·.id)).Nodup) : KeepsPast a a :=
-  ⟨hN, rfl, rfl, fun _ => ⟨rfl, fun hd => Or.inl hd⟩⟩
+  ⟨hN, rfl, rfl, fun _ => ⟨rfl, fun hd => Or.inl hd, fun hv => Or.inl hv⟩⟩
 
 theorem KeepsPast.task {a b : Stepping} (h : KeepsPast a b) (i : Nat) : TaskPast a.s i (b.s.tasks.getD i default) :=
   h.2.2.2 i
@@ -107,6 +147,12 @@ theorem KeepsPast.index {a b : Stepping} (h : KeepsPast a b) (id : String) :
 
 theorem KeepsPast.nodup {a b : Stepping} (h : KeepsPast a b) : (b.s.tasks.map (·.id)).Nodup := by
   rw [h.ids]; exact h.1
+
+/-- Two steppings the walk reaches from one reference hold, at each index, tasks of one line: one merges where the
+other does. -/
+theorem KeepsPast.merges_getD {a x y : Stepping} (hx : KeepsPast a x) (hy : KeepsPast a y) (i : Nat) :
+    merges (x.s.tasks.getD i default) = merges (y.s.tasks.getD i default) :=
+  (merges_of_shape (hx.task i).1).trans (merges_of_shape (hy.task i).1).symm
 
 /-- A record update that keeps the tasks and the plan. -/
 theorem KeepsPast.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsPast a x)
@@ -149,10 +195,10 @@ theorem EnterPast.congr {a : Stepping} {t t' : Task} (ht : EnterPast a t) (hsh :
   exact TaskPast.congr ht hsh hst hat
 
 theorem EnterPast.notDone {a : Stepping} {t t' : Task} (ht : EnterPast a t) (hsh : shape t' = shape t)
-    (hst : t'.state ≠ TaskDone) : EnterPast a t' := by
+    (hst : t'.state ≠ TaskDone) (hv : t'.state ≠ TaskVerifying) : EnterPast a t' := by
   show TaskPast a.s (taskIndex a.s.tasks t'.id).1 t'
   rw [(shape_eq hsh).1]
-  exact TaskPast.notDone ht hsh hst
+  exact TaskPast.notDone ht hsh hst hv
 
 theorem EnterPast.fresh {a y z : Stepping} (hy : KeepsPast a y) (hz : KeepsPast a z) (id : String) :
     EnterPast a (y.s.tasks.getD (taskIndex z.s.tasks id).1 default) := by
@@ -419,7 +465,7 @@ elab "kp_step" : tactic => withMainContext do
     if hd == some ``Workflow.Task.mk then
       evalTactic (← `(tactic| first
         | (refine TaskPast.congr (KeepsPast.task ?_ _) rfl rfl rfl)
-        | (refine TaskPast.notDone (KeepsPast.task ?_ _) rfl (by dsimp only; decide))
+        | (refine TaskPast.notDone (KeepsPast.task ?_ _) rfl (by dsimp only; decide) (by dsimp only; decide))
         | fail "kp_step: no closer"))
       return
     throwError "kp_step: no closer for {T}"
@@ -435,9 +481,10 @@ elab "kp_step" : tactic => withMainContext do
     if hd == some ``Workflow.Task.mk then
       evalTactic (← `(tactic| first
         | (refine EnterPast.congr (EnterPast.fresh ?_ ?_ _) rfl rfl rfl)
-        | (refine EnterPast.notDone (EnterPast.fresh ?_ ?_ _) rfl (by dsimp only; decide))
+        | (refine EnterPast.notDone (EnterPast.fresh ?_ ?_ _) rfl (by dsimp only; decide) (by dsimp only; decide))
         | (refine EnterPast.congr (EnterPast.fresh_ref (by assumption) _) rfl rfl rfl)
-        | (refine EnterPast.notDone (EnterPast.fresh_ref (by assumption) _) rfl (by dsimp only; decide))
+        | (refine EnterPast.notDone (EnterPast.fresh_ref (by assumption) _) rfl (by dsimp only; decide)
+            (by dsimp only; decide))
         | fail "kp_step: no closer"))
       return
     throwError "kp_step: no closer for {T}"
@@ -607,14 +654,14 @@ theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
   ok_unfold [Workflow.holdRetro]
   repeat' kp_step
   all_goals first
-    | exact TaskPast.notDone ht rfl (by dsimp only; decide)
-    | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
+    | exact TaskPast.notDone ht rfl (by dsimp only; decide) (by dsimp only; decide)
+    | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide) (by dsimp only; decide))
 
 theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kp_step
-  all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide)
+  all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide) (by dsimp only; decide)
 
 theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c n) := by
@@ -626,12 +673,13 @@ theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
     | exact hti
     | exact TaskPast.congr hti rfl rfl rfl
 
+/-- The take of a merge, of a task that merges (`hm`): the one write of the copy that makes a task verifying. -/
 theorem KeepsPast.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPast a (takeMerge x t step claim n) := by
+    (h : KeepsPast a x) (ht : EnterPast a t) (hm : merges t = true) : KeepsPast a (takeMerge x t step claim n) := by
   have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   ok_unfold [Workflow.takeMerge]
   repeat' kp_step
-  all_goals exact TaskPast.notDone hti rfl (by dsimp only; decide)
+  all_goals exact TaskPast.verifying hti rfl (by dsimp only; decide) hm
 
 theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPast a (waitAgent x t step start since) := by
@@ -639,13 +687,20 @@ theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
   repeat' kp_step
   all_goals (rw [(KeepsPast.emit (KeepsPast.mootAgentTask h)).index]; exact TaskPast.congr ht rfl rfl rfl)
 
+/-- A move's entry: where the step is the merge, its task merges (`hm`), which the take of the merge reads. -/
 theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsPast a x)
-    (ht : EnterPast a t) : KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    (ht : EnterPast a t) (hm : step.phase = Merging → merges t = true) :
+    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kp_step
-  all_goals exact ht
+  all_goals first
+    | exact ht
+    | (apply hm
+       have hc := ‹(step.phase == Merging && _) = true›
+       simp only [Bool.and_eq_true, beq_iff_eq] at hc
+       exact hc.1)
 
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsPast a x) (ht : EnterPast a t) :
@@ -655,14 +710,43 @@ theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterPast a t; exact ht)
     | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.forgetRunningAgent h) ht) t.id
+    | exact merges_of_phase (by assumption)
+
+/-- A pass of the settle's finish makes no task verifying: it makes done only a passed task (`SettleAttest.finished`). -/
+theorem finishPass_verifying (x : Stepping) (i : Nat)
+    (h : ((finishPass x).s.tasks.getD i default).state = TaskVerifying) :
+    (x.s.tasks.getD i default).state = TaskVerifying := by
+  rw [(SettleAttest.finishPass_tasks x).1] at h
+  by_cases hi : i < x.s.tasks.length
+  · rw [SettleAttest.getD_map_task _ _ hi] at h
+    unfold SettleAttest.finished at h
+    split at h
+    · exact absurd h (by dsimp only; decide)
+    · exact h
+  · rw [getD_default_of_le (by simpa using hi)] at h
+    rw [getD_default_of_le (by omega)]
+    exact h
+
+/-- The settle's finish makes no task verifying. -/
+theorem finishAttested_verifying (x : Stepping) (i : Nat)
+    (h : ((finishAttested x).s.tasks.getD i default).state = TaskVerifying) :
+    (x.s.tasks.getD i default).state = TaskVerifying := by
+  have key := SettleAttest.finishRounds_inv
+    (fun y => ∀ j, (y.s.tasks.getD j default).state = TaskVerifying → (x.s.tasks.getD j default).state = TaskVerifying)
+    (fun y hy j hj => hy j (finishPass_verifying y j hj)) (x.s.tasks.length + 1) x (fun _ hj => hj)
+  exact key i h
 
 /-- The settle's finish, on a plan that attests: it keeps the plan, the task count and the shapes
-(`KeepsDone.finishAttested` from its own stepping), and every task it makes done is of a plan that attests. -/
+(`KeepsDone.finishAttested` from its own stepping), every task it makes done is of a plan that attests, and it makes
+no task verifying. -/
 theorem KeepsPast.finishAttested {a x : Stepping} (h : KeepsPast a x) (ha : x.s.attests = true) :
     KeepsPast a (finishAttested x) := by
   have hk := KeepsDone.finishAttested (KeepsDone.refl x h.nodup)
   refine ⟨h.1, hk.2.1.trans h.2.1, hk.2.2.2.1.trans h.2.2.1, fun i => ⟨(getD_shape hk.shapes i).trans (h.task i).1,
-    fun _ => Or.inr (Or.inl (h.2.1.symm.trans ha))⟩⟩
+    fun _ => Or.inr (Or.inl (h.2.1.symm.trans ha)), fun hv => ?_⟩⟩
+  rcases (h.task i).2.2 (finishAttested_verifying x i hv) with h1 | h1
+  · exact Or.inl h1
+  · exact Or.inr (by rw [merges_of_shape (getD_shape hk.shapes i)]; exact h1)
 
 theorem KeepsPast.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsPast a x) (ha : x.s.attests = true) :
     KeepsPastP a (mergeAttested x ti) := by
@@ -710,7 +794,7 @@ theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
   all_goals
     rename_i hc
     first
-      | exact TaskPast.past (hp.task ti) rfl hc
+      | exact TaskPast.past (hp.task ti) rfl hc (doneState_ne_verifying _ _)
       | (by_cases hti : ti < (Workflow.passAttested x ti).2.s.tasks.length
          · first
              | exact TaskPast.next (hp.task ti) hc
@@ -729,9 +813,10 @@ theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   split
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
+    have hv : (returnedInput p.s id).state ≠ TaskVerifying := by simp only [returnedInput]; decide
     exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
-      (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
-        (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
+      (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs hv))
+        (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs hv)))
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsPast a p) :
@@ -739,9 +824,10 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   unfold Workflow.returnMoved
   dsimp only
   have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
+  have hv : (returnedInput p.s id).state ≠ TaskVerifying := by simp only [returnedInput]; decide
   exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
-    (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
-      (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
+    (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs hv))
+      (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs hv)))
 
 /-- The settle's last pass returns or rejoins tasks, and makes none done; while a task verifies it holds the task it
 would return, which writes its wait alone (`waitVerifying`). -/
@@ -844,7 +930,7 @@ theorem KeepsPast.releaseHeldRetro {a x : Stepping} (h : KeepsPast a x) : KeepsP
   all_goals
     rename_i ti y hy hc _ _
     by_cases hti : ti < y.s.tasks.length
-    · exact EnterPast.notDone (KeepsPast.fresh_at hy hti) rfl (by dsimp only; decide)
+    · exact EnterPast.notDone (KeepsPast.fresh_at hy hti) rfl (by dsimp only; decide) (by dsimp only; decide)
     · exfalso
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)

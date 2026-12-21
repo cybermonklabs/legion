@@ -76,9 +76,6 @@ def TaskMain (a : State) (i : Nat) (T : Task) : Prop :=
     (merges T = true → isDone T = true →
       isDone (a.tasks.getD i default) = true ∨ onMainByOwnPullRequest T = true)
 
-theorem merges_of_shape {T T' : Task} (h : shape T' = shape T) : merges T' = merges T := by
-  unfold merges; rw [(shape_eq h).2.2]
-
 theorem onMain_of_fields {T T' : Task} (hps : T'.pullState = T.pullState)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
     (hph : T'.passedHeadOnMain = T.passedHeadOnMain) : onMain T' = onMain T := by

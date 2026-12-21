@@ -733,8 +733,10 @@ every open task of the result has a next move. Neither the rerun of the done att
 changes anything of its stepping (`settleFix_fixpoint`), so it leaves no finish, no rejoin, no rerun and no move but at
 a shut gate or a hold already recorded (`fix_rule`, read through `fixRel`); every pass of the result records a read
 head (`Kept.passReadHead`); while a task verifies, no other task runs and no done attester is one the rerun would take
-(`Kept.verifyingGuardIdle`); a task a verifying holds has M10 (`HeldByVerifying`), and every wait for a verifying has a
-task that verifies (`close_verifying`); no held start's agent is free (`close_heldBlocked`). -/
+(`Kept.verifyingGuardIdle`, read where an open attesting task's attestation reaches a done attester); only a task that
+merges verifies (`Kept.verifyingMerges`), so no task verifies while the merge task runs at its gate; a task a verifying
+holds has M10 (`HeldByVerifying`), and every wait for a verifying has a task that verifies (`close_verifying`); no held
+start's agent is free (`close_heldBlocked`). -/
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hX : Inv (runActs step (step s (NewSettle «at»)).1 mid))
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
@@ -744,7 +746,8 @@ theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Ti
     Progressing reaches (closeFact step s «at» mid post) := by
   intro hW
   exact progressing_of_settled reaches _ hS hX'
-    (attestSettled_of_rel hS hK.passReadHead hX' hK.verifyingGuardIdle hW (closeRel s «at» mid post hs hS hM).1
+    (attestSettled_of_rel hS hK.passReadHead hX' hK.verifyingGuardIdle hK.verifyingMerges hW
+      (closeRel s «at» mid post hs hS hM).1
       (fixRel s «at» mid post hs hS hM) (close_verifying s «at» mid post hs hS hM)) hR
     (close_heldBlocked s «at» mid post hX hM) (close_verifying s «at» mid post hs hS hM) hW
 

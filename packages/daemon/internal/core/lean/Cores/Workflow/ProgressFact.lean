@@ -27,13 +27,14 @@ namespace Progress
 
 open Close (CloseProgressKept closeProgress_step)
 
-/-- Every fact whose acts meet the contract, from a state that keeps `Kept`, leaves a state that keeps it. -/
+/-- Every fact whose acts meet the contract, from a state whose task ids are distinct and that keeps `Kept`, leaves a
+state that keeps it. -/
 def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act), Kept s →
+  ∀ (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act), (s.tasks.map (·.id)).Nodup → Kept s →
     FactActs stepFn «at» mid post s [] acts → Kept (factOf stepFn s acts «at» mid post)
 
 /-- The copy's `step` keeps `Kept` over every fact (`factOf_kept`). -/
-theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ _ h hF => factOf_kept h hF
+theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ _ hN h hF => factOf_kept hN h hF
 
 /-- **Guarantee 1 over a fact under the proof's invariant**, from its four parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
@@ -42,7 +43,7 @@ theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effec
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
   have hI := close_inv hE hW (runActs stepFn s acts) «at» mid post h' hc
   have hX := close_inv_mid hE hW (runActs stepFn s acts) «at» mid post h' hc
-  have hK' := hK s acts «at» mid post hk hF
+  have hK' := hK s acts «at» mid post h.1.1.1 hk hF
   exact ⟨hI, hK', hC reaches (runActs stepFn s acts) «at» mid post h' hX hI hc hK' hR⟩
 
 /-- **Guarantee 1 over a run**, from guarantee 1 over a fact: each fact keeps `InvL` and `Kept`, so every state the run

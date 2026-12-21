@@ -23,16 +23,17 @@ the new one:
 No engine write `EngineWrite` models changes the evidence (`Fact.lean`; the read's answer, main's E1, writes the
 task's joined inputs and the inputs the read compared, `answeredTask`), and no `CloseAct` does. A write of #10082's
 engine review handler (`EngineWrite.reviewWrite`) and a write no constructor models (`EngineWrite.unlisted`) admit any
-state, so their two cases of `write_passReadHead` are `sorry`s named by the stall row and the gap. So every core event
-keeps `PassReadHead`, whatever the state (`step_passReadHead`), every write does (`write_passReadHead`), and hence every
-act list a fact's contract admits, every fact and every run of facts (`factOf_passReadHead`, `runFacts_passReadHead`).
+state, so their two cases of `Progress.write_kept` (`ProgressKept.lean`, which proves `Kept`'s parts over each write)
+are `sorry`s named by the stall row and the gap. So every core event keeps `PassReadHead`, whatever the state
+(`step_passReadHead`), every write does (`Progress.write_kept`), and hence every act list a fact's contract admits,
+every fact and every run of facts (`Progress.factOf_kept`, `Progress.runFacts_kept`).
 
-The corollary (`not_noReadHead`, `coverBad_eq`, `run_no_noReadHead`): where `PassReadHead` holds, no attester's own
-evidence is a current pass with no read head, so `attesterCovered`'s check of an input (`DoneOnly.coverBad`) fails
-exactly where one of its other clauses holds: its last clause, an empty read head, adds nothing, and no state a run
-reaches from a `PassReadHead` state holds `ProgressCloseCx3.noReadHead`'s configuration. The control
-(`noReadHead_control`): `PassReadHead` fails of every state with `noReadHead`'s evidence, and holds where that pass
-records a read head.
+The corollary (`not_noReadHead`, `coverBad_eq`, and `Progress.run_no_noReadHead` over a run): where `PassReadHead`
+holds, no attester's own evidence is a current pass with no read head, so `attesterCovered`'s check of an input
+(`DoneOnly.coverBad`) fails exactly where one of its other clauses holds: its last clause, an empty read head, adds
+nothing, and no state a run reaches from a `PassReadHead` state holds `ProgressCloseCx3.noReadHead`'s configuration.
+The control (`noReadHead_control`): `PassReadHead` fails of every state with `noReadHead`'s evidence, and holds where
+that pass records a read head.
 
 The walk is `StartRunFrame.lean`'s (`Rf`), over the evidence: `Ph st` says the stepping's evidence keeps the rule, and
 `ph_step` takes one step of it by the head of the goal's term.
@@ -1106,89 +1107,7 @@ namespace Progress
 
 open PassHead
 
-/-! ## Every write, every act list, every fact and every run -/
-
-/-- **Every engine write `EngineWrite` models keeps `PassReadHead`**: none of them changes the evidence but a
-re-admission that does not carry the plan, which leaves none of the new generation (`Fact.lean`; the read's answer
-writes the task's joined inputs and the inputs the read compared, `answeredTask`). A write of #10082's engine review
-handler (`reviewWrite`) and a write no constructor models (`unlisted`) admit any state: each is one `sorry` case, named
-by its stall row or its gap. -/
-theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
-    (h : PassReadHead s) : PassReadHead s' := by
-  cases hw with
-  | readAnswer => exact h
-  | joinAnswer => exact h
-  | startRun => exact h
-  | runEnd => exact h
-  | gitHub => exact h
-  | snapshot => exact h
-  | readmit _ hr =>
-    obtain ⟨-, -, -, -, -, he⟩ := hr
-    rw [he]
-    exact h
-  | readmitFresh _ hr =>
-    intro a ha
-    rw [hr.2.2.2.2.1] at ha
-    cases ha
-  | firstPlan _ hr =>
-    obtain ⟨-, -, he⟩ := hr
-    rw [he]
-    exact h
-  | runStarted _ hr =>
-    obtain ⟨-, -, -, he⟩ := hr
-    rw [he]
-    exact h
-  | ancestry => exact h
-  | engineMove => exact h
-  | wanted => exact h
-  | readyJoin => exact h
-  | moved => exact h
-  | clearHandoff => exact h
-  | stopTask => exact h
-  | childrenHold => exact h
-  | reviewWrite s' =>
-    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
-    sorry
-  | unlisted s' =>
-    -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
-    sorry
-
-/-- Every act list the contract on acts admits keeps `PassReadHead`, whatever its guard, and ends where `final` holds. -/
-theorem acts_passReadHead {guard : State → Act → Prop} {final : State → Prop} :
-    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), PassReadHead s →
-      ActsOK step guard final s P acts → PassReadHead (runActs step s acts) ∧ final (runActs step s acts)
-  | [], _, _, h, hF => ⟨h, hF.2⟩
-  | .event e :: acts, s, P, h, hF => by
-    obtain ⟨-, -, -, hF⟩ := hF
-    exact acts_passReadHead acts (step s e).1 (pendAfter P e) (step_passReadHead s e h) hF
-  | .write s' :: acts, s, P, h, hF => by
-    obtain ⟨-, Q, R, hw, -, -, -, hF⟩ := hF
-    exact acts_passReadHead acts s' _ (write_passReadHead hw h) hF
-
-/-- The close of a fact keeps `PassReadHead`: its `Settle`, the engine's acts before its `AgentAvailable`, the
-`AgentAvailable`, and the engine's acts after it. -/
-theorem close_passReadHead (s : State) («at» : Core.Time) (mid post : List Act) (h : PassReadHead s)
-    (hC : CloseOK step «at» mid post s) : PassReadHead (closeFact step s «at» mid post) := by
-  obtain ⟨-, hM⟩ := hC
-  obtain ⟨h2, -, hpost⟩ := acts_passReadHead mid _ [] (step_passReadHead s (NewSettle «at») h) hM
-  exact (acts_passReadHead post _ [] (step_passReadHead _ _ h2) hpost).1
-
-/-- **Every fact keeps `PassReadHead`.** -/
-theorem factOf_passReadHead {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act}
-    (h : PassReadHead s) (hF : FactActs step «at» mid post s [] acts) :
-    PassReadHead (factOf step s acts «at» mid post) := by
-  obtain ⟨h1, hc⟩ := acts_passReadHead acts s [] h hF
-  exact close_passReadHead _ «at» mid post h1 hc
-
-/-- **Every run of facts keeps `PassReadHead`.** -/
-theorem runFacts_passReadHead :
-    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), PassReadHead s →
-      FactsOK step s facts → PassReadHead (runFacts step s facts)
-  | [], _, h, _ => h
-  | (acts, «at», mid, post) :: facts, s, h, hok => by
-    have hok' : FactActs step «at» mid post s [] acts ∧ FactsOK step (factOf step s acts «at» mid post) facts := hok
-    rw [runFacts]
-    exact runFacts_passReadHead facts _ (factOf_passReadHead h hok'.1) hok'.2
+/-! ## The facts a run's contract admits -/
 
 /-- The facts a run's contract admits, cut at any length, are admitted too. -/
 theorem factsOK_take {stepFn : State → Event → State × List Effect} :
@@ -1197,12 +1116,6 @@ theorem factsOK_take {stepFn : State → Event → State × List Effect} :
   | [], _, _, _ => by rw [List.take_nil]; trivial
   | _ :: _, _, 0, _ => trivial
   | (_, _, _, _) :: facts, _, k + 1, ⟨hF, hrest⟩ => ⟨hF, factsOK_take facts _ k hrest⟩
-
-/-- Every state a run of facts reaches, at each of its prefixes (as `RunKeepsProgress` reads them), keeps
-`PassReadHead`. -/
-theorem runFacts_take_passReadHead (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat)
-    (h : PassReadHead s) (hok : FactsOK step s facts) : PassReadHead (runFacts step s (facts.take k)) :=
-  runFacts_passReadHead _ s h (factsOK_take facts s k hok)
 
 /-! ## The corollary: the coverage's check reads no empty read head -/
 
@@ -1241,17 +1154,6 @@ theorem coverBad_eq {s : State} {X : Task} {p : Int64} {id : String} (h : PassRe
     · have hv' : ((evidenceOf s.evidence id X.id p).1.verdict != VerdictPass) = true := by simp [hv]
       simp [hv']
 
-/-- **No state a run reaches from a `PassReadHead` state holds a current pass with no read head**
-(`ProgressCloseCx3.noReadHead`'s configuration): `PassReadHead` holds at every prefix of the run
-(`runFacts_take_passReadHead`), and it excludes that configuration (`not_noReadHead`). -/
-theorem run_no_noReadHead (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat)
-    (h : PassReadHead s) (hok : FactsOK step s facts) (t : Task) (p : Int64) (id : String) :
-    let s' := runFacts step s (facts.take k)
-    ¬ ((evidenceOf s'.evidence id t.id p).2 = true ∧
-      (evidenceOf s'.evidence id t.id p).1.sourceHead = (taskOf s'.tasks id).1.passedHead ∧
-      (evidenceOf s'.evidence id t.id p).1.verdict = VerdictPass ∧ (evidenceOf s'.evidence id t.id p).1.readHead = "") :=
-  not_noReadHead (runFacts_take_passReadHead facts s k h hok)
-
 /-- `ProgressCloseCx3.noReadHead`'s evidence: `m`'s pass of `t` at place 1, at `h1`, that records no read head. -/
 def noReadHeadEvidence : List Attestation :=
   [{ (default : Attestation) with
@@ -1275,19 +1177,9 @@ end Workflow
 
 /-- info: 'Workflow.PassHead.step_passReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.PassHead.step_passReadHead
-/-- info: 'Workflow.Progress.write_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.write_passReadHead
-/-- info: 'Workflow.Progress.acts_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.acts_passReadHead
-/-- info: 'Workflow.Progress.factOf_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factOf_passReadHead
-/-- info: 'Workflow.Progress.runFacts_passReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.runFacts_passReadHead
 /-- info: 'Workflow.Progress.not_noReadHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.not_noReadHead
 /-- info: 'Workflow.Progress.coverBad_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.coverBad_eq
-/-- info: 'Workflow.Progress.run_no_noReadHead' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.run_no_noReadHead
 /-- info: 'Workflow.Progress.noReadHead_control' does not depend on any axioms -/
 #guard_msgs in #print axioms Workflow.Progress.noReadHead_control

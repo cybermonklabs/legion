@@ -29,9 +29,10 @@ no next move, and `AttestSettled`, the conclusion of `attestSettled_of_rel`, is 
 * `gate_stalls` and `gate_refutes` (the call at `:1532`): the merge task `m` waits at its merge's gate, and the done
   tester `u` of `t`, whose join is ready, holds no evidence of `t`, so it holds the gate (`gateInputBlocked`). The task
   `v` that verifies has no merge on its line. `Inv` admits such a task: `Carried` reads only a verifying task's wait,
-  and `OneMerge` reads lines, not states. The copy makes only a task that merges verify (`takeMerge`). As at most one
-  task merges (`OneMerge`) and `m` runs at its gate, an invariant that every verifying task merges would close this
-  call. No such invariant is in `Inv` or `Kept`.
+  and `OneMerge` reads lines, not states. The copy makes only a task that merges verify (`takeMerge`), and `Kept` now
+  says so (`Kept.verifyingMerges`): as at most one task merges (`OneMerge`) and `m` runs at its gate, no task verifies
+  there (`ProgressCloseSettle.noVerifying_of_runningMerge`), so the close's proof reads `verifyingGuardIdle` at this
+  call no more. `gate_stalls`' state does not keep `Kept` (`gate_breaks_verifyingMerges`).
 * `attester_control` and `gate_control`: the same states with the verifying task done. The close reruns the done
   tester, which then waits for its join (M5), and every open task has a next move. So the verifying task alone makes
   the stall.
@@ -187,6 +188,25 @@ theorem attester_refutes : ¬ CloseReadNoGuard := by
   obtain ⟨hc, hI, hP, -, -, hE, -, -, -, -, -, -, hN⟩ := attester_stalls
   exact refutes_of hc hI (by inv_dec heldRank) (by decide +kernel) (by decide +kernel) hP hE hN
 
+/-- `close_progress` with `Kept` read without its part `verifyingGuardIdle`: `PassReadHead` and `VerifyingMerges`. -/
+def CloseReadMerges : Prop :=
+  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
+    Inv (runActs step (step s (NewSettle «at»)).1 mid) → Inv (closeFact step s «at» mid post) →
+    Progress.CloseOK step «at» mid post s → PassReadHead (closeFact step s «at» mid post) →
+    VerifyingMerges (closeFact step s «at» mid post) → Excluded (closeFact step s «at» mid post) →
+    (∀ t n, NoticeOwed (closeFact step s «at» mid post) t n → reaches n) →
+    Progressing reaches (closeFact step s «at» mid post)
+
+/-- **`Kept` cannot drop `verifyingGuardIdle`**: `CloseReadMerges` is false at the finished attester's call, where the
+task that verifies is the merge task, so `attesterHeld` keeps `VerifyingMerges`. -/
+theorem attester_refutes_merges : ¬ CloseReadMerges := by
+  obtain ⟨hc, hI, hP, hM, -, hE, -, -, -, -, -, -, hN⟩ := attester_stalls
+  intro h
+  have hp := h (fun _ => True) attesterHeld 300 [] [] hI (by inv_dec heldRank) (by rw [hc]; exact hI) hM
+    (by rw [hc]; exact hP) (by rw [hc]; decide +kernel) (by rw [hc]; exact hE) (fun _ _ _ => trivial)
+  rw [hc] at hp
+  exact hN hp
+
 /-- `attesterHeld` with the merge task `m` done (`Residue.doneM`). -/
 def attesterFree : State := { attesterHeld with tasks := [passedInput, staleDoneTester, doneM] }
 
@@ -296,22 +316,17 @@ theorem gate_control :
 
 /-! ## "A task that verifies merges": the write `engineMove` admitted before LEGION's condition
 
-An invariant that every task that verifies merges closes the merge's gate call (with `FixRel.oneMerge`, the running
-merge task is the one task that merges, so no task verifies). The copy's core makes a task verify only in
-`takeMerge`, at a step whose phase is `Merging` (`Step.lean:244-245`). Before LEGION's ruling of 2026-12-21 00:27Z,
-`EngineWrite.engineMove` asked of the moved task `isDone t = true ∧ t.wait = ""` (or a running task at a step), the
-same id and the same line, and `isDone` holds of a verifying task whatever its line: so it admitted the move of a task
-that does not merge into verifying. Its condition now asks that a task it moves to verifying merges
-(`corerun/workflowcore/line.go:213-216`). `engineMove_old_admits` is the planted fault: the move of `v`, which does
-not merge, meets the old condition and not the new one. `reviewWrite` and `unlisted` admit any state, so a proof of
-the invariant over every write leaves their two cases to the gap.
-`write_breaks_verifyingMerges` is one fact of that write, as `unlisted`, from `gateFree`, which keeps `Inv`, `Kept`
-and the invariant, to `gate_stalls`' state, which the close leaves as it is and which breaks the invariant. -/
-
-/-- Every task that verifies merges: its line holds a merge step. -/
-def VerifyingMerges (s : State) : Prop := ∀ t ∈ s.tasks, t.state = TaskVerifying → merges t = true
-
-instance (s : State) : Decidable (VerifyingMerges s) := by unfold VerifyingMerges; infer_instance
+`Kept.verifyingMerges` (`Progress.VerifyingMerges`, `ProgressKept.lean`) closes the merge's gate call: with
+`OneMerge`, the running merge task is the one task that merges, so no task verifies. The copy's core makes a task
+verify only in `takeMerge`, at a step whose phase is `Merging` (`Step.lean:244-245`). Before LEGION's ruling of
+2026-12-21 00:27Z, `EngineWrite.engineMove` asked of the moved task `isDone t = true ∧ t.wait = ""` (or a running task
+at a step), the same id and the same line, and `isDone` holds of a verifying task whatever its line: so it admitted
+the move of a task that does not merge into verifying. Its condition now asks that a task it moves to verifying
+merges (`corerun/workflowcore/line.go:213-216`). `engineMove_old_admits` is the planted fault: the move of `v`, which
+does not merge, meets the old condition and not the new one. `reviewWrite` and `unlisted` admit any state, so
+`Progress.write_kept` leaves their two cases to the gap's `sorry`s. `write_breaks_verifyingMerges` is one fact of
+that write, as `unlisted`, from `gateFree`, which keeps `Inv` and `Kept`, to `gate_stalls`' state, which the close
+leaves as it is and which breaks `VerifyingMerges`. -/
 
 /-- **`gate_stalls`' state breaks `VerifyingMerges`**: `v` verifies and its line holds no merge. -/
 theorem gate_breaks_verifyingMerges : ¬ VerifyingMerges gateVerifying := by decide +kernel
@@ -358,6 +373,12 @@ theorem write_breaks_verifyingMerges :
 #guard_msgs in #print axioms attester_stalls
 /-- info: 'Workflow.Witnesses.VerifyingRerunStall.attester_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attester_refutes
+/--
+info: 'Workflow.Witnesses.VerifyingRerunStall.attester_refutes_merges' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms attester_refutes_merges
 /-- info: 'Workflow.Witnesses.VerifyingRerunStall.attester_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attester_control
 /-- info: 'Workflow.Witnesses.VerifyingRerunStall.gate_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
