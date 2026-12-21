@@ -152,7 +152,8 @@ func testGitHubReadinessEvents(t *testing.T) {
 				if err := json.Unmarshal(raw, &old); err != nil {
 					t.Fatal(err)
 				}
-				if err := r.storeReadinessSubjects(ctx, repo, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err != nil {
+				scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
+				if err := r.storeReadinessSubjects(ctx, scope, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err != nil {
 					t.Fatalf("a durable invalidation did not cover the subject: %v", err)
 				}
 				if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
@@ -636,7 +637,8 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	covered, err := writer.storeReadinessSubject(ctx, repo, windowGitHubPull{Number: 7, State: "OPEN", Head: "head-7", Mergeable: "MERGEABLE"}, started, observation)
+	scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
+	covered, err := writer.storeReadinessSubject(ctx, scope, windowGitHubPull{Number: 7, State: "OPEN", Head: "head-7", BaseRef: "main", Mergeable: "MERGEABLE"}, started, observation)
 	select {
 	case controlErr := <-changed:
 		if controlErr != nil {

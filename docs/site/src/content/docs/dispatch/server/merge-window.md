@@ -174,19 +174,21 @@ Only a pair matching the head row's current head and base applies.
 A push or retarget therefore does not reuse a conflict from a different pair.
 A print-mode process requires an affirmative read begun at or after its database-clock boot cutoff (`delivery.Attributor.LoadWindowSnapshot`).
 The process registry preserves that cutoff across re-admission; an ordinary reader with no cutoff keeps its existing interpretation.
-The independent readiness sweep records GitHub's review decision, effective rules, check
-results with their App, and conflict state for an exact head and current target base.
-It reads the complete merge queue and lists every open pull request. It reads rollups in
-batches of 20 for pull requests that can still pass the observed review and conflict rules.
+The independent readiness sweep records GitHub's review decision and conflict state for
+an exact head and current target base. It reads the complete merge queue and lists every
+open pull request. It reads the default branch's effective rules once and asks for check
+rollups in batches of 20, only for possible candidates whose trunk is that branch. A native
+stack can have the default trunk and a different immediate base. Other pull requests count
+toward coverage without a rules or rollup read.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
-The readiness coverage clock records the start of the last sweep that covered every subject
-and read the queue. A missing page is not coverage. An explicit `UNKNOWN` covers its pull
-request but is not a positive conflict result.
+The coverage clock records the start of the last sweep that covered every subject and
+read the queue. A missing page is not coverage. An explicit `UNKNOWN` covers its pull
+request but is not a positive conflict result. The sweep logs subject, candidate and rule
+counts, GitHub call time, elapsed time and completion.
 
-The effective rules of a native stack come from its trunk. A result on GitHub's test
-merge counts only for the current head and base. The listener's CI record still supplies
-evidence for Dispatch's issue results and the staging and settlement paths, not a separate
-GitHub eligibility vote.
+A result on GitHub's test merge counts only for the current head and base. The listener's
+CI record still supplies evidence for Dispatch issue results, staging and settlement.
+It supplies no separate eligibility vote.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.

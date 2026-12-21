@@ -178,7 +178,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 	return nil
 }
 
-func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) *mergewindow.GitHubReadiness {
+func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) *mergewindow.GitHubReadiness {
 	if p.Head == "" || p.BaseRef == "" || p.ReadinessBase == nil || p.ReadinessBase.Target.OID == "" {
 		return nil
 	}
@@ -191,13 +191,10 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowRepo, 
 	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
 		out.Conflict = p.Mergeable
 	}
-	if p.StackUnread {
+	if !repo.candidate(p) {
 		return out
 	}
-	ref := p.BaseRef
-	if p.Stack != nil {
-		ref = p.Stack.BaseRef
-	}
+	ref := repo.trunk
 	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)
@@ -205,9 +202,12 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowRepo, 
 			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_rules")
 			return out
 		}
-		rules, err := r.readRules(ctx, repo, ref)
+		begin := r.clock.Now()
+		cost.readinessRuleReads++
+		rules, err := r.readRules(ctx, repo.windowRepo, ref)
+		cost.readinessRuleTime += r.clock.Now().Sub(begin)
 		rules.branch = ref
-		result = cost.rememberReadinessRules(repo, rules, err, rulesStarted)
+		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted)
 	}
 	if result.err != nil {
 		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
@@ -216,9 +216,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowRepo, 
 	rules := result.rules
 	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started,
 		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
-	out.HeadChecks = r.windowReadinessChecks(ctx, repo, cost, p.ReadinessHead, p.Head, rules.required)
+	out.HeadChecks = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
 	if mergeMatches {
-		out.MergeChecks = r.windowReadinessChecks(ctx, repo, cost, merge.Checks, merge.OID, rules.required)
+		out.MergeChecks = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
 	}
 	return out
 }

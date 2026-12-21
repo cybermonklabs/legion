@@ -24,6 +24,7 @@ const windowReadinessLandingMembers = `select (member->>'number')::int as number
 type windowReadinessRepair struct {
 	number  int
 	landing bool
+	trunk   string
 }
 
 // Split the wake, not the census. Both loops get a coalesced notification, and the bounded
@@ -85,7 +86,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			continue
 		}
 		rows, err := r.pool.Query(ctx, `with landing as (`+windowReadinessLandingMembers+`)
-			select f.number, l.number is not null as landing from pull_request_window_facts f
+			select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
 			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			left join merge_window_repositories w on w.repo = f.repo
 			left join landing l on l.number = f.number and l.head = h.head_sha
@@ -101,7 +102,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 		}
 		due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 			var p windowReadinessRepair
-			err := row.Scan(&p.number, &p.landing)
+			err := row.Scan(&p.number, &p.landing, &p.trunk)
 			return p, err
 		})
 		if err != nil {
@@ -115,8 +116,13 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			for i, p := range batch {
 				numbers[i] = p.number
 			}
-			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), repo, numbers[:len(batch)], &cost); err != nil {
+			scope := windowReadinessRepo{windowRepo: repo, trunk: batch[0].trunk}
+			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[:len(batch)], &cost); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
+				if errors.Is(err, errReadinessIncomplete) {
+					more = more || batch[0].landing
+					continue
+				}
 				break
 			}
 			// A tested member can still have a pending mergeability computation. Check for

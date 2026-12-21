@@ -110,6 +110,7 @@ type windowTestGitHub struct {
 	readinessRepos     map[string]bool
 	readinessPages     map[string]map[string]any
 	readinessQueryTime func(repo, query string)
+	readinessRuleTime  func(branch string)
 	restRetry          bool             // answer 502 once per pull request, then serve its payload
 	pulls              []map[string]any // The repository's open pull requests, in list order.
 	direct             map[int]map[string]any
@@ -482,11 +483,19 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		mustEncode(t, w, response)
 	})
-	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
+		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
 		state.mu.Unlock()
+		if branch != "main" && ruleTime == nil {
+			http.NotFound(w, req)
+			return
+		}
+		if ruleTime != nil {
+			ruleTime(branch)
+		}
 		if limited {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))

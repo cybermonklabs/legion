@@ -66,10 +66,14 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 			continue
 		}
 		var cost windowPassCost
+		start := r.clock.Now()
 		cost.queryShare = windowReadinessSweepShare
 		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), full), windowReadinessSweepTimeout)
 		err = r.sweepGitHubReadinessRepository(readCtx, repo, &cost)
 		cancel()
+		r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil,
+			"subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates, "rules_reads", cost.readinessRuleReads,
+			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "error", err)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", full, err))
 		}
@@ -85,6 +89,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
+	scope := windowReadinessRepo{windowRepo: repo, trunk: queue.branch}
 	var cursor *string
 	seen := map[int]bool{}
 	candidates := make([]int, 0, windowReadinessCheckBatch)
@@ -129,10 +134,12 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				return fmt.Errorf("readiness census: invalid or repeated pull request #%d", p.Number)
 			}
 			seen[p.Number] = true
-			if windowReadinessCandidate(p) {
+			cost.readinessSubjects++
+			if scope.candidate(p) {
+				cost.readinessCandidates++
 				candidates = append(candidates, p.Number)
 				if len(candidates) == cap(candidates) {
-					if err := account(r.readReadinessBatch(ctx, repo, candidates, cost)); err != nil {
+					if err := account(r.readReadinessBatch(ctx, scope, candidates, cost)); err != nil {
 						return err
 					}
 					candidates = candidates[:0]
@@ -141,7 +148,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			}
 			observations = append(observations, windowReadinessSubject{pull: p, started: started})
 		}
-		if err := account(r.storeReadinessSubjects(ctx, repo, observations, cost)); err != nil {
+		if err := account(r.storeReadinessSubjects(ctx, scope, observations, cost)); err != nil {
 			return err
 		}
 		if !page.Page.HasNextPage {
@@ -155,7 +162,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if len(candidates) != 0 {
-		if err := account(r.readReadinessBatch(ctx, repo, candidates, cost)); err != nil {
+		if err := account(r.readReadinessBatch(ctx, scope, candidates, cost)); err != nil {
 			return err
 		}
 	}
@@ -164,15 +171,34 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	}
 	// The queue and clock are written together only after every subject answers. This does
 	// not update the ordinary census or its queue, either of which may have run beside us.
-	_, err = r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2,
+	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2,
 		github_readiness_queue = $3 where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
 		repo.full, queue.started, queue.entries)
+	if err == nil && tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
+	}
 	return err
 }
 
-func windowReadinessCandidate(p windowGitHubPull) bool {
+type windowReadinessRepo struct {
+	windowRepo
+	trunk string
+}
+
+func windowReadinessRulesRef(p windowGitHubPull) string {
+	if p.StackUnread {
+		return ""
+	}
+	if p.Stack != nil {
+		return p.Stack.BaseRef
+	}
+	return p.BaseRef
+}
+
+func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review := windowReadinessReview(p.ReviewDecision)
-	return p.State == "OPEN" && !p.Draft && p.Mergeable != "CONFLICTING" && (review == "APPROVED" || review == "NONE")
+	return p.State == "OPEN" && !p.Draft && p.Mergeable != "CONFLICTING" &&
+		(review == "APPROVED" || review == "NONE") && repo.trunk != "" && windowReadinessRulesRef(p) == repo.trunk
 }
 
 type windowReadinessSubject struct {
@@ -180,7 +206,7 @@ type windowReadinessSubject struct {
 	started time.Time
 }
 
-func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRepo, numbers []int, cost *windowPassCost) error {
+func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) error {
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
 	var declared, fields strings.Builder
 	for i, number := range numbers {
@@ -189,7 +215,7 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRep
 		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
-	started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){
+	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){
 		repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
 	if err != nil {
 		return err
@@ -215,7 +241,7 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRep
 	return missing
 }
 
-func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
+func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
 	var incomplete error
 	for _, subject := range subjects {
 		p := subject.pull
@@ -239,7 +265,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete
 }
 
-func readinessSubjectCovered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
+func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
 	if p.State != "OPEN" {
 		return p.State == "CLOSED" || p.State == "MERGED"
 	}
@@ -248,16 +274,20 @@ func readinessSubjectCovered(p windowGitHubPull, o *mergewindow.GitHubReadiness)
 	default:
 		return false
 	}
-	if o == nil || o.Review == "" || o.Rules == nil {
+	if o == nil || o.Review == "" {
 		return false
 	}
 	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
 		return true
 	}
-	return o.HeadChecks != nil && (p.Mergeable != "MERGEABLE" || o.MergeChecks != nil)
+	ref := windowReadinessRulesRef(p)
+	if ref != "" && repo.trunk != "" && ref != repo.trunk {
+		return true
+	}
+	return o.Rules != nil && o.HeadChecks != nil && (p.Mergeable != "MERGEABLE" || o.MergeChecks != nil)
 }
 
-func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, o *mergewindow.GitHubReadiness) (bool, error) {
+func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time, o *mergewindow.GitHubReadiness) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -290,7 +320,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return true, nil
 	}
 	if held != nil && held.ReadAt.After(started) {
-		return o != nil && held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && readinessSubjectCovered(p, held), nil
+		return o != nil && held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && repo.covered(p, held), nil
 	}
 	if o != nil {
 		if fence != nil {
@@ -318,5 +348,5 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err != nil || !checksUnchanged {
 		return false, err
 	}
-	return readinessSubjectCovered(p, o), tx.Commit(ctx)
+	return repo.covered(p, o), tx.Commit(ctx)
 }
