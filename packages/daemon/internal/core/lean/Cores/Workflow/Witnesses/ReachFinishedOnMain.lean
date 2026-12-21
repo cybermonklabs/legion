@@ -337,13 +337,13 @@ theorem r3_progressing (reaches : Notice → Prop) : Progressing reaches r3 := b
 /-! ## Fact 4: the read of `a`'s head answers (main's E1) -/
 
 def answer : List Input := [{ key := "head:a", head := "h1" }]
-def readOf (s : State) : State := withTask s 0 (answeredTask s (s.tasks.getD 0 default) answer "d-a")
+def readOf (s : State) : State := withTask s 0 (answeredTask s (s.tasks.getD 0 default) answer "d-a" "c-a")
 
 def acts4 (s : State) : List Act := [.write (readOf s)]
 def r4 : State := factOf step r3 (acts4 r3) 500 [] []
 
 theorem acts4_ok : FactActs step 500 [] [] r3 [] (acts4 r3) := by
-  refine ⟨trivial, [], [], .readAnswer r3 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r3 0 answer "d-a" "c-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
@@ -429,7 +429,7 @@ theorem acts3o_ok : FactActs step 420 [] [] r1 [] (acts3 r1) := by
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem acts4o_ok : FactActs step 500 [] [] r3o [] (acts4 r3o) := by
-  refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" "c-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 

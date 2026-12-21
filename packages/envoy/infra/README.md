@@ -287,8 +287,8 @@ named after `<n>` rather than after the hub's own name:
 | --- | --- |
 | Kubernetes provider `<n>-kubernetes` | The hub's own provider, built from `kubeconfig` with server-side apply and mutable ConfigMaps (see [Its own Kubernetes provider](#its-own-kubernetes-provider)). Every resource below runs on it. |
 | PriorityClass read `<n>-priority-class` (only with `priorityClassName`) | Reads the class. The chart, the tailnet hosts and the session listener wait on the read, so a missing class fails the preview rather than the rollout. |
-| Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName` on port 4222; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no nats-box Deployment or test Pod. |
-| NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts, which forward the tailnet's 4222, and with a session listener from the listener's pod; TCP 6222, the route port, from the hub pods alone; TCP 8222, monitoring, from each `monitorNamespaces` namespace, and from none without one; TCP 7777, the exporter, from each `metricsNamespaces` namespace. |
+| Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client ClusterIP Service `serviceName` on port 4222 and, with `websocket`, port 8080; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no load balancer, nats-box Deployment or test Pod. |
+| NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts and with a session listener from the listener's pod; with `websocket`, TCP 8080 from any source; TCP 6222 from the hub pods alone; TCP 8222 from each `monitorNamespaces` namespace, and from none without one; TCP 7777 from each `metricsNamespaces` namespace. |
 | PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds, and keeps no `nats_consumer_*` series but those of the consumer `ossv-find-builder`, without their `consumer_desc` ([Metrics and alerts](#metrics-and-alerts)). |
 | Secret `<n>-tailnet-authkey` (only with `tailnetAuthKey`) | `tailnetAuthKey`, under the key `TS_AUTHKEY`. |
 | ConfigMap `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' serve config, `serve.json`: the Service's port 4222 forwarded as TCP to `<serviceName>.<namespace>.svc.cluster.local:4222`, and its port 9020 to the session listener's own Service, `<n>-listener.<namespace>.svc.cluster.local:9020`. |
@@ -311,7 +311,7 @@ zone, held hard (`topology.kubernetes.io/zone`, `maxSkew: 1`, `DoNotSchedule`, `
 on a cluster with nodes in fewer than three zones a pod stays Pending rather than share a zone. A
 change of `users` rewrites `auth.conf` alone, which the reloader applies without restarting a
 server; while `authCallout` is set, only a change of a user's grant or name does, since a name is
-only a comment in `auth.conf` and keeps its key in `auth_users`. Three changes restart the hub
+only a comment in `auth.conf` and keeps its key in `auth_users`. Four changes restart the hub
 pods one at a time instead, each through an annotation on the pod template, since nats-server
 refuses to reload them: a change of `sessionUser` (a changed `no_auth_user`); a change of the
 file store's limit, `maxFileStoreGb` given or derived (a lower `max_file_store` is refused, and a
@@ -320,12 +320,40 @@ and, while `authCallout` is set, a change of the callout's lines (`core.Authoriz
 the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag), which a
 change of `authCallout`, of `privateProjects`, of the keys in `users`, a user added or removed
 among them, or of the session listener's key, its move between a seed and `natsAudience` included,
-makes (`auth_users` lists every user's key, and a listener with `natsAudience` has none).
+makes (`auth_users` lists every user's key, and a listener with `natsAudience` has none); and a
+change to any value of the rendered WebSocket block (its annotation is the SHA-256 of that block).
 [A reload, not a replacement](docs/nats-hub.md#a-reload-not-a-replacement) says why a change of
 the ping lines or the server tag, either of which nats-server can reload, rolls the pods too.
 The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's ConfigMap
 `<n>-config`, so Pulumi applies it only once the ConfigMap holding the new `nats.conf` and
 `auth.conf` is applied, and every restarted pod starts on them.
+
+With `websocket`, the existing Secret `websocket.tlsSecretName` in the hub namespace holds
+`tls.crt` and `tls.key` for `websocket.hostname`, trusted by outside clients.
+NATS terminates TLS on port 8080 at `/`; the deployment supplies a private DNS record and a
+VPC-only TCP load balancer on port 443, selecting the hub's `podSelector` and targeting port 8080.
+The component creates no load balancer. Its policy permits connections to 8080 from any source,
+including other pods in the cluster, so the load balancer works whether GKE preserves or translates
+the source. The callout authenticates those connections; the policy does not open port 4222.
+NATS closes a connection on port 8080 that sends no complete HTTP request within two seconds, but
+each request restarts that clock and a request that fails to upgrade leaves the connection open, so
+a peer that sends a failed upgrade more often than every two seconds holds a connection open for as
+long as it keeps sending. `max_connections` counts only upgraded clients, so it does not count those
+connections either.
+NATS is configured with `websocket.advertise` set to `<hostname>:443`, but
+`cluster.no_advertise` suppresses peer URLs in client INFO.
+Outside clients must reconnect to their configured `wss://<hostname>:443/` and ignore discovered
+cluster URLs; they cannot rely on NATS advertising that name.
+With `websocket`, every configured static NKey user is limited to the `STANDARD` connection
+type, so it can use TCP but cannot authenticate over WebSocket. WebSocket clients authenticate
+through the callout, which may admit service identities as well as sessions.
+With `sessionUser`, NATS's WebSocket `no_auth_user` names that user but its allowed connection
+types exclude WebSocket; anonymous TCP keeps the session fallback and anonymous WebSocket CONNECT
+is refused. Without `sessionUser`, neither listener has that fallback.
+Changing or removing `websocket` rolls the pods because nats-server cannot reload its listener
+settings; certificate contents are watched by the chart's reloader.
+While enabling WebSocket, a container that restarts after the ConfigMap changes but before its pod
+is replaced can fail to start because the old pod has not mounted the certificate Secret yet.
 
 ### Inputs
 
@@ -338,6 +366,7 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
+| `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
@@ -347,8 +376,9 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
 | `users` | none | The NATS server's nkey users, as `gcp:NatsHub`'s are (see [The hub's users](docs/nats-hub.md#the-hubs-users)). At least one is required unless the hub runs a session listener, which with a seed is a user of its own. A listener with `natsAudience` is no user, and the `authCallout` it needs names its `serviceUser` among `users`. |
-| `sessionUser` | unset | `name` and `nkey`, the user a client presenting no credential becomes, granted `SessionPermissions()`, as for `gcp:NatsHub`. |
-| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](docs/nats-hub.md#the-auth-service)). The session listener, `listener` or `tailnet.listener`, stays beside it. With a seed the listener connects as a user with a stored seed, whose key is in `auth_users`, so it never reaches the auth service, and `privateProjects` refuses it; with `natsAudience` it connects through the auth service by a projected token of its own ServiceAccount, and the hub renders no user for it ([The session listener](#the-session-listener)). While `sessionUser` is set, a client presenting no credential still becomes the session user past the auth service. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` by the server tag ([NATS authorization](#nats-authorization)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag, so a change to `authCallout`, to the keys of `users` or the listener's key while it is set, the listener's move between a seed and `natsAudience` among them, to `privateProjects`, or to the ping lines rolls the hub pods ([why](docs/nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone does not roll them. Unset, the hub renders exactly what it rendered before callouts existed. |
+| `sessionUser` | unset | `name` and `nkey`, the user a TCP client presenting no credential becomes, granted `SessionPermissions()`, as for `gcp:NatsHub`. With `websocket`, it cannot connect over WebSocket. |
+| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](docs/nats-hub.md#the-auth-service)). The session listener, `listener` or `tailnet.listener`, stays beside it. With a seed the listener connects as a user with a stored seed, whose key is in `auth_users`, so it never reaches the auth service, and `privateProjects` refuses it; with `natsAudience` it connects through the auth service by a projected token of its own ServiceAccount, and the hub renders no user for it ([The session listener](#the-session-listener)). While `sessionUser` is set, a TCP client presenting no credential still becomes the session user past the auth service. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` by the server tag ([NATS authorization](#nats-authorization)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag, so a change to `authCallout`, to the keys of `users` or the listener's key while it is set, the listener's move between a seed and `natsAudience` among them, to `privateProjects`, or to the ping lines rolls the hub pods ([why](docs/nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone does not roll them. Unset, the hub renders exactly what it rendered before callouts existed. |
+| `websocket` | unset | Enables TLS WebSocket beside TCP. Required fields: `hostname`, a DNS name such as `nats.internal.example`, and `tlsSecretName`, the existing TLS Secret's name in the hub namespace. Requires `authCallout`; the component configures `hostname:443` as NATS's WebSocket advertise address. |
 | `privateProjects` | `false` | The deployment may make a Dispatch project private, as for `gcp:NatsHub`: refused without `authCallout`, beside `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the session listener (`listener` or `tailnet.listener`) with a seed, whose user connects by a stored seed, beside a `tailnet.listener` with `natsAudience` and no `clientNamespaces`, naming `tailnet.listener`, since that listener serves `/v1` with no credential and answers every project's sessions and messages to every caller the tailnet hosts forward, when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant, and beside `monitorNamespaces`. A listener with `natsAudience` that requires every caller's token, the hub's own `listener` or a `tailnet.listener` with `clientNamespaces`, is taken. Set, the chart waits on the hub pods' NetworkPolicy, so no pod takes the server tag, by reload or by restart, before the policy that closes the monitoring port, 8222, is applied. Nothing orders its removal, so turn it off only after every project is public again, and give `monitorNamespaces` back only in a later apply, after the removal has restarted every hub pod on the untagged lines (see [The auth service](docs/nats-hub.md#the-auth-service)). |
 | `routeAuthorization` | unset | The routes' credential: `secretName` and `secretKey`, an existing Kubernetes Secret in `namespace` and its key, holding the route password, which the component names by reference and never reads; and `stage`, `env`, `routes` or `authorization`, each one apply after the one before it has finished. `env` gives the nats container `NATS_ROUTE_PASSWORD` and `NATS_ROUTE_URLS` and rolls the pods, `routes` names `$NATS_ROUTE_URLS` as `nats.conf`'s cluster routes, and `authorization` names the user `route` and `$NATS_ROUTE_PASSWORD` as its authorization, each applied by the reloader. The password holds letters and digits only, a letter first, and at least 32 characters. Change `secretKey` only together with `stage: env`. Unset, routes carry no credential, as before. See [Route authorization](docs/nats-hub.md#route-authorization). |
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener. Beside `authCallout` it connects by its seed and skips the callout, or, with `natsAudience`, by its projected token through the auth service, as `tailnet.listener` does. |
@@ -367,9 +397,10 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, an entry of any of the three namespace lists, a user's `machineId`,
-  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
-  `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
+  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists, a
+  user's `machineId`, `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s
+  `secretName`, `secretKey` and `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`,
+  `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
   `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
@@ -387,6 +418,9 @@ input:
 - a `natsReplicas` outside 1 to 3, and a `natsReplicas` without a session listener (`listener` or
   `tailnet.listener`), which alone takes it;
 - a `streamMaxBytes` below 1;
+- a `notificationsRetention` other than `limits` or `interest`, the empty string included, and a
+  `notificationsRetention` without a session listener (`listener` or `tailnet.listener`), which
+  alone takes it;
 - a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or, with `streamMaxBytes`, below the store
   that limit needs (see [Sizing](#sizing)), naming both inputs; a `diskSizeGb` at or below the
   `maxFileStoreGb` it gives by default;
@@ -643,10 +677,11 @@ Three more objects carry that pod:
 The listener runs as machine `<l>.machineId`, `tailnet.serviceName` by default with `tailnet` and
 required without it, and binds `0.0.0.0`, the address its own Service reaches it at. It connects
 to NATS at `serviceUrl` with `ENVOY_ALLOW_REMOTE_NATS=1`.
-`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` are set exactly when `natsReplicas` and
-`streamMaxBytes` are. `ENVOY_SENDER_MESSAGES_PER_MINUTE` and `ENVOY_SENDER_MESSAGE_BURST` are set
-exactly when `<l>.senderMessagesPerMinute` and `<l>.senderMessageBurst`
-are ([The listener's sender limit](#the-listeners-sender-limit)). Setting, changing or removing
+`ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES` and `ENVOY_NOTIFICATIONS_RETENTION` are set exactly
+when `natsReplicas`, `streamMaxBytes` and `notificationsRetention` are.
+`ENVOY_SENDER_MESSAGES_PER_MINUTE` and `ENVOY_SENDER_MESSAGE_BURST` are set exactly when
+`<l>.senderMessagesPerMinute` and `<l>.senderMessageBurst` are
+([The listener's sender limit](#the-listeners-sender-limit)). Setting, changing or removing
 either changes the pod's environment, so the update rolls the pod as above. `ENVOY_CONSUMER_NAMES`
 is set exactly when `<l>.consumerNames` is, and a change to it rolls the pod the same way
 ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
@@ -2004,6 +2039,8 @@ The listener never lowers a deployed limit, so listeners with different limits l
 Before registering any resources, the component refuses `natsReplicas` outside 1 to 5 and `streamMaxBytes` below 1.
 An unset input renders no environment variable: the replica count defaults to one copy, and the listener sets no byte limit, leaving a deployed stream's limit unchanged.
 Both inputs are independent of `natsInCluster`.
+
+Dispatch takes no `notificationsRetention`: the listener beside Dispatch holds no retention durable and leaves the stream's retention to the session listener (`gcp:ClusteredNatsHub`'s `notificationsRetention`).
 
 `senderMessagesPerMinute` and `senderMessageBurst` are the listener's sender limit
 ([The listener's sender limit](#the-listeners-sender-limit)): `ENVOY_SENDER_MESSAGES_PER_MINUTE`
@@ -5270,7 +5307,7 @@ it logs each way a held stream or durable differs from its row and uses it as th
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
-  --token-file /var/run/secrets/topology/token --admit-wait 15m
+  --token-file /var/run/secrets/topology/token --admit-wait 15m --placement-wait 15m
 envoy-infra topology check --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token
 envoy-infra topology list --json
@@ -5304,8 +5341,15 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
-When a run's only failure is a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers for a moment after a member's route pool registers again, `apply` runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one nats-server STATSZ interval and one pause (`peerOfflineWait` in `infra/topology/command.go`), a bound that holds for any pause longer than one run. It logs each such answer with the time on stderr, prints each item made once, and past that wait exits 1 with the answer.
-"No suitable peers" for any other reason, every other failed request, and that answer beside another refusal end `apply` at once.
+`apply` runs again after each pause of 1 second, a chosen length, while every failure of a run is one of three:
+a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers after a member's route pool registers again until that member's next STATSZ reaches the meta leader and while a member is down;
+a request answered `JetStream system temporarily unavailable` (error code 10008), as a hub answers while it elects a leader, which a member that comes back after more than one election timeout makes it do;
+or a read of a stream that no member answers within its bound of 5 seconds while `apply`'s own context lasts, which the same election can leave, since a member that still knows a leader and holds no assignment of the stream leaves the read to that leader.
+It runs again until a run is taken or fails another way, `--placement-wait` passes, or the command gets SIGINT or SIGTERM.
+It keeps no span of its own: the member's STATSZ comes when the member's load lets it, and the election ends when the members choose a leader; the topology user can read neither, nor cause the STATSZ, since its grant names no `$SYS` subject and no account but the system account imports nats-server's STATSZ ping.
+It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
+A member that knows no leader answers a create or an update `temporarily unavailable` while the leader chosen next can still make it, so `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
+"No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
@@ -5325,6 +5369,11 @@ On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the wait expires.
 At the bound it exits with the last refusal.
 Any other connection error ends the command immediately, and cancellation ends an admission wait.
+
+`--placement-wait <duration>` bounds `apply`'s wait on those answers, from its first such answer, and defaults to `0`, no bound of its own, unlike `--admit-wait`'s `0`.
+With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
+`check` refuses the flag.
+
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
@@ -6530,7 +6579,7 @@ After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 calls of the session consumers, one durable pull consumer per session named `s-<session id>` in the
 default fixed naming mode and `session~<random>` in the fresh one (`bus.SessionConsumers`), on any
 consumer of the stream: `$JS.API.CONSUMER.CREATE` (with and
-without a filter subject in its subject), `INFO`, `DELETE` and `MSG.NEXT` on
+without a filter subject in its subject), `INFO`, `DELETE`, `MSG.NEXT`, `PAUSE` and `RESET` on
 `ENVOY_NOTIFICATIONS.*`, the acknowledgements `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's
 consumer list `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying
 every session at once reads instead of one info per session (a grant without it costs that
@@ -6543,13 +6592,18 @@ own durable alone; the server refuses its consumer calls, so it refuses every re
 asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
+`PAUSE` and `RESET` are a relay's hand-over calls: a pause holds the consumer's deliveries while
+the old relay's pull request can still reach the server, and a reset gives back what the old
+relay took. nats-server answers `RESET` from v2.14.0 on. No listener of this release sends either;
+the grant holds them first because a listener keeps the grant it connected with until it
+reconnects, so every hub renders them before a listener that sends them connects.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
+Then in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
@@ -6566,6 +6620,17 @@ production connection holds it, and the cutover's window requires that no host l
 or after it, so a host listener never meets a converted bucket and its durable is never
 converted. A read it may not make would only have the server log a permissions violation at each
 start and connect. The listener refuses `ENVOY_CONSUMER_NAMES=fresh` beside that role.
+
+After the selection-bucket calls come those on `envoy_consumer_repairs`, the bucket of the claims under
+which a listener repairs a session consumer past the stream's end in the fixed naming mode
+(`natsgrant.ConsumerRepairs`): the bucket's create, `$JS.API.STREAM.INFO` and
+`$JS.API.STREAM.CREATE` on `KV_envoy_consumer_repairs`, with no update, so no listener changes a
+bucket another made; the leader read of a key's last message and the walk over a session's keys,
+`$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs`, which only the stream's leader answers; and
+the claims' writes to `$KV.envoy_consumer_repairs.>`, each a publish that expects the key's last
+sequence. They hold none of nats.go's other key-value calls (a direct get, a watcher's consumer).
+No listener of this release makes these calls. The edge grant holds them all but the bucket's
+create, so an edge listener writes claims only in a bucket a full listener made.
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
@@ -6769,7 +6834,7 @@ What the lists do not hold back:
 - The session consumers' calls name the consumer by `*`, since each session's consumer is named
   for its session. A NATS wildcard matches a whole token and a consumer name is one token, so no
   permission can hold these calls to the edge's own consumers. The edge can create, update,
-  delete, read and pull any consumer of the stream, every other listener's durable, Dispatch's
+  delete, read, pull, pause and reset any consumer of the stream, every other listener's durable, Dispatch's
   and every session's consumer among them. By updating another listener's durable it can take
   that listener's push deliveries, and a consumer it creates on any filter reads any stored
   message, another project's Dispatch event among them.
@@ -6935,7 +7000,7 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`ossv-find-consumers`, `topology`, `consumer-age`, `capture-read` and `proof-frontier` entries of
 `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
 user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
@@ -6947,14 +7012,18 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
-most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). A verification
+workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
+`capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
+prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
+`clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
+must be allowed to read message bodies from the whole notification stream. List at most one
+`proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
-answered with `natsgrant.ClickHouse`. A client asks for a
-`stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`, which
-`natscred.StepDown` presents) and for an entry of every other kind with the user `service`. The
-user selects one entry when an account has both a `stepdown` entry and one entry of another kind.
+answered with `natsgrant.ClickHouse`. The CONNECT user selects the grant for the account's
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
+`service` for the other service entries.
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -7073,13 +7142,10 @@ notification stream serves every project, so the grant cannot be held to project
 entry takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-`
 at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
-connect and each renewal probe) beside its platform token, and the user `service` never reaches
-one. So one account may be named in a `stepdown` entry and in one entry of another kind, a
-`jsread` entry among them, the user `service` reaching the other, and each connection holds one
-entry's grant, never both; a token whose account has no entry for the user it sent is refused
-`service_not_listed`. Two `stepdown` entries of one account, or two of its entries of other kinds,
-are refused at the broker's start, naming both. The deployment's `hub-stepdown` must connect as
-the user `stepdown`.
+connect and each renewal probe) beside its platform token. An account can have separate
+`stepdown`, `capture-read` and `service` entries. Each connection gets only the grant
+selected by its CONNECT user. A connection gets a refusal if the account has no entry for that
+user. Duplicate entries for the same account and CONNECT user are refused at broker startup.
 
 `natsgrant.OSSVFind()` is the grant of the OSS Verify find-index runner, which reads GitHub push
 events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS`
@@ -7600,7 +7666,11 @@ reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
-Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
+Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag. Under `go test`
+the tests build the envoy-infra plugin they run themselves. Under Bazel they run the plugin
+binary Bazel builds for them,
+`//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live`, from
+their runfiles, and fail without it.
 
 CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
 `core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of
