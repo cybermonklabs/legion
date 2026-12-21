@@ -1461,7 +1461,9 @@ Otherwise it removes nothing and fails the run, naming each row that differs or 
   In the exercise it runs minutes after `W` stopped, while a row of the `W` process the seeds killed has beaten within the legacy window (10 minutes, `store.OwnerLockLegacyWindow`), so its retention keeps version 8; `forced-retention` covers the retention that comes once the window has aged.
 
 - `forced-retention`, with `--base-commit` naming `B`: the `forced` pass, once the legacy window has aged.
-  Once `H` stops, the test waits until no registry row of a build that records no display tree version, as `W` records none, has beaten within the window, which no process beats meanwhile; it fails naming any other work that came due while it waited.
+  Once `H` stops, the test waits until no registry row has beaten within the window, which no process beats meanwhile: then no row of a build that records no display tree version, as `W` records none, keeps retention at version 8.
+  It waits for every build's rows, `H`'s among them, because the window and the registry's prune age are both ten minutes: each row the seeds' killed processes left is then one the image's first prune deletes, so none comes due for the prune inside a window of the image's, whose wait is bounded from its start.
+  It fails naming any other work that came due while it waited.
   The image's pass then retains as it does in a recovery long after `W` stopped: it deletes the trees and the cursor of each version below its bound, main's own cache retention (`retainBoundQuery`, `texttreefill.go:825-846`).
   Before the image starts, the test reads the bound that `retainBoundQuery`, run as the test's copy of it, answers for the image, and the rows of `text_trees` and `text_tree_rebuild` below that bound.
   It reads the rows that hold the texts of those trees, from every row the fill reads, and the display read that answers each (`Dispatch-Trees: 1`): a comment's and an ask's own read, a document version's, and the lens catalogue's, which answers each lens kind's words and its constraints' texts.
@@ -1520,7 +1522,7 @@ It holds the image's startup to that expectation (`recoveryJudgeStartup`), and w
 
 ### The rehearsal drive
 
-With `--role rehearsal`, and only with it, the launcher takes `--base-commit` (`B`), `--enforcement-commit` (the commit whose identifier refusals the image reverts), `--target-commit` (the main `T` the image reverts them from), `--p-commit` (the enforcing build the same after-merge check runs) and `--rehearsal-parts`.
+With `--role rehearsal`, and only with it, the launcher takes `--base-commit` (`B`), `--enforcement-commit` (the commit whose identifier refusals the image reverts), `--target-commit` (the main `T` the image reverts them from), `--p-commit` (the enforcing build the same after-merge check runs) and `--rehearsal-parts`; `--fill-pass forced-retention`, with `--role recovery` alone, also takes `--base-commit`, the `B` whose retention the image's is held to, which must be an ancestor of `--head-commit`.
 The Job then also drives the rehearsal image itself, in a second container of that image, `rehearsal`, which runs the test binary the harness compiles from the head: `TestIdentifierRefusalsRehearsalLive` in mode `rehearsal`, beside its no-live-input controls.
 Its target role, `Rehearsal`, runs the image's own `/usr/local/bin/envoy-dispatch` and `/usr/local/bin/envoy-listener` as the test's children, so each of its processes keeps the `/proc` executable, clock, database and health checks every role gets, and the test refuses the role where its executable is any other file.
 `B` is the baseline, built from its own source, beside the issuer, broker, listener proxy, NATS, GitHub and S3 stand-ins every stack uses.

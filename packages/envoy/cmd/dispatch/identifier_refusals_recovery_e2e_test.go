@@ -5631,23 +5631,30 @@ const recoveryRetainBoundQuery = `
 	  then fallback.version end)
 	  from fallback`
 
-// recoveryAgeLegacyWindow waits, once H has stopped and before R starts, until no registry row
-// keeps retention at the older versions (recoveryLegacyRows): the row of the W process the seeds
-// killed ages past the legacy window, as every row of W has in a recovery long after W stopped. No
-// process beats meanwhile, so the window stays aged. It fails naming how many rows still keep it
-// once the window and a minute have passed, and names any work that came due while it waited, which
-// R's startup would take up, but the prune of the rows it aged, which R's startup may make. It adds
-// the step, labelled label, to record.
+// recoveryAgeLegacyWindow waits, once H has stopped and before R starts, until no registry row has
+// beaten within the legacy window: then none keeps retention at the older versions
+// (recoveryLegacyRows), as no row of W does in a recovery long after W stopped. It waits for the
+// rows of every build, H's among them, because the window and processes.PruneAge are both ten
+// minutes: each row the seeds' killed processes left is then one R's first prune deletes, so none
+// comes due for the prune inside a window of R's, whose drain (recoveryDrainBound) is bounded from
+// the wait's start. No process beats meanwhile, so the window stays aged. It fails naming how many
+// rows still beat within it once the window and a minute have passed, and names any work that came
+// due while it waited, which R's startup would take up, but the prune of the rows it aged, which R's
+// startup may make. It adds the step, labelled label, to record.
 func recoveryAgeLegacyWindow(t *testing.T, pool *pgxpool.Pool, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, label string) {
 	t.Helper()
 	ctx := context.Background()
 	began := time.Now()
-	r4PreparedPoll(t, label+": no registry row keeping display tree retention at the older versions", recoveryLegacyWindow+time.Minute, func() (string, bool) {
-		var held int64
+	r4PreparedPoll(t, label+": no registry row that beat within the legacy window", recoveryLegacyWindow+time.Minute, func() (string, bool) {
+		var held, beat int64
 		if err := pool.QueryRow(ctx, recoveryLegacyRows, recoveryLegacyWindow.Seconds()).Scan(&held); err != nil {
 			t.Fatalf("%s: read the registry: %v", label, err)
 		}
-		return fmt.Sprintf("%d rows of a build with no recorded display tree version beat within %s", held, recoveryLegacyWindow), held == 0
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM server_processes WHERE heartbeat_at > now() - make_interval(secs => $1)`,
+			recoveryLegacyWindow.Seconds()).Scan(&beat); err != nil {
+			t.Fatalf("%s: read the registry: %v", label, err)
+		}
+		return fmt.Sprintf("%d rows beat within %s, %d of them of a build with no recorded display tree version", beat, recoveryLegacyWindow, held), beat == 0
 	})
 	work := slices.DeleteFunc(slices.Clone(recoveryOwedWork), func(entry struct{ work, count string }) bool { return entry.work == recoveryPruneOwedWork })
 	owed, err := identifierReadOwed(ctx, pool, work)
@@ -5662,7 +5669,7 @@ func recoveryAgeLegacyWindow(t *testing.T, pool *pgxpool.Pool, in recoveryInputs
 		t.Fatalf("%s: read the database's clock: %v", label, err)
 	}
 	record.add(t, in.EvidenceDir, report, recoveryFillStep{Label: label, Action: "aged", DatabaseNow: now})
-	t.Logf("%s: waited %s for no registry row to keep display tree retention at the older versions", label, time.Since(began).Round(time.Second))
+	t.Logf("%s: waited %s for no registry row to have beaten within the legacy window", label, time.Since(began).Round(time.Second))
 }
 
 // recoveryRetentionTables are the tables display tree retention deletes from: the trees of the
