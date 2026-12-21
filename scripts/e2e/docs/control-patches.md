@@ -48,5 +48,8 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `start-without-fenced-write` | `//packages/daemon/internal/agentsession/executor:control_simulation_start_without_fenced_write` |
 | | `act-before-saving`, `rerun-in-doubt` | `//packages/daemon/internal/agentsession/driver:control_simulation_*` |
 | | `result-after-cancel` | `//packages/daemon/internal/core/agentsession:control_simulation_result_after_cancel` |
+| [`packages/daemon/internal/agentsession/e2e/controls.sh`](../../../packages/daemon/internal/agentsession/e2e/controls.sh) | `driver-ignores-record`, `driver-keeps-history`, `driver-reads-whole-log` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_*` |
+
+The harness's patches sit beside `controls.sh` under `packages/daemon/internal/agentsession/e2e/controls/`, outside the directories the inventory reads, so the inventory does not count them; each has its control test all the same.
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.

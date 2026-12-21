@@ -1,0 +1,19 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -22,6 +22,8 @@
+ // releaseBound bounds the Release a leaving session sends, also when the driver shuts down.
+ const releaseBound = 5 * time.Second
+ 
++var kept []*session
++
+ // session is one session this driver holds the lease of: the core's State and what the driver
+ // needs to carry out its effects, rebuilt from the log on each acquire and dropped on release.
+ type session struct {
+@@ -139,6 +141,7 @@
+ 		}
+ 		if s.idle() {
+ 			if d.leave(e) {
++				kept = append(kept, s)
+ 				return nil
+ 			}
+ 			// leave took a kick that may name an event this loop has not read.

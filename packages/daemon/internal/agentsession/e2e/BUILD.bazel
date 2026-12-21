@@ -1,0 +1,108 @@
+load("//bazel/controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# The long tests, each a part of its own with a deadline of its own.
+# keep
+STEP_TESTS = ["TestStepOverhead"]
+
+# keep
+MEMORY_TESTS = ["TestDriverMemory"]
+
+go_test(
+    name = "e2e_test",
+    srcs = [
+        "acp_test.go",
+        "footprint_test.go",
+        "model_test.go",
+        "recovery_test.go",
+        "rig_test.go",
+        "smoke_test.go",
+        "turn_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(STEP_TESTS + MEMORY_TESTS),
+    ],  # keep
+    # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legion-toolwrap",
+        "//packages/daemon/internal/agentsession/e2e/historyfixture",
+        "//packages/daemon/internal/agentsession/e2e/mockmodel",
+    ],  # keep
+    deadline = 900,  # keep
+    env = {
+        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+        "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# In each mode, one after the other: 1,050 model steps, each starting a tool under legion-toolwrap,
+# and a 200 MiB history fixture. 869 s for both modes on a pod at load 9 to 15 on 4 CPUs.
+# keep
+go_test_part(
+    name = "e2e_steps_test",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(STEP_TESTS),
+    ],
+    deadline = 2700,
+)
+
+# 1,000 sessions, settled idle readings, 8 turns held on a tool and 8 in a model call, and three
+# history fixtures in each mode, the two modes at once: 761 s on a pod at load 15 to 20 on 4 CPUs.
+# keep
+go_test_part(
+    name = "e2e_memory_test",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(MEMORY_TESTS),
+    ],
+    deadline = 2400,
+)
+
+# The control patches controls.sh runs against the driver, each applied to a copy of the driver
+# package and the copy compiled (bazel/controls.bzl), so a change to the driver that breaks a
+# patch fails here, naming the control.
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_record",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-record.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_keeps_history",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-keeps-history.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_reads_whole_log",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-reads-whole-log.patch",
+)
