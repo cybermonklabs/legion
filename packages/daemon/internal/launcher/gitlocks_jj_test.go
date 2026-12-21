@@ -81,7 +81,7 @@ func newJJCloneUnder(t *testing.T, root string) *jjClone {
 	}
 	// Nothing of the process that runs the tests reaches these commands: no workspace, no
 	// repository, no remote, no credential and no configuration but a home of this row's own
-	// (fixtureenv.Isolated, docs/testing.md). Each of them names the directory it runs in for the
+	// (fixtureenv.Isolated, docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md). Each of them names the directory it runs in for the
 	// same reason, since jj searches upward from the directory it is started in for the closest
 	// .jj and a command with none would open the workspace the test process stands in.
 	run := fixturegit.Isolated(t, home)

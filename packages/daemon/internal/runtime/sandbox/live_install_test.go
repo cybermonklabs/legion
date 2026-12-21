@@ -198,7 +198,7 @@ func expand(rule authzv1.ResourceRule) []string {
 }
 
 // planGrants is the Stage 4 plan's Task 4.4 grant set, with the Service reads the repository
-// cache's check needs (docs/kubernetes.md "RBAC the Go daemon needs") and the self-review endpoints
+// cache's check needs (docs/kubernetes/rbac-the-go-daemon-needs.md "RBAC the Go daemon needs") and the self-review endpoints
 // every authenticated user has.
 func planGrants(ns, grant string) bool {
 	everywhere := []string{

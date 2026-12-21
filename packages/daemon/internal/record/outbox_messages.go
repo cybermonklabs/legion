@@ -22,7 +22,7 @@ import (
 // HookPrompts, when set, makes the message the one that names the undelivered hook prompts to one
 // role of the issue (UndeliveredHookPrompts), and Body is the text the daemon rendered from it at
 // its last write. A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so a rollback strips it first (docs/kubernetes.md, "Rolling back the
+// (DisallowUnknownFields), so a rollback strips it first (docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md, "Rolling back the
 // release that names undelivered hook prompts on the issue"); Body then posts as it stands.
 type MessagePost struct {
 	Body        string                  `json:"body"`

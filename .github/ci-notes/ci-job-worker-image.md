@@ -31,7 +31,7 @@ Main's published image comes from `release.yaml`'s call of worker-image.yaml, wh
 ## Why the image target leaves out daemon test files and testdata
 
 The image target `//packages/daemon:worker_image` holds packages/daemon, packages/envoy and packages/pi-legion by their `context_tree` aggregates, and packages/contracts and the tools packages `legion-carry` builds from by their `context_files` filegroups.
-`bazel/tree-aggregates.sh` writes the aggregates, and the Go macros of `bazel/go/defs.bzl` declare each Go package's `context_files`.
+The `all_files()` macro of `bazel/go/defs.bzl`, which every package calls, declares each package's `context_files` and `context_tree`, so a package added under one of those directories is in its `context_tree` with no other edit.
 A package's `context_files` is every file of it but its Go test files and its testdata (`CONTEXT_EXCLUDED`: `**/*_test.go`, `**/testdata/**`).
 So a change to only daemon or tools Go test files, or only files under a directory named `testdata`, reaches no data of the image target, and no leg builds the image for it.
 The root `.dockerignore` drops the same kinds of file from the build's context.

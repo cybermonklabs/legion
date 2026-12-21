@@ -5,7 +5,7 @@ description: |
   approval request. It reports gaps, false or unsupported claims, and build detail written as a
   requirement, each with its evidence.
 # @oracle is the deployment's `oracle` model role. The daemon starts only when the operator's
-# settings give this agent a model (docs/kubernetes.md, "Operator configuration").
+# settings give this agent a model (docs/kubernetes/operator-configuration.md, "Operator configuration").
 model: ["@oracle"]
 # bash lets the agent check a claim about live state. Its text holds it to commands that read,
 # because Oh My Pi has no command limit for one agent.

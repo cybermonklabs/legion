@@ -24,7 +24,7 @@ import (
 // names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
 // run beside the others, each of which says why in a `Not parallel:` comment on its first line: it
 // changes something the whole process shares, it is a helper process that exits the binary, or it
-// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing.md says
+// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md says
 // which). Those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test that
 // does neither.
 // Each parallel test clones a database and boots daemons whose pools hold up to four connections
