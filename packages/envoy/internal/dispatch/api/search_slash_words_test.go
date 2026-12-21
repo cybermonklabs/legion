@@ -189,14 +189,8 @@ func TestAQuotedPhraseFindsOnlyAnItemThatWritesIt(t *testing.T) {
 			}
 		}
 	}
-	var created struct {
-		Key string `json:"key"`
-	}
-	response := createIssueUnder(t, handler, project, "Then bravo charlie came along", "", nil)
-	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &created) != nil || created.Key == "" {
-		t.Fatalf("create the issue that writes the phrase: status=%d body=%s", response.Code, response.Body.String())
-	}
-	writer := created.Key
+	writer := createdIssue(t, "create the issue that writes the phrase",
+		createIssueUnder(t, handler, project, "Then bravo charlie came along", "", nil)).Key
 	for _, mode := range modes {
 		body := search(`"bravo charlie"`, mode)
 		got := slashWordsResultIDs(body)
