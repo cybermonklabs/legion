@@ -1612,7 +1612,11 @@ theorem reconcile_technical_reads_suffix (st : Stepping) (before : State) (e : E
   rw [hr, hf, List.append_assoc]
 
 
-/-- The composed loader copies only table entries of the work-only kind into `TechnicalReads`. -/
+/-- The composed loader copies only table entries of the work-only kind into `TechnicalReads`.
+Otherwise reconciliation can mistake an ordinary step entry for an orphan and moot it.
+`TestTheComposedLoaderReadsOnlyTheIssuesTechnicalReadEntries` passes with the filter
+(`daemon-go-twz2m`) and fails on the ordinary entries when only the kind guard is removed
+(`daemon-go-7v6w4`), with the issue-subject check left in place. -/
 def LoadedTechnicalReads (before : State) : Prop :=
   ∀ ref ∈ before.technicalReads, ref.kind = ObligationTechnicalRead
 
