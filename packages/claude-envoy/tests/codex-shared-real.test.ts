@@ -2174,20 +2174,16 @@ async function togetherThreads(home: Home) {
     const { entries } = serverEntries(home, aServer.parent)
     return threadServers.every((pid) => entries.some((entry) => entry.pid === pid && entry.live))
   }
-  // Real plugin servers write these files, so the wait polls them. Past the bound the prompts go
-  // all the same: the order check reads what was in place.
-  const waitedAt = Date.now()
-  let both = published()
-  while (!both && Date.now() < waitedAt + bound) {
-    await Bun.sleep(75)
-    both = published()
-  }
+  // Real plugin servers write these files, so the wait polls them, to the row's deadline. The
+  // order check needs both entries in place before the first prompts: if they never come, the case
+  // fails naming both servers, rather than prompt without them.
   const which = `thread servers ${threadServers.join(" and ")}`
-  console.log(
-    both
-      ? `live entries of ${which} after ${elapsed(waitedAt)} s`
-      : `no live entries of both ${which} after ${elapsed(waitedAt)} s; prompting all the same`,
-  )
+  const waitedAt = Date.now()
+  await untilAtGuard(`live entries of ${which}`, () => {
+    if (modelFailure !== undefined) throw modelFailure
+    return published()
+  })
+  console.log(`live entries of ${which} after ${elapsed(waitedAt)} s`)
   const [aTurn, bTurn] = await Promise.all([idle(a), idle(b)])
   await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
   const appServer = (await a.server()).parent
