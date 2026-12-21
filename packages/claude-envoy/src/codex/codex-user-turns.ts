@@ -28,6 +28,7 @@ import {
   type UserTurnRouterOptions,
 } from "../user-turn-router"
 import { HANDLED_ATTEMPTS_MAX, type UserTurnState } from "../user-turn-state"
+import { AdmissionUnknownError } from "./codex-admission"
 import type { CodexExpectedReceipt } from "./codex-agent-stream"
 import type { CodexInboxItem } from "./codex-inbox"
 
@@ -154,6 +155,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
       if ((await options.nativeAdmission?.ready()) === true) return undefined
       return CODEX_ADMISSION_REFUSAL
     } catch (error) {
+      // A claim store that cannot be read now says nothing of the hook: the frame or pass that
+      // asked comes again, and no refusal answers the Send meanwhile.
+      if (error instanceof AdmissionUnknownError) throw error
       return `${CODEX_ADMISSION_REFUSAL} Capability check: ${messageFor(error)}`
     }
   }

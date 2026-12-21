@@ -541,13 +541,16 @@ and does not register.
   Native `config/read` layers, not files discovered by the plugin, decide which trusted project
   and session settings override a profile; a disabled or untrusted project layer cannot erase
   the profile's disabling feature.
-  A missing, disabled, untrusted or unverifiable admission hook refuses a Send before acceptance,
-  with no queue or inbox handoff.
+  A missing, disabled or untrusted admission hook, or one whose configuration cannot be verified,
+  refuses a Send before acceptance, with no queue or inbox handoff.
   The live view immediately says it did not reach the agent and how to fix the hook.
   After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then
   resend any refused Send.
   The same refusal settles older accepted-but-unwritten reservations while the host lives.
   A Send the host already wrote is not refused: recovery posts its write receipt instead.
+  A claim store the server cannot read now, as one held past its read's 5 s wait, tells it
+  nothing of the hook or of the Send: the Send is neither refused nor queued, and its frame or the
+  next recovery pass asks again.
   A false capability verdict is cached for the actual host start and configuration fingerprint,
   and a hook/configuration/trust change invalidates it; a failed lookup is asked again at the
   next check.

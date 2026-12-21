@@ -45,6 +45,9 @@ const queuedPrompt = (item: CodexInboxItem): string =>
  * (`returnDropped`); a sweep looks at the inbox of every session a line still waits in, so a `/new`
  * that moves the session to another id while a line waits for the old one queues it for the new
  * one; and a sweep that fails is logged and tried again rather than ending the ones after it.
+ * A line a hook took whose claim store stays unreadable is the one write that does not settle on
+ * its own: no sweep can tell whether its hook handed the Send (`hookOutcome`), so it settles only
+ * at `stop()`, and holds every later frame back until then.
  */
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
@@ -165,8 +168,12 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   /** Where the hook that moved the line `name` of `waiter` to `taken/` stands. An ordinary notice
    *  is handed once moved. A Send is handed once its hook wrote its completion record or a native
    *  row holds it, and `dropped` where its hook died before either, since Codex throws away a
-   *  killed hook's text. An unreadable claim is no proof of loss: the Send then counts as handed. */
-  const hookOutcome = async (waiter: Waiter, name: string): Promise<HookTakeState> => {
+   *  killed hook's text. Undefined where the claim cannot be read now (`AdmissionUnknownError`,
+   *  as from a store busy past the read's wait): that is no proof that the hook handed the Send
+   *  or dropped it, so the line stays as it is for the next sweep to read. An error that lasts,
+   *  as from a store that cannot be opened, holds the line as long as it lasts, and each sweep,
+   *  every `pollMs` while a line waits, warns of it again. */
+  const hookOutcome = async (waiter: Waiter, name: string): Promise<HookTakeState | undefined> => {
     const messageId = waiter.item.dispatchMessageId
     if (messageId === undefined) return "handed"
     try {
@@ -175,9 +182,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       return (await options.nativeRow(waiter.sessionId, messageId)) ? "handed" : "dropped"
     } catch (error) {
       options.warn(
-        `whether a hook handed Codex message ${messageId} could not be read, so it counts as handed: ${messageFor(error)}`,
+        `whether a hook handed Codex message ${messageId} is not yet known, and is read again at the next sweep: ${messageFor(error)}`,
       )
-      return "handed"
+      return undefined
     }
   }
 
@@ -185,7 +192,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     for (const [name, waiter] of [...waiting]) {
       if ((await takenBy(waiter.directory, name)) !== "hook") continue
       const outcome = await hookOutcome(waiter, name)
-      if (outcome === "running") continue
+      if (outcome === undefined || outcome === "running") continue
       if (outcome === "dropped") {
         await returnDropped(waiter.directory, name)
         continue

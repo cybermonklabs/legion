@@ -1,6 +1,6 @@
 // This hook must remain synchronous: Codex 0.154.0 runs it before recording or sampling a prompt.
 import { z } from "zod"
-import { claimAdmission, hookHost, observeAdmissionHook } from "../src/codex/codex-admission"
+import { admitPrompt, hookHost } from "../src/codex/codex-admission"
 import { DISPATCH_MARKER, dispatchMessageId } from "../src/codex/codex-message-id"
 
 const stdin = await Bun.stdin.text()
@@ -32,10 +32,8 @@ try {
     sessionId: input.session_id,
     transcriptPath: input.transcript_path,
   }
-  const host = hookHost()
-  // A record of native execution, not a declaration: the server queues nothing without it.
-  observeAdmissionHook(options, host, input.cwd, pluginRoot)
-  if (messageId !== undefined && !claimAdmission(options, messageId, host)) {
+  // Every prompt records native execution, not a declaration: the server queues nothing without it.
+  if (!admitPrompt(options, hookHost(), input.cwd, pluginRoot, messageId)) {
     process.stdout.write(JSON.stringify({ continue: false, suppressOutput: true }))
   }
 } catch (error) {

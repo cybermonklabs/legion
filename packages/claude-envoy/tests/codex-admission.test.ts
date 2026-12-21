@@ -4,8 +4,11 @@ import * as fs from "node:fs"
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -13,6 +16,8 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
+import type { RenderInboundResult } from "@legion/envoy-client/delivery"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import {
   temporaryDirectories,
@@ -22,10 +27,12 @@ import type { Subprocess } from "bun"
 import shippedHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import * as codexAdmission from "../src/codex/codex-admission"
 import {
+  AdmissionUnknownError,
   admissionHeld,
   admissionHookCommand,
   admissionHookReady,
   admissionHookResolved,
+  admitPrompt,
   type CodexAdmission,
   claimAdmission,
   claimantAlive,
@@ -34,7 +41,6 @@ import {
   hostBypassesTrust,
   nativeAdmissionReady,
   nativeMessageRows,
-  observeAdmissionHook,
 } from "../src/codex/codex-admission"
 import type { NativeConfigLayer } from "../src/codex/codex-cli"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
@@ -46,8 +52,10 @@ import {
   messageIdsOf,
 } from "../src/codex/codex-message-id"
 import * as codexSession from "../src/codex/codex-session-record"
+import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import * as sessionIdentity from "../src/session-identity"
 import { processStarted } from "../src/session-identity"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
 import { codexHostExecutable } from "./codex-server-process"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -90,27 +98,23 @@ async function exitStatus(status: string, what: string): Promise<string> {
   return line
 }
 
-/** Starts the shipped tool hook as Codex runs it, a child of a process named `codex`, which lives
- *  on after the hook until `end`. `preload`, where given, is a module Bun loads into the hook
- *  first. The hook's exit status reaches `status` (`exitStatus`). */
-function startToolHook(
+/** Starts the shipped hook `hook` on `input` as Codex runs it, a child of a process named `codex`,
+ *  which lives on after the hook until `end`, with the plugin's state directory and `env`.
+ *  `preload`, where given, is a module Bun loads into the hook first. The hook's exit status
+ *  reaches `status` (`exitStatus`). */
+function startHook(
   options: CodexAdmission,
-  transcriptPath: string | null = options.transcriptPath,
-  preload?: string,
+  hook: "codex-tool-hook.ts" | "codex-admission-hook.ts",
+  input: Record<string, unknown>,
+  { preload, env = {} }: { readonly preload?: string; readonly env?: Record<string, string> } = {},
 ) {
   const directory = join(options.stateDirectory, `hook-${hookRun++}`)
   mkdirSync(directory)
-  const input = join(directory, "input.json")
+  const inputFile = join(directory, "input.json")
   const output = join(directory, "stdout")
   const errors = join(directory, "stderr")
   const status = join(directory, "status")
-  writeFileSync(
-    input,
-    JSON.stringify({
-      session_id: options.sessionId,
-      transcript_path: transcriptPath,
-    }),
-  )
+  writeFileSync(inputFile, JSON.stringify(input))
   const child = Bun.spawn(
     [
       codexHostExecutable(join(directory, "host")),
@@ -118,15 +122,15 @@ function startToolHook(
       'bun="$1" hook="$2" input="$3" output="$4" errors="$5" status="$6"; shift 6; "$bun" --smol "$@" "$hook" < "$input" > "$output" 2> "$errors"; echo $? > "$status"; read line',
       "codex",
       process.execPath,
-      join(import.meta.dir, "..", "hooks", "codex-tool-hook.ts"),
-      input,
+      join(import.meta.dir, "..", "hooks", hook),
+      inputFile,
       output,
       errors,
       status,
       ...(preload === undefined ? [] : ["--preload", preload]),
     ],
     {
-      env: { ...process.env, ...NO_TRANSPILER_CACHE, PLUGIN_DATA: options.stateDirectory },
+      env: { ...process.env, ...NO_TRANSPILER_CACHE, PLUGIN_DATA: options.stateDirectory, ...env },
       stdin: "pipe",
       stdout: "ignore",
       stderr: "ignore",
@@ -136,6 +140,8 @@ function startToolHook(
     output,
     errors,
     status,
+    /** The hook's `codex` process, the native host its claims name. */
+    host: child.pid,
     /** Ends the hook's `codex` process. */
     end: async (): Promise<void> => {
       child.stdin.end()
@@ -149,7 +155,10 @@ async function runToolHook(
   transcriptPath: string | null = options.transcriptPath,
   whileHostAlive?: () => void,
 ) {
-  const hook = startToolHook(options, transcriptPath)
+  const hook = startHook(options, "codex-tool-hook.ts", {
+    session_id: options.sessionId,
+    transcript_path: transcriptPath,
+  })
   try {
     expect(await exitStatus(hook.status, "the shipped tool hook to finish")).toBe("0")
     whileHostAlive?.()
@@ -195,7 +204,12 @@ process.exit = (code) => {
 }
 `,
   )
-  const hook = startToolHook(options, options.transcriptPath, preload)
+  const hook = startHook(
+    options,
+    "codex-tool-hook.ts",
+    { session_id: options.sessionId, transcript_path: options.transcriptPath },
+    { preload },
+  )
   let pid = 0
   try {
     await waitFor(async () => {
@@ -800,6 +814,109 @@ test("the shipped prompt hook stops only a marked prompt it cannot admit", async
   })
 })
 
+// Codex kills the admission hook at its 10 s timeout (`codex/hooks/hooks.json`) and lets the
+// prompt go on unclaimed. Another process holds the claim store: its write lock from before the
+// hook starts until 7.5 s on, and, from when the hook reads the rollout, a read for 4 s. The
+// hook's input comes 4 s late, as after a slow start-up. Each hold stays under the store's 5 s
+// `busy_timeout`, so no wait of the hook fails. The rollout is a pipe, so its read tells the
+// holder where the hook stands.
+test("a busy claim store costs the shipped prompt hook one wait: it claims a marked Send inside its 10 s timeout", async () => {
+  const options = setup()
+  rmSync(options.transcriptPath)
+  expect(Bun.spawnSync(["mkfifo", options.transcriptPath]).exitCode).toBe(0)
+  const plugin = admissionPlugin(options)
+  // The server's read makes the store, as before the session's first prompt.
+  expect(admissionHeld(options, "m")).toBe(false)
+  const store = join(options.stateDirectory, "codex-admission", "session.sqlite")
+  const input = join(options.stateDirectory, "input.json")
+  writeFileSync(input, JSON.stringify(markedPrompt(options)))
+  const script = join(options.stateDirectory, "holder.ts")
+  const held = join(options.stateDirectory, "held")
+  writeFileSync(
+    script,
+    `import { Database } from "bun:sqlite"
+import { closeSync, constants, openSync, writeFileSync } from "node:fs"
+const writer = new Database(${JSON.stringify(store)})
+const reader = new Database(${JSON.stringify(store)})
+writer.exec("BEGIN IMMEDIATE")
+writeFileSync(${JSON.stringify(held)}, "")
+const writeEnds = performance.now() + 7_500
+let readEnds = Number.POSITIVE_INFINITY
+while (writer.inTransaction || reader.inTransaction || readEnds === Number.POSITIVE_INFINITY) {
+  const now = performance.now()
+  if (writer.inTransaction && now >= writeEnds) writer.exec("ROLLBACK")
+  if (reader.inTransaction && now >= readEnds) reader.exec("ROLLBACK")
+  if (readEnds === Number.POSITIVE_INFINITY) {
+    try {
+      const rollout = openSync(${JSON.stringify(options.transcriptPath)}, constants.O_WRONLY | constants.O_NONBLOCK)
+      reader.exec("BEGIN")
+      reader.query("SELECT count(*) FROM claims").get()
+      readEnds = now + 4_000
+      closeSync(rollout)
+    } catch (error) {
+      if (error.code !== "ENXIO") throw error
+    }
+  }
+  Bun.sleepSync(5)
+}
+`,
+  )
+  const holder = Bun.spawn([process.execPath, script], { stdout: "ignore", stderr: "inherit" })
+  let hook: Subprocess<"ignore", "pipe", "pipe"> | undefined
+  try {
+    await waitFor(async () => {
+      if (holder.exitCode !== null) throw new Error("the holder ended before it held the store")
+      return existsSync(held)
+    }, "the holder to hold the store's write lock")
+    const started = performance.now()
+    hook = Bun.spawn(
+      [
+        codexHostExecutable(join(options.stateDirectory, "host")),
+        "-c",
+        '{ sleep 4; cat "$1"; } | "$2" "$3"',
+        "codex",
+        input,
+        process.execPath,
+        join(import.meta.dir, "..", "hooks", "codex-admission-hook.ts"),
+      ],
+      {
+        env: {
+          ...process.env,
+          ...NO_TRANSPILER_CACHE,
+          PLUGIN_DATA: options.stateDirectory,
+          PLUGIN_ROOT: plugin,
+        },
+        // Its own process group, so a failure can end the hook with its `codex` process.
+        detached: true,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [code, stdout, stderr] = await Promise.all([
+      hook.exited,
+      new Response(hook.stdout).text(),
+      new Response(hook.stderr).text(),
+    ])
+    const elapsed = performance.now() - started
+    expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" })
+    expect(elapsed).toBeLessThan(10_000)
+    const db = new Database(store)
+    try {
+      expect(db.query("SELECT message_id, pid FROM claims").all()).toEqual([
+        { message_id: "m", pid: hook.pid },
+      ])
+    } finally {
+      db.close()
+    }
+  } finally {
+    if (hook !== undefined && hook.exitCode === null) process.kill(-hook.pid, "SIGKILL")
+    await hook?.exited
+    holder.kill("SIGKILL")
+    await holder.exited
+  }
+})
+
 test("a declaration is not hook capability; native observation is bound to host and unchanged configuration", () => {
   const options = setup()
   const plugin = join(options.stateDirectory, "plugin")
@@ -813,13 +930,677 @@ test("a declaration is not hook capability; native observation is bound to host 
   writeFileSync(join(plugin, "dist", "codex-admission-hook.js"), "hook")
   writeFileSync(join(plugin, "hooks", "hooks.json"), JSON.stringify(shippedHooks))
   expect(admissionHookReady(options, host, cwd, plugin, process.env)).toBe(false)
-  observeAdmissionHook(options, host, cwd, plugin)
+  admitPrompt(options, host, cwd, plugin)
   expect(admissionHookReady(options, host, cwd, plugin, process.env)).toBe(true)
   expect(admissionHookReady(options, { ...host, started: "old" }, cwd, plugin, process.env)).toBe(
     false,
   )
   writeFileSync(config, "[features]\nhooks = false\n")
   expect(admissionHookReady(options, host, cwd, plugin, process.env)).toBe(false)
+})
+
+// The hook ran natively whatever its claim answers, so the server may queue the session's next
+// Send though this one's claim failed and the hook stopped its prompt.
+test("the prompt hook's record of its native run stands where its claim of a marked Send fails", () => {
+  const options = setup()
+  const plugin = admissionPlugin(options)
+  rmSync(options.transcriptPath)
+  expect(() => admitPrompt(options, host, options.stateDirectory, plugin, "m")).toThrow("ENOENT")
+  expect(admissionHookReady(options, host, options.stateDirectory, plugin, process.env)).toBe(true)
+  expect(admissionHeld(options, "m")).toBe(false)
+})
+
+/** The plugin's install directory, with the shipped hook manifest and a bundle of the hook. */
+function admissionPlugin(options: CodexAdmission): string {
+  const plugin = join(options.stateDirectory, "plugin")
+  mkdirSync(join(plugin, "hooks"), { recursive: true })
+  mkdirSync(join(plugin, "dist"), { recursive: true })
+  writeFileSync(join(plugin, "hooks", "hooks.json"), JSON.stringify(shippedHooks))
+  writeFileSync(join(plugin, "dist", "codex-admission-hook.js"), "hook")
+  return plugin
+}
+
+/** The admission hook's input for the session's marked prompt of the Send `m`. */
+function markedPrompt(options: CodexAdmission): Record<string, unknown> {
+  return {
+    prompt: dispatchPrompt("m", "words"),
+    session_id: options.sessionId,
+    transcript_path: options.transcriptPath,
+    cwd: options.stateDirectory,
+  }
+}
+
+/** Holds the session's claim store exclusively, as the prompt hook's transaction holds it, until
+ *  the answer is called. */
+function holdStore(options: CodexAdmission): () => void {
+  mkdirSync(join(options.stateDirectory, "codex-admission"), { recursive: true })
+  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  db.exec("BEGIN EXCLUSIVE")
+  return () => {
+    db.exec("ROLLBACK")
+    db.close()
+  }
+}
+
+/** The server's router of a person's Send `m`, whose native admission is `nativeAdmission`, with
+ *  the Send's frame and what the router queued to Codex and replied. */
+async function sendRouter(
+  options: CodexAdmission,
+  nativeAdmission: { ready(): boolean | Promise<boolean>; held(messageId: string): boolean },
+) {
+  const stateFile = userTurnStateFile(options.stateDirectory, "router")
+  const queued: string[] = []
+  const replies: unknown[] = []
+  const router = createCodexUserTurnRouter({
+    nativeAdmission,
+    ask: async () => {
+      throw new Error("a Send asks no side question")
+    },
+    deliver: async (item) => {
+      queued.push(item.content)
+    },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async (id: string) => ({
+          body: "words",
+          delivery: "steer",
+          message_id: id,
+        }),
+      }) as unknown as DispatchClient,
+    expect: () => undefined,
+    taken: async () => undefined,
+    reply: async (_delivery, result) => {
+      replies.push(result)
+      return undefined
+    },
+    sessionId: () => "s1",
+    state: userTurnState(stateFile, await readUserTurnState(stateFile)),
+    warn: () => undefined,
+  })
+  const frame = {
+    content: "words",
+    delivery: {
+      attempt: 1,
+      body: "words",
+      id: "m",
+      issueKey: null,
+      mode: "steer",
+      resource: "message",
+    },
+    dispatchActor: { id: "alice", kind: "user" },
+    envelope: { event_id: "evt-1", source: "dispatch" },
+  } as unknown as RenderInboundResult
+  return { router, frame, queued, replies }
+}
+
+// The server's sweep reads where the hook that took a Send's line stands from the claim store
+// (`hookTakeState`). A store it cannot read, held exclusively here while the sweep reads it, says
+// nothing of that hook, so the sweep settles nothing and the next sweep reads it again.
+test("a sweep that cannot read the claim store leaves a Send its hook took neither handed nor dropped, and reads it again", async () => {
+  const options = setup()
+  const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+  const { delivery, sweep, warnings } = serverDelivery(options)
+  const send = await sendDuringTurn(delivery, inbox, "m")
+  const killed = await toolHookStoppedAt(options, "flushed")
+  try {
+    await killed.kill()
+    const release = holdStore(options)
+    try {
+      await sweep()
+    } finally {
+      release()
+    }
+    expect({
+      outcome: send.outcome(),
+      taken: inboxLines(inbox, "taken"),
+      waiting: inboxLines(inbox, "waiting"),
+      warnings,
+    }).toEqual({
+      outcome: undefined,
+      taken: [send.name],
+      waiting: [],
+      warnings: [expect.stringContaining("is not yet known")],
+    })
+    await sweep()
+    expect(inboxLines(inbox, "waiting")).toEqual([send.name])
+    expect(send.outcome()).toBeUndefined()
+  } finally {
+    await delivery.stop()
+    await killed.end()
+  }
+})
+
+// Before the server queues a Send to Codex it reads whether the host ran its admission hook
+// (`admissionHookReady`). A store it cannot read, held exclusively here, says nothing of the hook,
+// so the Send is neither refused nor queued: its frame fails, and comes again.
+test("a capability check that cannot read the claim store neither refuses nor queues a Send", async () => {
+  const options = setup()
+  const plugin = admissionPlugin(options)
+  const { router, frame, queued, replies } = await sendRouter(options, {
+    ready: () =>
+      nativeAdmissionReady(
+        options,
+        nativeHost,
+        options.stateDirectory,
+        plugin,
+        process.env,
+        ["codex"],
+        async () => [],
+        async () => [],
+      ),
+    held: () => false,
+  })
+  const release = holdStore(options)
+  try {
+    await expect(
+      router.prepare(
+        frame,
+        () => undefined,
+        () => undefined,
+      ),
+    ).rejects.toBeInstanceOf(AdmissionUnknownError)
+  } finally {
+    release()
+  }
+  expect({ queued, replies }).toEqual({ queued: [], replies: [] })
+})
+
+// Before the server queues or refuses a Send it reads whether a live Codex holds it
+// (`admissionHeld`). A store it cannot read, held exclusively here, says nothing of that hold, so
+// the Send is neither queued again nor refused: its frame fails, and comes again.
+test("a hold check that cannot read the claim store neither queues nor refuses a Send", async () => {
+  const options = setup()
+  const { router, frame, queued, replies } = await sendRouter(options, {
+    ready: () => true,
+    held: (messageId) => admissionHeld(options, messageId),
+  })
+  const release = holdStore(options)
+  try {
+    await expect(
+      router.prepare(
+        frame,
+        () => undefined,
+        () => undefined,
+      ),
+    ).rejects.toBeInstanceOf(AdmissionUnknownError)
+  } finally {
+    release()
+  }
+  expect({ queued, replies }).toEqual({ queued: [], replies: [] })
+})
+
+// Codex kills the admission hook at its 10 s timeout and lets the prompt go on, as for any prompt
+// whose hook fails. A hook killed inside its transaction committed nothing: the store's next
+// opener rolls the transaction back, and no claim holds the Send. Here the killed prompt never
+// reached the rollout, so the Send's next marked prompt is claimed once; one whose prompt did
+// reach it is stopped by its row (the rows below).
+test("a prompt hook killed inside its transaction leaves no claim, and the next prompt of a Send that never reached the rollout is claimed once", async () => {
+  const options = setup()
+  const plugin = admissionPlugin(options)
+  const store = join(options.stateDirectory, "codex-admission", "session.sqlite")
+  const preload = join(options.stateDirectory, "hold.ts")
+  const held = join(options.stateDirectory, "held")
+  writeFileSync(
+    preload,
+    `import { Database } from "bun:sqlite"
+import { writeFileSync } from "node:fs"
+// The test kills the hook here: its transaction's writes are made, and not committed.
+const transaction = Database.prototype.transaction
+Database.prototype.transaction = function (run) {
+  return transaction.call(this, (...args) => {
+    run(...args)
+    writeFileSync(${JSON.stringify(held)}, String(process.pid))
+    for (;;) Bun.sleepSync(1_000)
+  })
+}
+`,
+  )
+  const killed = startHook(options, "codex-admission-hook.ts", markedPrompt(options), {
+    preload,
+    env: { PLUGIN_ROOT: plugin },
+  })
+  try {
+    let pid = 0
+    await waitFor(async () => {
+      pid = Number(existsSync(held) ? readFileSync(held, "utf8") : "")
+      return pid > 0
+    }, "the prompt hook to stand inside its transaction")
+    process.kill(pid, "SIGKILL")
+    expect(await exitStatus(killed.status, "the killed prompt hook's status")).toBe("137")
+    expect(admissionHeld(options, "m")).toBe(false)
+    const db = new Database(store)
+    try {
+      expect(db.query("SELECT message_id FROM claims").all()).toEqual([])
+    } finally {
+      db.close()
+    }
+  } finally {
+    await killed.end()
+  }
+  const next = startHook(options, "codex-admission-hook.ts", markedPrompt(options), {
+    env: { PLUGIN_ROOT: plugin },
+  })
+  try {
+    expect(await exitStatus(next.status, "the next prompt hook to finish")).toBe("0")
+    expect({
+      stdout: readFileSync(next.output, "utf8"),
+      stderr: readFileSync(next.errors, "utf8"),
+    }).toEqual({ stdout: "", stderr: "" })
+    expect(admissionHeld(options, "m")).toBe(true)
+    const db = new Database(store)
+    try {
+      expect(db.query("SELECT message_id, pid FROM claims").all()).toEqual([
+        { message_id: "m", pid: next.host },
+      ])
+    } finally {
+      db.close()
+    }
+  } finally {
+    await next.end()
+  }
+})
+
+const STOPPED = JSON.stringify({ continue: false, suppressOutput: true })
+
+/** Runs the shipped prompt hook once on `input`, as Codex runs it, and answers what it printed
+ *  and its `codex` process, which lives on as the native host of the hook's claim until `end`. */
+async function runPromptHook(
+  options: CodexAdmission,
+  plugin: string,
+  input: Record<string, unknown> = markedPrompt(options),
+) {
+  const hook = startHook(options, "codex-admission-hook.ts", input, {
+    env: { PLUGIN_ROOT: plugin },
+  })
+  try {
+    expect(await exitStatus(hook.status, "the shipped prompt hook to finish")).toBe("0")
+  } catch (error) {
+    await hook.end()
+    throw error
+  }
+  return {
+    printed: {
+      stdout: readFileSync(hook.output, "utf8"),
+      stderr: readFileSync(hook.errors, "utf8"),
+    },
+    host: hook.host,
+    end: hook.end,
+  }
+}
+
+/** The claims the session's store holds, by Send and native host. */
+function storedClaims(options: CodexAdmission): unknown[] {
+  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  try {
+    return db.query("SELECT message_id, pid FROM claims").all()
+  } finally {
+    db.close()
+  }
+}
+
+/** Opens the rollout pipe `rollout` for writing once a hook reads it: the row then knows the hook
+ *  has read the store and stands at its last read. The hook reads the pipe's end once it closes. */
+async function rolloutRead(rollout: string, status: string): Promise<number> {
+  let writer = -1
+  await waitFor(async () => {
+    if (existsSync(status)) throw new Error("the hook ended before it read the rollout")
+    try {
+      writer = openSync(rollout, constants.O_WRONLY | constants.O_NONBLOCK)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENXIO") throw error
+      return false
+    }
+  }, "the prompt hook to read the rollout")
+  return writer
+}
+
+/** Lets a hook that waits on the rollout pipe `rollout`, as after a failure of its row, read the
+ *  pipe's end, so its `codex` process can end: an open for reading and writing at once never
+ *  waits on a pipe, and its close leaves no writer. */
+function releaseRollout(rollout: string): void {
+  closeSync(openSync(rollout, constants.O_RDWR | constants.O_NONBLOCK))
+}
+
+// A Send another hook claimed for a live host is that host's to write.
+test("the shipped prompt hook stops a marked prompt whose Send a live host claimed", async () => {
+  const options = setup()
+  const plugin = admissionPlugin(options)
+  expect(claimAdmission(options, "m", host)).toBe(true)
+  const run = await runPromptHook(options, plugin)
+  try {
+    expect(run.printed).toEqual({ stdout: STOPPED, stderr: "" })
+    expect(storedClaims(options)).toEqual([{ message_id: "m", pid: host.pid }])
+  } finally {
+    await run.end()
+  }
+})
+
+/** Writes a claim of the Send `m` whose host, the test's process under an earlier start, is dead. */
+function writeDeadClaim(options: CodexAdmission): void {
+  expect(claimAdmission(options, "m", host)).toBe(true)
+  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  try {
+    db.exec("UPDATE claims SET started='an earlier process'")
+  } finally {
+    db.close()
+  }
+}
+
+// A claim whose host died holds nothing, and the rollout then says whether Codex has the Send:
+// its row stops the prompt, and with none the prompt claims the Send, once, for its own host.
+test("a dead claim lets the shipped prompt hook claim a Send once, unless the rollout holds the Send's row", async () => {
+  const written = setup()
+  const writtenPlugin = admissionPlugin(written)
+  writeDeadClaim(written)
+  writeFileSync(written.transcriptPath, userRow("m"))
+  const stopped = await runPromptHook(written, writtenPlugin)
+  try {
+    expect(stopped.printed).toEqual({ stdout: STOPPED, stderr: "" })
+    expect(storedClaims(written)).toEqual([{ message_id: "m", pid: host.pid }])
+  } finally {
+    await stopped.end()
+  }
+  const unwritten = setup()
+  const unwrittenPlugin = admissionPlugin(unwritten)
+  writeDeadClaim(unwritten)
+  const first = await runPromptHook(unwritten, unwrittenPlugin)
+  try {
+    expect(first.printed).toEqual({ stdout: "", stderr: "" })
+    const again = await runPromptHook(unwritten, unwrittenPlugin)
+    try {
+      expect(again.printed).toEqual({ stdout: STOPPED, stderr: "" })
+    } finally {
+      await again.end()
+    }
+    expect(storedClaims(unwritten)).toEqual([{ message_id: "m", pid: first.host }])
+  } finally {
+    await first.end()
+  }
+})
+
+// A Send whose row the rollout holds is Codex's already, though the store holds no claim of it,
+// as where the store was lost or an earlier release kept none.
+test("the shipped prompt hook stops a marked prompt whose Send's row the rollout holds, with no claim of it", async () => {
+  const options = setup()
+  const plugin = admissionPlugin(options)
+  writeFileSync(options.transcriptPath, userRow("m"))
+  const run = await runPromptHook(options, plugin)
+  try {
+    expect(run.printed).toEqual({ stdout: STOPPED, stderr: "" })
+    expect(storedClaims(options)).toEqual([])
+  } finally {
+    await run.end()
+  }
+})
+
+/** Runs the shipped prompt hook with a claim of `m` by `started` of the test's process written
+ *  while the hook reads the rollout, a pipe whose read tells the row where the hook stands: after
+ *  its read of the store's claim and before its transaction. */
+async function promptWithLateClaim(started: string) {
+  const options = setup()
+  rmSync(options.transcriptPath)
+  expect(Bun.spawnSync(["mkfifo", options.transcriptPath]).exitCode).toBe(0)
+  const plugin = admissionPlugin(options)
+  // The server's read makes the store, as before the session's first prompt.
+  expect(admissionHeld(options, "m")).toBe(false)
+  const hook = startHook(options, "codex-admission-hook.ts", markedPrompt(options), {
+    env: { PLUGIN_ROOT: plugin },
+  })
+  try {
+    const rollout = await rolloutRead(options.transcriptPath, hook.status)
+    const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+    try {
+      db.query("INSERT INTO claims (message_id,pid,started) VALUES (?,?,?)").run(
+        "m",
+        host.pid,
+        started,
+      )
+    } finally {
+      db.close()
+    }
+    closeSync(rollout)
+    expect(await exitStatus(hook.status, "the shipped prompt hook to finish")).toBe("0")
+    return {
+      stdout: readFileSync(hook.output, "utf8"),
+      stderr: readFileSync(hook.errors, "utf8"),
+      claims: storedClaims(options),
+    }
+  } finally {
+    releaseRollout(options.transcriptPath)
+    await hook.end()
+  }
+}
+
+// The hook reads the store's claim before its transaction and writes its own only where that
+// claim is still the store's. Whether a claim that came since holds the Send, and whether a row
+// of it came after the hook read the rollout, the hook cannot tell, so it stops the prompt.
+test("a claim written while the shipped prompt hook decides stops its marked prompt", async () => {
+  const late = await promptWithLateClaim(host.started)
+  expect(late.stdout).toBe(STOPPED)
+  expect(late.stderr).toContain("another claim of Send m came after this hook read the store")
+  expect(late.claims).toEqual([{ message_id: "m", pid: host.pid }])
+})
+
+// A late claim whose host is dead by the transaction stops the prompt too: that host may have
+// claimed the Send, had its row written and died, all after the hook read the rollout, so
+// another write of the Send could follow its row.
+test("a dead host's claim written while the shipped prompt hook decides stops its marked prompt too", async () => {
+  const late = await promptWithLateClaim("an earlier process")
+  expect(late.stdout).toBe(STOPPED)
+  expect(late.stderr).toContain("another claim of Send m came after this hook read the store")
+  expect(late.claims).toEqual([{ message_id: "m", pid: host.pid }])
+})
+
+/** Runs the shipped prompt hook while the store is held exclusively, as another hook's
+ *  transaction holds it, so its read of the store's claim finds the store busy, and lets the
+ *  store go once the hook reads the rollout, a pipe, before its transaction begins. */
+async function promptAfterBusyClaimRead(options: CodexAdmission) {
+  rmSync(options.transcriptPath)
+  expect(Bun.spawnSync(["mkfifo", options.transcriptPath]).exitCode).toBe(0)
+  const plugin = admissionPlugin(options)
+  let release: (() => void) | undefined = holdStore(options)
+  const hook = startHook(options, "codex-admission-hook.ts", markedPrompt(options), {
+    env: { PLUGIN_ROOT: plugin },
+  })
+  try {
+    const rollout = await rolloutRead(options.transcriptPath, hook.status)
+    release()
+    release = undefined
+    closeSync(rollout)
+    expect(await exitStatus(hook.status, "the shipped prompt hook to finish")).toBe("0")
+    return {
+      stdout: readFileSync(hook.output, "utf8"),
+      stderr: readFileSync(hook.errors, "utf8"),
+      host: hook.host,
+    }
+  } finally {
+    release?.()
+    releaseRollout(options.transcriptPath)
+    await hook.end()
+  }
+}
+
+// A store busy when the hook reads its claim tells the hook nothing of that claim. The hook's
+// transaction then claims the Send only where the store holds no claim of it at all.
+test("the shipped prompt hook claims a Send that no claim holds though the store was busy when it read the claim", async () => {
+  const options = setup()
+  const run = await promptAfterBusyClaimRead(options)
+  expect({ stdout: run.stdout, stderr: run.stderr }).toEqual({ stdout: "", stderr: "" })
+  expect(storedClaims(options)).toEqual([{ message_id: "m", pid: run.host }])
+})
+
+// A claim the hook could not read, because the store was busy then, may hold the Send or have
+// had its row written after the hook read the rollout, though its host is dead now.
+test("the shipped prompt hook stops a marked prompt whose claim it could not read for a busy store", async () => {
+  const options = setup()
+  writeDeadClaim(options)
+  const run = await promptAfterBusyClaimRead(options)
+  expect(run.stdout).toBe(STOPPED)
+  expect(run.stderr).toContain(
+    "the claim store was busy when this hook read it, and holds a claim of Send m it could not judge",
+  )
+  expect(storedClaims(options)).toEqual([{ message_id: "m", pid: host.pid }])
+})
+
+// Prompt hooks of one Send that run at once leave one claim of it. Each reads its own rollout, a
+// pipe this row closes only once all four have read the store, so each finds no claim there, and
+// each then writes its claim only where the store still holds none.
+test("prompt hooks of one Send that decide at once leave exactly one claim of it", async () => {
+  const options = setup()
+  const plugin = admissionPlugin(options)
+  expect(admissionHeld(options, "m")).toBe(false)
+  const rollouts = [0, 1, 2, 3].map((index) =>
+    join(options.stateDirectory, `rollout-${index}.jsonl`),
+  )
+  for (const rollout of rollouts) {
+    expect(Bun.spawnSync(["mkfifo", rollout]).exitCode).toBe(0)
+  }
+  const hooks = rollouts.map((rollout) =>
+    startHook(
+      options,
+      "codex-admission-hook.ts",
+      { ...markedPrompt(options), transcript_path: rollout },
+      { env: { PLUGIN_ROOT: plugin } },
+    ),
+  )
+  try {
+    const writers: number[] = []
+    for (const [index, rollout] of rollouts.entries()) {
+      writers.push(await rolloutRead(rollout, hooks[index]?.status ?? ""))
+    }
+    for (const writer of writers) closeSync(writer)
+    const printed = await Promise.all(
+      hooks.map(async (hook) => {
+        expect(await exitStatus(hook.status, "a shipped prompt hook to finish")).toBe("0")
+        return readFileSync(hook.output, "utf8")
+      }),
+    )
+    expect(printed.toSorted()).toEqual(["", STOPPED, STOPPED, STOPPED])
+    const claimant = hooks[printed.indexOf("")]?.host
+    expect(storedClaims(options)).toEqual([{ message_id: "m", pid: claimant }])
+  } finally {
+    for (const rollout of rollouts) releaseRollout(rollout)
+    await Promise.all(hooks.map((hook) => hook.end()))
+  }
+})
+
+// Each server reader of the claim store (`admissionHeld`, `hookTakeState`, `admissionHookReady`)
+// opens a connection of its own, whose statements wait up to 5 s (`busy_timeout`). Here one reads
+// once the prompt hook waits to begin its transaction, which another process's read holds off
+// until the reader has started, so the reader waits through the hook's whole transaction. The
+// rollout is a pipe this row keeps open for 6 s once the hook reads it: a read of it inside the
+// transaction would keep the reader waiting past its bound.
+test("a server reader of the claim store waits only for the prompt hook's writes, inside its own 5 s bound, and reads the claim", async () => {
+  const options = setup()
+  rmSync(options.transcriptPath)
+  expect(Bun.spawnSync(["mkfifo", options.transcriptPath]).exitCode).toBe(0)
+  const plugin = admissionPlugin(options)
+  // The server's read makes the store, as before the session's first prompt.
+  expect(admissionHeld(options, "m")).toBe(false)
+  const store = join(options.stateDirectory, "codex-admission", "session.sqlite")
+  const held = join(options.stateDirectory, "held")
+  const reading = join(options.stateDirectory, "reading")
+  const answer = join(options.stateDirectory, "answer")
+  const readerScript = join(options.stateDirectory, "reader.ts")
+  writeFileSync(
+    readerScript,
+    `import { Database } from "bun:sqlite"
+import { writeFileSync } from "node:fs"
+import { admissionHeld } from ${JSON.stringify(join(import.meta.dir, "../src/codex/codex-admission.ts"))}
+// A read refused at once is the hook waiting to begin its transaction, which keeps new reads off.
+const probe = new Database(${JSON.stringify(store)})
+for (;;) {
+  try {
+    probe.query("SELECT count(*) FROM claims").get()
+  } catch (error) {
+    if (error.code !== "SQLITE_BUSY") throw error
+    break
+  }
+  Bun.sleepSync(5)
+}
+probe.close()
+writeFileSync(${JSON.stringify(reading)}, "")
+const started = performance.now()
+let held
+try {
+  held = admissionHeld(${JSON.stringify(options)}, "m")
+} catch (error) {
+  held = String(error)
+}
+writeFileSync(${JSON.stringify(answer)}, JSON.stringify({ held, waitedMs: Math.round(performance.now() - started) }))
+`,
+  )
+  const holderScript = join(options.stateDirectory, "holder.ts")
+  writeFileSync(
+    holderScript,
+    `import { Database } from "bun:sqlite"
+import { closeSync, constants, existsSync, openSync, writeFileSync } from "node:fs"
+const first = new Database(${JSON.stringify(store)})
+first.exec("BEGIN")
+first.query("SELECT count(*) FROM claims").get()
+writeFileSync(${JSON.stringify(held)}, "")
+let rollout = -1
+let closesAt = Number.POSITIVE_INFINITY
+while (first.inTransaction || rollout >= 0 || closesAt === Number.POSITIVE_INFINITY) {
+  if (closesAt === Number.POSITIVE_INFINITY) {
+    try {
+      rollout = openSync(${JSON.stringify(options.transcriptPath)}, constants.O_WRONLY | constants.O_NONBLOCK)
+      closesAt = performance.now() + 6_000
+    } catch (error) {
+      if (error.code !== "ENXIO") throw error
+    }
+  }
+  if (rollout >= 0 && performance.now() >= closesAt) {
+    closeSync(rollout)
+    rollout = -1
+  }
+  if (first.inTransaction && existsSync(${JSON.stringify(reading)})) {
+    Bun.sleepSync(300)
+    first.exec("ROLLBACK")
+  }
+  Bun.sleepSync(5)
+}
+`,
+  )
+  const reader = Bun.spawn([process.execPath, readerScript], {
+    stdout: "ignore",
+    stderr: "inherit",
+  })
+  const holder = Bun.spawn([process.execPath, holderScript], {
+    stdout: "ignore",
+    stderr: "inherit",
+  })
+  let endHook = async (): Promise<void> => undefined
+  try {
+    await waitFor(async () => {
+      if (holder.exitCode !== null) throw new Error("the holder ended before it held the store")
+      return existsSync(held)
+    }, "the holder to read the store")
+    const hook = startHook(options, "codex-admission-hook.ts", markedPrompt(options), {
+      env: { PLUGIN_ROOT: plugin },
+    })
+    endHook = hook.end
+    expect(await exitStatus(hook.status, "the prompt hook to finish")).toBe("0")
+    expect({
+      stdout: readFileSync(hook.output, "utf8"),
+      stderr: readFileSync(hook.errors, "utf8"),
+    }).toEqual({ stdout: "", stderr: "" })
+    await waitFor(async () => {
+      if (reader.exitCode !== null && !existsSync(answer)) {
+        throw new Error("the reader ended with no answer")
+      }
+      return existsSync(answer)
+    }, "the server reader's answer")
+    const read = JSON.parse(readFileSync(answer, "utf8"))
+    expect(read.held).toBe(true)
+    expect(read.waitedMs).toBeLessThan(5_000)
+  } finally {
+    await endHook()
+    holder.kill("SIGKILL")
+    reader.kill("SIGKILL")
+    await Promise.all([holder.exited, reader.exited])
+  }
 })
 
 test("the hook Codex resolves for the session decides a host that has run no prompt", async () => {
@@ -1024,7 +1805,7 @@ test("Codex caches a false capability lookup until host, hook, trust or configur
   expect(hooks).toHaveBeenCalledTimes(5)
   // A genuine hook execution proves capability even after that cached false answer.
   writeFileSync(manifest, JSON.stringify(shippedHooks))
-  observeAdmissionHook(options, nativeHost, cwd, plugin)
+  admitPrompt(options, nativeHost, cwd, plugin)
   expect(await ready()).toBe(true)
   expect(hooks).toHaveBeenCalledTimes(5)
 })

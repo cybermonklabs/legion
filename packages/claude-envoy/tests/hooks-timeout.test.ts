@@ -33,12 +33,14 @@ test("each hook runs its own bundle, with the timeout its work needs: 20 s for t
   ])
 })
 
-// Codex's admission hook claims a Send's marker in its SQLite store before Codex records the
-// prompt, waiting up to 5 s on a busy store (`busy_timeout` in src/codex/codex-admission.ts), so it
-// gets 10 s, room for that wait and Bun's start-up. Its session-start hook records the thread under
-// a 3 s gate and then resolves Dispatch and reads the open asks as open-asks does, so it gets
-// open-asks' 20 s; its session-end hook only marks the thread ended, and its tool hook reads the
-// session's inbox from files.
+// Codex's admission hook records its run and claims a Send's marker in its SQLite store before
+// Codex records the prompt, in one exclusive transaction (`admitPrompt` in
+// src/codex/codex-admission.ts): its worst case is one busy wait of up to 5 s on the claim store
+// (`busy_timeout`), plus Bun's start-up and its read of the session's rollout, which grows with
+// the session, inside its 10 s. Its session-start hook records the thread under a 3 s gate and
+// then resolves Dispatch and reads the open asks as open-asks does, so it gets open-asks' 20 s;
+// its session-end hook only marks the thread ended, and its tool hook reads the session's inbox
+// from files.
 test("each Codex hook runs its own bundle, with the timeout its work needs", () => {
   const commands = Object.values(codexHooks.hooks).flatMap((matchers) =>
     matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.command, hook.timeout])),

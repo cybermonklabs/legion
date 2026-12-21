@@ -17,10 +17,20 @@
  *     return is held until `handoff-complete`: the handoff of a frame, or of a recovery pass,
  *     ends there. A queue call is no write.
  *   - Codex taking a queued prompt into a turn (`write`). The plugin's UserPromptSubmit hook
- *     claims the Send in the real admission store as the native host's process
- *     (`claimAdmission`), and Codex appends the prompt's user row to the session's rollout only
- *     where the claim admits it; a prompt the claim refuses is blocked and writes nothing. The
- *     row's events, its marker rows (`receiptEvents`) and the rows the reader names from the
+ *     claims the Send in the real admission store as the native host's process, and Codex
+ *     appends the prompt's user row to the session's rollout only where the claim admits it; a
+ *     prompt the claim refuses is blocked and writes nothing. `claimAdmission`, the PostToolUse
+ *     hook's claim, stands in for the prompt hook's own (`admitPrompt`): both refuse a Send whose
+ *     row the rollout holds or whose claim a live host holds, and claim it otherwise. They part
+ *     only where the store or the rollout changes while one decides, or the store is busy:
+ *     `admitPrompt` answers a claim that came meanwhile with an error, and stops on a dead claim
+ *     it could not read through a busy store, which `claimAdmission` waits for and takes over;
+ *     and `claimAdmission`, which reads the rollout before the claimant's liveness, misses the row
+ *     of a claimant that writes it and dies between the two reads. No order here makes any of
+ *     these, since this driver claims once at a time and holds no store busy. `admitPrompt`
+ *     also records the hook's run against the plugin's install and configuration, which this
+ *     fixture has none of. codex-admission.test.ts runs the shipped prompt hook's claim itself.
+ *     The row's events, its marker rows (`receiptEvents`) and the rows the reader names from the
  *     session's inbox (`transcriptReader`), reach the live process's live view at once, as its
  *     transcript follower hands each appended line on; a new process's live view reads the whole
  *     rollout before its router exists, so its follower is caught up before any frame or pass

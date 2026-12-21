@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite"
+import { Database, SQLiteError } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
@@ -74,25 +74,54 @@ export function hookHost(): NativeClaimant {
   return host
 }
 
-function withAdmission<T>(options: AdmissionStore, run: (db: Database) => T): T {
+/** Opens the session's claim store for `run`, and closes it after. */
+function openAdmission<T>(options: AdmissionStore, run: (db: Database) => T): T {
   const directory = join(options.stateDirectory, "codex-admission")
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const file = join(directory, `${encodeURIComponent(options.sessionId)}.sqlite`)
   const db = new Database(file, { create: true, strict: true })
   try {
     chmodSync(file, 0o600)
-    db.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;")
-    db.exec(
-      "CREATE TABLE IF NOT EXISTS claims (message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL, take TEXT, handed INTEGER)",
-    )
-    addClaimColumn(db, "take TEXT")
-    addClaimColumn(db, "handed INTEGER")
-    db.exec(
-      "CREATE TABLE IF NOT EXISTS capability (singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, started TEXT NOT NULL, fingerprint TEXT NOT NULL)",
-    )
     return run(db)
   } finally {
     db.close()
+  }
+}
+
+/** Makes the claim store's tables as this release reads them. */
+function makeTables(db: Database): void {
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS claims (message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL, take TEXT, handed INTEGER)",
+  )
+  addClaimColumn(db, "take TEXT")
+  addClaimColumn(db, "handed INTEGER")
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS capability (singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, started TEXT NOT NULL, fingerprint TEXT NOT NULL)",
+  )
+}
+
+function withAdmission<T>(options: AdmissionStore, run: (db: Database) => T): T {
+  return openAdmission(options, (db) => {
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;")
+    makeTables(db)
+    return run(db)
+  })
+}
+
+/** The claim store could not be read: another connection held it past the read's 5 s
+ *  `busy_timeout`, or it could not be opened or read at all. What it holds is not yet known, so
+ *  no caller may take the read for an absent claim or record: it reads again later. */
+export class AdmissionUnknownError extends Error {}
+
+/** A server reader's read of the claim store, any open or read error of which is
+ *  `AdmissionUnknownError`. */
+function readAdmission<T>(options: AdmissionStore, read: (db: Database) => T): T {
+  try {
+    return withAdmission(options, read)
+  } catch (error) {
+    throw new AdmissionUnknownError(`the Codex claim store could not be read: ${String(error)}`, {
+      cause: error,
+    })
   }
 }
 
@@ -202,11 +231,108 @@ export function claimAdmission(
   )
 }
 
+/** What the admission hook's claim of the Send `messageId` reads before the store's lock, or the
+ *  error that stopped that read: the claim the store held then, undefined where another
+ *  connection's write kept it from being read without a wait, whether that claim held its Send,
+ *  and whether the rollout holds the Send's row. */
+type ClaimSight =
+  | {
+      readonly messageId: string
+      readonly claim: ClaimRow | null | undefined
+      readonly held: boolean
+      readonly written: boolean
+    }
+  | { readonly error: unknown }
+
+function seeClaim(
+  db: Database,
+  transcriptPath: string,
+  messageId: string,
+  host: NativeClaimant,
+): ClaimSight {
+  try {
+    // `claimantAlive` validates the identity before it reads the process.
+    if (!claimantAlive(host)) throw new Error("the native admission claimant is not live")
+    const claim = peekClaim(db, messageId)
+    const held = claim !== null && claim !== undefined && claimHeld(claim)
+    // Read once the claimant's death is known: every row a dead claimant wrote is in the file.
+    const written = nativeMessageRows(transcriptPath).has(messageId)
+    return { messageId, claim, held, written }
+  } catch (error) {
+    return { error }
+  }
+}
+
+/** The claim of `messageId` the store holds, null for none, and undefined where another
+ *  connection's write keeps it from being read now; the connection's `busy_timeout` is 0. A
+ *  store an earlier release made may lack the `take` and `handed` columns, which read as NULL. */
+function peekClaim(db: Database, messageId: string): ClaimRow | null | undefined {
+  try {
+    const table = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='claims'").get()
+    if (table === null) return null
+    const row = db
+      .query<
+        { pid: number; started: string; take?: string | null; handed?: number | null },
+        [string]
+      >("SELECT * FROM claims WHERE message_id=?")
+      .get(messageId)
+    if (row === null) return null
+    return {
+      pid: row.pid,
+      started: row.started,
+      take: row.take ?? null,
+      handed: row.handed ?? null,
+    }
+  } catch (error) {
+    if (error instanceof SQLiteError && error.code === "SQLITE_BUSY") return undefined
+    throw error
+  }
+}
+
+/** Writes the hook's claim where `sight` admits the Send, only if the claim it read is still the
+ *  store's. Throws where the store holds another claim: one that came since, or one the read could
+ *  not judge because the store was busy then. Whether it holds the Send, and whether a row of it
+ *  was written after the rollout was read, is not known. */
+function writeClaim(
+  db: Database,
+  sight: Exclude<ClaimSight, { readonly error: unknown }>,
+  host: NativeClaimant,
+): boolean {
+  if (sight.written || sight.held) return false
+  const { claim, messageId } = sight
+  const write =
+    claim === null || claim === undefined
+      ? db
+          .query(
+            "INSERT INTO claims (message_id,pid,started,take,handed) VALUES (?,?,?,NULL,NULL) ON CONFLICT(message_id) DO NOTHING",
+          )
+          .run(messageId, host.pid, host.started)
+      : db
+          .query(
+            "UPDATE claims SET pid=?, started=?, take=NULL, handed=NULL WHERE message_id=? AND pid=? AND started=? AND take IS ? AND handed IS ?",
+          )
+          .run(
+            host.pid,
+            host.started,
+            messageId,
+            claim.pid,
+            claim.started,
+            claim.take,
+            claim.handed,
+          )
+  if (write.changes === 0) {
+    throw new Error(
+      claim === undefined
+        ? `the claim store was busy when this hook read it, and holds a claim of Send ${messageId} it could not judge`
+        : `another claim of Send ${messageId} came after this hook read the store`,
+    )
+  }
+  return true
+}
+
 export function admissionHeld(options: CodexAdmission, messageId: string): boolean {
-  return withAdmission(options, (db) => {
-    const claim = claimOf(db, messageId)
-    return claim !== null && claimHeld(claim)
-  })
+  const claim = readAdmission(options, (db) => claimOf(db, messageId))
+  return claim !== null && claimHeld(claim)
 }
 
 /** Writes the completion record of this process, a `PostToolUse` hook, on each claim it made of a
@@ -232,12 +358,10 @@ export function hookTakeState(
   messageId: string,
   line: string,
 ): HookTakeState | undefined {
-  return withAdmission(options, (db) => {
-    const claim = claimOf(db, messageId)
-    if (claim === null || claim.take === null) return undefined
-    const take = hookTake(claim, claim.take)
-    return take.line === line ? take.state : undefined
-  })
+  const claim = readAdmission(options, (db) => claimOf(db, messageId))
+  if (claim === null || claim.take === null) return undefined
+  const take = hookTake(claim, claim.take)
+  return take.line === line ? take.state : undefined
 }
 
 /** The admission hook's bundle under the plugin's root, which the UserPromptSubmit hook of the
@@ -284,12 +408,25 @@ function configurationFingerprint(cwd: string, pluginRoot: string, env: NodeJS.P
   return hash.digest("hex")
 }
 
-export function observeAdmissionHook(
+/**
+ * What the admission hook writes for a prompt: the observation of its native run, bound to `host`
+ * and the configuration it ran under, and for a marked prompt the claim of its Send `messageId`.
+ * Codex gives the hook 10 s (`codex/hooks/hooks.json`) and lets a prompt whose hook it killed at
+ * that timeout go on unclaimed, and SQLite's `busy_timeout` bounds the waits of each statement
+ * apart. So every read comes first, the store's with no wait (`seeClaim`), and one exclusive
+ * transaction then holds the writes alone: its BEGIN, which takes every lock the transaction
+ * needs, is the hook's one wait on a busy store, and no read of a file the session grows holds
+ * the lock. The hook's worst case is that one wait of up to 5 s, plus Bun's start-up and its read
+ * of the session's rollout, which grows with the session. The observation commits whatever the
+ * claim does, since the hook ran natively all the same. False where the marked prompt must stop.
+ */
+export function admitPrompt(
   options: CodexAdmission,
   host: NativeClaimant,
   cwd: string,
   pluginRoot: string,
-): void {
+  messageId?: string,
+): boolean {
   const manifest = z
     .object({
       hooks: z.object({
@@ -318,17 +455,40 @@ export function observeAdmissionHook(
     throw new Error("the plugin has no synchronous native admission hook")
   }
   const fingerprint = configurationFingerprint(cwd, pluginRoot, process.env)
-  withAdmission(options, (db) =>
-    db
-      .query(
-        `INSERT INTO capability (singleton,pid,started,fingerprint) VALUES (1,?,?,?)
-         ON CONFLICT(singleton) DO UPDATE SET
-           pid=excluded.pid, started=excluded.started, fingerprint=excluded.fingerprint
-         WHERE capability.pid<>excluded.pid OR capability.started<>excluded.started
-           OR capability.fingerprint<>excluded.fingerprint`,
-      )
-      .run(host.pid, host.started, fingerprint),
+  const outcome = openAdmission(
+    options,
+    (db): { readonly admitted: boolean } | { readonly error: unknown } => {
+      db.exec("PRAGMA busy_timeout=0;")
+      const sight =
+        messageId === undefined ? undefined : seeClaim(db, options.transcriptPath, messageId, host)
+      db.exec("PRAGMA busy_timeout=5000;")
+      return db
+        .transaction(() => {
+          // Setting `synchronous` reads the schema, a wait of its own on a busy store, so the
+          // hook commits under SQLite's default, which must sync each commit in full.
+          const sync = db.query<{ synchronous: number }, []>("PRAGMA synchronous").get()
+          if (sync?.synchronous !== 2) throw new Error("the claim store does not sync in full")
+          makeTables(db)
+          db.query(
+            `INSERT INTO capability (singleton,pid,started,fingerprint) VALUES (1,?,?,?)
+           ON CONFLICT(singleton) DO UPDATE SET
+             pid=excluded.pid, started=excluded.started, fingerprint=excluded.fingerprint
+           WHERE capability.pid<>excluded.pid OR capability.started<>excluded.started
+             OR capability.fingerprint<>excluded.fingerprint`,
+          ).run(host.pid, host.started, fingerprint)
+          if (sight === undefined) return { admitted: true }
+          if ("error" in sight) return sight
+          try {
+            return { admitted: writeClaim(db, sight, host) }
+          } catch (error) {
+            return { error }
+          }
+        })
+        .exclusive()
+    },
   )
+  if ("error" in outcome) throw outcome.error
+  return outcome.admitted
 }
 
 /**
@@ -344,21 +504,21 @@ export function admissionHookReady(
   pluginRoot: string,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  return withAdmission(options, (db) => {
-    const seen = db
+  const seen = readAdmission(options, (db) =>
+    db
       .query<NativeClaimant & { fingerprint: string }, []>(
         "SELECT pid, started, fingerprint FROM capability WHERE singleton=1",
       )
-      .get()
-    if (seen !== null) CapabilitySchema.parse(seen)
-    return (
-      seen !== null &&
-      seen.pid === host.pid &&
-      seen.started === host.started &&
-      claimantAlive(host) &&
-      seen.fingerprint === configurationFingerprint(cwd, pluginRoot, env)
-    )
-  })
+      .get(),
+  )
+  if (seen !== null) CapabilitySchema.parse(seen)
+  return (
+    seen !== null &&
+    seen.pid === host.pid &&
+    seen.started === host.started &&
+    claimantAlive(host) &&
+    seen.fingerprint === configurationFingerprint(cwd, pluginRoot, env)
+  )
 }
 
 /**

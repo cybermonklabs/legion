@@ -87,6 +87,9 @@ Changes to the hook, its bundle, configuration or trust files invalidate that ve
 After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then resend any refused Send.
 This is required even if the plugin's older hooks were already trusted.
 An unreadable claim, rollout or process identity is not proof of loss and does not permit readmission.
+A claim store the server cannot read, as one held past a read's 5 s wait, refuses, queues and hands over nothing.
+A frame whose admission check cannot read it fails, and the listener sends it again; a recovery pass that cannot read it tries again at the next pass.
+A line a hook took while the store cannot be read keeps its write waiting until the store reads, or until the server stops, which rejects the write and leaves its frame for the listener to send again.
 A malformed complete rollout line is skipped, as Codex's own rollout loader skips it.
 
 The focused native proof uses the published Codex 0.154.0 binary, an isolated installed plugin, a local model fixture, and a wrapper that can hold the shipped hook's control output after its durable claim.
