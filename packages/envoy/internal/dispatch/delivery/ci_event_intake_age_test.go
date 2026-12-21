@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -14,7 +15,7 @@ func TestCIGapWatchUsesStoredOldestBeforeAdvancing(t *testing.T) {
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10,
 		lastAppliedPublishedAt: now.Add(-time.Hour), consumerCreated: 7, behindSince: now.Add(-2 * time.Hour)}
 	reading := ciStreamReading{epoch: 1, lastSeq: 10, consumerCreated: 7, now: now,
-		maxAge: time.Hour, fetchWait: time.Second, oldest: now.Add(-time.Minute), oldestFound: true}
+		maxAge: time.Hour, oldest: now.Add(-time.Minute), oldestFound: true}
 	got := findCIGaps(stored, reading, now)
 	if len(got.gaps) != 1 || !got.gaps[0].from.Equal(stored.behindSince) || !got.gaps[0].to.Equal(now.Add(-time.Hour)) {
 		t.Fatalf("gaps = %+v, want one from stored oldest to the expiry boundary", got.gaps)
@@ -37,6 +38,117 @@ func TestCIGapWatchKeepsOldestWhenPendingMessagesAreMissing(t *testing.T) {
 	got = findCIGaps(stored, reading, now)
 	if !got.position.behindSince.Equal(now) {
 		t.Fatalf("quiet behind_since = %s, want %s", got.position.behindSince, now)
+	}
+}
+
+// A watch whose oldest uncommitted message is younger than MaxAge records no gap, however close it
+// is: within one fetch wait of MaxAge the message is still in the stream, so a row from its publish
+// time to the expiry boundary would run backwards and count a loss of nothing. The next watch,
+// within a fetch wait, records the gap if the message is then lost. Mutant: the fetch wait's early
+// trigger kept (a row whose from is later than its to; fails).
+func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 1, lastSeq: 10, consumerCreated: 7, now: now,
+		maxAge: time.Hour, oldest: now.Add(-time.Hour + 2*time.Second), oldestFound: true}
+	young := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
+		lastAppliedPublishedAt: now.Add(-time.Hour), behindSince: now.Add(-time.Hour + 2*time.Second)}
+	if got := findCIGaps(young, reading, now); len(got.gaps) != 0 {
+		t.Fatalf("a message 2 s short of MaxAge records gaps %+v, want none", got.gaps)
+	}
+	old := young
+	old.behindSince = now.Add(-time.Hour - time.Second)
+	got := findCIGaps(old, reading, now)
+	if len(got.gaps) != 1 || got.gaps[0].from.After(got.gaps[0].to) {
+		t.Fatalf("a message 1 s past MaxAge records gaps %+v, want one whose from is not after its to", got.gaps)
+	}
+}
+
+// hubAtClocks answers the watch's hub reads: the stream at each of clocks in turn (the last one
+// again after them), consumer, and oldest as the oldest pending message's publish time.
+type hubAtClocks struct {
+	clocks   []time.Time
+	reads    int
+	consumer bus.CIConsumerState
+	oldest   time.Time
+}
+
+func (h *hubAtClocks) NotificationStreamInfo(context.Context) (bus.NotificationStreamState, error) {
+	now := h.clocks[min(h.reads, len(h.clocks)-1)]
+	h.reads++
+	return bus.NotificationStreamState{FirstSeq: 1, LastSeq: 10, Epoch: 1, Now: now, MaxAge: time.Hour}, nil
+}
+
+func (h *hubAtClocks) CIConsumerInfo(context.Context, string) (bus.CIConsumerState, error) {
+	return h.consumer, nil
+}
+
+func (h *hubAtClocks) FirstStoredAfter(context.Context, uint64, []string) (time.Time, bool, error) {
+	return h.oldest, !h.oldest.IsZero(), nil
+}
+
+// The watch reads the stream's clock, then the durable and the oldest pending message, up to a
+// read bound later. The stored oldest uncommitted message, published at t, can expire between the
+// first read and the oldest read: that read then finds a later message, or none pending. The time
+// rule judges t by a clock read after the oldest read, so the loss records one gap, from t; a
+// message the oldest read still finds records none. Mutant: the time rule takes the first clock
+// read (the expiry rows record no gap; fails).
+func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 9, consumerCreated: 7,
+		lastAppliedPublishedAt: at.Add(-time.Minute), behindSince: at}
+	pending := bus.CIConsumerState{Exists: true, Created: 7, NumPending: 2, AckFloorStreamSeq: 9}
+	for _, row := range []struct {
+		name     string
+		hub      hubAtClocks
+		quiet    bool
+		wantGaps int
+	}{
+		{"t expired; the oldest read finds a later message", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 2*time.Second), at.Add(time.Hour + time.Second)},
+			consumer: pending, oldest: at.Add(10 * time.Second)}, false, 1},
+		{"t expired; the durable reads nothing pending", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 2*time.Second), at.Add(time.Hour + time.Second)},
+			consumer: bus.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}, true, 1},
+		{"t still pending at the second read", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 3*time.Second), at.Add(time.Hour - time.Second)},
+			consumer: pending, oldest: at}, false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reading, _, err := readCIStream(t.Context(), &row.hub, "dispatch-ci", func() bool { return row.quiet })
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := findCIGaps(stored, reading, time.Time{})
+			if len(got.gaps) != row.wantGaps {
+				t.Fatalf("gaps %+v (the time rule judged t at %s); want %d", got.gaps, reading.now, row.wantGaps)
+			}
+			if row.wantGaps == 1 && (!got.gaps[0].from.Equal(at) || got.gaps[0].from.After(got.gaps[0].to)) {
+				t.Errorf("gap %+v; want one from t, its from not after its to", got.gaps[0])
+			}
+			if row.wantGaps == 0 && !got.position.behindSince.Equal(at) {
+				t.Errorf("behind_since moved to %s; want it kept at t, still pending", got.position.behindSince)
+			}
+		})
+	}
+}
+
+// A quiet check stamps behind_since with the clock read before the durable: every copy published
+// before it was in the stream when the durable read nothing pending, while one published between
+// the durable read and the second clock read was never seen, and a stamp after it would start the
+// next check's time rule after a copy that may still be lost. Mutant: the quiet stamp takes the
+// second clock read (fails).
+func TestAQuietCheckStampsBehindSinceWithTheClockReadBeforeTheDurable(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
+		lastAppliedPublishedAt: at.Add(-time.Minute), behindSince: at.Add(-time.Minute)}
+	hub := hubAtClocks{clocks: []time.Time{at, at.Add(3 * time.Second)}, consumer: bus.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}
+	reading, _, err := readCIStream(t.Context(), &hub, "dispatch-ci", func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := findCIGaps(stored, reading, time.Time{})
+	if len(got.gaps) != 0 || !got.position.behindSince.Equal(at) {
+		t.Fatalf("gaps %+v, behind_since %s; want none and the first clock read %s", got.gaps, got.position.behindSince, at)
 	}
 }
 

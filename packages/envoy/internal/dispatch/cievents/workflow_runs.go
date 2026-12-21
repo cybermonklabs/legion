@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // workflowRunEffect is the workflow_run handler's claim of a message in applied_deliveries.
@@ -44,8 +44,8 @@ func init() { Register(WorkflowRunHandler()) }
 //     attempt older than the 100 the record holds is not stored.
 //   - A marker is acknowledged and stores nothing: a workflow_run marker is W1-D's alone, whose
 //     repair reads the run (plan D7, need 5).
-//   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), the rules
-//     the check_run handler keeps in a copy of its own in runs.go.
+//   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), as every
+//     kind's handler does.
 func WorkflowRunHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
 }
@@ -256,13 +256,13 @@ func lockAttempt(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (atte
 type attemptServed struct {
 	suite                               int64
 	path, event, branch, status, result string
-	onDefault                           bool
+	onDefault, gone                     bool
 	started, updated                    int64
 }
 
 func (r *attemptRow) served() attemptServed {
 	return attemptServed{suite: r.CheckSuiteID, path: r.Path, event: r.Event, branch: r.HeadBranch, status: r.Status,
-		result: r.Conclusion, onDefault: r.OnDefaultBranch, started: instant(r.RunStartedAt), updated: r.UpdatedAt.UnixMicro()}
+		result: r.Conclusion, onDefault: r.OnDefaultBranch, gone: r.Gone, started: instant(r.RunStartedAt), updated: r.UpdatedAt.UnixMicro()}
 }
 
 // attemptRowsEqual reports whether two rows hold the same values, times compared as instants.
@@ -421,7 +421,7 @@ func (in incomingAttempt) merge(held attemptState) attemptState {
 	run := in.fields
 	_ = run.number("check_suite_id", &s.CheckSuiteID)
 	if run.text("path", &s.Path) == nil {
-		s.Path = cutBytes(s.Path, maxPathBytes)
+		s.Path, _ = text.HeadBytes(s.Path, maxPathBytes)
 	}
 	_ = run.text("event", &s.Event)
 	_ = run.text("status", &s.Status)
@@ -443,16 +443,4 @@ func (in incomingAttempt) merge(held attemptState) attemptState {
 		s.UpdatedAt = utc(updated)
 	}
 	return s
-}
-
-// cutBytes is s cut to at most limit bytes, on a UTF-8 boundary.
-func cutBytes(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }

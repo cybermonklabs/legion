@@ -117,7 +117,9 @@ holds:
 
 The run passes when the lag reads 0 within 10 minutes of the 10x phase, the rebind's backlog is
 drained within an hour, and the sampled live age stays under 10 minutes until then. A missing
-sample, metric or snapshot gives UNKNOWN, never a zero.
+sample, metric or snapshot gives UNKNOWN, never a zero. `ci-webhook-replay report`
+(`loadtest/cmd/ci-webhook-replay/report.go`) reduces the samples into the report and its verdicts;
+its tests judge sample files without the rig, so a verdict can fail in `go test`.
 
 ## Limits of the measurement
 

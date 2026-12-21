@@ -178,18 +178,14 @@ jobs:
         if: github.event_name == 'pull_request'
         continue-on-error: true
         run: .github/scripts/check-changelog-fragments.py "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" HEAD
-      # Go for the graph checks' `go list`.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      # setup-bazel's host go runs the graph checks' `go list`.
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - name: Set up Bazel and bazel-diff
         uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: true
+          host-go: 'true'
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
@@ -454,21 +450,20 @@ jobs:
         id: restores
         name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
+      # The Go version go.work names, for the Go cache keys below: setup-bazel puts Bazel's Go SDK
+      # of that version on PATH, after these restores.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - &setup-go
         id: setup-go
+        name: Read the Go version go.work names
         if: steps.restores.outputs.empty != 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        run: bash .github/actions/setup-bazel/go-version.sh --output
       # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
       # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
-      # and the envoy module's command builds: callout_check_stack_test's stack,
-      # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
-      # Dispatch server. Restored before setup-bazel and any module download, and passed at one
-      # fixed path (GOCACHE in the leg's runtime.bazelrc).
+      # and the envoy module's command builds: callout_check_stack_test's stack, and
+      # core_natslive_test's and gcp_natslive_test's Dispatch and listener. Restored before
+      # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
+      # runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -578,7 +573,21 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          host-go: 'true'
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
+      # The fixed graph path is part of each graph-reading test's key through env_inherit.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-build-graph-for-the-tests-that-read-it
+      - &graph-tests
+        id: graph-tests
+        name: Read whether this leg runs a test that reads the build graph
+        if: steps.restores.outputs.empty != 'true'
+        run: jq -r --arg job "$GITHUB_JOB" --arg leg "${{ matrix.leg }}" '"graph=\(any(.legs[$job][$leg].env_inherit[]?; . == "CI_SIZE_GRAPH"))"' "$RUNNER_TEMP/ci-targets/selection.json" >> "$GITHUB_OUTPUT"
+      - &graph
+        name: Write the build graph for this leg's tests that read it
+        if: steps.graph-tests.outputs.graph == 'true'
+        run: |
+          .github/scripts/ci-graph.sh /tmp/ci-graph.jsonl
+          .github/scripts/ci-graph.sh --env /tmp/ci-graph.jsonl >> "$GITHUB_ENV"
       # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
         name: Check the test Docker's contract
@@ -684,17 +693,9 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
       # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
-      # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
-      # Bazel the checks run here (and so does a leg 1 whose restores step failed).
+      # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Bazel and
+      # the host go the checks run here (and so does a leg 1 whose restores step failed).
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
-      - name: Set up Go for the graph checks
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
       - name: Set up Bazel for the graph checks
         if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: ./.github/actions/setup-bazel
@@ -704,6 +705,7 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+          host-go: 'true'
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
@@ -891,6 +893,8 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
       - *setup-bazel
+      - *graph-tests
+      - *graph
       - *docker-canary
       - *postgres-settings
       - *postgres-ceiling
@@ -938,9 +942,10 @@ jobs:
       - *history
       - *selection
       - *restores
-      - *setup-go
       - *setup-bun
       - *setup-bazel
+      - *graph-tests
+      - *graph
       - *validate
       - *prepare
       - *service

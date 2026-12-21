@@ -88,6 +88,69 @@ func TestAGapTouchesOnlyTheNamesOfItsSuite(t *testing.T) {
 	}
 }
 
+// GitHub makes a suite on every push for each App that may write checks, queued until that App adds
+// a run. A `requested` delivery of App 5341305's suite (queued, count 0, no run) at a head whose
+// Actions suite is whole leaves the head whole; once a check run of that suite is stored, the suite
+// reads suite_running. An Actions suite held queued with no run reads suite_running. Mutant: every
+// held suite that is not current a gap (the other App's queued suite makes the head not whole;
+// fails).
+func TestAQueuedSuiteThatNoRunNamesIsNoGap(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("a", 40)
+	wholeSuite(t, pool, &seq, 8002, 9012, sha, "lint")
+	requested := func(s testSuite) Message {
+		return deliveryOf(t, contracts.GithubCheckSuite, mustJSON(t, map[string]any{
+			"action": "requested", "check_suite": s.object(t), "repository": testRepository("main"),
+		}), seq.take())
+	}
+	other := testSuite{id: 8070, sha: sha, app: 5341305, status: "queued", count: 0, updated: stamp(50)}
+	applyEach(t, pool, requested(other))
+	head := readHead(t, pool, testRepo, sha)
+	if _, held := suiteOf(head, 8070); !held || !head.Whole() {
+		t.Fatalf("another App's queued suite with no run: held %t, gaps %s; want held and the head whole", held, gapText(head))
+	}
+	applyEach(t, pool, runDelivery(t, 80701, 8070, sha, "envoy check", stamp(60), stamp(70), seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if gaps := gapsOf(head, GapSuiteRunning); len(gaps) != 1 || gaps[0].SuiteID != 8070 {
+		t.Fatalf("the queued suite once a run of it is stored = gaps %s; want suite 8070 running", gapText(head))
+	}
+	actions := testSuite{id: 8071, sha: sha, app: testApp, status: "queued", count: 0, updated: stamp(80)}
+	applyEach(t, pool, requested(actions))
+	head = readHead(t, pool, testRepo, sha)
+	if !slices.ContainsFunc(gapsOf(head, GapSuiteRunning), func(g Gap) bool { return g.SuiteID == 8071 }) {
+		t.Fatalf("an Actions suite held queued with no run = gaps %s; want suite 8071 running", gapText(head))
+	}
+}
+
+// A held suite completed by attempt 1 reads suite_running while attempt 2 runs, and suite_missing
+// once attempt 2's workflow run is stored completed: its completion is then owed, not running
+// (plan D15: the backfill's gate counts suite_running heads apart). Mutant: the reason fixed at
+// suite_running (fails once attempt 2 completed).
+func TestAHeldSuiteRunsWhileItsReRunRunsAndIsMissingOnceTheReRunCompleted(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("b", 40)
+	wholeSuite(t, pool, &seq, 8090, 9090, sha, "build")
+	two := newTestAttempt(9090, 2, 8090, sha, stamp(50))
+	two.status, two.conclusion = "in_progress", nil
+	applyEach(t, pool, two.delivery(t, seq.take()))
+	head := readHead(t, pool, testRepo, sha)
+	if gaps := gapsOf(head, GapSuiteRunning); len(gaps) != 1 || gaps[0].SuiteID != 8090 {
+		t.Fatalf("attempt 2 running = gaps %s; want suite 8090 running", gapText(head))
+	}
+	// The running delivery was updated at stamp(110) (a minute after its start); a completion must be
+	// later, or the record keeps the running state.
+	two.status, two.conclusion, two.updated = "completed", "success", stamp(200)
+	applyEach(t, pool, two.delivery(t, seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if gaps := gapsOf(head, GapSuiteMissing); len(gaps) != 1 || gaps[0].SuiteID != 8090 || len(gapsOf(head, GapSuiteRunning)) != 0 {
+		t.Fatalf("attempt 2 completed, its suite's completion not stored = gaps %s; want suite 8090 missing", gapText(head))
+	}
+}
+
 // A completed suite is short while the record holds fewer check runs of its newest attempt than its
 // latest_check_runs_count, counted by check-run id (plan D5, decision 5). (a) Count 48, 47 runs of
 // attempt 1: short; the 48th: whole. From GitHub's answers (the fixtures): (b) the full re-run
