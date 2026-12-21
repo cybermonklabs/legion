@@ -404,6 +404,15 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		graphQL = privateNamesGraphQLCandidate(cmd, parsed, graphQLRead)
 	}
 	sent := sentFiles(cmd.path, parsed, privateNames || graphQL)
+	if cmd.isAPI() && (graphQL || encodedHistory) {
+		sent.API = &leakguard.GhAPIRequest{
+			Endpoint:    parsed.positionals[0],
+			Input:       lastOption(parsed, "input"),
+			Method:      privateNamesAPIMethod(parsed),
+			RawFields:   parsed.values["raw-field"],
+			TypedFields: parsed.values["field"],
+		}
+	}
 	if privateNames || graphQL {
 		sent.AttachedText = parsed.attachedText
 		// File options can only occur after the command name, in the contiguous tail of rest.

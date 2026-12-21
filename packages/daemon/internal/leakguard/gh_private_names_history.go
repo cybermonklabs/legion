@@ -11,8 +11,11 @@ const ghCreateCommitOnBranch = "createCommitOnBranch"
 
 // privateNamesHistoryContent adds the decoded bytes of a scoped contents or blob write.
 // Other records, including blobs sent as plain text, are already collected by GhCall.
-func privateNamesHistoryContent(call ghArgv, stdin *string, files map[string]string) ([]Record, error) {
-	endpoint, err := url.Parse(call.endpoint.text)
+func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[string]string) ([]Record, error) {
+	if api == nil {
+		return nil, unreadablePrivateHistoryContent()
+	}
+	endpoint, err := url.Parse(api.Endpoint)
 	if err != nil || ghGraphQLPlaceholder(endpoint.RawQuery) {
 		return nil, unreadablePrivateHistoryContent()
 	}
@@ -76,11 +79,11 @@ func privateNamesHistoryContent(call ghArgv, stdin *string, files map[string]str
 		}
 	}
 
-	usedStdin := call.apiInput == "-"
-	for _, field := range call.apiFields {
-		key, text, valued := strings.Cut(field.value, "=")
+	usedStdin := api.Input == "-"
+	for field, typed := range api.fields {
+		key, text, valued := strings.Cut(field, "=")
 		file, fromFile := strings.CutPrefix(text, "@")
-		fromFile = field.typed && fromFile
+		fromFile = typed && fromFile
 		if fromFile && file == "-" {
 			if usedStdin {
 				return nil, unreadablePrivateHistoryContent()
@@ -99,14 +102,14 @@ func privateNamesHistoryContent(call ghArgv, stdin *string, files map[string]str
 			if !ok {
 				return nil, unreadablePrivateHistoryContent()
 			}
-		} else if field.typed {
+		} else if typed {
 			if ghGraphQLPlaceholder(text) {
 				return nil, unreadablePrivateHistoryContent()
 			}
 			// gh preserves the type in JSON but formats typed scalars in the URL.
 			n, parseErr := strconv.Atoi(text)
 			if parseErr == nil || text == "true" || text == "false" || text == "null" {
-				if call.fieldsAsBody {
+				if api.Input == "" && !strings.EqualFold(api.Method, "GET") {
 					return nil, unreadablePrivateHistoryContent()
 				}
 				if parseErr == nil {
@@ -119,8 +122,8 @@ func privateNamesHistoryContent(call ghArgv, stdin *string, files map[string]str
 		*p = parameter{text: text, seen: true}
 	}
 
-	if call.apiInput != "" {
-		text, ok := privateGraphQLInput(call.apiInput, stdin, files)
+	if api.Input != "" {
+		text, ok := privateGraphQLInput(api.Input, stdin, files)
 		if !ok {
 			return nil, unreadablePrivateHistoryContent()
 		}

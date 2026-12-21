@@ -26,21 +26,24 @@ func unreadablePrivateGraphQL() error {
 	return &SetupFailure{What: WhatGhCall, Why: "cannot read the GraphQL request for the Legion private-name scan (redacted). Supply one query and its variables as fields or a JSON request body"}
 }
 
-// privateGraphQLRequest reads the same files and stdin that GhCall returns for replay. More than
-// one transport for the query or variables is ambiguous: neither body nor URL gets precedence here.
-func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[string]string) (ghPrivateGraphQL, bool) {
-	_, _, rawQuery := ghAPIEndpoint(call.endpoint.text)
+// privateGraphQLRequest takes the operation and variables only from the POST body.
+// The URL and query parameters still carry text the rules need to check.
+func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string) (ghPrivateGraphQL, bool) {
+	api := sent.API
+	if api == nil {
+		return ghPrivateGraphQL{}, false
+	}
+	kind, _, rawQuery := ghAPIEndpoint(api.Endpoint)
+	if kind != ghEndpointGraphQL {
+		return ghPrivateGraphQL{}, false
+	}
 	var fields map[string]any
 	var extra []Record
 	var unreadableVariables, unprovenVariables, usedStdin bool
 	const operationName = "operationName"
 	const label = "the gh call's GraphQL request"
-	switch {
-	case call.apiInput != "":
-		if len(call.apiFields) != 0 || rawQuery != "" {
-			return ghPrivateGraphQL{}, false
-		}
-		text, ok := privateGraphQLInput(call.apiInput, stdin, files)
+	if api.Input != "" {
+		text, ok := privateGraphQLInput(api.Input, stdin, files)
 		if !ok {
 			return ghPrivateGraphQL{}, false
 		}
@@ -48,59 +51,69 @@ func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[s
 		if !ok {
 			return ghPrivateGraphQL{}, false
 		}
-	case rawQuery != "":
+		usedStdin = api.Input == "-"
+	} else {
+		fields = make(map[string]any, api.fieldCount())
+	}
+	if rawQuery != "" {
 		pairs, err := url.ParseQuery(rawQuery)
-		if err != nil || len(call.apiFields) != 0 {
+		if err != nil {
 			return ghPrivateGraphQL{}, false
 		}
-		fields = make(map[string]any, len(pairs))
+		unreadableVariables = ghGraphQLPlaceholder(rawQuery)
 		for key, values := range pairs {
-			if len(values) != 1 {
+			for _, text := range values {
+				record := Record{Label: label, Text: text}
+				extra = append(extra, record)
+				if key == graphQLQuery {
+					extra = append(extra, queryRecords(record)...)
+				}
+			}
+		}
+	}
+	for field, typed := range api.fields {
+		key, text, valued := strings.Cut(field, "=")
+		if !valued && !strings.HasSuffix(key, "[]") {
+			return ghPrivateGraphQL{}, false
+		}
+		path, fromFile := strings.CutPrefix(text, "@")
+		fromFile = typed && fromFile
+		if fromFile {
+			if path == "-" {
+				if usedStdin {
+					return ghPrivateGraphQL{}, false
+				}
+				usedStdin = true
+			}
+			var ok bool
+			if text, ok = privateGraphQLInput(path, stdin, files); !ok {
 				return ghPrivateGraphQL{}, false
 			}
-			fields[key] = values[0]
-		}
-		if query, ok := fields[graphQLQuery].(string); ok {
-			extra = append(extra, queryRecords(Record{Label: label, Text: query})...)
-		}
-	default:
-		fields = make(map[string]any, len(call.apiFields))
-		for _, field := range call.apiFields {
-			key, text, valued := strings.Cut(field.value, "=")
-			if !valued && !strings.HasSuffix(key, "[]") {
+		} else if typed && ghGraphQLPlaceholder(text) {
+			if api.Input == "" && (key == graphQLQuery || key == operationName) {
 				return ghPrivateGraphQL{}, false
 			}
-			if path, fromFile := strings.CutPrefix(text, "@"); field.typed && fromFile {
-				if path == "-" {
-					if usedStdin {
-						return ghPrivateGraphQL{}, false
-					}
-					usedStdin = true
-				}
-				var ok bool
-				if text, ok = privateGraphQLInput(path, stdin, files); !ok {
-					return ghPrivateGraphQL{}, false
-				}
-				if key == graphQLQuery && !privateGraphQLScansQuery(path, sent) {
-					extra = append(extra, queryRecords(Record{Label: label, Text: text})...)
-				}
-			} else if field.typed && ghGraphQLPlaceholder(text) {
-				if key == graphQLQuery || key == operationName {
-					return ghPrivateGraphQL{}, false
-				}
-				unreadableVariables = true
+			unreadableVariables = true
+		}
+		record := Record{Label: label, Text: text}
+		if key == graphQLQuery && (!fromFile || !privateGraphQLScansQuery(path, sent)) {
+			extra = append(extra, queryRecords(record)...)
+		}
+		if api.Input != "" {
+			// gh api moves these fields to the URL when --input supplies the body.
+			extra = append(extra, record)
+			continue
+		}
+		if !putPrivateGraphQLField(fields, key, text, valued) {
+			// An odd bracket form can still set the query or the operation name in gh.
+			root := strings.TrimLeft(key, "[]")
+			if at := strings.IndexAny(root, "[]"); at >= 0 {
+				root = root[:at]
 			}
-			if !putPrivateGraphQLField(fields, key, text, valued) {
-				// An odd bracket form can still set the query or the operation name in gh.
-				root := strings.TrimLeft(key, "[]")
-				if at := strings.IndexAny(root, "[]"); at >= 0 {
-					root = root[:at]
-				}
-				if root == graphQLQuery || root == operationName {
-					return ghPrivateGraphQL{}, false
-				}
-				unprovenVariables = true
+			if root == graphQLQuery || root == operationName {
+				return ghPrivateGraphQL{}, false
 			}
+			unprovenVariables = true
 		}
 	}
 	query, ok := fields[graphQLQuery].(string)
@@ -114,7 +127,7 @@ func privateGraphQLRequest(call ghArgv, sent *GhSent, stdin *string, files map[s
 		}
 	}
 	var variables map[string]any
-	if call.endpoint.text == "graphql" && call.apiInput == "" && rawQuery == "" {
+	if api.Endpoint == "graphql" && api.Input == "" {
 		// Only the exact endpoint name makes gh put all fields except these two under variables.
 		delete(fields, graphQLQuery)
 		delete(fields, operationName)

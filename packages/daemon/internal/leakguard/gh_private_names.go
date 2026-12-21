@@ -44,11 +44,8 @@ func privateNamesRules(env []string) (*RuleSet, error) {
 	return rules, nil
 }
 
-func (g *Guard) checkPrivateGraphQL(ctx context.Context, req GhRequest, call ghArgv, sent *GhSent, stdin *string, files map[string]string, records []Record) error {
-	if call.endpoint.kind != ghEndpointGraphQL {
-		return unreadablePrivateGraphQL()
-	}
-	body, ok := privateGraphQLRequest(call, sent, stdin, files)
+func (g *Guard) checkPrivateGraphQL(ctx context.Context, req GhRequest, sent *GhSent, stdin *string, files map[string]string, records []Record) error {
+	body, ok := privateGraphQLRequest(sent, stdin, files)
 	if !ok {
 		return unreadablePrivateGraphQL()
 	}

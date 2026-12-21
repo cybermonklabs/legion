@@ -118,6 +118,24 @@ func TestPrivateNamesGraphQL(t *testing.T) {
 				}
 				return []byte(tt.response), nil
 			}
+			sent := readGhArgv(req.Args).sent
+			sent.API = &GhAPIRequest{Endpoint: "graphql"}
+			for args := req.Args[2:]; len(args) != 0; args = args[2:] {
+				if len(args) < 2 {
+					t.Fatalf("fixture option without a value: %s", args[0])
+				}
+				switch args[0] {
+				case "-f":
+					sent.API.RawFields = append(sent.API.RawFields, args[1])
+				case "-F":
+					sent.API.TypedFields = append(sent.API.TypedFields, args[1])
+				case "--input":
+					sent.API.Input = args[1]
+				default:
+					t.Fatalf("unexpected fixture option %s", args[0])
+				}
+			}
+			req.Sent = &sent
 			req.PrivateNamesGraphQL = true
 			req.QueryPrivateNodes = lookup
 			answer, err := guard.GhCall(bound(t), req)

@@ -20,10 +20,7 @@ type ghArgv struct {
 	// call whose --input names either, or whose method is GET in any case, puts its fields in the
 	// URL's query string instead (cmd/legion/testdata/gh-help/api.txt: "To send the parameters as
 	// a `GET` query string instead, use `--method GET`").
-	fieldsAsBody    bool
-	retainAPIFields bool
-	apiFields       []ghAPIField
-	apiInput        string
+	fieldsAsBody bool
 	// records are the records of the argv, in the order it writes them.
 	records []Record
 	// sent is what the argv's options name for gh to send, in the order the argv writes them
@@ -32,11 +29,6 @@ type ghArgv struct {
 	// are the fallback, for a caller that hands the guard a bare argv (GhRequest.Sent nil).
 	sent   GhSent
 	upload string
-}
-
-type ghAPIField struct {
-	value string
-	typed bool
 }
 
 // ghEndpoint is a `gh api` call's endpoint, classified once (ghAPIEndpoint): its kind, which says
@@ -88,8 +80,8 @@ const (
 // ends gh's options are read as arguments, with no field among them, and name no file: gh's
 // parser takes no option after one, so a `-f` or a `--body-file` there is a word of some other
 // program's, and reading the words costs nothing.
-func readGhArgv(args []string, retainAPIFields ...bool) ghArgv {
-	argv := ghArgv{records: make([]Record, 0, len(args)), retainAPIFields: len(retainAPIFields) != 0 && retainAPIFields[0]}
+func readGhArgv(args []string) ghArgv {
+	argv := ghArgv{records: make([]Record, 0, len(args))}
 	leaf, start := ghLeafOf(args)
 	if leaf == nil {
 		argv.readOther(args)
@@ -325,9 +317,6 @@ read:
 		}
 		if typed, field := ghFieldOptions[option]; field {
 			fields = true
-			if argv.retainAPIFields && leaf == &ghAPILeaf {
-				argv.apiFields = append(argv.apiFields, ghAPIField{value: value, typed: typed})
-			}
 			if query := argv.field(args, at, option, value, typed); query >= 0 {
 				queries = append(queries, query)
 			}
@@ -339,9 +328,6 @@ read:
 		case leaf.bodyOption:
 			argv.sent.Names(option, value, "", StdinRequestBody)
 			body = value != ""
-			if argv.retainAPIFields && leaf == &ghAPILeaf {
-				argv.apiInput = value
-			}
 		case leaf.stdinBodyOption:
 			if on, err := strconv.ParseBool(value); err == nil {
 				stdinBody = on
@@ -605,6 +591,8 @@ func (argv *ghArgv) readOther(args []string) {
 // The zero GhSent has named nothing, which is the parse of a call that sends nothing beside its
 // argv.
 type GhSent struct {
+	// API is the routed request for checks that need gh's parsed options, not a text scan of argv.
+	API   *GhAPIRequest
 	Files []GhFile
 	// AttachedText holds title and body values that the argv scan sees only with their flag prefix.
 	AttachedText []string
@@ -620,6 +608,31 @@ type GhSent struct {
 	// so it names none.
 	stdinFields []string
 }
+
+// GhAPIRequest holds a routed `gh api` request's endpoint and data options.
+type GhAPIRequest struct {
+	Endpoint    string
+	Input       string
+	Method      string
+	RawFields   []string
+	TypedFields []string
+}
+
+// gh applies raw fields before typed fields, independent of their order in argv.
+func (api *GhAPIRequest) fields(yield func(string, bool) bool) {
+	for _, field := range api.RawFields {
+		if !yield(field, false) {
+			return
+		}
+	}
+	for _, field := range api.TypedFields {
+		if !yield(field, true) {
+			return
+		}
+	}
+}
+
+func (api *GhAPIRequest) fieldCount() int { return len(api.RawFields) + len(api.TypedFields) }
 
 // Names reads path, the value of option where it names a file gh sends (field, the name of the
 // field the file's text is the value of, "" for any other option): standard input, used as use

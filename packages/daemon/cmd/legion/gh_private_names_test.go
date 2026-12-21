@@ -294,6 +294,63 @@ func TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestLegionGhReadsAPIBooleanAssignmentWithoutInventingAField(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	for _, query := range []string{
+		`query { viewer { login } }`,
+		`mutation { createIssue(input:{repositoryId:"R_kgDOExampleNode",title:"Public text"}){issue{id}} }`,
+	} {
+		for _, flags := range [][]string{{}, {"-i=false"}} {
+			args := append([]string{"api", "graphql", "-f", "query=" + query}, flags...)
+			code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", args...)
+			if want := strings.Join(args, " ") + "\n"; code != 0 || sent != want || stderr != "" {
+				t.Errorf("exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
+			}
+		}
+	}
+}
+
+func TestLegionGhTakesGraphQLDestinationFromSentBody(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	const bodyID, urlID = "R_kgDOExampleBody", "R_kgDOExampleURL"
+	for _, tc := range []struct {
+		name, endpoint, body, repo string
+		flags                      []string
+	}{
+		{"URL cannot replace default repository", "graphql?id=" + urlID, fakePrivateName, "cybermonklabs/legion", nil},
+		{"fields cannot replace default repository or operation", "graphql", fakePrivateName, "sjawhar/legion", []string{"-f", "id=" + urlID, "-f", "operationName=Q"}},
+		{"outside body still passes", "graphql?id=" + urlID, fakePrivateName, "cybermonklabs/other", []string{"-f", "operationName=Q"}},
+		{"URL text is still scanned", "graphql?note=" + fakePrivateName, "Clean title", "cybermonklabs/legion", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := `{"query":"mutation M($id:ID! = \"` + bodyID + `\"){createIssue(input:{repositoryId:$id,title:\"` + tc.body + `\"}){issue{id}}}"}`
+			file := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "input.json"), input)
+			record := filepath.Join(t.TempDir(), "lookup")
+			env := map[string]string{
+				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": record,
+				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"` + tc.repo + `"}]}}`,
+			}
+			args := append([]string{"api", tc.endpoint, "--input", file}, tc.flags...)
+			code, sent, stderr := run(t, env, "", args...)
+			if tc.repo == "cybermonklabs/other" {
+				if code != 0 || sent == "" || stderr != "" {
+					t.Errorf("exit %d, sent %q, stderr %q; want the outside write forwarded", code, sent, stderr)
+				}
+			} else if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") || strings.Contains(stderr, fakePrivateName) {
+				t.Errorf("exit %d, sent %q, stderr %q; want a redacted refusal before the write", code, sent, stderr)
+			}
+			if read := readRecord(t, record); strings.Count(read, bodyID) != 1 || strings.Contains(read, urlID) || strings.Contains(read, fakePrivateName) {
+				t.Errorf("lookup %q; want exactly the ID from the body", read)
+			}
+		})
+	}
+}
+
 // The stand-in records only the final call, not help or visibility reads.
 func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[string]string, string, ...string) (int, string, string) {
 	t.Helper()

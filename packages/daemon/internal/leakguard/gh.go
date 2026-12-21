@@ -260,7 +260,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		}
 	}
 	g.step(StepRules)
-	call := readGhArgv(req.Args, req.PrivateNamesGraphQL || req.PrivateNamesEncodedHistory)
+	call := readGhArgv(req.Args)
 	if call.endpoint.kind == ghEndpointStoredAsSent && call.fieldsAsBody {
 		// gh would send the fields as one JSON document, which GitHub stores as sent, two
 		// fields on one line, and which the guard reads one field at a time (readLeaf).
@@ -279,6 +279,10 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		}
 		sent = &call.sent
 	}
+	endpointKind := call.endpoint.kind
+	if sent.API != nil {
+		endpointKind, _, _ = ghAPIEndpoint(sent.API.Endpoint)
+	}
 	if answer.Stdin == nil && sent.StdinSent() {
 		// askAgain answers a buffer, empty or not, whenever the check asked, so nil is an input
 		// nobody has read and the caller's is still whole (GhRequest.Sent says why it is read).
@@ -293,7 +297,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	stdinText := string(answer.Stdin)
 	if stdinText != "" {
 		stdin := Record{Label: "the gh call's standard input", Text: stdinText}
-		records = append(records, stdinRecords(stdin, sent.stdinUse, sent.stdinFields, call.endpoint.kind)...)
+		records = append(records, stdinRecords(stdin, sent.stdinUse, sent.stdinFields, endpointKind)...)
 	}
 	if (privateNames != nil || req.PrivateNamesGraphQL) && len(sent.Files) != 0 {
 		answer.Files = make(map[string]string, len(sent.Files))
@@ -314,10 +318,10 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		}
 		record := Record{Label: named.Path, Text: text}
 		switch {
-		case call.endpoint.kind == ghEndpointGraphQL && named.Field == graphQLQuery:
+		case endpointKind == ghEndpointGraphQL && named.Field == graphQLQuery:
 			records = append(records, queryRecords(record)...)
 		case named.Option == inputOption:
-			records = append(records, jsonBody(record, call.endpoint.kind)...)
+			records = append(records, jsonBody(record, endpointKind)...)
 		default:
 			records = append(records, record)
 		}
@@ -327,7 +331,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		buffered = &stdinText
 	}
 	if req.PrivateNamesGraphQL {
-		if err := g.checkPrivateGraphQL(ctx, req, call, sent, buffered, answer.Files, records); err != nil {
+		if err := g.checkPrivateGraphQL(ctx, req, sent, buffered, answer.Files, records); err != nil {
 			return answer, err
 		}
 	}
@@ -336,7 +340,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 			return answer, err
 		}
 		if req.PrivateNamesEncodedHistory {
-			decoded, err := privateNamesHistoryContent(call, buffered, answer.Files)
+			decoded, err := privateNamesHistoryContent(sent.API, buffered, answer.Files)
 			if err != nil {
 				return answer, err
 			}
