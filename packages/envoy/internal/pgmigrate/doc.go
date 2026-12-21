@@ -153,6 +153,37 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
+// Dispatch's store alone also holds each migration the change adds, one whose version the base
+// lacks, to [CheckAdded]: the command's stores table sets checkAdded on its row, so the rule is not
+// tied to [StatementRule], and the broker's and the event store's added migrations are not read.
+// [CheckEdits] counts the added migrations ([EditCheck.Added]), and [EditCheck.Write] prints that
+// count and each of CheckAdded's refusals. CheckAdded reads each added migration as
+// [ReadStatements] does, its do and function bodies included, and the body of each function or
+// procedure it calls that an earlier migration of the head defines ([FollowCalls] over
+// [DefinedBelow]), as the calling migration's own. It keeps one map of table names as the guard
+// does: the base's tables, then each table the change creates, drops or renames, in order; a name
+// the map does not hold, and a placeholder, counts as a table of the base. It refuses, with no
+// waiver, each kind [RefusedAtAnySize] names (a statement the reader does not know, dynamic SQL
+// the reader cannot read, a composite type's attribute change, a rename of a function or a
+// schema), a text the reader refuses and a call it cannot follow; and, on a table of the base, an
+// index build without concurrently but on only a partitioned table, a unique constraint or an
+// inline unique, a reindex table, and a reindex index of any index but one the change built by
+// that name on a table it creates. Each of these has a marked build as its route, and no comment
+// changes them, a -- squawk-ignore line among them. On a table of the base, a rewrite (set
+// expression, set logged or unlogged, set access method), a column type change, an added column
+// that is a primary key, stored generated, identity, of a serial type or with a default calling a
+// function other than now, statement_timestamp and transaction_timestamp, cluster, a primary-key
+// or exclusion constraint, an attach partition of a table of the base, and an alter index other
+// than set, reset or rename of an index the change did not build on a table it creates have no
+// cheap route. Each of them passes only where a -- pgmigrate:large-table-reviewed <reason> comment
+// stands between the end of the statement before it and its first token, or before the do block,
+// create function or call that holds it; its reason says that the table stays below the guard's
+// bound in production or that the release accepts the guard's refusal, and the guard judges the
+// statement at the step either way. An added column of a domain type is left to the guard: text
+// cannot tell a domain from a base type. An alter table subcommand the reader does not classify
+// (UnclassifiedAlter) is the store's TestEveryAlterTableSubcommandOfTheEmbeddedSetIsClassified's to
+// refuse, in any migration of the embedded set.
+//
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
 // with main, not the head of the entry ahead, so the comparison covers every entry included
