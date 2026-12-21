@@ -18,8 +18,7 @@
  *  block of another type, the smallest such block, as a body row a repair promoted into the header
  *  is held in a header row. None of this is a loss: the judge (`judge.ts`) counts words, marks and
  *  box states, never blocks. Words are read as the judge reads them (`holdsWord`), so a word typed
- *  against another reads as both. Everything here is pure over its arguments, so
- *  `e2e/__tests__/witness-blocks.test.ts` reads it with no browser. */
+ *  against another reads as both. Everything here is pure over its arguments. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
