@@ -746,8 +746,10 @@ func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
 
 // A meaning hit meets the conditions the query writes, as a keyword hit does: the issue the meaning
 // list finds for each query holds the phrase's words apart, or holds the word the query excludes,
-// so no search answers it, by keywords or by meaning (searchBM25MeaningPage). The control finds the
-// issue by a word it holds, so the empty answers come from the conditions.
+// so no search answers it, by keywords or by meaning (searchBM25MeaningPage). Another issue meets
+// each query's conditions, so the search answers from them and runs no broadened read (readBM25),
+// which holds no hit to a condition. The control finds the first issue by a word it holds, so its
+// absence comes from the conditions.
 func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	t.Parallel()
 	const title = "Red fast ferry sentinel"
@@ -759,16 +761,23 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: vectors}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "RMEAN", title, "ordinary notes")
+	timetable := createSearchIssue(t, handler, "RMEAN", "Red ferry timetable", "ordinary notes")
+	logbook := createSearchIssue(t, handler, "RMEAN", "Sentinel logbook", "ordinary notes")
 	processAllPending(t, database, embedder)
 	control := searchResponse(t, handler, url.Values{"q": {"sentinel"}, "keywords_only": {"true"}, "kind": {"issue"}}.Encode())
-	if len(control.Results) != 1 || control.Results[0].ID != issue.Key {
+	if searchResultOf(control, "issue", issue.Key) == nil {
 		t.Fatalf("q=sentinel answered %+v; want the issue %s, so the cases below decide something", control.Results, issue.Key)
 	}
+	meets := map[string]string{`"red ferry"`: timetable, `sentinel -red`: logbook, `-red`: logbook}
 	for _, q := range queries {
 		for _, mode := range []string{"true", "false"} {
 			body := searchResponse(t, handler, url.Values{"q": {q}, "keywords_only": {mode}, "kind": {"issue"}}.Encode())
-			if len(body.Results) != 0 || body.Total != 0 {
-				t.Errorf("q=%s keywords_only=%s answered %+v, total %d; want none: the issue fails the query's condition", q, mode, body.Results, body.Total)
+			if searchResultOf(body, "issue", issue.Key) != nil {
+				t.Errorf("q=%s keywords_only=%s answered %+v; want nothing of the issue %s, which fails the query's condition", q, mode, body.Results, issue.Key)
+			}
+			if searchResultOf(body, "issue", meets[q]) == nil || body.Total != 1 || body.Query.Broadened {
+				t.Errorf("q=%s keywords_only=%s answered %+v, total %d, query %+v; want the issue %s, which meets the condition, alone, total 1, not broadened",
+					q, mode, body.Results, body.Total, body.Query, meets[q])
 			}
 		}
 	}

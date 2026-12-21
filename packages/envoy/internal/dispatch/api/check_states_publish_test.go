@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -697,8 +698,8 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	wantEvents(t, "the implementer's pass of k1 at H1", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "yes", ""})
 	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
 	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
-	rig.exec(t, `insert into server_processes (instance, commit, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), 'a-build-that-withholds-the-event', '{fingerprint}', now() + interval '1 hour')`)
+	rig.exec(t, `insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'a-build-that-withholds-the-event', '{fingerprint}', now() + interval '1 hour', $1)`, store.OwnerLockProtocol)
 	started := rig.newSettler(t, "a process that starts while another build lives")
 	if err := started.readBacklog(ctx); err != nil {
 		t.Fatalf("read the backlog at the start: %v", err)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -86,7 +88,13 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
+	// These tests do not restart members. On Linux, keep their file stores in memory so an
+	// election does not wait on the host's disk.
+	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
+	if runtime.GOOS == "linux" {
+		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
+	}
+	cluster := startCluster(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	url := cluster.Servers[0].URL()
@@ -251,7 +259,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
 	require.Empty(t, watch.take(t))
-	info, err := h.admin.StreamInfo(topology.MeasureStream)
+	info, err := h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	info.Config.MaxBytes = 2 << 20
 	testnats.UpdateStream(t, h.admin, info.Config)
@@ -263,12 +271,12 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), text)
 	}
 	require.Empty(t, watch.take(t), "a refusal must send no update")
-	info, err = h.admin.StreamInfo(topology.MeasureStream)
+	info, err = h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	require.EqualValues(t, 2<<20, info.Config.MaxBytes)
 
 	t.Run("each_refusal_gets_a_line", func(t *testing.T) {
-		info, err := h.admin.StreamInfo(topology.CIRevisionsStream)
+		info, err := h.admin.StreamInfo(topology.CIRevisionsStream, nats.Context(testwait.Context(t)))
 		require.NoError(t, err)
 		info.Config.MaxBytes += 1 << 20
 		testnats.UpdateStream(t, h.admin, info.Config)
@@ -367,7 +375,13 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
-			for _, row := range []string{"A1", "A2", "A2b", "A3", "A4", "A5", "A6"} {
+			var refusalHub *commandHub
+			// The unlisted-account rows leave their hub unchanged. Start that hub after the
+			// successful rows, so it can serve every refusal without another cluster beside it.
+			for _, row := range []string{"A1", "A3", "A2", "A2b", "A4", "A6", "A5"} {
+				if row == "A2" {
+					refusalHub = startHub(t, binary, 0, false)
+				}
 				t.Run(row, func(t *testing.T) {
 					refuseFor := time.Duration(0)
 					if row == "A3" {
@@ -375,9 +389,13 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					}
 					var h *commandHub
 					var watch *writeWatch
-					if row == "A5" {
+					switch row {
+					case "A5":
 						h = &commandHub{tokenFile: writeFile(t, t.TempDir(), listedAccount, listedToken)}
-					} else {
+					case "A2", "A2b", "A4", "A6":
+						h = refusalHub
+						watch = h.watchWrites(t)
+					default:
 						h = startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"))
 						watch = h.watchWrites(t)
 					}
@@ -628,9 +646,18 @@ func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	}
 	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
-	for consumer := range h.admin.ConsumersInfo(topology.CIRevisionsStream, nats.Context(testwait.Context(t))) {
-		t.Errorf("fresh-mode Apply made consumer %s", consumer.Name)
+	// The list's requests and its channel both end with ctx, and a list that ends early reports why
+	// (Err), so a list that drew no answer does not pass as one that found no consumer.
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(h.adminConn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	revisions, err := js.Stream(ctx, topology.CIRevisionsStream)
+	require.NoError(t, err)
+	consumers := revisions.ConsumerNames(ctx)
+	for name := range consumers.Name() {
+		t.Errorf("fresh-mode Apply made consumer %s", name)
 	}
+	require.NoError(t, consumers.Err())
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fresh", &stdout, &stderr), stderr.String())
 	require.Equal(t, "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch\n", stdout.String())

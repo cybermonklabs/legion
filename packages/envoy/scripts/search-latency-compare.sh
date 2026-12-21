@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Compares search latency between a base checkout (usually main) and this one on the same corpus
-# copy: it compiles internal/dispatch/api's tests in each, runs TestSearchLatencyOnCorpus from the
-# two alternately, so both see the same machine load, and prints every run's p50 and p95. It exits
-# 1 when this checkout's median p95 is more than 10% above the base's.
+# Run in the builds Job as the evaluation account, against the copy that corpus-copy.sh
+# restores there. Compare search latency between a base checkout (usually main) and this one
+# on the same copy. Compile internal/dispatch/api's tests in each and run TestSearchLatencyOnCorpus
+# alternately so both see the same machine load. Print every run's p50 and p95. Exit 1 when this
+# checkout's median p95 is more than 10% above the base's.
 set -euo pipefail
 
 if (($# < 1 || $# > 2)); then

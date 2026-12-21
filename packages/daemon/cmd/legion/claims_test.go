@@ -91,21 +91,29 @@ func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, boo
 	return m, ok
 }
 
-func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, bool, error) {
+func (s *memoryClaims) MachineOf(_ context.Context, token legionclaim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
-		return m, false, nil
+		return m, func() {}, false, nil
 	}
 	if err := s.deps.Store.PutClaim(ctx, c); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	s.machines[c.Token] = m
-	return m, true, nil
+	return m, func() {}, true, nil
 }
 
 // supervised is every claim the machines hold, in token order: the daemon's whole list, which each

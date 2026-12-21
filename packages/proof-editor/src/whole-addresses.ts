@@ -24,7 +24,7 @@
  * editor writes.
  */
 
-import { referenceSpans } from "@legion/contracts";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 import { markdownSource } from "./typed-block-drawing";
 
 type MdastNode = {

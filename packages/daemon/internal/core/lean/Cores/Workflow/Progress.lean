@@ -39,6 +39,9 @@ lemmas, `ProgressRelease.lean`):
   a queue entry still for 180 minutes on the controller's list). LEGION, 2026-12-17 23:07Z.
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (Main, 2026-12-18).
+- `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), and a task
+  verifies, so its move is the end of that verifying: the owner's decided wait 1, merged work with a check not yet
+  passed, on the controller's hourly list for 24 hours.
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -269,6 +272,13 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
+  /-- The verifying holds it (LEGION's rule and ruling (a)): it passed, or runs and waited for its
+  attestation, and now waits for the verifying that holds its rejoin or its return (`WaitVerifying`, Go's
+  `waitVerifying`), and a task verifies; the settle after that verifying ends gives it back its wait
+  (`releaseVerifying`). Its move is the end of that verifying: the owner's decided wait 1, merged work with a check
+  not yet passed, which stands on the controller's hourly list for 24 hours. -/
+  | heldByVerifying {t : Task} : t.wait = WaitVerifying → (∃ u ∈ s.tasks, u.state = TaskVerifying) →
+      NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -385,18 +395,108 @@ def IdleCarried (s : State) (t : Task) : Prop :=
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
 `returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). -/
+for its agent (a held start, M2). A task the verifying guard holds (`holdable`, `waitVerifying`) waits for the verifying,
+running or passed, and carries what it carried before the hold: the plan attests, and a running one merges if it
+implements, as it did while it waited for its attestation, which the end of the hold gives back (`releasedTask`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
-    (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
+    (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation) ∨
+      (t.state = TaskRunning ∨ t.state = TaskPassed) ∧ t.wait = WaitVerifying) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
-    (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
+    (t.state = TaskPassed ∨ t.wait = WaitAttestation ∨ t.wait = WaitVerifying → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
-    (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
+    (t.wait = WaitAttestation ∨ t.state = TaskRunning ∧ t.wait = WaitVerifying → implements t = true →
+      merges t = true) ∧
     (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
+
+/-- A task the verifying guard holds (`holdable`: passed, or running and waiting for its attestation) carries, waiting
+for the verifying, what it carried, in any state whose plan attests as it did: it is neither idle nor waiting for its
+agent, so no other field of the state is read. -/
+theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable T = true)
+    (ha : s'.attests = s.attests) : Carried s' { T with wait := WaitVerifying } := by
+  obtain ⟨c1, -, c3, c4, c5, c6, -, -, -⟩ := h
+  have hst : T.state = TaskPassed ∨ T.state = TaskRunning ∧ T.wait = WaitAttestation := by
+    unfold holdable at hh
+    simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hh
+  have hne : WaitVerifying ≠ ("" : String) := by decide
+  refine ⟨c1, Or.inr (Or.inr ⟨?_, rfl⟩), fun hr => Or.inl ?_, fun _ => ?_, c5, fun hw hi => ?_,
+    fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+    fun _ hw => absurd (show WaitVerifying = WaitAgent from hw) (by decide)⟩
+  · rcases hst with hp | ⟨hr, -⟩
+    · exact Or.inr hp
+    · exact Or.inl hr
+  · rcases hst with hp | ⟨-, hw⟩
+    · exact absurd (hp.symm.trans hr) (by decide)
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hw] at hw'; exact absurd hw' (by decide)
+  · rw [ha]
+    rcases hst with hp | ⟨-, hw⟩
+    · exact c4 (Or.inl hp)
+    · exact c4 (Or.inr (Or.inl hw))
+  · rcases hw with hw | ⟨hr, -⟩
+    · exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)
+    · rcases hst with hp | ⟨-, hwa⟩
+      · exact absurd (hp.symm.trans hr) (by decide)
+      · exact c6 (Or.inl hwa) hi
+
+/-- A task that waits for a verifying, as the end of the hold leaves it (`releasedTask`: passed and waiting for nothing,
+or waiting for its attestation again), carries what it must in any state whose plan attests as it did:
+it is neither idle nor waiting for its agent, so no other field of the state is read. -/
+theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wait = WaitVerifying)
+    (ha : s'.attests = s.attests) : Carried s' (releasedTask T) := by
+  obtain ⟨c1, c2, c3, c4, c5, c6, -, -, -⟩ := h
+  have hrp : T.state = TaskRunning ∨ T.state = TaskPassed := by
+    rcases c2 with hw | ⟨-, hw | hw | hw⟩ | ⟨hs, -⟩
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · exact hs
+  have hrel : releasedTask T =
+      { T with wait := if (T.state == TaskPassed) = true then "" else WaitAttestation } := by
+    unfold releasedTask
+    rw [if_neg (by simp [hv])]
+  rw [hrel]
+  rcases hrp with hr | hp
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
+      rw [hr]; decide
+    rw [hif]
+    have hne : WaitAttestation ≠ ("" : String) := by decide
+    refine ⟨c1, Or.inr (Or.inl ⟨hr, Or.inr (Or.inr rfl)⟩), fun _ => Or.inl ?_, fun _ => ?_, c5,
+      fun _ hi => c6 (Or.inr ⟨hr, hv⟩) hi, fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+      fun _ hw => absurd (show WaitAttestation = WaitAgent from hw) (by decide)⟩
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hv] at hw'; exact absurd hw' (by decide)
+    · rw [ha]; exact c4 (Or.inr (Or.inr hv))
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = "" := by
+      rw [hp]; decide
+    rw [hif]
+    have hnr : T.state ≠ TaskRunning := by rw [hp]; decide
+    refine ⟨c1, Or.inl rfl, fun hr => absurd hr hnr, fun _ => ?_, c5, fun hw _ => ?_,
+      fun hi => absurd hi.1 hnr, fun hi => absurd hi.1 hnr, fun hr => absurd hr hnr⟩
+    · rw [ha]; exact c4 (Or.inl hp)
+    · rcases hw with hw | ⟨hr, -⟩
+      · exact absurd (show ("" : String) = WaitAttestation from hw) (by decide)
+      · exact absurd hr hnr
+
+/-- The end of the hold leaves a task that waits for no verifying as it was. -/
+theorem releasedTask_of_ne {T : Task} (hv : T.wait ≠ WaitVerifying) : releasedTask T = T := by
+  unfold releasedTask
+  rw [if_pos (by simp [hv])]
+
+/-- The end of the hold leaves no task waiting for a verifying. -/
+theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying := by
+  unfold releasedTask
+  split
+  · rename_i h
+    simpa using h
+  · show (if (t.state == TaskPassed) = true then "" else WaitAttestation) ≠ WaitVerifying
+    split <;> decide
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -585,12 +685,15 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
-waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
-progress reads. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that waits
+for no other task (the decidable test `WaitsForCases` false of every task) and that no verifying holds: the form each
+refutation of progress reads. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a
+verifying while a task of `s` verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
-    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
+    (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
@@ -603,6 +706,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle
+  | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 end Progress
 end Workflow

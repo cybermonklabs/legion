@@ -890,6 +890,15 @@ func (m *Machine) HoldsItsSession(ctx context.Context) error {
 	if m.Admits(c.Session, c.SessionFile) {
 		return nil
 	}
+	if err := HoldRecordedSession(ctx, &m.deps, &c); err != nil {
+		return err
+	}
+	m.admitted.Store(&admittedSession{c.Session, c.SessionFile})
+	return nil
+}
+
+// HoldRecordedSession holds each name the claim records or returns its refusal.
+func HoldRecordedSession(ctx context.Context, deps *Deps, c *Claim) error {
 	if invalid := invalidSessionNames(c.Session, c.SessionFile); len(invalid) > 0 {
 		what := "session id"
 		if invalid[0].hold.Kind == HoldFileName {
@@ -899,8 +908,8 @@ func (m *Machine) HoldsItsSession(ctx context.Context) error {
 	}
 	holds := RecordedHolds(c.Session, c.SessionFile)
 	if len(holds) > 0 {
-		asking, cancel := m.bounded(ctx)
-		holders, err := m.deps.Store.HoldSessions(asking, c.Project, c.Token, holds)
+		asking, cancel := boundClaimWrite(ctx, deps)
+		holders, err := deps.Store.HoldSessions(asking, c.Project, c.Token, holds)
 		cancel()
 		switch {
 		case errors.Is(err, ErrHeldNamesCap):
@@ -914,7 +923,6 @@ func (m *Machine) HoldsItsSession(ctx context.Context) error {
 			return fmt.Errorf("%s as %s %s: %w", c.Token, h.Kind, h.Name, claim.SessionHeldRefusal(h.Name))
 		}
 	}
-	m.admitted.Store(&admittedSession{c.Session, c.SessionFile})
 	return nil
 }
 
