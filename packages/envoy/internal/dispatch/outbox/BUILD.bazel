@@ -15,6 +15,12 @@ ALONE = [
     "TestTheOutboxDoesNotScanWhileIdle",
 ]
 
+# The one test of outbox_test that reads files outside this package:
+# TestNoDispatchServerPathWritesExpectsReplyFalse (expects_reply_never_false_test.go) reads the API
+# modules of packages/contracts/src. outbox_test skips it, and outbox_expects_reply_test runs it
+# with those files, so an edit there runs this test again, not outbox_test.
+EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -78,6 +84,7 @@ go_test(
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
         "delivery_point_facts_test.go",
+        "delivery_rank_cutover_summary_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
         "fallback_delete_test.go",
@@ -145,20 +152,19 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
+    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
+    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + EXPECTS_REPLY),
     ],  # keep
-    data = [
-        "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
-        # expects_reply_never_false_test.go walks every non-test Go file under internal/dispatch
-        # (".."), which the runfiles hold only through this tree.
-        "//packages/envoy/internal/dispatch:tree",  # keep
-    ],
     deadline = 3600,  # keep
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # Its inner keeps no args, so outbox_expects_reply_test (go_test_part's shared) runs this one
+    # binary with its own args, compiled and linked once.
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -181,6 +187,7 @@ go_test(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
@@ -197,6 +204,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -217,4 +225,21 @@ go_test_part(
     deadline = 600,
     # Its own tags, exclusive alone; it starts the Postgres server outbox_test's services name.
     tags = ["exclusive"],
+)
+
+# The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
+# this test reads: the API modules of packages/contracts/src. The test opens no database, so the
+# part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's storetest.Main makes
+# nothing before the tests.
+# keep
+go_test_part(
+    name = "outbox_expects_reply_test",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(EXPECTS_REPLY),
+    ],
+    data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
+    services = [],
+    shared = True,
 )

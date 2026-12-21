@@ -90,7 +90,7 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 	w.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": w.cfg.Project, "title": "Tag a note: list the notes of one tag",
 		"parent": approved.Key, "repo": w.repo("notes").full(), "force": true}, http.StatusCreated, &child)
 	w.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
-	w.clone(w.repo("notes"), w.rt.workDir(child.Key))
+	w.clone(w.repo("notes"), w.rt.workDir(w.repo("notes").full(), child.Key))
 	tokens := map[string]claim.Token{
 		"approved": w.token(approved.Key, claim.RoleArchitect), "waiting": w.token(waiting.Key, claim.RoleArchitect),
 		"child": w.token(child.Key, claim.RoleArchitect),
@@ -204,7 +204,7 @@ func (w *archWorld) msScript(approved, waiting, child archIssue) {
 		case strings.Contains(req.recent, "design-approved") && req.called("legion") < 2:
 			return archTool("legion", map[string]any{"op": "release_children", "issues": []any{child.Key}})
 		}
-		return archSay("WAITING for the person's review of version 1.")
+		return archSay("Standing by for the person's review of version 1.")
 	})
 	w.stand.set("waiting", func(req *archRequest) archAnswer {
 		switch {
@@ -213,9 +213,9 @@ func (w *archWorld) msScript(approved, waiting, child archIssue) {
 		case req.called("legion") == 0:
 			return archTool("legion", map[string]any{"op": "register_gate", "issue": waiting.Key, "artifactId": waiting.Primary, "version": 1})
 		}
-		return archSay("WAITING for the person's approval of version 1.")
+		return archSay("Standing by for the person's approval of version 1.")
 	})
 	for _, pane := range []string{"child", "worker", "architect"} {
-		w.stand.set(pane, func(*archRequest) archAnswer { return archSay("WAITING") })
+		w.stand.set(pane, func(*archRequest) archAnswer { return archSay("Standing by.") })
 	}
 }

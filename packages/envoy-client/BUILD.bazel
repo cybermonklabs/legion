@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
@@ -48,7 +48,7 @@ _LONG = [
 # cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
 # suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
 # import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# assembles from the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -56,28 +56,30 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA + _LONG,
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
     },
     images = ["//bazel/images:ci_nats_2_10"],
+    overlay = API_GENERATED,
     script = "test:main",
     tags = ["requires-docker"],
     tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the test script's second run (`bun run test:long`), with the API document
-# assembled as for bun_test (GEN_API). Its two files answer each request from a server they start
+# held as for bun_test (API_GENERATED). Its two files answer each request from a server they start
 # on loopback or from a fetch they pass the client, and start no Docker, so it runs in the
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
+    overlay = API_GENERATED,
     script = "test:long",
     tmpdir_left_empty = True,
 )
@@ -156,7 +158,11 @@ bun_test(
 bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
-    bun_args = ["src/__tests__/ci-results.live.test.ts"],
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "src/__tests__/ci-results.live.test.ts",
+    ],
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
@@ -185,17 +191,14 @@ bun_test(
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
 # ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
-# test/route-answers.ts, so the copy assembles the API document first (GEN_API).
+# test/route-answers.ts, so the copy holds the API document (API_GENERATED).
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    before = GEN_API,
     bun_args = [
-        "--preload",
-        "@legion/test-fixtures/row-deadline",
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
@@ -203,6 +206,7 @@ bun_test(
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
     script = None,
     tags = _STALL_TAGS,
 )
@@ -329,13 +333,33 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# This tree's `dispatch` command bundle, dispatch_cli_bundle/dispatch.js: build-dispatch-cli.sh on
+# the pinned Bun, from the command's entry, the sources it imports and the workspace's install. The
+# cacheable two-build targets of //packages/envoy/cmd/dispatch run it as this tree's CLI, and hold it
+# in this tree's own build (dispatch_current_build).
+bun_build(
+    name = "dispatch_cli_bundle",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    command = [
+        "bash",
+        "scripts/build-dispatch-cli.sh",
+        "bundle",
+    ],
+    out_dir = "bundle",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for

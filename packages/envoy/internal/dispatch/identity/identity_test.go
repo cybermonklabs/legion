@@ -55,7 +55,7 @@ func (s *testSessionStore) generation(login string) int64 {
 }
 
 // testPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does. now
+// holds for the address ends the address's sessions in sessions, as peoplestore.PgPeopleStore does. now
 // stands in for the database's clock: it dates each sign-in and confirmation, and Membership
 // answers a confirmation's age by it; nil is time.Now.
 type testPeopleStore struct {

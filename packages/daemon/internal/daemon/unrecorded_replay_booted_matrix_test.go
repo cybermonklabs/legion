@@ -276,10 +276,17 @@ func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 // GitHub's stand-in answers a read recorder's read with the pull request as the messages stored
 // before its point describe it, and every later read with the pull request as the facts applied
 // before it describe it (replayGitHub), so no read restores a fact the daemon dropped.
+//
+// The four boots share nothing: each has its own database, NATS server, board and GitHub stand-in,
+// and no two rows of the process share a pull request number, which keys their hooks
+// (replayNumbers). So they run at once (subtestsAtOnce), and end before the named subtests' boot,
+// which is this test's own: a test that holds a NATS server leaves none to its subtests
+// (testnats.take).
 func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, recorder := range replayBootRecorders {
-		t.Run(recorder, func(t *testing.T) {
+		run(recorder, func(t *testing.T) {
 			b := newReplayBoot(t)
 			type matrixRun struct {
 				kind              string
@@ -328,5 +335,6 @@ func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 				replayRowTimes(rows))
 		})
 	}
+	wait()
 	replayNamedSubtests(t)
 }

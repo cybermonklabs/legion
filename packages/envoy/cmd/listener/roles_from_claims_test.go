@@ -601,7 +601,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	// The fillers go in as one pipelined burst of writes to the bucket's key subjects, and every
 	// acknowledgement is read before reviewer's claim goes in, so that claim is the bucket's last.
-	burst, err := client.Conn.JetStream()
+	burst, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

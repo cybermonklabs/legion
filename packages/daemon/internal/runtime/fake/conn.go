@@ -3,6 +3,7 @@ package fake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -18,10 +19,12 @@ var (
 )
 
 // Prompt is one prompt frame the daemon sent, recorded whether the agent took it or refused it:
-// a refused send is still a send, and the budget that counts them has to see it.
+// a refused send is still a send, and the budget that counts them has to see it. Request is the
+// request id the frame went out under (Conn.Prompt).
 type Prompt struct {
 	DeliveryID string
 	Message    string
+	Request    string
 }
 
 // Adoption is one working-copy adoption the daemon asked the agent's side to perform: the
@@ -72,7 +75,6 @@ type Conn struct {
 	enrollments  []string
 	podToken     string
 	tokenReads   int
-	shutdowns    int
 	state        runtime.ConnState
 	unresulted   string
 	failures     map[string]error
@@ -97,15 +99,19 @@ func (c *Conn) registered(seq uint64) {
 	c.seq = seq
 }
 
-func (c *Conn) Prompt(_ context.Context, deliveryID, message string) error {
+// Prompt records the prompt and answers the request id it went out under: the delivery id, the
+// stream's separator and the prompt's number on this connection, so each send of one delivery is
+// told from the others as the stream's random suffix tells them.
+func (c *Conn) Prompt(_ context.Context, deliveryID, message string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, Message: message})
+	request := fmt.Sprintf("%s.request-%d", deliveryID, len(c.prompts)+1)
+	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, Message: message, Request: request})
 	if err := c.failures["Prompt"]; err != nil {
-		return err
+		return request, err
 	}
 	c.unresulted = deliveryID
-	return nil
+	return request, nil
 }
 
 // TakePromptResult is the agent reporting how one prompt's work ended, which Oh My Pi writes as a
@@ -130,12 +136,7 @@ func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
 	return c.state, nil
 }
 
-func (c *Conn) Shutdown(_ context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.shutdowns++
-	return c.failures["Shutdown"]
-}
+func (c *Conn) Shutdown(_ context.Context) error { return nil }
 
 func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch string, timeout time.Duration) error {
 	c.mu.Lock()
@@ -362,13 +363,6 @@ func (c *Conn) Enrollments() []string {
 	return append([]string(nil), c.enrollments...)
 }
 
-// Shutdowns is how many times the agent was asked to end itself.
-func (c *Conn) Shutdowns() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.shutdowns
-}
-
 // SetStreaming is the agent's turn starting or ending, as `GetState` would report it.
 func (c *Conn) SetStreaming(streaming bool) {
 	c.mu.Lock()
@@ -397,9 +391,6 @@ func (r promptRefusal) RefusalReason() string { return r.reason }
 
 // FailGetState makes every later GetState return err.
 func (c *Conn) FailGetState(err error) { c.fail("GetState", err) }
-
-// FailShutdown makes every later Shutdown return err.
-func (c *Conn) FailShutdown(err error) { c.fail("Shutdown", err) }
 
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (c *Conn) FailAdoptWorkingCopy(err error) { c.fail("AdoptWorkingCopy", err) }

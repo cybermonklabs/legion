@@ -2,14 +2,17 @@
 // How a refusal of a grant read is answered: the 407 that asks a command for its credential
 // again, the one rule a failed read of a grant is answered by (grantRefusal), the codes of
 // those answers, and how such a refusal names the password no grant was read for
-// (presentedPlaceholder). The writer of every refusal of this port is refuse (bound.go).
+// (presentedPlaceholder) and the grant a not-live password was minted for (endedOf). The writer
+// of every refusal of this port is refuse (bound.go).
 package proxy
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
 // presentedHashChars is how many hexadecimal characters of a password's SHA-256 a refusal's line
@@ -35,6 +38,19 @@ func (s *Server) presentedPlaceholder(password string) string {
 	return placeholder.Hash(password)[:presentedHashChars]
 }
 
+// endedOf is what the broker's row says of the grant a refused read found not live
+// (requests.EndedGrant), which the refusal of that read names (refusalFields), and nil for every
+// other refusal and for a password no row holds: the sweep keeps an ended grant's placeholders
+// for a day, and a password the broker never minted, or whose rows the sweep deleted, names no
+// grant.
+func endedOf(err error) *requests.EndedGrant {
+	var ended *requests.EndedGrant
+	if errors.As(err, &ended) {
+		return ended
+	}
+	return nil
+}
+
 // refuseCredential answers 407 and asks for the credential again (refuse, with the challenge a
 // client sends its credential again on). Nothing is tunnelled and nothing is dialled: a request
 // that reaches here never left the broker.
@@ -49,8 +65,10 @@ func (s *Server) refuseCredential(w http.ResponseWriter, r *http.Request, c call
 // lapsed, a grant every one of whose names is withheld - and never the placeholder itself, which
 // a command's own proxy error line would otherwise print and keep. A 503 is a read that did not
 // happen, which grantRefusal has logged: a failure of the broker's, and no refusal of the caller.
-// Any other status is the broker's own refusal of this grant, in its own words.
+// Any other status is the broker's own refusal of this grant, in its own words. The line of a
+// refusal of a grant that is not live names what the broker's row says of it (endedOf).
 func (s *Server) refuseRead(ctx context.Context, w http.ResponseWriter, r *http.Request, c call, read string, err error) {
+	c.ended = endedOf(err)
 	status, code, why := s.grantRefusal(ctx, read, err)
 	switch status {
 	case http.StatusProxyAuthRequired:

@@ -905,11 +905,21 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Ask       string `json:"ask_id"`
 			State     string `json:"ask_state"`
 			WaitingOn string `json:"ask_waiting_on"`
+			Body      string `json:"body"`
 		}
 		if err := json.Unmarshal(event.Payload, &comment); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
 		}
 		if comment.Ask == "" {
+			return nil, nil
+		}
+		// The answer loop's own reply, posted in a stopped agent's name, is nobody's act on the
+		// ask: it is no fact at all (AnswerMarker). The agent did not write it, so it hands no
+		// question of its tree back to the person and moves no root's wait; the person it answers
+		// already had their reply read, as the reply that woke the loop. The loop posts in a
+		// session's name alone, so the marker is its own only in a session's comment: a person's
+		// reply that holds it, such as one quoting the loop's reply, is that person's reply.
+		if event.Actor.Kind == "session" && strings.Contains(comment.Body, AnswerMarker) {
 			return nil, nil
 		}
 		// A turn the daemon cannot read could be either, so the reply moves nothing.
@@ -992,10 +1002,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // checkStateReasons is the closed list the event's schema accepts for why a check's state is not
 // yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
 // reasons Dispatch gives a pass.
@@ -1005,9 +1011,11 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
-// artifact and check version are "" and 0, and an absent serial is 0. A payload of another issue,
-// with no repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`,
-// a reason outside the closed list (checkStateReasons), a CI case outside the closed list
+// artifact and check version are "" and 0, and an absent serial is 0. A head is a full commit id
+// (record.IsCommitID): 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as
+// Dispatch stores a pull request's head from GitHub's. A payload of another issue, with no
+// repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`, a
+// reason outside the closed list (checkStateReasons), a CI case outside the closed list
 // (cicase.Known), a field of another JSON type, a check with no state or a state of no check
 // cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
 // a fact the workflow cannot read must not pass in silence, as a nil fact would.
@@ -1036,8 +1044,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !record.IsCommitID(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is no full commit id: 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one", payload.Head)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):

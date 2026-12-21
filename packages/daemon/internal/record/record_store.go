@@ -5,10 +5,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -27,6 +27,9 @@ type Store interface {
 	// every per-fact read take, so a fact's cost does not grow with the done records a project
 	// keeps; a done record is read only by key (Issue, IssuesOf) or by tree (TreeIssues).
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
+	// PublicationIssues is every issue of project that Dispatch does not show as done, with each
+	// done root an unfinished issue of its tree still names, by key.
+	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// IssuesOf is the record of each of keys that is an issue of project, by key, leaving out a key
 	// with no record; no keys read nothing.
 	IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
@@ -79,6 +82,12 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
+	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
+	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
+	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
+	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
+	// write that queued no row.
+	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (string, error)
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.
@@ -391,9 +400,11 @@ type Store interface {
 	// its repository and number, in place of the row the record holds for them in any spelling of
 	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
 	// (PullRequest.Task, PullRequest.Linked). Draft, DraftAt and DraftChangedAt belong to
-	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. It refuses a
-	// record that a list read or a row read made, which loads none of that memory
-	// (PullRequest.SettledHeads).
+	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. A record that does
+	// not say merged, written onto a row that merged, writes nothing: GitHub merges a pull request
+	// once, so it was read before the merge. A merged record written onto a row that merged keeps
+	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
+	// made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
 	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
@@ -739,14 +750,20 @@ type Store interface {
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// ClaimSession is the session claims records for token and the agent whose session it is
 	// (claims.session_agent, supervise.Claim.SessionAgent, "" where the claim records none), "", ""
-	// and no error when the token holds no row. The workflow reads the session for the claim of the
-	// worker on the reviewer's step (workflow's reviewersClaim), in the reviewer's first round as in
-	// every later one, to tell the reviewer's own review from another review-App session's by the
-	// Legion footer each carries (PullRequestReview.LegionSession). The session is recorded there
-	// when the reviewer's agent registers; the claim the outbox makes holds none until then. A
-	// step's entry reads both: where the session is another agent's than the step's, the record it
-	// writes names no session (workflow's baselineTold).
+	// and no error when the token holds no row. A step's entry reads both: where the session is
+	// another agent's than the step's, the record it writes names no session (workflow's
+	// baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
+	// StartSubmittedReview, PutSubmittedReview, SubmittedReviewOf and SubmittedReviewsOf are the
+	// reviews the daemon submits for a role as the review App (SubmittedReview, submitted_reviews):
+	// the route records a submission before it asks GitHub and answers a retry from that row, the
+	// workflow writes GitHub's review id on it in the transaction that judges the review, and reads
+	// a review-App review's row to say whose it is.
+	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
+	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
+	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
+	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
+	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -1004,9 +1021,10 @@ type Store interface {
 	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
 	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
 	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
-	// MarkSignedOff records the obligation of task's acceptance place without creating a run.
-	// Its generation comes from the stored task. The next start of the place clears it.
-	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) error
+	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with
+	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
+	// keeps. Its generation comes from the stored task. The next start of the place clears it.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
 	// TakeSignOff consumes task's acceptance obligation in the move's transaction.
 	// It answers what the place held of task's generation, clearing an older obligation too.
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
@@ -1374,7 +1392,7 @@ type Store interface {
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row
 	// whatever is passed for it now, so a later pass under another mode leaves a unit on the arm
 	// it has been running under, and nothing ever updates a row. Writing nothing is no error, and
-	// an issue the daemon holds no record of — an operator's spawn — takes no row at all.
+	// an issue the daemon holds no record of takes no row at all.
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
 	// CarryAssignments settles the assignments of key, a child handed over as a tree of its own,
 	// from the tree it left: every tree-unit assignment of from's root copied verbatim — its arm,
@@ -1535,7 +1553,8 @@ type Store interface {
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// EnqueueID enqueues row as Enqueue does and returns its id, for a row that claims what it names
-	// (ClaimKeptDecisions). It refuses a ready_merge row, whose insert may update another.
+	// (ClaimKeptDecisions). A gateway_class row that Enqueue folds into the unfinished row of the
+	// same issue and payload answers that row's id.
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 	// EnqueueStart writes a phase worker's start as a row of its own, taking out the issue's
 	// oldest pending start of a phase worker — the supervise start that names a phase and
@@ -1663,6 +1682,10 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
+	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
+	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
+	ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the

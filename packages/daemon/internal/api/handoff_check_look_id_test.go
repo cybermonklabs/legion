@@ -36,7 +36,7 @@ func lookIDHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	now := checkOpenedAt.Add(3 * time.Hour)
 	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, ProductionCheckRole: claim.RoleTester,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 		ProductionCheckBound: 336 * time.Hour, Clock: func() time.Time { return now }})
 }
 
@@ -549,7 +549,7 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 
 			req := HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass"}
 			if at == phase.Testing {
-				req.HandoffID, req.HandoffVersion = tester.writeHandoff("test", 1), 1
+				req.Report = tester.report("test", 1)
 			}
 			withID := req
 			withID.GrantID, withID.LookID = tester.grant(t), checkLookID

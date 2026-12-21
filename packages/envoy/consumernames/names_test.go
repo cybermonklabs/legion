@@ -245,6 +245,44 @@ func (lostInfoServer) Info(_ context.Context, name string) (*jetstream.ConsumerI
 	return nil, fmt.Errorf("the info of %s timed out", name)
 }
 
+func TestACreateFailureKeepsTheCandidateInfoFailure(t *testing.T) {
+	h := newHarness()
+	names := h.names("p1")
+	infoLost := errors.New("the candidate info was refused unsent with its connection lost")
+	names.cfg.Server = infoFails{h.server, infoLost}
+	_, err := names.launch(context.Background(), Selection{
+		Logical: "ses-1",
+		Record:  Record{Start: 1, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~candidate", ReservedAt: h.clock.Now()}},
+	}, func(context.Context, string, Start) (*jetstream.ConsumerInfo, error) {
+		return nil, errAnswerLost
+	}, OperationCreate)
+	if !errors.Is(err, infoLost) {
+		t.Fatalf("the failed create followed by the lost candidate info returned %v, want the info's loss identifiable", err)
+	}
+	if !errors.Is(err, errAnswerLost) {
+		t.Fatalf("the failed create followed by the lost candidate info returned %v, want the create's failure retained too", err)
+	}
+}
+
+// A candidate that is absent after both of its creates failed is the candidate's absence, not the
+// selected consumer's: the error returned is the create's, which a caller retries, and not
+// ErrNotFound, which a caller reads as a consumer that is gone. The control is launch joining the
+// absent candidate's read into the error it returns, which then is ErrNotFound.
+func TestACandidateAbsentAfterTwoFailedCreatesIsNotAConsumerNotFound(t *testing.T) {
+	h := newHarness()
+	h.server.createFault = func(string) (bool, error) { return false, errAnswerLost }
+	_, _, err := h.names("p1").Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(4)})
+	if err == nil {
+		t.Fatal("control: two creates that failed with their candidate absent were answered with no error")
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Fatalf("two failed creates with their candidate absent returned %v, which is ErrNotFound; want the create's failure alone", err)
+	}
+	if !errors.Is(err, errAnswerLost) {
+		t.Fatalf("two failed creates with their candidate absent returned %v, want the create's failure", err)
+	}
+}
+
 func TestACreateWhoseAnswerIsLostIsAdoptedAfterAnInfo(t *testing.T) {
 	h := newHarness()
 	h.server.createFault = func(string) (bool, error) { return true, errAnswerLost }
