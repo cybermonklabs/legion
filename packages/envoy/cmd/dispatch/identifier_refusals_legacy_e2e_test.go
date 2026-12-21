@@ -430,19 +430,27 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 
 	// exactRead reads a legacy row by the lone-CR value it stores, whose side tokens are protected
 	// (sendBuiltWitnessed). The enforcement build's answer returns the value at returned, the read's
-	// own members, and its headers, the rest of its body and the lines it logged hold no token of it
-	// (identifierLeakScan); B is the unprotected baseline.
+	// own members and successor Link, and its headers, the rest of its body and the lines it logged
+	// hold no token of it (identifierLeakScan); B is the unprotected baseline, whose returned
+	// headers must be the head's byte for byte.
 	exactRead := func(t *testing.T, caseID, path string, tokens []identifierSideTokenPair, returned ...identifierReturnedMember) httpAnswer {
 		t.Helper()
-		ans, _, lines := stack.sendBuilt(t, identifierBuiltRequest{
+		req := identifierBuiltRequest{
 			Method:     http.MethodGet,
 			Path:       path,
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("legacy-read"),
 			SideTokens: tokens,
-		})
+		}
+		ans, _, lines := stack.sendBuilt(t, req)
 		if identifierEnforcingRole(stack.Input.Role) {
-			identifierLeakScan(t, "legacy/"+caseID, ans, lines, tokens, returned...)
+			identifierLeakScan(t, "legacy/"+caseID, req, ans, lines, tokens, returned...)
+			return ans
+		}
+		for _, member := range returned {
+			if member.Header != "" && !slices.Contains(ans.header.Values(member.Header), member.Value) {
+				t.Errorf("legacy/%s: %s's %s holds no value byte for byte the head's returned %s holds", caseID, stack.Role, member.Header, member.Header)
+			}
 		}
 		return ans
 	}
@@ -491,7 +499,8 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 
 			ansPath := exactRead(t, "artifacts/exact-read/by-name", "/api/v1/issues/"+st.docIssue+"/artifacts/"+fieldRowPathEscape(famLegacyIssueDoc),
 				[]identifierSideTokenPair{{FieldID: "path:slug", Left: famLegacyIssueDocL, Right: famLegacyIssueDocR}},
-				identifierReturnedMember{Path: "$.name", Value: famLegacyIssueDoc})
+				identifierReturnedMember{Path: "$.name", Value: famLegacyIssueDoc},
+				identifierReturnedMember{Header: "Link", Value: identifierSuccessorLink("/issues/" + st.docIssue + "/artifacts?slug=" + url.QueryEscape(famLegacyIssueDoc))})
 			if ansPath.status != http.StatusOK {
 				t.Fatalf("GET v1 issue artifact by exact filename: status=%d", ansPath.status)
 			}

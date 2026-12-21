@@ -747,7 +747,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	hAns, hLogs, before, after, hWindow := famMiscSendSettled(t, m.settler, target, "mixed-build/"+entry.ID+"/head", hReq)
 	m.windows.record(target.stack.DatabaseURL, hWindow, target.serving()...)
 	hWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, hReq.Path, entry.Status, entry.Code, entry.Field)
-	famKeyedAssertHeadRefusal(t, "mixed-build/"+entry.ID+"/head", hWant, hReq.Method, hReq.SideTokens, hAns, hWindow, hLogs)
+	famKeyedAssertHeadRefusal(t, "mixed-build/"+entry.ID+"/head", hWant, hReq, hReq.SideTokens, hAns, hWindow, hLogs)
 	assertEffectSnapshotEqual(t, "mixed-build/"+entry.ID+"/head", before, after)
 
 	// A seeded request's state is as W wrote it after H's refusal, so B is sent the same request.
@@ -4638,12 +4638,15 @@ func famMiscRunGateUnreachable(t *testing.T, h *identifierRefusalsHarness, settl
 		req.Credential = credBrokerPerson
 		req.SideTokens = tokens
 		req.UserAgent = h.nextUserAgent("mixed-gate-" + b.name + "-" + entry.ID + "-" + form)
+		if len(tokens) == 0 && r4StringHoldsLoneCR(session) && strings.Trim(session, "\r") != "" {
+			req.UnprotectedLoneCR = actRowOwnSessionLoneCR(t, b.stack, false, session)
+		}
 		ans, logLines, before, after, _ := famMiscSendSettled(t, settler, b, label+"/"+form, req)
-		leaks := b.name == "H" && len(tokens) > 0
-		for _, failure := range famMiscFailed(famMiscRefusalChecks(label+"/"+form, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", words, leaks, req, ans, logLines, before, after)) {
+		enforcing := b.name == "H"
+		for _, failure := range famMiscFailed(famMiscRefusalChecks(label+"/"+form, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", words, enforcing, req, ans, logLines, before, after)) {
 			t.Errorf("%s %s/%s: %s", b.name, entry.ID, form, failure)
 		}
-		if leaks {
+		if enforcing && len(tokens) > 0 {
 			famMiscAssertLeakControl(t, label+"/"+form, req)
 		}
 	}
@@ -4764,6 +4767,11 @@ func famMiscRefusalChecks(label string, wantStatus int, wantCode string, words [
 		var leaked []string
 		if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{CaseID: label, Tokens: req.SideTokens}); len(findings) != 0 {
 			leaked = append(leaked, "layered R4 scanner detected leak: "+formatLeakFindingsSummary(findings))
+		}
+		if identifierRequestHoldsLoneCR(req) {
+			if places := identifierLoneCRPlaces(ans.body, ans.header, logLines, req.StructuredExceptions); len(places) != 0 {
+				leaked = append(leaked, "a lone CR the request sent reaches the answer or lines at "+strings.Join(places, ", "))
+			}
 		}
 		checks = append(checks, famMiscNewCheck("no-leak", leaked))
 	}

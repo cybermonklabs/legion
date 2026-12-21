@@ -2739,7 +2739,8 @@ func identifierEnforcingRole(role string) bool {
 // identifierScanStoppedStderr scans raw, the whole stderr of an enforcement build's process that
 // has exited, for every protected token, so a line logged after a request's own log slice was read
 // is scanned too; the one line each of seeds names is scanned as identifierStderrLeaks says. label
-// names the process in the findings.
+// names the process in the findings. Each line a finding is in, and each line set aside, is logged
+// by its message, method, route, status, User-Agent and request id, which name no value.
 func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []identifierSideTokenPair, seeds ...identifierSeedLine) {
 	t.Helper()
 	lines := strings.Split(raw, "\n")
@@ -2748,38 +2749,65 @@ func identifierScanStoppedStderr(t testing.TB, label, raw string, tokens []ident
 		findings = identifierStderrLeaks(label, lines, tokens, seeds)
 	}
 	t.Logf("scanned %s stderr at its stop: %d lines sha256=%s protected_token_pairs=%d set_aside_seed_lines=%d findings=%d", label, len(lines), sha256HexString(raw), len(tokens), len(seeds), len(findings))
+	named := func(kind string, i int) {
+		f := parseSlogTextLine(lines[i])
+		t.Logf("stop scan of %s, %s line[%d]: msg=%q method=%s route=%s status=%s user_agent=%s request_id=%s",
+			label, kind, i, f["msg"], f["method"], f["route"], f["status"], f["user_agent"], f["request_id"])
+	}
+	for _, i := range slices.Sorted(maps.Keys(identifierSeedLineIndexes(lines, seeds))) {
+		named("set-aside", i)
+	}
+	flagged := map[int]bool{}
+	for _, f := range findings {
+		rest, ok := strings.CutPrefix(f.Location, "line[")
+		if index, _, found := strings.Cut(rest, "]"); ok && found {
+			if i, err := strconv.Atoi(index); err == nil && !flagged[i] && i < len(lines) {
+				flagged[i] = true
+				named("finding", i)
+			}
+		}
+	}
 	if len(findings) != 0 {
 		t.Errorf("%s stderr leaked a protected identifier: %s", label, formatLeakFindingsSummary(findings))
 	}
 }
 
-// identifierSeedLine is the access line of one seeding write that names, as its caller, the id a
+// identifierSeedLine is a line the stop scan of Role's stack sets aside for Tokens, in one of two
+// ways.
+//
+// Without Spelling, it is the access line of one seeding write that names, as its caller, the id a
 // lone-CR probe then spells: the reply family's definition writer, whose ask only that session can
 // write (reviewer.AskSubject's writerOf), so that session is the ask request's noted caller
 // (bearerSessionActor, accesslog.Note). The line is that request's, by its method, path and
-// User-Agent as the access line names them, logged before Before, the probe's window, on the stack
-// of Role; Tokens are the probe's side tokens.
+// User-Agent as the access line names them, logged before Before, the probe's window; Tokens are
+// the probe's side tokens.
+//
+// With Spelling, it is the access line of the one request whose User-Agent, its id in the run, is
+// UserAgent: a request that sent an ordinary spelling of a protected value, such as its LF
+// spelling, which the line logs as it logs any value. Spelling is that spelling as the line writes
+// it.
 type identifierSeedLine struct {
 	Role, Method, Path, UserAgent string
 	Before                        time.Time
 	Tokens                        []identifierSideTokenPair
+	Spelling                      string
 }
 
-// names reports whether line is the seeding write's access line.
+// names reports whether line is the seed's access line.
 func (seed identifierSeedLine) names(line string) bool {
 	fields := parseSlogTextLine(line)
+	if fields["msg"] != "dispatch: request" || fields["user_agent"] != seed.UserAgent {
+		return false
+	}
+	if seed.Spelling != "" {
+		return true
+	}
 	at, err := time.Parse(time.RFC3339Nano, fields["time"])
-	return err == nil && at.Before(seed.Before) && fields["msg"] == "dispatch: request" &&
-		fields["method"] == seed.Method && fields["path"] == seed.Path && fields["user_agent"] == seed.UserAgent
+	return err == nil && at.Before(seed.Before) && fields["method"] == seed.Method && fields["path"] == seed.Path
 }
 
-// identifierStderrLeaks is each finding of tokens in lines, a stopped process's stderr, but in the
-// first line each of seeds names: that line alone is set aside for the seed's own tokens, and is
-// scanned for every other token and for each CR spelling of the seed's, raw or escaped (its left
-// token followed by a CR, a CR followed by its right one). A second line holding the seed's tokens,
-// the seed's own line among them, is scanned as any line is.
-func identifierStderrLeaks(label string, lines []string, tokens []identifierSideTokenPair, seeds []identifierSeedLine) []identifierLeakFinding {
-	cfg := identifierLeakScanConfig{CaseID: "stop/" + label, Tokens: tokens}
+// identifierSeedLineIndexes is, by its index in lines, the first line each of seeds names.
+func identifierSeedLineIndexes(lines []string, seeds []identifierSeedLine) map[int]identifierSeedLine {
 	setAside := map[int]identifierSeedLine{}
 	for _, seed := range seeds {
 		for i, line := range lines {
@@ -2789,6 +2817,19 @@ func identifierStderrLeaks(label string, lines []string, tokens []identifierSide
 			}
 		}
 	}
+	return setAside
+}
+
+// identifierStderrLeaks is each finding of tokens in lines, a stopped process's stderr, but in the
+// first line each of seeds names. A seed without Spelling sets that line aside for its own tokens,
+// and it is scanned for every other token and for each CR spelling of the seed's, raw or escaped
+// (its left token followed by a CR, a CR followed by its right one). A seed with Spelling has that
+// line scanned for every token with each place it writes Spelling left out, so the line passes
+// only where the seed's tokens stand in that exact spelling. A second line holding the seed's
+// tokens, the seed's own line among them, is scanned as any line is.
+func identifierStderrLeaks(label string, lines []string, tokens []identifierSideTokenPair, seeds []identifierSeedLine) []identifierLeakFinding {
+	cfg := identifierLeakScanConfig{CaseID: "stop/" + label, Tokens: tokens}
+	setAside := identifierSeedLineIndexes(lines, seeds)
 	scanned := slices.Clone(lines)
 	for i := range setAside {
 		scanned[i] = ""
@@ -2796,21 +2837,27 @@ func identifierStderrLeaks(label string, lines []string, tokens []identifierSide
 	findings := scanDispatchLogLines(scanned, cfg)
 	for _, i := range slices.Sorted(maps.Keys(setAside)) {
 		seed := setAside[i]
-		var kept []identifierSideTokenPair
-		for _, tok := range tokens {
-			if !slices.Contains(seed.Tokens, tok) {
-				kept = append(kept, tok)
+		line, kept := lines[i], tokens
+		if seed.Spelling != "" {
+			line = strings.ReplaceAll(line, seed.Spelling, "")
+			kept = append(slices.Clone(tokens), seed.Tokens...)
+		} else {
+			kept = nil
+			for _, tok := range tokens {
+				if !slices.Contains(seed.Tokens, tok) {
+					kept = append(kept, tok)
+				}
+			}
+			for _, tok := range seed.Tokens {
+				if tok.Left != "" {
+					kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Left: tok.Left + "\r"})
+				}
+				if tok.Right != "" {
+					kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Right: "\r" + tok.Right})
+				}
 			}
 		}
-		for _, tok := range seed.Tokens {
-			if tok.Left != "" {
-				kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Left: tok.Left + "\r"})
-			}
-			if tok.Right != "" {
-				kept = append(kept, identifierSideTokenPair{FieldID: tok.FieldID, Right: "\r" + tok.Right})
-			}
-		}
-		for _, finding := range scanDispatchLogLines([]string{lines[i]}, identifierLeakScanConfig{CaseID: cfg.CaseID, Tokens: kept}) {
+		for _, finding := range scanDispatchLogLines([]string{line}, identifierLeakScanConfig{CaseID: cfg.CaseID, Tokens: kept}) {
 			finding.Location = fmt.Sprintf("line[%d]", i) + strings.TrimPrefix(finding.Location, "line[0]")
 			findings = append(findings, finding)
 		}
@@ -3128,42 +3175,168 @@ func (r *identifierSharedRig) loneCRSendFindings() (recorded int, findings []str
 	return len(sends), findings
 }
 
-// identifierReturnedMember is a member of an answer where an exact read returns the stored value it
-// looked up: the member's JSON path, as scanRefusalBody names it, and that value.
+// identifierReturnedMember is a place where an exact read returns the stored value it looked up, and
+// that value as the place holds it: a member of the answer's body by its JSON path, as
+// scanRefusalBody names it, or one value of a header by the header's name.
 type identifierReturnedMember struct {
-	Path, Value string
+	Path, Header, Value string
 }
 
 // identifierLeakScan runs the layered leak scan (scanIdentifierLeaks) for tokens over an enforcement
-// build's answer and the Dispatch lines it logged while it answered, logs the scan's counts as
-// leak-scan, and fails t on a finding. Each of returned is left out of the body's scan only where it
-// holds its stored value exactly (identifierStructuredException), and a path that names no member of
-// the answer fails t, so the stored value may stand only where the read returns it.
-func identifierLeakScan(t testing.TB, caseID string, ans httpAnswer, lines []string, tokens []identifierSideTokenPair, returned ...identifierReturnedMember) {
+// build's answer to sent and the Dispatch lines it logged while it answered, and, where sent holds a
+// raw lone CR (identifierRequestHoldsLoneCR), the lone-CR scan (identifierLoneCRPlaces); it logs
+// their counts as leak-scan and fails t on a finding. Each of returned is left out of both scans
+// only where it holds its value exactly: a body member through identifierStructuredException, a
+// header value by leaving that one value out. A returned place the answer does not hold fails t,
+// and so does a refused answer given any, since a refusal returns no stored value; so the stored
+// value may stand only where a successful read returns it.
+func identifierLeakScan(t testing.TB, caseID string, sent identifierBuiltRequest, ans httpAnswer, lines []string, tokens []identifierSideTokenPair, returned ...identifierReturnedMember) {
 	t.Helper()
-	cfg := identifierLeakScanConfig{CaseID: caseID, Tokens: tokens}
-	if len(returned) > 0 {
-		root, err := decodeStrictJSON(ans.body)
-		if err != nil {
-			t.Errorf("%s: the answer whose members return the stored value is no JSON: %v", caseID, err)
-		}
-		for _, member := range returned {
-			if _, ok := identifierJSONPathValue(root, member.Path); !ok {
-				t.Errorf("%s: the returned member %s names no member of the answer", caseID, member.Path)
+	cfg := identifierLeakScanConfig{CaseID: caseID, Tokens: tokens, StructuredExceptions: slices.Clone(sent.StructuredExceptions)}
+	header := ans.header
+	if len(returned) > 0 && ans.status >= http.StatusBadRequest {
+		t.Errorf("%s: the answer is a %d refusal, which returns no stored value, so none of its %d returned places is left out", caseID, ans.status, len(returned))
+		returned = nil
+	}
+	var root any
+	for _, member := range returned {
+		if member.Header != "" {
+			values := header.Values(member.Header)
+			at := slices.Index(values, member.Value)
+			if at < 0 {
+				t.Errorf("%s: the returned header %s holds no value the read returns", caseID, member.Header)
+				continue
 			}
-			cfg.StructuredExceptions = append(cfg.StructuredExceptions, identifierStructuredException{JSONPath: member.Path, CallerReadSHA: sha256HexString(member.Value)})
+			header = header.Clone()
+			if kept := slices.Delete(slices.Clone(values), at, at+1); len(kept) > 0 {
+				header[http.CanonicalHeaderKey(member.Header)] = kept
+			} else {
+				header.Del(member.Header)
+			}
+			continue
 		}
+		if root == nil {
+			var err error
+			if root, err = decodeStrictJSON(ans.body); err != nil {
+				t.Errorf("%s: the answer whose members return the stored value is no JSON: %v", caseID, err)
+			}
+		}
+		if _, ok := identifierJSONPathValue(root, member.Path); !ok {
+			t.Errorf("%s: the returned member %s names no member of the answer", caseID, member.Path)
+		}
+		cfg.StructuredExceptions = append(cfg.StructuredExceptions, identifierStructuredException{JSONPath: member.Path, CallerReadSHA: sha256HexString(member.Value)})
 	}
 	headerValues := 0
 	for _, values := range ans.header {
 		headerValues += len(values)
 	}
-	findings := scanIdentifierLeaks(ans.body, ans.header, lines, cfg)
-	t.Logf("leak-scan %s: body_bytes=%d header_values=%d log_lines=%d protected_token_pairs=%d returned_members=%d findings=%d",
-		caseID, len(ans.body), headerValues, len(lines), len(tokens), len(returned), len(findings))
+	findings := scanIdentifierLeaks(ans.body, header, lines, cfg)
+	loneCR := identifierRequestHoldsLoneCR(sent)
+	var places []string
+	if loneCR {
+		places = identifierLoneCRPlaces(ans.body, header, lines, cfg.StructuredExceptions)
+	}
+	t.Logf("leak-scan %s: body_bytes=%d header_values=%d log_lines=%d protected_token_pairs=%d returned_members=%d findings=%d lone_cr_scan=%t lone_cr_places=%d",
+		caseID, len(ans.body), headerValues, len(lines), len(tokens), len(returned), len(findings), loneCR, len(places))
 	if len(findings) != 0 {
 		t.Errorf("%s: the layered leak scan found a protected identifier: %s", caseID, formatLeakFindingsSummary(findings))
 	}
+	if len(places) != 0 {
+		t.Errorf("%s: a lone CR the request sent reaches the enforcement build's answer or lines at %s", caseID, strings.Join(places, ", "))
+	}
+}
+
+// identifierLoneCRPlaces is each place of an answer and of its request's log lines that holds a lone
+// CR, a CR no LF follows, at any layer identifierLoneCRLayer decodes: each string of a JSON body by
+// its path, but those exceptions name, which the request may be answered with, or a body that is no
+// JSON whole; each header value; each line. A CRLF or an LF is no finding at any layer, and a place
+// names no value.
+func identifierLoneCRPlaces(body []byte, header http.Header, lines []string, exceptions []identifierStructuredException) []string {
+	var places []string
+	check := func(place, text string) {
+		if layer := identifierLoneCRLayer(text); layer != "" {
+			places = append(places, place+" layer="+layer)
+		}
+	}
+	if root, err := decodeStrictJSON(body); err != nil {
+		check("body", string(body))
+	} else {
+		exempt := map[string]bool{}
+		for _, ex := range exceptions {
+			exempt[ex.JSONPath] = true
+		}
+		var walk func(path string, node any)
+		walk = func(path string, node any) {
+			if exempt[path] {
+				return
+			}
+			switch v := node.(type) {
+			case map[string]any:
+				for _, k := range slices.Sorted(maps.Keys(v)) {
+					check("body key "+path+"."+k, k)
+					walk(path+"."+k, v[k])
+				}
+			case []any:
+				for i, item := range v {
+					walk(fmt.Sprintf("%s[%d]", path, i), item)
+				}
+			case string:
+				check("body "+path, v)
+			}
+		}
+		walk("$", root)
+	}
+	for _, name := range slices.Sorted(maps.Keys(header)) {
+		for i, value := range header[name] {
+			check(fmt.Sprintf("header %s[%d]", name, i), value)
+		}
+	}
+	for i, line := range lines {
+		check(fmt.Sprintf("line[%d]", i), line)
+	}
+	return places
+}
+
+// identifierLoneCRLayer is the first layer of text that holds a lone CR, or "" where none does. It
+// decodes text as scanLayeredString does, raw, percent-decoded, path-unescaped, and JSON- or
+// Go-unquoted, whole or embedded, to as many layers, so an escaped spelling, such as slog's \r in a
+// quoted attribute or a %0D in a link, shows as the CR it spells.
+func identifierLoneCRLayer(text string) string {
+	type layer struct{ name, text string }
+	seen := map[string]bool{text: true}
+	queue := []layer{{"raw", text}}
+	for step := 0; step < len(queue) && step < 12; step++ {
+		cur := queue[step]
+		if r4StringHoldsLoneCR(cur.text) {
+			return cur.name
+		}
+		enqueue := func(name, decoded string) {
+			if decoded != "" && !seen[decoded] {
+				seen[decoded] = true
+				queue = append(queue, layer{cur.name + "->" + name, decoded})
+			}
+		}
+		if decoded, ok := percentDecodeAll(cur.text); ok {
+			enqueue("percent", decoded)
+		}
+		if decoded, err := url.PathUnescape(cur.text); err == nil {
+			enqueue("path-unescape", decoded)
+		}
+		if decoded, ok := unquoteJSONStringOrEmbedded(cur.text); ok {
+			enqueue("json-unquote", decoded)
+		}
+		if decoded, ok := unquoteGoQuotedOrEmbedded(cur.text); ok {
+			enqueue("go-unquote", decoded)
+		}
+	}
+	return ""
+}
+
+// identifierSuccessorLink is the Link a successful /api/v1 answer carries for successor, the
+// /api/v2 path and query its route's Successor names with the request's own values in place, as
+// api's successorLink fills it (v1_successor.go): rel successor-version, nothing else.
+func identifierSuccessorLink(successor string) string {
+	return "</api/v2" + successor + `>; rel="successor-version"`
 }
 
 // TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken is the control of the shared send path's
@@ -3230,9 +3403,10 @@ func TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken(t *testing.T) {
 }
 
 // TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers holds the leak scan of an exact read
-// (identifierLeakScan) to its returned members: the stored value passes at the member that returns
-// it, and fails anywhere else in the body, at that member holding another value, in a header and in
-// a log line, and a returned path that names no member of the answer fails.
+// (identifierLeakScan) to its returned places: the stored value passes at the member that returns
+// it and at the successor Link the read's own value fills, and fails anywhere else in the body, at
+// that member holding another value, in a second header, in a log line and in the Link of a refused
+// read; a returned path or header that names no part of the answer fails.
 func TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers(t *testing.T) {
 	const stored = "LSRETA\rLSRETB"
 	tokens := []identifierSideTokenPair{{FieldID: "?label", Left: "LSRETA", Right: "LSRETB"}}
@@ -3244,6 +3418,8 @@ func TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers(t *testing.T) {
 		return raw
 	}
 	returned := []identifierReturnedMember{{Path: "$.items[0].labels[0]", Value: stored}}
+	link := identifierSuccessorLink("/issues/K-1/artifacts?slug=" + url.QueryEscape(stored))
+	withLink := append(slices.Clone(returned), identifierReturnedMember{Header: "Link", Value: link})
 	for _, c := range []struct {
 		name    string
 		ans     httpAnswer
@@ -3258,12 +3434,57 @@ func TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers(t *testing.T) {
 		{"a returned path that names no member", httpAnswer{status: http.StatusOK, body: []byte(`{"items":[]}`)}, nil, returned, true},
 		{"the stored value in a header", httpAnswer{status: http.StatusOK, header: http.Header{"X-Probe": {"LSRETB"}}, body: issues(stored, "Clean")}, nil, returned, true},
 		{"the stored value in a log line", httpAnswer{status: http.StatusOK, body: issues(stored, "Clean")}, []string{`msg="dispatch: request" label="LSRETA\rLSRETB"`}, returned, true},
+		{"the successor Link the read's own value fills", httpAnswer{status: http.StatusOK, header: http.Header{"Link": {link}}, body: issues(stored, "Clean")}, nil, withLink, false},
+		{"the Link's value in a second header", httpAnswer{status: http.StatusOK, header: http.Header{"Link": {link}, "X-Probe": {link}}, body: issues(stored, "Clean")}, nil, withLink, true},
+		{"the Link of a refused read", httpAnswer{status: http.StatusBadRequest, header: http.Header{"Link": {link}}, body: []byte(`{"code":"LABELS_INPUT","error":"refused"}`)}, nil, []identifierReturnedMember{{Header: "Link", Value: link}}, true},
+		{"a returned Link the answer lacks", httpAnswer{status: http.StatusOK, body: issues(stored, "Clean")}, nil, withLink, true},
 	} {
 		failures := identifierRunSoftly(t, func(tb testing.TB) {
-			identifierLeakScan(tb, "probe/"+c.name, c.ans, c.lines, tokens, c.members...)
+			identifierLeakScan(tb, "probe/"+c.name, identifierBuiltRequest{Method: http.MethodGet, Path: "/api/v1/issues?label=LSRETA%0DLSRETB"}, c.ans, c.lines, tokens, c.members...)
 		})
 		if (failures != 0) != c.fails {
 			t.Errorf("%s: %d failures, want failing=%t", c.name, failures, c.fails)
+		}
+	}
+}
+
+// TestIdentifierLeakScanFindsALoneCRTheRequestSent holds the lone-CR scan of identifierLeakScan
+// (identifierLoneCRPlaces) to the requests that send a raw lone CR: a probe that sends a bare CR,
+// the "only" form, which no side token names, fails by name where the head logs it in a line, puts
+// it in its body or spells it as %0D in a header; LF and CRLF pass, and so does a returned member;
+// and a request that sends only a literal backslash-r is never held to it.
+func TestIdentifierLeakScanFindsALoneCRTheRequestSent(t *testing.T) {
+	only := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["\r"]}`}
+	literal := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["LBSA\\rLBSB"]}`}
+	refused := []byte(`{"code":"LABELS_INPUT","error":"each label must hold no lone carriage return"}`)
+	access := `time=2026-12-21T10:00:00.000Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues status=400`
+	for _, c := range []struct {
+		name     string
+		sent     identifierBuiltRequest
+		ans      httpAnswer
+		lines    []string
+		returned []identifierReturnedMember
+		place    string
+	}{
+		{"probe: a bare CR logged in a line", only, httpAnswer{status: http.StatusBadRequest, body: refused}, []string{access, `time=2026-12-21T10:00:00.001Z level=WARN msg="labels refused" label="\r"`}, nil, "line[1]"},
+		{"probe: a bare CR in the body", only, httpAnswer{status: http.StatusBadRequest, body: []byte(`{"code":"LABELS_INPUT","error":"label \"\r\" refused"}`)}, []string{access}, nil, "body $.error"},
+		{"probe: a bare CR spelled %0D in a header", only, httpAnswer{status: http.StatusBadRequest, header: http.Header{"Link": {"</api/v2/issues?label=%0D>"}}, body: refused}, []string{access}, nil, "header Link[0]"},
+		{"an LF and a CRLF", only, httpAnswer{status: http.StatusBadRequest, body: []byte(`{"code":"LABELS_INPUT","error":"a\nb\r\nc"}`)}, []string{access, `msg="note" text="a\nb\r\nc"`}, nil, ""},
+		{"a returned member", only, httpAnswer{status: http.StatusOK, body: []byte(`{"labels":["LRA\rLRB"]}`)}, []string{access}, []identifierReturnedMember{{Path: "$.labels[0]", Value: "LRA\rLRB"}}, ""},
+		{"control: a literal backslash-r the request sent", literal, httpAnswer{status: http.StatusCreated, body: []byte(`{"labels":["LBSA\\rLBSB"]}`)}, []string{access, `msg="note" label="LBSA\\rLBSB"`}, nil, ""},
+	} {
+		var failed []string
+		identifierRunSoftly(t, func(tb testing.TB) {
+			witness := &identifierFailureWitness{TB: tb, failed: func(msg string) { failed = append(failed, msg) }}
+			identifierLeakScan(witness, "probe/"+c.name, c.sent, c.ans, c.lines, nil, c.returned...)
+		})
+		switch {
+		case c.place == "" && len(failed) != 0:
+			t.Errorf("%s: failed %q, want it to pass", c.name, failed)
+		case c.place != "" && (len(failed) != 1 || !strings.Contains(failed[0], "a lone CR the request sent reaches") || !strings.Contains(failed[0], c.place)):
+			t.Errorf("%s: failed %q, want one failure naming %s", c.name, failed, c.place)
+		case c.place != "":
+			t.Logf("lone-CR probe finding: %s", failed[0])
 		}
 	}
 }
@@ -9303,13 +9524,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								headWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, req.Path, spec.HeadStatus, spec.HeadCode, spec.RefusalField)
 								assertIdentifierHeadRefusal(t, id+" ("+form+", class="+string(spec.Class)+")", headWant, req.Method, ans, headWindow)
-								if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
-									CaseID:               id + "/" + form,
-									Tokens:               req.SideTokens,
-									StructuredExceptions: req.StructuredExceptions,
-								}); len(findings) != 0 {
-									t.Errorf("%s (%s): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
-								}
+								identifierLeakScan(t, id+"/"+form, req, ans, logLines, req.SideTokens)
 								assertEffectSnapshotEqual(t, id+"/"+form, before, after)
 								if strings.EqualFold(req.Method, http.MethodHead) {
 									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans, headWindow)
@@ -9370,13 +9585,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
 								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
-								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
-									CaseID:               id + "/" + form,
-									Tokens:               req.SideTokens,
-									StructuredExceptions: req.StructuredExceptions,
-								}); len(findings) != 0 {
-									t.Errorf("%s (%s, compat): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
-								}
+								identifierLeakScan(t, id+"/"+form+"/compat", req, ansHead, logLines, req.SideTokens)
 
 								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
