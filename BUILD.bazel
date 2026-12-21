@@ -559,14 +559,16 @@ filegroup(
 # merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
-# check's and actionlint's among them) and the spec-check guard
-# (//packages/envoy/cmd/spec-check:guard_repository).
+# check's and actionlint's among them), the spec-check guard
+# (//packages/envoy/cmd/spec-check:guard_repository) and the one carrier of each required check
+# (//packages/envoy/cmd/merge-bot-check:required_check_carriers_test).
 # keep
 filegroup(
     name = "github_workflows",
     srcs = glob([".github/workflows/**"]),
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/merge-bot-check:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
@@ -637,7 +639,6 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
-        "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
         "//bazel/images:all_files",
         "//bazel/nats:all_files",
@@ -708,6 +709,8 @@ filegroup(
         "//packages/daemon/internal/ghtool:all_files",
         "//packages/daemon/internal/githubrest:all_files",
         "//packages/daemon/internal/githubtest:all_files",
+        "//packages/daemon/internal/githubtest/cmd/ghshim:all_files",
+        "//packages/daemon/internal/githubtest/worldauth:all_files",
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/issuelock:all_files",
         "//packages/daemon/internal/launcher:all_files",
@@ -838,6 +841,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/dispatch-freeze-test:all_files",
         "//packages/envoy/cmd/dispatch-grant:all_files",
+        "//packages/envoy/cmd/dispatch-migrate:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
@@ -1079,6 +1083,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+        "//packages/envoy/internal/dispatch/model/answercases:all_files",
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modelrun:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
@@ -1306,6 +1311,7 @@ filegroup(
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
+        "//packages/envoy/loadtest/interestload:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/loadtest/natsmem:all_files",
         "//packages/envoy/lockwaittest:all_files",
@@ -1459,6 +1465,7 @@ exports_files(
         "//packages/envoy/modelreplay:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 

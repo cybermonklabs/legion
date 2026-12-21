@@ -138,24 +138,26 @@ harness_test(
 )
 
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
-# sources process-tree.sh, and run-server.sh holds its port through held-port.py).
+# sources process-tree.sh, run-server.sh holds its port through held-port.py, and lib-baseline.sh
+# runs held-port.py on the python3 host-tools.sh names).
 filegroup(
     name = "reads_dispatch",
     srcs = [
         "held-port.py",
+        "host-tools.sh",
         "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
-# that script holds (//packages/envoy/scripts:dev_stack_test), and the port-file reader that
-# packages/envoy/scripts/card-questions.sh sources beside it, which its harness holds
-# (//packages/envoy/scripts:card_questions_test).
+# These helpers must be in the Envoy script harnesses' runfiles: dev-stack.sh and
+# card-questions.sh use held-port.py, dev-stack.sh and project-secrets-check.sh source host-tools.sh,
+# and card-questions.sh sources port-file.sh.
 filegroup(
     name = "reads_envoy_scripts",
     srcs = [
         "held-port.py",
+        "host-tools.sh",
         "port-file.sh",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
@@ -176,6 +178,7 @@ filegroup(
 exports_files(
     [
         "dispatch-read.sh",
+        "host-tools.sh",
         "pack-plugin.sh",
         "step-models-check.ts",
     ],

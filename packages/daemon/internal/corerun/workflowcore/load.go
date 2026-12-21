@@ -273,7 +273,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-	t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
+	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
@@ -353,11 +353,17 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer.
+// issue's linked pull requests beside it, and the claim of its implementer. A run that began
+// before a correction moved the issue can name a pull request of the repository the issue left,
+// which is none of the issue's (workflow.Engine.LeftBehind): its close or merge, written on its row
+// alone, told nobody and moves no task, so the core reads the task as naming none.
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
+	}
+	if pr != nil && c.flow.LeftBehind(&issue, pr) {
+		pr = nil
 	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
@@ -435,22 +441,21 @@ func LoadedRead(joined map[string]string, task string) (inputs, compared []workf
 	return inputs, nil, false
 }
 
-// readCompared sets each task's ReadCompared and ReadComparedKnown from the record (the loader's
-// contract of the core's readStands). A read whose compared inputs the record names under its digest
-// (LoadedRead) is known with them, so the core compares them with the inputs the task needs at each
-// point of the step, a pass of the settle that moved one of those inputs among them. Any other read
-// is known only where its digest is that of the inputs an ancestry read of its head compares at load
-// (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the generation's evidence): the read
-// compared exactly those inputs. Otherwise, as for a read that compared other inputs or a record with
-// no read, they are none and false.
+// readCompared sets ReadCompared and ReadComparedKnown of each task whose read Core.task left unknown
+// (the loader's contract of the core's readStands). Core.task already names, through LoadedRead, the
+// compared inputs of a read the record names under its digest, so the core compares them with the
+// inputs the task needs at each point of the step, a pass of the settle that moved one of those inputs
+// among them. Any other read is known only where its digest is that of the inputs an ancestry read of
+// its head compares at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the
+// generation's evidence): the read compared exactly those inputs. Otherwise, as for a read that
+// compared other inputs or a record with no read, they stay none and false.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
-		row, ok := stored.TaskOf(tasks[i].ID)
-		if !ok {
+		if tasks[i].ReadComparedKnown {
 			continue
 		}
-		if _, compared, known := LoadedRead(row.JoinedInputs, row.Task); known {
-			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = compared, true
+		row, ok := stored.TaskOf(tasks[i].ID)
+		if !ok {
 			continue
 		}
 		inputs, ready := stored.ReadInputs(row.Task, evidence)
