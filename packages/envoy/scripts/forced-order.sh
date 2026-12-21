@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
-# TestForcedOrder… (or <prefix>… with -tests), built with -tags odatrace and -race, against a
+# TestForcedOrder… (or <prefix>… with -tests), built with -tags odatrace and -race (unless -norace), against a
 # nats-server whose own code carries the hold points internal/testnats/hooks.go drives. The hooks
 # are no fork: the script
 # copies nats-server's module at that version out of the module cache, applies
@@ -40,9 +40,11 @@
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
 #   -tests <prefix>  the name the selected tests begin with, in place of TestForcedOrder: Test
-#                    and letters, digits or underscores. It selects rows that every forced-order
-#                    run must leave out, such as internal/lastseqfault's (TestLastSeqFault), which
-#                    fail where the code they run shows harm. Any other value is refused.
+#                    and letters, digits or underscores. It selects rows that the forced-order
+#                    targets leave to targets of their own, such as internal/lastseqfault's
+#                    (TestLastSeqFault). Any other value is refused.
+#   -norace          builds without -race: for rows whose outcomes no timing decides, such as
+#                    internal/lastseqfault's, where the race detector only slows the run.
 #
 # It fails, naming the package, when a package it is given declares no test of the prefix, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -68,7 +70,7 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] <package>..." >&2
   exit 2
 }
 
@@ -76,6 +78,7 @@ module="$envoy"
 server=""
 drops=()
 tests=TestForcedOrder
+race=-race
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -106,6 +109,10 @@ while [ $# -gt 0 ]; do
       [[ "$2" =~ ^Test[A-Za-z0-9_]*$ ]] || die "-tests '$2' is no test-name prefix: give Test followed by letters, digits or underscores"
       tests="$2"
       shift 2
+      ;;
+    -norace)
+      race=""
+      shift
       ;;
     -h | --help) usage ;;
     -*)
@@ -168,7 +175,7 @@ else
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace ${race:+"$race"})
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
 # below would take the replacement's place, so a module that replaces nats-server is refused.

@@ -810,6 +810,80 @@ harness_test(
     ],
 )
 
+# The LoadLastSeq fault cases (nats-io/nats-server#9072), one target per package, so the merge
+# group runs them side by side: forced-order.sh builds the hooked nats-server 2.15.4 and runs the
+# package's TestLastSeqFault… tests against it, without the race detector (-norace), since no
+# outcome of theirs may rest on timing. Each case judges each trial against its own expectation
+# (lastseqfault.Case.Expect), so a target is red only where an outcome differs from what the case
+# states. merge-group-placement keeps them off pull requests; a merge group whose change reaches
+# their closure runs them. The cases make a block unreadable by its mode, which root ignores, and
+# skip where they cannot run: LASTSEQFAULT_REQUIRE=1 makes each skip fail, so a run as root fails.
+# Each writes its report to the test's outputs, with the checkout's HEAD as its commit.
+# keep
+harness_test(
+    name = "lastseqfault_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-tests",
+        "TestLastSeqFault",
+        "-norace",
+        "-timeout",
+        "12m",
+        "./internal/lastseqfault/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":lastseqfault_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/lastseqfault:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+harness_test(
+    name = "lastseqfault_listener_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-tests",
+        "TestLastSeqFault",
+        "-norace",
+        "-timeout",
+        "12m",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # The shared Go sources of the forced-order runs, with every package their tests import.
 # keep
 go_srcs(
@@ -822,6 +896,14 @@ go_srcs(
         "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
+)
+
+# The LoadLastSeq fault target of internal/lastseqfault compiles its own cases.
+# keep
+go_srcs(
+    name = "lastseqfault_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
 )
 
 # The linked-server run also compiles the Legion and topology forced-order tests.

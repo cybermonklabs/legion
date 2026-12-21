@@ -399,7 +399,7 @@ func Hook(t testing.TB) *Hooks {
 		}
 		installed.Store(false)
 		for _, hold := range holds {
-			if !hold.wasReached() {
+			if !hold.wasReached() && !hold.disarmed.Load() {
 				t.Errorf("the hold at %s was armed and never reached", hold)
 			}
 		}
@@ -609,6 +609,7 @@ type Hold struct {
 	event Event
 	// onReached is the test seam SetOnReached sets on this hold.
 	onReached atomic.Pointer[func()]
+	disarmed  atomic.Bool
 }
 
 // SetOnReached makes f run in the hook right after it closes hold's reached channel, before the
@@ -642,6 +643,13 @@ func (hold *Hold) wasReached() bool {
 // event to meet its matches marks it reached and goes on, to park on a live hold armed after it
 // if one matches. It may be called more than once. A shutdown of the held server calls it too.
 func (hold *Hold) Release() { hold.once.Do(func() { close(hold.release) }) }
+
+// Disarm takes back a hold, as Release does, and the test's end does not fail for it if it was
+// never reached: a writer that, by what it read, answers before it reaches the hold's point.
+func (hold *Hold) Disarm() {
+	hold.disarmed.Store(true)
+	hold.Release()
+}
 
 // Released reports whether the hold has been released: by Release, by the test's end, or by a
 // shutdown of the server whose goroutine it parked.

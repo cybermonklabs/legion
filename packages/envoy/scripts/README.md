@@ -1130,11 +1130,12 @@ events and replaces a skip-only package's `ok` with `FAIL`.
 `-tests <prefix>` runs the tests whose names begin with that prefix in place of `TestForcedOrder…`,
 with the same checks; the prefix is `Test` and letters, digits or underscores, and any other value
 is refused.
+`-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks thirteen cases: eight refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a `-tests` value that is no prefix, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, a `-tests` run that runs its prefix's tests alone and refuses a package with none, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+`forced-order.test.sh` checks fourteen cases: eight refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a `-tests` value that is no prefix, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, a `-tests` run that runs its prefix's tests alone and refuses a package with none, a `-norace` run that builds without the race detector beside a run without it that builds with it, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
 The refusal harness and the two server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
@@ -1144,10 +1145,14 @@ It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
 The rows of nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), which run Envoy's
 own writes through `internal/lastseqfault`'s `Run`, are named `TestLastSeqFault…`, so no target's
-`TestForcedOrder` run selects them: they skip as root and without a report file, and fail where
-Envoy shows harm, which is the finding they exist to report.
-Run them as a user that is not root, with the report's file and the commit named:
-`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
+`TestForcedOrder` run selects them.
+Each case states what each of its trials must show (`lastseqfault.Case.Expect`), and a trial fails where its outcome differs, either way.
+Harm of Envoy's code is expected only against an answered ask on a patched server that `lastseqfault.Asks` records, by its link, with the person's answer and the kinds of harm the ask names, which the pull request that first declares against the ask copies from Dispatch; a harm whose kind that record does not name fails, and a row whose harm is of a kind a recorded ask names declares it against that ask.
+Two targets run them, `lastseqfault_test` (`./internal/lastseqfault/`) and `lastseqfault_listener_test` (`./cmd/listener/`), with `-norace`, tagged `merge-group-placement`: a merge group whose change reaches their closure runs them side by side, and no pull request's run does.
+The merge group requires them from the merge that adds them on.
+The cases make a block unreadable by its mode, which root ignores, so they skip as root and without a report; the targets set `LASTSEQFAULT_REQUIRE=1`, which makes each skip fail, and under Bazel the report goes to the test's outputs, `lastseqfault-report.jsonl`, with the checkout's `HEAD` as its commit.
+Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
+`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it

@@ -23,8 +23,11 @@
 // The lasting faults land at two places against the second writer (Placement): before its reads,
 // so its reads meet the fault too, and after its last read, through the seam: its write is held at
 // its server (testnats.ClientPublish, matched on its connection's name and the subject) while the
-// first writer writes and the fault lands, and then let go. The transient fault always lands at
-// the seam.
+// fault lands, and then let go. The transient fault always lands at the seam. Each case has a
+// shape (Case.Shape): its second writer's reads begin after the first record landed
+// (AfterLanding), or come before it lands (BeforeLanding), the first writer then writing while the
+// second is held. The shape, and whether the writer reads before it writes, fix the case's trials
+// (Case.Trials).
 //
 // Each run has a control: a planted change that ignores the fault, which must make the case report
 // harm, or the case could never fail. Under a lasting fault the second writer reads its timeout or
@@ -34,19 +37,26 @@
 // run of the transient fault fails the read of a message get in place of the check, and the case
 // must then report that the faulted call was not the check.
 //
+// Every fault lands at a point of the trial's sequence, never on a clock, so each run gives the
+// same result. Each case states what each trial must show (Case.Expect): by default no harm from
+// Envoy's code and harm from each control; harm that Envoy's code shows is expected only against
+// an answered ask on a patched server whose record (Asks) names its kind. A trial whose outcome
+// differs from its expectation fails, either way.
+//
 // A case lives in a test file of the package whose code it runs, or of this one, built only under
 // the odatrace build tag, in a test named TestLastSeqFault… that calls Run once with its Case. Its
 // writers are that package's own code, each on a connection of its own, and its stores are made
 // by that code too. Every run starts its own three servers on the hooked nats-server that
 // packages/envoy/scripts/forced-order.sh builds (-tags odatrace), so the tests run one at a time,
-// and they skip as root, which reads a file whatever its mode:
+// as a user that is not root, since root reads a file whatever its mode:
 //
-//	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -timeout 60m -tests TestLastSeqFault ./<package>/
+//	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./<package>/
 //
-// Each run's outcome is logged, and appended as one JSON line (Outcome) to the file
-// LASTSEQFAULT_REPORT names, with the commit LASTSEQFAULT_HEAD names. The cases fail where Envoy
-// shows harm, which is the finding they exist to record, so the run of a package's
-// TestForcedOrder rows, as CI makes, never selects them, and with no LASTSEQFAULT_REPORT they skip.
+// Each run's outcome is logged, and appended as one JSON line (Outcome) to the report's file with
+// the commit the run is at (reportPath, reportHead). Where no report is named, or as root, the
+// cases skip; the CI targets of each package, in packages/envoy/scripts/BUILD.bazel, set
+// LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a package's TestForcedOrder rows never
+// selects them.
 package lastseqfault
 
 import (
@@ -55,6 +65,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -115,19 +127,35 @@ type Trial struct {
 
 func (r Trial) String() string { return fmt.Sprintf("%s %s, %s", r.Fault, r.Placement, r.Variant) }
 
-// Trials are the trials of every case: each lasting fault at both placements and the transient
-// fault at the seam, each with Envoy's code and its control, and the transient fault's second
-// control.
-func Trials() []Trial {
+// trialSets are the trials of a case, fixed by its shape and by whether its writer reads before
+// it writes, so that no case shrinks its own set:
+//
+//	shape           reads first   trials
+//	after-landing   either        each lasting fault at both placements, and the transient fault,
+//	                              each with Envoy's code and its control, and the faulted read: 11
+//	before-landing  no            the same 11
+//	before-landing  yes           each lasting fault after the reads, and the transient fault,
+//	                              each with Envoy's code and its control, and the faulted read: 7
+//
+// A writer that reads first and whose reads come before the first record lands meets no lasting
+// fault before its reads: no block holds the subject until the first record lands.
+func trialSets(shape Shape, readsFirst bool) []Trial {
 	var trials []Trial
+	placements := []Placement{BeforeReads, AfterReads}
+	if shape == BeforeLanding && readsFirst {
+		placements = []Placement{AfterReads}
+	}
 	for _, fault := range []Fault{LeaderCopy, EveryCopy} {
-		for _, placement := range []Placement{BeforeReads, AfterReads} {
+		for _, placement := range placements {
 			trials = append(trials, Trial{fault, placement, Envoy}, Trial{fault, placement, PlantedSuccess})
 		}
 	}
 	return append(trials,
 		Trial{Transient, AfterReads, Envoy}, Trial{Transient, AfterReads, PlantedNoGate}, Trial{Transient, AfterReads, FaultedRead})
 }
+
+// Trials are the trials of c (trialSets).
+func (c Case) Trials() []Trial { return trialSets(c.Shape, c.ReadsFirst) }
 
 // Faults are the three faults.
 var Faults = []Fault{LeaderCopy, EveryCopy, Transient}
@@ -155,12 +183,13 @@ type Case struct {
 	// message stored before the fault is one no recipient will be given and no gap is told for,
 	// through Envoy's own readers, and why. Nil for a record that carries no role message.
 	Skipped func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) (bool, string)
-	// Watch, when not nil, reads the record through the read Envoy's code makes before it acts on
-	// it, such as the claim read of role delivery, from the moment the second write goes out until
-	// stop closes, once the fault has cleared, and answers each reading. A reading that names the
-	// first writer after the second writer was told its write landed is a holder acting in the
-	// same interval as that writer.
-	Watch func(ctx context.Context, first, second *Contender, stop <-chan struct{}) []Reading
+	// Read, when not nil, reads the record through the read Envoy's code makes before it acts on
+	// it, such as the claim read of role delivery, and answers each reading. Run calls it at two
+	// points of every trial's sequence, never on a clock: once the second writer is answered,
+	// while the fault holds, and once the fault has cleared and the stream has recovered. A
+	// reading that names the first writer after the second writer was told its write landed is a
+	// holder acting in the same interval as that writer.
+	Read func(ctx context.Context, first, second *Contender) []Reading
 	// Bound says what ends the interval in which a writer whose record was replaced still acts,
 	// such as the renewal period of a claim; the outcome records it.
 	Bound string
@@ -168,17 +197,58 @@ type Case struct {
 	// Envoy's own readers, beside the three questions: a cursor that went back, copies a pass will
 	// forward again.
 	Effects func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) []string
-	// FollowsFirst is set for a record whose second write only ever goes out after the first
-	// record stands, such as a resend or a re-claim: a guard's reads before that write find the
-	// first record whatever the place of a lasting fault, so the order the AfterReads placement
-	// forces is one the record cannot have, and the outcome marks every lasting fault closed.
-	FollowsFirst bool
+	// Shape is when the second writer's reads come against the first record's landing: after it
+	// (AfterLanding), as a resend, a re-claim or a second session's claim made once the first
+	// stands; or before it (BeforeLanding), as two writes in flight together. Every case names
+	// one, and the guard closes harm by it alone (guardCloses). ReadsFirst is set for a writer
+	// that reads before it writes, such as a claim that reads the role's claim or a walk that
+	// reads its lane's cursor; it fixes the trials of a BeforeLanding case (trialSets).
+	Shape      Shape
+	ReadsFirst bool
+	// Expect is the outcome each trial of the case must show where it is not the default: no
+	// harm from Envoy's code, harm from each planted control, and no harm from the faulted read.
+	// The judge fails a trial whose outcome differs from its expectation, either way.
+	Expect map[Trial]Expectation
 }
 
-// A Reading is one read a Watch made.
+// An Expectation is what one trial must show where it is not the default.
+type Expectation struct {
+	// Harms are the outcomes the trial shows, of "two_holders", "skipped" and "lost": all of them
+	// and no other.
+	Harms []string
+	// Ask is, for harm Envoy's code shows, the link of the person's answered question on a patched
+	// server that carries it, which Asks records. Harm of Envoy's code fails the trial unless Asks
+	// records its ask, answered, with each of its kinds, so no change can declare a harm of its own
+	// and pass.
+	Ask string
+	// None is, for a planted control that shows no harm, why no planted change can act in that
+	// trial.
+	None string
+}
+
+// An Ask is the record of the person's answer to a question on a patched server for harm Envoy's
+// code shows: the answer, AnswerDecline or AnswerPatch, and the kinds of harm the question names,
+// of "two_holders", "skipped" and "lost".
+type Ask struct {
+	Answer string
+	Kinds  []string
+}
+
+// Asks are the answered asks on a patched server, by link, as the pull request that first
+// declares a harm against one copies its answer and kinds from Dispatch, which the cases cannot
+// read. A row whose harm is of a kind an ask names declares that harm against the same link.
+var Asks = map[string]Ask{}
+
+// The answers of an ask on a patched server for a harm Envoy's code shows. AwaitingAnswer is the
+// link a harm declares while its ask is not answered: Asks records no such ask, so its trial fails.
+const (
+	AnswerDecline  = "decline a patch"
+	AnswerPatch    = "patch, with the hub's fix pending"
+	AwaitingAnswer = "awaiting the person's answer"
+)
+
+// A Reading is one read a Case's Read made.
 type Reading struct {
-	// At is when the read answered.
-	At time.Time
 	// Reader names whose read it was, and Holder the contender it named: a contender's Name, ""
 	// for none, or the read's error.
 	Reader, Holder string
@@ -217,6 +287,9 @@ type Outcome struct {
 	NATSServer string `json:"nats_server"`
 	// Answers is each contender's answer, by connection name.
 	Answers map[string]string `json:"answers"`
+	// WroteNothing is set where the second writer of an AfterLanding case read the first record
+	// and wrote nothing, so no fault at the seam met its write.
+	WroteNothing bool `json:"wrote_nothing,omitempty"`
 	// FaultedCalls are the loads of the subject's block that failed during the run, each
 	// "<point> on <server>: <error>".
 	FaultedCalls []string `json:"faulted_calls"`
@@ -233,20 +306,19 @@ type Outcome struct {
 	// Gates what each one's Gate answered, by connection name.
 	Acting []string          `json:"acting"`
 	Gates  map[string]string `json:"gates,omitempty"`
-	// Window is what the case's Watch read: when each contender was answered, and each run of
-	// readings by one reader that named one holder, with when it began and ended, all since the
-	// second write went out. ActedAfterReplaced says when a reading named the first writer after
-	// the second writer was told its write landed, "" where none did; Bound what ends the interval
-	// in which a replaced writer still acts.
+	// Window is what the case's Read read at each point, and ActedAfterReplaced a reading that
+	// named the first writer after the second writer was told its write landed, "" where none did;
+	// Bound what ends the interval in which a replaced writer still acts.
 	Window             []string `json:"window,omitempty"`
 	ActedAfterReplaced string   `json:"acted_after_replaced,omitempty"`
 	Bound              string   `json:"bound,omitempty"`
 	// Effects are the case's own effects of the run (Case.Effects).
 	Effects []string `json:"effects,omitempty"`
-	// GuardClosed says whether section 9's guard closes this run's harm, and Guard why: a writer
-	// that reads the subject's index and its last message from the leader before it writes finds a
-	// fault that is in place before its reads, and writes nothing, and finds no fault that lands
-	// after them. envoy-infra release-clearance reads GuardClosed (infra/clearance).
+	// Shape and ReadsFirst are the case's (Case.Shape, Case.ReadsFirst), which fix its trials.
+	// GuardClosed says whether the guard of a writer that reads before it writes closes this run's
+	// harm, by the shape alone, and Guard why (guardCloses).
+	Shape       Shape  `json:"shape"`
+	ReadsFirst  bool   `json:"reads_first"`
 	GuardClosed bool   `json:"guard_closed"`
 	Guard       string `json:"guard"`
 	TwoHolders  bool   `json:"two_holders"`
@@ -256,47 +328,157 @@ type Outcome struct {
 	LostWhy     string `json:"lost_why,omitempty"`
 	Harm        bool   `json:"harm"`
 	Interpreted string `json:"interpreted"`
+	// Expected is the trial's expectation (Case.Expect), and Ask and Answer, for expected harm of
+	// Envoy's code, the ask on a patched server for it and the person's answer.
+	Expected string `json:"expected"`
+	Ask      string `json:"ask,omitempty"`
+	Answer   string `json:"answer,omitempty"`
 }
 
-// Run runs c in every trial (Trials), each in a subtest of its own on servers of its own. A
-// subtest of Envoy's code fails when its run shows harm, and a subtest of a control fails when its
-// run shows none; the transient fault's subtest also fails unless the faulted call was the check,
-// and its FaultedRead control fails unless it was not. It skips t unless LASTSEQFAULT_REPORT names
-// the report, since the trials run only to record their outcomes.
+// Run runs c in each of its trials (Case.Trials), each in a subtest of its own on servers of its
+// own, and fails a subtest whose outcome is not its trial's expectation (Case.Expect): by default
+// no harm from Envoy's code, harm from each planted control, and no harm from the faulted read.
+// The transient fault's subtest of Envoy's code also fails unless the check took the fault or the
+// second writer wrote nothing, and the faulted read's unless the check did not. It skips t where
+// no report is named (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t.
 func Run(t *testing.T, c Case) {
 	t.Helper()
-	if os.Getenv(reportEnv) == "" {
-		t.Skipf("%s names no report: the trials run only where their outcomes are recorded", reportEnv)
+	if c.Shape != AfterLanding && c.Shape != BeforeLanding {
+		t.Fatalf("row %s's case names no shape: give AfterLanding or BeforeLanding", c.Row)
 	}
-	for _, run := range Trials() {
+	trials := c.Trials()
+	for trial, want := range c.Expect {
+		switch {
+		case !slices.Contains(trials, trial):
+			t.Fatalf("row %s's expectation names %s, which is no trial of its case", c.Row, trial)
+		case slices.ContainsFunc(want.Harms, func(h string) bool { return !slices.Contains(harmNames, h) }):
+			t.Fatalf("row %s's expectation of %s names a harm that is not %s", c.Row, trial, strings.Join(harmNames, ", "))
+		case want.None != "" && (trial.Variant == Envoy || trial.Variant == FaultedRead || len(want.Harms) > 0):
+			t.Fatalf("row %s's expectation of %s gives None, which only a planted control showing no harm takes", c.Row, trial)
+		}
+	}
+	if reportPath() == "" {
+		skip(t, "%s names no report, and no Bazel test outputs directory is set: the trials run only where their outcomes are recorded", reportEnv)
+	}
+	for _, run := range trials {
 		t.Run(string(run.Fault)+"/"+string(run.Placement)+"/"+string(run.Variant), func(t *testing.T) {
+			want := c.Expect[run]
 			out := runOnce(t, c, run)
+			out.Expected, out.Ask, out.Answer = expected(run, want), want.Ask, Asks[want.Ask].Answer
 			report(t, out)
-			judge(t, run, out)
+			judge(t, run, want, out)
 		})
 	}
 }
 
-// judge fails t where the run's outcome is not the one its variant must give.
-func judge(t *testing.T, run Trial, out Outcome) {
+// requireEnv, set to 1, makes each skip of Run a failure: the CI targets set it, so a run that
+// cannot fault a block fails rather than passing with nothing run.
+const requireEnv = "LASTSEQFAULT_REQUIRE"
+
+func skip(t *testing.T, format string, args ...any) {
 	t.Helper()
+	if os.Getenv(requireEnv) == "1" {
+		t.Fatalf(format+" (%s=1)", append(args, requireEnv)...)
+	}
+	t.Skipf(format, args...)
+}
+
+// harmNames are the outcomes that count as harm, as an Expectation names them.
+var harmNames = []string{"two_holders", "skipped", "lost"}
+
+// shown is the harms out shows, in harmNames' order.
+func shown(out Outcome) []string {
+	var harms []string
+	for i, ok := range []bool{out.TwoHolders, out.Skipped, out.Lost} {
+		if ok {
+			harms = append(harms, harmNames[i])
+		}
+	}
+	return harms
+}
+
+// sortedHarms is harms in harmNames' order.
+func sortedHarms(harms []string) []string {
+	var sorted []string
+	for _, h := range harmNames {
+		if slices.Contains(harms, h) {
+			sorted = append(sorted, h)
+		}
+	}
+	return sorted
+}
+
+func harmText(harms []string) string {
+	if len(harms) == 0 {
+		return "no harm"
+	}
+	return "harm: " + strings.Join(harms, ", ")
+}
+
+// expected is run's expectation in words.
+func expected(run Trial, want Expectation) string {
+	switch {
+	case run.Variant == Envoy || run.Variant == FaultedRead || len(want.Harms) > 0:
+		return harmText(sortedHarms(want.Harms))
+	case want.None != "":
+		return "control outcome: none: " + want.None
+	}
+	return "harm"
+}
+
+// judge fails t where the run's outcome is not its expectation.
+func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
+	t.Helper()
+	for _, p := range problems(run, want, out, Asks) {
+		t.Error(p)
+	}
+}
+
+// problems are the ways the run's outcome is not its expectation, with the asks recorded in asks,
+// none where it is.
+func problems(run Trial, want Expectation, out Outcome, asks map[string]Ask) []string {
+	var found []string
+	add := func(format string, args ...any) { found = append(found, fmt.Sprintf(format, args...)) }
+	got, wanted := shown(out), sortedHarms(want.Harms)
 	switch run.Variant {
 	case Envoy:
-		if out.Harm {
-			t.Errorf("Envoy's code showed harm under %s: %s", run, out.Interpreted)
+		if !slices.Equal(got, wanted) {
+			add("under %s Envoy's code shows %s, and the case expects %s: %s", run, harmText(got), harmText(wanted), out.Interpreted)
 		}
-		if run.Fault == Transient && !out.FaultedTheCheck {
-			t.Errorf("the transient fault was not taken by the expected-last-subject-sequence check: %v", out.FaultedCalls)
+		if ask, recorded := asks[want.Ask]; len(wanted) > 0 {
+			switch {
+			case !recorded:
+				add("the case expects %s from Envoy's code under %s against the ask %q, which no record of an answered ask holds", harmText(wanted), run, want.Ask)
+			case ask.Answer != AnswerDecline && ask.Answer != AnswerPatch:
+				add("the case expects %s from Envoy's code under %s against the ask %q, whose record holds no answer of the person's (%q)", harmText(wanted), run, want.Ask, ask.Answer)
+			}
+			for _, h := range wanted {
+				if recorded && !slices.Contains(ask.Kinds, h) {
+					add("the case expects harm of kind %s from Envoy's code under %s, and the record of its ask %q names the kinds %v, not that one", h, run, want.Ask, ask.Kinds)
+				}
+			}
+		}
+		if run.Fault == Transient && !out.FaultedTheCheck && !out.WroteNothing {
+			add("the transient fault was not taken by the expected-last-subject-sequence check: %v", out.FaultedCalls)
 		}
 	case FaultedRead:
 		if out.FaultedTheCheck {
-			t.Errorf("the control put the fault on the read of a message get, and the check took it all the same: %v", out.FaultedCalls)
+			add("the control put the fault on the read of a message get, and the check took it all the same: %v", out.FaultedCalls)
+		}
+		if !slices.Equal(got, wanted) {
+			add("the faulted read shows %s, and the case expects %s: %s", harmText(got), harmText(wanted), out.Interpreted)
 		}
 	default:
-		if !out.Harm {
-			t.Errorf("the control reported no harm, so the case cannot fail: %s", out.Interpreted)
+		switch {
+		case want.None != "" && out.Harm:
+			add("the case expects no harm from the control under %s (%s), and it shows %s: %s", run, want.None, harmText(got), out.Interpreted)
+		case want.None == "" && !out.Harm:
+			add("the control shows no harm under %s, so the case cannot fail: %s", run, out.Interpreted)
+		case len(wanted) > 0 && !slices.Equal(got, wanted):
+			add("the control shows %s under %s, and the case expects %s: %s", harmText(got), run, harmText(wanted), out.Interpreted)
 		}
 	}
+	return found
 }
 
 // Rig is a run's three servers, with the hooks of the hooked nats-server installed.
@@ -329,7 +511,7 @@ func (r *Rig) ContenderURL(contender int) string {
 func start(t *testing.T) *Rig {
 	t.Helper()
 	if os.Geteuid() == 0 {
-		t.Skip("root reads a file whatever its mode, so no block can be made unreadable: run as another user")
+		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
 	}
 	if natsserver.VERSION != "2.15.4" {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
@@ -359,23 +541,19 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 	var (
-		sent     time.Time
-		readings []Reading
+		out      Outcome
+		readings []string
 	)
-	stopWatch, watched := make(chan struct{}), make(chan struct{})
-	var stopOnce sync.Once
-	stop := func() { stopOnce.Do(func() { close(stopWatch) }) }
-	t.Cleanup(stop)
-	watch := func() {
-		sent = time.Now()
-		if c.Watch == nil {
-			close(watched)
+	read := func(point string) {
+		if c.Read == nil {
 			return
 		}
-		go func() {
-			defer close(watched)
-			readings = c.Watch(ctx, first, second, stopWatch)
-		}()
+		for _, r := range c.Read(ctx, first, second) {
+			readings = append(readings, point+": "+r.Reader+" read "+holderText(r.Holder))
+			if r.Holder == first.Name && succeeded(second) && out.ActedAfterReplaced == "" {
+				out.ActedAfterReplaced = fmt.Sprintf("%s read %s as the holder %s, after %s was told its write landed", r.Reader, first.Name, point, second.Name)
+			}
+		}
 	}
 	breakFor := func() {
 		rig.requireLeader(t, c.Stream)
@@ -396,17 +574,16 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 
-	if run.Placement == BeforeReads {
-		write(first)
-		requireLanded(t, first)
-		breakFor()
-		watch()
-		write(second)
-	} else {
-		hold := rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
+	// But at the BeforeReads placement, the second writer's write is held at its publish after its
+	// reads. In an AfterLanding case its reads begin once the first record landed; in a
+	// BeforeLanding case they come first, and the first record lands while it is held: the race.
+	var hold *testnats.Hold
+	done := make(chan struct{})
+	wroteNothing := false
+	startSecond := func() {
+		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
 		testnats.SetOnReached(hold, func() { close(reached) })
-		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			write(second)
@@ -414,37 +591,60 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		select {
 		case <-reached:
 		case <-done:
-			hold.Release()
-			t.Fatalf("the second writer answered before its write reached the seam, so it wrote nothing to race: %s", answerText(second))
+			// In an AfterLanding case a writer that reads first can find the first record and
+			// write nothing: that answer is the trial's outcome. Before the landing it must write.
+			hold.Disarm()
+			if c.Shape == BeforeLanding {
+				t.Fatalf("the second writer answered before its write reached the seam, so it wrote nothing to race: %s", answerText(second))
+			}
+			wroteNothing = true
 		case <-ctx.Done():
 			t.Fatalf("the second writer's write never reached the seam: %v", ctx.Err())
 		}
+	}
+	switch {
+	case run.Placement == BeforeReads:
 		write(first)
 		requireLanded(t, first)
 		breakFor()
-		watch()
+		write(second)
+		close(done)
+	case c.Shape == AfterLanding:
+		write(first)
+		requireLanded(t, first)
+		startSecond()
+		breakFor()
 		hold.Release()
-		testwait.Receive(t, "the second writer's answer", done)
+	default:
+		startSecond()
+		write(first)
+		requireLanded(t, first)
+		breakFor()
+		hold.Release()
 	}
+	testwait.Receive(t, "the second writer's answer", done)
+	if wroteNothing && failure != nil {
+		failure.Disarm()
+	}
+	read(whileFaultHolds)
 
-	out := Outcome{
-		Row: c.Row, Record: c.Record, Owner: c.Owner, Fault: run.Fault, Placement: string(run.Placement),
-		Variant: string(run.Variant), Head: os.Getenv(headEnv), NATSServer: natsserver.VERSION,
-		Answers: map[string]string{first.Name: answerText(first), second.Name: answerText(second)},
-	}
+	out.Row, out.Record, out.Owner, out.Fault, out.Placement = c.Row, c.Record, c.Owner, run.Fault, string(run.Placement)
+	out.Variant, out.Head, out.NATSServer = string(run.Variant), reportHead(t), natsserver.VERSION
+	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
+	out.WroteNothing = wroteNothing
 	out.FaultedCalls, out.FaultedTheCheck = rig.faultedCalls(c, mark, failure)
 	if failure != nil && run.Variant == FaultedRead {
 		failure.Disarm()
 	}
 	out.Outage = rig.outage(first, second)
 	rig.clear(t, c)
-	stop()
-	testwait.Receive(t, "the case's watch to end", watched)
 	out.Stored = rig.stored(t, c, first, second)
+	read(onceCleared)
 	out.Acting, out.Gates = acting(ctx, run, first, second)
-	out.Window, out.ActedAfterReplaced = window(readings, sent, first, second)
+	out.Window = readings
 	out.Bound = c.Bound
-	out.GuardClosed, out.Guard = guardCloses(run, c)
+	out.Shape, out.ReadsFirst = c.Shape, c.ReadsFirst
+	out.GuardClosed, out.Guard = guardCloses(c.Shape)
 	if c.Effects != nil {
 		out.Effects = c.Effects(ctx, t, rig, run, first, second)
 	}
@@ -595,7 +795,9 @@ func (r *Rig) clear(t *testing.T, c Case) {
 	testnats.AwaitSettledStream(t, r.Cluster.JetStream(t), c.Stream)
 }
 
-// stored is the copies of c's subject each member's own store holds, each "<seq>:<owner>".
+// stored is the copies of c's subject each member's own store holds, each "<seq>:<owners>", the
+// name of each contender whose Owns holds the copy, joined by "+", or "neither": two writes of one
+// body, such as a resend, are each held by a copy of it.
 func (r *Rig) stored(t *testing.T, c Case, contenders ...*Contender) map[string][]string {
 	t.Helper()
 	held := map[string][]string{}
@@ -610,11 +812,15 @@ func (r *Rig) stored(t *testing.T, c Case, contenders ...*Contender) map[string]
 		}
 		copies := []string{}
 		for _, m := range msgs {
-			owner := "neither"
+			var owners []string
 			for _, who := range contenders {
 				if who.Owns(m.Data) {
-					owner = who.Name
+					owners = append(owners, who.Name)
 				}
+			}
+			owner := "neither"
+			if len(owners) > 0 {
+				owner = strings.Join(owners, "+")
 			}
 			copies = append(copies, fmt.Sprintf("%d:%s", m.Seq, owner))
 		}
@@ -654,7 +860,10 @@ func lost(stored map[string][]string, contenders ...*Contender) (bool, string) {
 		}
 		found := false
 		for _, copies := range stored {
-			if slices.ContainsFunc(copies, func(c string) bool { return strings.HasSuffix(c, ":"+who.Name) }) {
+			if slices.ContainsFunc(copies, func(c string) bool {
+				_, owners, _ := strings.Cut(c, ":")
+				return slices.Contains(strings.Split(owners, "+"), who.Name)
+			}) {
 				found = true
 			}
 		}
@@ -668,76 +877,47 @@ func lost(stored map[string][]string, contenders ...*Contender) (bool, string) {
 	return true, "told its write landed, and no member holds it: " + strings.Join(gone, ", ")
 }
 
-// window is the Watch's readings, since sent, as lines, and when a reading named the first writer
-// after the second writer was told its write landed, "" where none did.
-func window(readings []Reading, sent time.Time, first, second *Contender) ([]string, string) {
-	if len(readings) == 0 {
-		return nil, ""
+// The two points of a trial at which a Case's Read reads the record.
+const (
+	whileFaultHolds = "once the second writer was answered, while the fault held"
+	onceCleared     = "once the fault cleared"
+)
+
+func holderText(holder string) string {
+	if holder == "" {
+		return "no holder"
 	}
-	var lines []string
-	for _, who := range []*Contender{first, second} {
-		if who.answered {
-			lines = append(lines, fmt.Sprintf("%s answered at %s: %s", who.Name, who.answeredAt.Sub(sent).Round(time.Millisecond), answerText(who)))
-		}
-	}
-	type span struct {
-		reader, holder string
-		from, to       time.Duration
-	}
-	var spans []span
-	current := map[string]int{}
-	for _, r := range readings {
-		if i, ok := current[r.Reader]; ok && spans[i].holder == r.Holder {
-			spans[i].to = r.At.Sub(sent)
-			continue
-		}
-		spans = append(spans, span{r.Reader, r.Holder, r.At.Sub(sent), r.At.Sub(sent)})
-		current[r.Reader] = len(spans) - 1
-	}
-	for _, s := range spans {
-		holder := s.holder
-		if holder == "" {
-			holder = "no holder"
-		}
-		lines = append(lines, fmt.Sprintf("%s read %s from %s to %s", s.reader, holder, s.from.Round(time.Millisecond), s.to.Round(time.Millisecond)))
-	}
-	if !succeeded(second) {
-		return lines, ""
-	}
-	replaced := second.answeredAt.Sub(sent)
-	acted := ""
-	for _, r := range readings {
-		if r.Holder == first.Name && r.At.Sub(sent) > replaced {
-			acted = fmt.Sprintf("%s read %s as the holder at %s, after %s was told its write landed at %s",
-				r.Reader, first.Name, r.At.Sub(sent).Round(time.Millisecond), second.Name, replaced.Round(time.Millisecond))
-		}
-	}
-	return lines, acted
+	return holder
 }
 
-// guardCloses says whether the guard of a writer that reads before it writes closes run's harm:
-// a lasting fault in place before the second writer's reads is one it finds, and a fault that lands
-// after them, lasting or transient, is the race it leaves open, but for a record whose second write
-// follows the first (Case.FollowsFirst), whose guard reads the first record before any fault. The
-// guard is ReadSubject and CreateIfAbsent (packages/envoy/internal/bus/subject_guard.go at
-// 040dbc861eb8f98f35c28c873ed454ad2210e9dc, cybermonklabs/legion#11308): its filtered STREAM.INFO
-// (line 156) lists the subject from the store's subject index, a subject listed with no message it
-// can read answers unreadable (127), and CreateIfAbsent returns a read error before any write (228)
-// and answers ErrSubjectExists over a listed value (231). Neither fault point touches that index:
-// MeasureBlockFault drops one block's file, cache and per-subject state, and the transient fault
-// fails one block's load inside lastSeqLocked (testdata/hooked/v2.15.4/zz_measure_write.go). The
-// rows of main's writers run without the guard, so this is what their harm would be once their
-// writers call it.
-func guardCloses(run Trial, c Case) (bool, string) {
-	switch {
-	case c.FollowsFirst:
-		return true, "closed by the guard: the second write only follows the first record, which stands before any fault, so the guard's read lists the subject from the subject index, which neither fault point touches, and writes nothing; the race the guard leaves open needs the first write to land after its read"
-	case run.Fault == Transient:
-		return false, "not closed by the guard: the check fails after the writer's last read, the race the guard leaves open"
-	case run.Placement == BeforeReads:
-		return true, "closed by the guard: the fault is in place before the writer's reads, so the guard finds the subject listed and unreadable and writes nothing"
+// Shape is when the second writer's reads come against the first record's landing.
+type Shape string
+
+const (
+	// AfterLanding: the second writer's reads begin after the first record landed.
+	AfterLanding Shape = "after-landing"
+	// BeforeLanding: the second writer's reads come before the first record lands, as two writes
+	// in flight together.
+	BeforeLanding Shape = "before-landing"
+)
+
+// guardCloses answers whether the guard of a writer that reads before it writes closes the harm
+// of a case of shape, by the shape alone, and why. The guard is ReadSubject and CreateIfAbsent
+// (packages/envoy/internal/bus/subject_guard.go at 040dbc861eb8f98f35c28c873ed454ad2210e9dc,
+// cybermonklabs/legion#11308): its filtered STREAM.INFO (line 156) lists the subject from the
+// store's subject index, a subject listed with no message it can read answers unreadable (127), and
+// CreateIfAbsent returns a read error before any write (228) and answers ErrSubjectExists over a
+// listed value (231). Neither fault point touches that index: MeasureBlockFault drops one block's
+// file, cache and per-subject state, and the transient fault fails one block's load inside
+// lastSeqLocked (testdata/hooked/v2.15.4/zz_measure_write.go). So a guard that reads after the
+// first record landed finds it, readable or not, under every fault and placement, and writes
+// nothing; one that reads before it lands finds the subject absent and writes. The rows of main's
+// writers run without the guard, so this is what their harm would be once their writers call it.
+func guardCloses(shape Shape) (bool, string) {
+	if shape == BeforeLanding {
+		return false, "not closed by the guard: the second writer reads before the first record lands, so its guard finds the subject absent and writes; only its expected-last-subject-sequence check stands between the two writes"
 	}
-	return false, "not closed by the guard: the fault lands after the writer's last read, the race the guard leaves open"
+	return true, "closed by the guard: the second writer reads after the first record landed, so its guard lists the subject from the subject index, which neither fault point touches, and writes nothing, whether the record reads or not"
 }
 
 // interpret is the outcome in one line.
@@ -761,17 +941,56 @@ func interpret(out Outcome) string {
 	return strings.Join(harms, "; ") + "; outage: " + strings.Join(out.Outage, "; ")
 }
 
-// The environment that names the report's file and the commit the run is at.
+// The environment that names the report's file and the commit the run is at. Under Bazel, where
+// neither is set, the report goes to the test's outputs directory and the commit is the
+// checkout's HEAD.
 const (
 	reportEnv = "LASTSEQFAULT_REPORT"
 	headEnv   = "LASTSEQFAULT_HEAD"
 )
 
+// reportPath is the report's file: LASTSEQFAULT_REPORT, else lastseqfault-report.jsonl in the
+// Bazel test's outputs directory, else "" for none.
+func reportPath() string {
+	if path := os.Getenv(reportEnv); path != "" {
+		return path
+	}
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		return filepath.Join(dir, "lastseqfault-report.jsonl")
+	}
+	return ""
+}
+
+var (
+	headOnce sync.Once
+	head     string
+	headErr  error
+)
+
+// reportHead is the commit the run is at: LASTSEQFAULT_HEAD, else, under Bazel, the checkout's
+// HEAD.
+func reportHead(t *testing.T) string {
+	t.Helper()
+	headOnce.Do(func() {
+		head = os.Getenv(headEnv)
+		if head != "" || os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR") == "" {
+			return
+		}
+		var out []byte
+		out, headErr = exec.Command("git", "rev-parse", "HEAD").Output()
+		head = strings.TrimSpace(string(out))
+	})
+	if headErr != nil {
+		t.Fatalf("read the checkout's HEAD for the report: %v", headErr)
+	}
+	return head
+}
+
 // reportMu serializes the appends of one process's runs to the report.
 var reportMu sync.Mutex
 
-// report logs out and appends it as one JSON line to the file LASTSEQFAULT_REPORT names, which
-// then also needs LASTSEQFAULT_HEAD.
+// report logs out and appends it as one JSON line to the report's file (reportPath), which then
+// also needs the commit the run is at (reportHead).
 func report(t *testing.T, out Outcome) {
 	t.Helper()
 	line, err := json.Marshal(out)
@@ -779,12 +998,12 @@ func report(t *testing.T, out Outcome) {
 		t.Fatalf("encode the outcome: %v", err)
 	}
 	t.Logf("outcome: %s", line)
-	path := os.Getenv(reportEnv)
+	path := reportPath()
 	if path == "" {
 		return
 	}
 	if out.Head == "" {
-		t.Fatalf("%s names a report, and %s names no commit the run is at", reportEnv, headEnv)
+		t.Fatalf("the report %s needs the commit the run is at: set %s", path, headEnv)
 	}
 	reportMu.Lock()
 	defer reportMu.Unlock()

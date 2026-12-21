@@ -60,6 +60,15 @@ A target's package deadlines are not extra steps outside that 900-second bound: 
 The five forced-order targets, these three and the daemon's `forced_order_daemon_test` and `forced_order_intake_test`, can overlap with each other and with the leg's other tests; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
 
+## The LoadLastSeq fault targets
+
+`lastseqfault_test` and `lastseqfault_listener_test` run `forced-order.sh -norace -tests TestLastSeqFault` on `./internal/lastseqfault/` and `./cmd/listener/`: Envoy's writes that expect an empty subject, through nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072).
+They carry `merge-group-placement`, so no pull request's run selects them, and a merge group whose change reaches their closure runs them, one target per package so the group runs them side by side.
+They build without the race detector: each fault lands at a point of the trial's sequence, a hold at the second writer's publish or a one-time failure at a hook point, and the record is read at two fixed points, so no outcome rests on timing, and the detector only slows the run.
+Each trial is judged against the outcome its case declares (`lastseqfault.Case.Expect`), so a target is red where an outcome moves, either way, and where a declared harm names no answered ask.
+The cases make a block unreadable by its mode, which root ignores; the legs run their steps as the runner's own user, not root, and `LASTSEQFAULT_REQUIRE=1` makes a skip fail, so a run as root fails rather than passing with nothing run.
+TIMES
+
 ## The clusters' stores, and the room they need
 
 On the linked server, v2.15.4, a cluster the rig starts keeps its members' JetStream stores under `/dev/shm` (`forcedorder.Start`, `testnats.StartClusterOnMemoryFilesystem`); a lone server, and a cluster on v2.10.29, keep theirs on the disk.

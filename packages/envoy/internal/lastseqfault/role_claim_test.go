@@ -30,21 +30,36 @@ const faultRole = "lastseq-fault-role"
 //
 // A session acts as the role's holder in two ways, and the case reads both. Role delivery gives a
 // role's messages to the session the claim record names (roles.ResolveHolder, through
-// store.Registry.RoleClaim), so the Watch reads the claim through each session's own registry,
-// every few milliseconds, from the moment the second claim goes out until the fault has cleared: a
-// read that names the first session after the second was told its claim landed is a delivery that
-// could still reach the first session. A session's client takes the claim's answer as holding the
-// role until its next registration refresh, whose renewal (store.Registry.RenewRoleClaims, the Gate)
-// renews nothing for a claim another write replaced.
+// store.Registry.RoleClaim), so the case reads the claim through each session's own registry at
+// the harness's two points (Case.Read): once the second claim was answered while the fault held,
+// and once the fault cleared. A read that names the first session after the second was told its
+// claim landed is a delivery that could still reach the first session. A session's client takes
+// the claim's answer as holding the role until its next registration refresh, whose renewal
+// (store.Registry.RenewRoleClaims, the Gate) renews nothing for a claim another write replaced.
+//
+// Nothing orders two sessions' claims, so the row runs in both shapes: the second claim reads the
+// claim once the first landed (TestLastSeqFaultTheRoleClaim), and before it lands
+// (TestLastSeqFaultTheRoleClaimBeforeLanding). The claim reads the role's claim before it writes.
 func TestLastSeqFaultTheRoleClaim(t *testing.T) {
+	lastseqfault.Run(t, roleClaimCase(lastseqfault.AfterLanding))
+}
+
+func TestLastSeqFaultTheRoleClaimBeforeLanding(t *testing.T) {
+	lastseqfault.Run(t, roleClaimCase(lastseqfault.BeforeLanding))
+}
+
+// roleClaimCase is row A4's case in shape.
+func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	var registries map[string]*store.Registry
-	lastseqfault.Run(t, lastseqfault.Case{
-		Row:     "A4",
-		Record:  "a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go)",
-		Owner:   "INFRA-7052",
-		Account: "$G",
-		Stream:  "KV_" + bus.RoleClaimBucket,
-		Subject: "$KV." + bus.RoleClaimBucket + "." + faultRole,
+	return lastseqfault.Case{
+		Row:        "A4",
+		Record:     fmt.Sprintf("a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go), %s", shape),
+		Owner:      "INFRA-7052",
+		Account:    "$G",
+		Stream:     "KV_" + bus.RoleClaimBucket,
+		Subject:    "$KV." + bus.RoleClaimBucket + "." + faultRole,
+		Shape:      shape,
+		ReadsFirst: true,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
 			defer conn.Close()
@@ -65,48 +80,56 @@ func TestLastSeqFaultTheRoleClaim(t *testing.T) {
 			registries = map[string]*store.Registry{first.Name: firstRegistry, second.Name: secondRegistry}
 			return first, second
 		},
-		Watch: func(ctx context.Context, first, second *lastseqfault.Contender, stop <-chan struct{}) []lastseqfault.Reading {
-			return watchClaims(ctx, registries, []*lastseqfault.Contender{first, second}, stop)
+		Read: func(ctx context.Context, first, second *lastseqfault.Contender) []lastseqfault.Reading {
+			return readClaims(ctx, registries, first, second)
 		},
 		Bound: fmt.Sprintf("a session's client holds the role on its claim's answer until its next registration refresh, "+
 			"every %s (contracts.SessionHeartbeat), whose renewal renews no claim another write replaced", contracts.SessionHeartbeat),
-	})
+		Expect: roleClaimExpect[shape],
+	}
 }
 
-// claimRead is how often the Watch reads the claim through each registry.
-const claimRead = 2 * time.Millisecond
+// roleClaimLost is A4's harm where Envoy's code loses the first claim: the second claim's write
+// lands over it. It names no answered ask on a patched server, so its trials fail until one does.
+var roleClaimLost = lastseqfault.Expectation{Harms: []string{"lost"}, Ask: lastseqfault.AwaitingAnswer}
 
-// watchClaims reads faultRole's claim through each contender's registry every claimRead until
-// stop closes, and answers each reading, naming the contender whose session the claim names.
-func watchClaims(ctx context.Context, registries map[string]*store.Registry, contenders []*lastseqfault.Contender, stop <-chan struct{}) []lastseqfault.Reading {
+// roleClaimExpect is what A4's trials show where it is not the default, by shape.
+var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
+	lastseqfault.AfterLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.Envoy}: roleClaimLost,
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.Envoy}:  roleClaimLost,
+		{Fault: lastseqfault.Transient, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedNoGate}: {
+			None: "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
+		},
+	},
+	lastseqfault.BeforeLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.Envoy}: roleClaimLost,
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.Envoy}:  roleClaimLost,
+		{Fault: lastseqfault.Transient, Placement: lastseqfault.AfterReads, Variant: lastseqfault.Envoy}:  roleClaimLost,
+	},
+}
+
+// readClaims reads faultRole's claim through each contender's registry, and answers each reading,
+// naming the contender whose session the claim names.
+func readClaims(ctx context.Context, registries map[string]*store.Registry, contenders ...*lastseqfault.Contender) []lastseqfault.Reading {
 	sessions := map[string]string{}
 	for _, who := range contenders {
 		sessions[sessionOf(who.Name)] = who.Name
 	}
 	var readings []lastseqfault.Reading
-	tick := time.NewTicker(claimRead)
-	defer tick.Stop()
-	for {
-		for _, who := range contenders {
-			readCtx, cancel := context.WithTimeout(ctx, time.Second)
-			claim, err := registries[who.Name].RoleClaim(readCtx, faultRole)
-			cancel()
-			holder := sessions[claim.HolderSessionID]
-			if err != nil {
-				holder = "error: " + err.Error()
-			} else if holder == "" && claim.HolderSessionID != "" {
-				holder = claim.HolderSessionID
-			}
-			readings = append(readings, lastseqfault.Reading{At: time.Now(), Reader: who.Name + "'s registry", Holder: holder})
+	for _, who := range contenders {
+		readCtx, cancel := context.WithTimeout(ctx, time.Second)
+		claim, err := registries[who.Name].RoleClaim(readCtx, faultRole)
+		cancel()
+		holder := sessions[claim.HolderSessionID]
+		if err != nil {
+			holder = "error: " + err.Error()
+		} else if holder == "" && claim.HolderSessionID != "" {
+			holder = claim.HolderSessionID
 		}
-		select {
-		case <-stop:
-			return readings
-		case <-ctx.Done():
-			return readings
-		case <-tick.C:
-		}
+		readings = append(readings, lastseqfault.Reading{Reader: who.Name + "'s registry", Holder: holder})
 	}
+	return readings
 }
 
 // sessionOf is the session a contender's connection name names.

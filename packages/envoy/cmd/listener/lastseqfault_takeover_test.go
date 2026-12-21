@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -43,7 +45,25 @@ const (
 	// lsfReclaimAfter is how long after the first claim row A2's successor claims the role again:
 	// past the keep window of a role message with no keep time (roleholder.KeptRoleWindow).
 	lsfReclaimAfter = roleholder.KeptRoleWindow + 10*time.Minute
+	// lsfInFlightSkew is how far apart the two listeners' clocks are in row A2's in-flight shape,
+	// as two deployments' clocks can be.
+	lsfInFlightSkew = 3 * time.Second
 )
+
+// inFlightNoControl is why an in-flight control's planted reader holds nothing under fault, so the
+// control's outcome is none.
+func inFlightNoControl(fault lastseqfault.Fault) string {
+	why := "the transient fault fails only the second write's check (testnats.LastSeqCheck), so no read answers \"not found\""
+	if fault != lastseqfault.Transient {
+		why = "no read answered \"not found\": the claim route writes the record with no read before it " +
+			"(publishTakeover, role_takeover.go:402-421; publishHandover, role_handover.go:87-103), and the claim's own " +
+			"handover read the record once the second write had landed"
+	}
+	return why + ", so the planted reader held nothing; and the second copy is a fresh " +
+		"record like the first, no pass having run between them, so a pass of either starts at the previous session's " +
+		"floor or first message (role_takeover.go:738-759, 880-911) with bases seconds apart, inside every role " +
+		"message's keep window (role_takeover.go:788-791): no plausible change reading two fresh records reaches a skip"
+}
 
 // errLastSeqCopyFailed is the failure of the copy that ends the record's first pass (the
 // beforeCopy seam), as a copy the stream refuses ends one.
@@ -85,14 +105,14 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, id.New())
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
-		Row:          "A1",
-		Record:       "a role's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
-		Owner:        "INFRA-7052",
-		Account:      "$G",
-		Stream:       bus.Stream,
-		Subject:      subject,
-		FollowsFirst: true,
-		Provision:    provisionLastSeqStream,
+		Row:       "A1",
+		Record:    "a role's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
+		Owner:     "INFRA-7052",
+		Account:   "$G",
+		Stream:    bus.Stream,
+		Subject:   subject,
+		Shape:     lastseqfault.AfterLanding,
+		Provision: provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfTaker)
 			claim := bus.TakeoverRecord{Role: lsfTakenRole, Previous: lsfPrevious, ClaimedAt: race.first.now().UnixMilli()}
@@ -159,14 +179,14 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 	subject := bus.HandoverSubject(lsfTakenRole, lsfPrevious, lsfSuccessor)
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
-		Row:          "A2",
-		Record:       "a claim's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
-		Owner:        "INFRA-7052",
-		Account:      "$G",
-		Stream:       bus.Stream,
-		Subject:      subject,
-		FollowsFirst: true,
-		Provision:    provisionLastSeqStream,
+		Row:       "A2",
+		Record:    "a claim's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
+		Owner:     "INFRA-7052",
+		Account:   "$G",
+		Stream:    bus.Stream,
+		Subject:   subject,
+		Shape:     lastseqfault.AfterLanding,
+		Provision: provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfSuccessor)
 			reclaimed := time.Now().Add(lsfReclaimAfter)
@@ -206,7 +226,169 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 			lines := []string{fmt.Sprintf("premise: the first record's passes copied only role messages 1 and 2, and did not finish in the %s before the successor's re-claim", lsfReclaimAfter)}
 			return append(lines, race.afterFault(ctx, t, trial).effects...)
 		},
+		Expect: handoverSkipped(),
 	})
+}
+
+// Row A1, the in-flight shape: a resend of the claim's takeover record sent while the first send is
+// unanswered, both in flight together (lastseqfault.BeforeLanding). The rig is row A1's. The first
+// writer is the first listener's WriteTakeoverRecord of the claim's record, with no pass of it
+// before the second write; the second is the same record body, byte for byte, through
+// WriteTakeoverRecord on the second listener, followed, once it is answered nil, by the claim's own
+// handover on that listener (claimAndHandOver). The harness still lands the first write before the
+// fault and the second after it, which is how a trial places the fault between them. Both writers'
+// copies are one body, so each Owns names that body.
+//
+// The sweeps after the fault, Skipped and Effects are row A1's. The planted change of both
+// controls is a reader that ignores the fault: it holds a record STREAM.INFO lists and whose read
+// answers "not found" (takeover.go:353-355) as removed, while the subject's count stands, as
+// TakeoverRecords already holds a finished record while its count stands (takeover.go:312-319), so
+// every later sweep leaves the record out and no pass copies its role messages. It can act only
+// where a read answers "not found": in this shape the claim route makes no read before its write,
+// and the claim's own handover reads once the second write has landed. Where that read answers the
+// record, and under the transient fault, which fails no read, the control outcome is none: the
+// case expects it (inFlightExpect), and Effects says it happened.
+func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
+	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, id.New())
+	var race *takeoverRace
+	lastseqfault.Run(t, lastseqfault.Case{
+		Row:       "A1",
+		Record:    "a role's takeover record, the in-flight shape: a resend sent while the first send is unanswered (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
+		Owner:     "INFRA-7052",
+		Account:   "$G",
+		Stream:    bus.Stream,
+		Subject:   subject,
+		Shape:     lastseqfault.BeforeLanding,
+		Provision: provisionLastSeqStream,
+		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
+			race = newTakeoverRace(t, rig, subject, lsfTaker)
+			race.inFlight, race.planted = true, lastSeqPlanted(trial)
+			claim := bus.TakeoverRecord{Role: lsfTakenRole, Previous: lsfPrevious, ClaimedAt: race.first.now().UnixMilli()}
+			owns := func(data []byte) bool {
+				record, ok := decodeLastSeqRecord(data)
+				return ok && record == claim
+			}
+			first := &lastseqfault.Contender{
+				Name: lastSeqFirstListener,
+				Write: func(ctx context.Context) error {
+					return race.claimOnly(ctx, func(ctx context.Context) error {
+						return race.first.client.WriteTakeoverRecord(ctx, subject, claim)
+					})
+				},
+				Owns: owns,
+			}
+			second := &lastseqfault.Contender{
+				Name: lastSeqSecondListener,
+				Write: func(ctx context.Context) error {
+					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
+						return race.second.client.WriteTakeoverRecord(ctx, subject, claim)
+					}, false)
+				},
+				Owns: owns,
+			}
+			return first, second
+		},
+		Skipped: func(ctx context.Context, t *testing.T, _ *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) (bool, string) {
+			return race.afterFault(ctx, t, trial).skipped()
+		},
+		Effects: func(ctx context.Context, t *testing.T, _ *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) []string {
+			return race.afterFault(ctx, t, trial).effects
+		},
+		Expect: inFlightExpect(),
+	})
+}
+
+// Row A2, the in-flight shape: two claims' handover writes at once, from the two listeners, which
+// nothing orders (lastseqfault.BeforeLanding). The rig is row A2's. The first writer is
+// publishHandover on the first listener, with no pass before the second write; the second is
+// publishHandover on the second listener, whose clock runs lsfInFlightSkew ahead, as two
+// deployments' clocks can, followed by that claim's own handover (claimAndHandOver), which the claim
+// route starts whatever the handover write answered (api.go:3331-3332). The harness still lands the
+// first write before the fault and the second after it. WriteHandoverRecord answers a refusal nil,
+// as the record already there (takeover.go:251-253), so the second writer's value is a handover
+// record of the claim standing, which the first writer's record holds too.
+//
+// The sweeps after the fault, Skipped and Effects are row A2's, with no premise: no pass ran before
+// the second write. The planted change of both controls is row A1's in-flight one, which acts only
+// where a read answers "not found", and the control outcome where none did is none, as the case
+// expects (inFlightExpect).
+func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
+	subject := bus.HandoverSubject(lsfTakenRole, lsfPrevious, lsfSuccessor)
+	var race *takeoverRace
+	lastseqfault.Run(t, lastseqfault.Case{
+		Row:       "A2",
+		Record:    "a claim's handover record, the in-flight shape: two claims' writes at once from two listeners (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
+		Owner:     "INFRA-7052",
+		Account:   "$G",
+		Stream:    bus.Stream,
+		Subject:   subject,
+		Shape:     lastseqfault.BeforeLanding,
+		Provision: provisionLastSeqStream,
+		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
+			race = newTakeoverRace(t, rig, subject, lsfSuccessor)
+			race.inFlight, race.planted = true, lastSeqPlanted(trial)
+			race.second.now = func() time.Time { return time.Now().Add(lsfInFlightSkew) }
+			first := &lastseqfault.Contender{
+				Name: lastSeqFirstListener,
+				Write: func(ctx context.Context) error {
+					return race.claimOnly(ctx, func(ctx context.Context) error {
+						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
+					})
+				},
+				Owns: func(data []byte) bool {
+					record, ok := decodeLastSeqRecord(data)
+					return ok && record.ClaimedAt == race.firstClaimedAt
+				},
+			}
+			second := &lastseqfault.Contender{
+				Name: lastSeqSecondListener,
+				Write: func(ctx context.Context) error {
+					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
+						return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
+					}, true)
+				},
+				Owns: func(data []byte) bool {
+					record, ok := decodeLastSeqRecord(data)
+					return ok && (record.ClaimedAt > race.firstClaimedAt ||
+						record.ClaimedAt == race.firstClaimedAt && record.Next == 0 && !record.FloorMissed && !record.Finished)
+				},
+			}
+			return first, second
+		},
+		Skipped: func(ctx context.Context, t *testing.T, _ *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) (bool, string) {
+			return race.afterFault(ctx, t, trial).skipped()
+		},
+		Effects: func(ctx context.Context, t *testing.T, _ *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) []string {
+			return race.afterFault(ctx, t, trial).effects
+		},
+		Expect: inFlightExpect(),
+	})
+}
+
+// inFlightExpect is what the in-flight shape's trials show where it is not the default: each
+// planted control shows no harm, for inFlightNoControl's reason.
+func inFlightExpect() map[lastseqfault.Trial]lastseqfault.Expectation {
+	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
+	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.BeforeLanding}).Trials() {
+		if trial.Variant == lastseqfault.PlantedSuccess || trial.Variant == lastseqfault.PlantedNoGate {
+			expect[trial] = lastseqfault.Expectation{None: inFlightNoControl(trial.Fault)}
+		}
+	}
+	return expect
+}
+
+// handoverSkipped is what row A2's trials show in the after-landing shape where it is not the
+// default: under every fault Envoy's code skips role messages 3 and 4, which no pass copies to the
+// kept lane once the successor's handover record lands over the first. It names no answered ask on
+// a patched server, so its trials fail until one does.
+func handoverSkipped() map[lastseqfault.Trial]lastseqfault.Expectation {
+	expect := map[lastseqfault.Trial]lastseqfault.Expectation{}
+	for _, trial := range (lastseqfault.Case{Shape: lastseqfault.AfterLanding}).Trials() {
+		if trial.Variant == lastseqfault.Envoy {
+			expect[trial] = lastseqfault.Expectation{Harms: []string{"skipped"}, Ask: lastseqfault.AwaitingAnswer}
+		}
+	}
+	return expect
 }
 
 // lastSeqMessage is one role message on the previous session's subject: its sequence there and its
@@ -230,6 +412,79 @@ type takeoverRace struct {
 	copied           uint64
 	firstLast        uint64
 	afterFaultResult *takeoverAfter
+	// planted is set for a control, whose readers run the planted change, and inFlight for the
+	// in-flight shape. heldRemoved is, for that shape's planted reader, each subject it read as
+	// removed and the count of messages the stream listed on it then; handedOver says what the
+	// second writer's claim's own handover read.
+	planted     bool
+	inFlight    bool
+	heldRemoved map[string]uint64
+	handedOver  string
+}
+
+// claimOnly is the first writer of the in-flight shape: claim, its write of the record, with no
+// pass of it before the second write, which is in flight with it.
+func (r *takeoverRace) claimOnly(ctx context.Context, claim func(context.Context) error) error {
+	if err := claim(ctx); err != nil {
+		return err
+	}
+	stored, ok, err := r.newest(ctx, r.first)
+	switch {
+	case err != nil:
+		return err
+	case !ok:
+		return fmt.Errorf("the claim's write left no record on %s that a pass reads", r.subject)
+	}
+	r.firstClaimedAt, r.firstLast = stored.Record.ClaimedAt, stored.Sequence
+	return nil
+}
+
+// claimAndHandOver is the second writer of the in-flight shape: claim, its write of the record on
+// the second listener, and then, as the claim route starts once a claim lands (startHandover,
+// runTakenRoleDrain, api.go:3332, role_takeover.go:459-478), the claim's own handover: the role's
+// records read through passRecords and their passes run. A takeover record that did not store
+// refuses the claim (beforeTry, role_takeover.go:341-343), so no handover follows it; a handover
+// record's handover runs whatever its write answered (api.go:3331-3332). The answer is the
+// write's. The planted reader holds each subject STREAM.INFO lists that the read left out as
+// removed (the test's doc comment).
+func (r *takeoverRace) claimAndHandOver(ctx context.Context, claim func(context.Context) error, afterRefusal bool) error {
+	answer := claim(ctx)
+	if answer != nil && !afterRefusal {
+		r.handedOver = "the claim's record write failed, so the claim and its handover were refused"
+		return answer
+	}
+	records, err := passRecords(ctx, r.second, lsfTakenRole)
+	if err != nil {
+		r.handedOver = "the claim's handover could not read the role's records: " + err.Error()
+		return answer
+	}
+	read := slices.ContainsFunc(records, func(stored bus.StoredTakeoverRecord) bool { return stored.Subject == r.subject })
+	r.handedOver = fmt.Sprintf("the claim's handover read the record: %t", read)
+	if r.planted && !read {
+		counts, err := takeoverSubjectCounts(ctx, r.second.client)
+		if err != nil {
+			r.handedOver += "; the planted reader could not list the role's records: " + err.Error()
+			return answer
+		}
+		if count := counts[r.subject]; count > 0 {
+			r.heldRemoved = map[string]uint64{r.subject: count}
+			r.handedOver += fmt.Sprintf("; planted: the reader holds the record as removed at %d messages", count)
+		}
+	}
+	if _, err := runTakeoverPasses(ctx, r.second, records); err != nil {
+		r.handedOver += "; its passes ended with: " + err.Error()
+	}
+	return answer
+}
+
+// takeoverSubjectCounts is the count of messages the stream lists on each subject of the role's
+// takeover records, read as TakeoverRecords lists them (one STREAM.INFO, takeover.go:328-330).
+func takeoverSubjectCounts(ctx context.Context, client *bus.Client) (map[string]uint64, error) {
+	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: bus.TakeoverSubjectPrefix + lsfTakenRole + ".>"}, natsgo.Context(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return info.State.Subjects, nil
 }
 
 // newTakeoverRace opens the two listeners on the rig, has holder claim the role, opens the
@@ -365,10 +620,13 @@ func (r *takeoverRace) afterFault(ctx context.Context, t *testing.T, trial lasts
 	} else {
 		after.effects = append(after.effects, "a pass reads no record on the subject")
 	}
+	if r.handedOver != "" {
+		after.effects = append(after.effects, "the second writer's claim: "+r.handedOver)
+	}
 
 	tally := &lastSeqTally{}
 	cfg := tally.tallied(t, r.second)
-	plant := lastSeqPlanted(trial) && earlierStarted
+	plant := lastSeqPlanted(trial) && earlierStarted && !r.inFlight
 	for range lsfSweeps {
 		records, err := passRecords(ctx, cfg, lsfTakenRole)
 		if err != nil {
@@ -385,12 +643,27 @@ func (r *takeoverRace) afterFault(ctx context.Context, t *testing.T, trial lasts
 				}
 			}
 		}
+		if r.heldRemoved != nil {
+			counts, err := takeoverSubjectCounts(ctx, client)
+			if err != nil {
+				t.Fatalf("list the role's takeover records once the fault cleared: %v", err)
+			}
+			records = slices.DeleteFunc(records, func(stored bus.StoredTakeoverRecord) bool {
+				held, ok := r.heldRemoved[stored.Subject]
+				return ok && counts[stored.Subject] == held
+			})
+		}
 		if _, err := runTakeoverPasses(ctx, cfg, records); err != nil {
 			t.Fatalf("run the record's passes once the fault cleared: %v", err)
 		}
 	}
-	if plant {
+	switch {
+	case plant:
 		after.effects = append(after.effects, "planted: the reader handed the pass the fresh record with its Next at the end of the previous session's subject")
+	case r.heldRemoved != nil:
+		after.effects = append(after.effects, "planted: the reader kept the record it held as removed out of every sweep, its subject's count unchanged")
+	case r.inFlight && lastSeqPlanted(trial):
+		after.effects = append(after.effects, "control outcome: none: "+inFlightNoControl(trial.Fault))
 	}
 
 	kept := storedEnvelopesFrom(t, ctx, client, bus.KeptRoleSubject(lsfTakenRole), 1)
@@ -417,10 +690,10 @@ func (r *takeoverRace) afterFault(ctx context.Context, t *testing.T, trial lasts
 			sweeps, lastSeqSeqs(again), duplicates))
 	}
 	if len(copiedNow) > 0 {
-		after.effects = append(after.effects, fmt.Sprintf("%s copied the role messages the first passes left: %s", sweeps, lastSeqSeqs(copiedNow)))
+		after.effects = append(after.effects, fmt.Sprintf("%s copied the role messages no pass had copied before the fault: %s", sweeps, lastSeqSeqs(copiedNow)))
 	}
 	if len(none) > 0 {
-		after.effects = append(after.effects, fmt.Sprintf("%s copied none of the role messages the first passes left: %s", sweeps, lastSeqSeqs(none)))
+		after.effects = append(after.effects, fmt.Sprintf("%s copied none of the role messages no pass had copied before the fault: %s", sweeps, lastSeqSeqs(none)))
 	}
 	if stored, ok, err := r.newest(ctx, r.second); err == nil && ok {
 		after.effects = append(after.effects, fmt.Sprintf("the record after the sweeps, at %d: next %d, floor_missed %t, finished %t",

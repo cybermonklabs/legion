@@ -14,9 +14,15 @@ go_library(
 
 go_test(
     name = "lastseqfault_test",
-    srcs = ["role_claim_test.go"],
+    srcs = [
+        "judge_test.go",
+        "role_claim_test.go",
+    ],
+    embed = [":lastseqfault"],
+    # The LoadLastSeq fault target of this package compiles its tests (go_srcs of
+    # //packages/envoy/scripts:lastseqfault_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
-        ":lastseqfault",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",

@@ -63,12 +63,17 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 //   - The second writer is the second listener's walk: it reads the lane head (readKeptLaneHead)
 //     and the role's claim (roleKeepDrainHolds), and makes the walk's first cursor write, the claim
 //     of the first copy past the cursor it read, through roleKeepLaneCursor.write at the sequence
-//     it read. Under a fault placed after its reads it read no cursor, so the write expects 0, and
-//     its claim is the first walk's first write byte for byte, so the stored copies give that one to
-//     the second walk. Under a fault placed before its reads, nats-server's message get answers its
-//     read of the lane "no message" as it answers every failed load (jsMsgGetRequest,
-//     server/jetstream_api.go:4062-4067), and the walk writes nothing, as a walk of an empty lane
-//     does.
+//     it read.
+//
+// Nothing orders two listeners' walks of one lane, so the row runs in both shapes, the walk reading
+// before it writes. In the after-landing shape (TestLastSeqFaultTheKeptRoleCursor) the second
+// walk's reads begin once the first walk's cursor landed: it reads that cursor and names its
+// sequence, and under a fault in place before its reads its read of the lane answers "no message",
+// since nats-server's message get answers every failed load so (jsMsgGetRequest,
+// server/jetstream_api.go:4062-4067), and it writes nothing, as a walk of an empty lane does. In
+// the before-landing shape (TestLastSeqFaultTheKeptRoleCursorBeforeLanding) its reads come before
+// the first walk writes: it reads no cursor, so its claim expects 0, and is the first walk's first
+// write byte for byte, so the stored copies give that one to both walks.
 //
 // Once the fault has cleared, the second listener walks the lane until it is drained (readKeptLaneHead
 // and walkKeptRole, as a handover's pass runs them, role_keep_lanes.go:555), on a clock past
@@ -93,16 +98,30 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 //     that hands the walk after the fault a head with its Kept at the end of the lane: a change
 //     that, to keep a walk from forwarding again what the earlier cursor finished, reads the
 //     cursor that went back as stale and trusts the earlier one to have finished the whole lane.
+//
+// Where neither has anything to act on, the control outcome is none: the case expects it where it
+// happens, in the after-landing shape's transient trial, and Effects says why (keptCursorNoControl).
 func TestLastSeqFaultTheKeptRoleCursor(t *testing.T) {
+	lastseqfault.Run(t, keptCursorCase(lastseqfault.AfterLanding))
+}
+
+func TestLastSeqFaultTheKeptRoleCursorBeforeLanding(t *testing.T) {
+	lastseqfault.Run(t, keptCursorCase(lastseqfault.BeforeLanding))
+}
+
+// keptCursorCase is row A3's case in shape.
+func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 	var race *cursorRace
-	lastseqfault.Run(t, lastseqfault.Case{
-		Row:       "A3",
-		Record:    "a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go)",
-		Owner:     "INFRA-7052",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   bus.KeptRoleCursorSubject(lsfKeptRole),
-		Provision: provisionLastSeqStream,
+	return lastseqfault.Case{
+		Row:        "A3",
+		Record:     fmt.Sprintf("a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go), %s", shape),
+		Owner:      "INFRA-7052",
+		Account:    "$G",
+		Stream:     bus.Stream,
+		Subject:    bus.KeptRoleCursorSubject(lsfKeptRole),
+		Shape:      shape,
+		ReadsFirst: true,
+		Provision:  provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newCursorRace(t, rig)
 			race.planted = lastSeqPlanted(trial)
@@ -128,7 +147,21 @@ func TestLastSeqFaultTheKeptRoleCursor(t *testing.T) {
 		Effects: func(ctx context.Context, t *testing.T, _ *lastseqfault.Rig, trial lastseqfault.Trial, _, _ *lastseqfault.Contender) []string {
 			return race.afterFault(ctx, t, trial).effects
 		},
-	})
+		Expect: keptCursorExpect[shape],
+	}
+}
+
+// keptCursorNoControl is why neither planted change of a control has anything to act on.
+const keptCursorNoControl = "no read of the second walk answered \"not found\", so markDrained " +
+	"had nothing to act on, and its claim named the sequence of the cursor it read (role_keep.go:302-304, 319), the " +
+	"first walk's, so the cursor did not go back behind an earlier copy's Kept for the planted reader to act on"
+
+// keptCursorExpect is what A3's trials show where it is not the default, by shape: in the
+// after-landing shape the transient fault's planted-no-gate control has nothing to act on.
+var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
+	lastseqfault.AfterLanding: {
+		{Fault: lastseqfault.Transient, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedNoGate}: {None: keptCursorNoControl},
+	},
 }
 
 // cursorRace is one run of row A3: the two listeners' configurations, the copies on the lane, the
@@ -338,6 +371,9 @@ func (r *cursorRace) afterFault(ctx context.Context, t *testing.T, trial lastseq
 		if plant || result.end != roleKeepWorkLeft {
 			break
 		}
+	}
+	if lastSeqPlanted(trial) && !plant && r.markedDrained == 0 {
+		after.effects = append(after.effects, "control outcome: none: "+keptCursorNoControl)
 	}
 
 	forwarded := storedEnvelopesFrom(t, ctx, client, contracts.LegacyAgentSubject(lsfKeptHolder), 1)

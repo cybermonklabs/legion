@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: thirteen cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: fourteen cases for refusals, events, verdicts and
+# the race detector's build.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -171,6 +172,48 @@ if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestPickedRuns ' "$out/tests-prefi
 else
   echo "FAIL tests-prefix: exit $status, then $refusal"
   cat "$out/tests-prefix.log" "$out/tests-prefix-none.log"
+  failed=$((failed + 1))
+fi
+
+# -norace builds the tests without the race detector, and a run without it builds them with it.
+mkdir -p "$fixture/race"
+cat >"$fixture/race/race_on.go" <<'EOF'
+//go:build race
+
+package race
+
+const detector = true
+EOF
+cat >"$fixture/race/race_off.go" <<'EOF'
+//go:build !race
+
+package race
+
+const detector = false
+EOF
+cat >"$fixture/race/race_test.go" <<'EOF'
+package race
+
+import "testing"
+
+func TestRaceDetectorOff(t *testing.T) {
+	if detector {
+		t.Fatal("built with the race detector")
+	}
+}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestRaceDetectorOff -norace ./race \
+  >"$out/norace.log" 2>&1 || status=$?
+raced=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestRaceDetectorOff ./race \
+  >"$out/race.log" 2>&1 || raced=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestRaceDetectorOff ' "$out/norace.log" &&
+  [ "$raced" -ne 0 ] && grep -q '^--- FAIL: TestRaceDetectorOff ' "$out/race.log"; then
+  echo "PASS norace: -norace builds without the race detector, and a run without it builds with it"
+else
+  echo "FAIL norace: exit $status, then $raced"
+  cat "$out/norace.log" "$out/race.log"
   failed=$((failed + 1))
 fi
 
