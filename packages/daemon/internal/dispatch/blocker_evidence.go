@@ -14,7 +14,7 @@ type BlockerEvidence struct {
 	Issue      Issue       `json:"-"`
 	CreatedAt  time.Time   `json:"created_at"`
 	ReopenedAt []time.Time `json:"reopened_at"`
-	// GenerationObserved distinguishes a daemon's state observation from a step start.
+	// Without a current state observation, a step start cannot rule out a newer generation.
 	GenerationObserved bool                `json:"generation_observed"`
 	Generations        []BlockerGeneration `json:"generations"`
 	Plans              []BlockerPlan       `json:"plans"`
@@ -89,11 +89,16 @@ type BlockerDependent struct {
 	LinkedAt time.Time `json:"linked_at"`
 }
 
+type blockerEvidenceResponse struct {
+	BlockerEvidence
+	Observed *bool `json:"generation_observed"`
+}
+
 // BlockerEvidence reads the evidence at the Dispatch issue's last sequence, or refuses an incomplete answer.
 func (c *HTTPClient) BlockerEvidence(ctx context.Context, key string) (BlockerEvidence, error) {
 	var response struct {
 		issueResponse
-		Evidence *BlockerEvidence `json:"blocker_evidence"`
+		Evidence *blockerEvidenceResponse `json:"blocker_evidence"`
 	}
 	path := "/api/v2/issues/" + url.PathEscape(key) + "?exclude=artifacts&include=blocker_evidence"
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
@@ -104,11 +109,12 @@ func (c *HTTPClient) BlockerEvidence(ctx context.Context, key string) (BlockerEv
 		return BlockerEvidence{}, fmt.Errorf("incomplete blocker evidence for %s", key)
 	}
 	evidence.Issue = issue
-	return *evidence, nil
+	evidence.GenerationObserved = *evidence.Observed
+	return evidence.BlockerEvidence, nil
 }
 
-func (e *BlockerEvidence) complete() bool {
-	if e.CreatedAt.IsZero() || e.ReopenedAt == nil || e.Generations == nil || e.Plans == nil ||
+func (e *blockerEvidenceResponse) complete() bool {
+	if e.Observed == nil || e.CreatedAt.IsZero() || e.ReopenedAt == nil || e.Generations == nil || e.Plans == nil ||
 		e.Merges == nil || e.PullRequests == nil || e.Dependents == nil {
 		return false
 	}

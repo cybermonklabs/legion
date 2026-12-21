@@ -109,6 +109,33 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 	return written, nil
 }
 
+// clearBootGenerations keeps the old run's generation starts without treating them as evidence
+// about what the new run reports. A null row also lets the next boot know to refresh generations
+// after a rollback, when none are current.
+func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
+	batch := &pgx.Batch{}
+	QueueLockObservations(batch)
+	var tracked bool
+	batch.Queue(`
+		with generations as (
+			select issue_key, value, observed_at
+			from legion_current where project = $1 and field = $2
+		), cleared as (
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			select $1, issue_key, $2, 'null'::jsonb,
+				greatest($3::timestamptz, observed_at + interval '1 microsecond')
+			from generations where value <> 'null'::jsonb
+		)
+		select exists (select 1 from generations)
+	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&tracked)
+	})
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
+	}
+	return tracked, nil
+}
+
 // lastValues is each field the events name at its last value, in sequence order: one fact can
 // write a field twice in one transaction (a slot released and granted again), and only the value
 // the transaction committed is one the daemon's state ever held.

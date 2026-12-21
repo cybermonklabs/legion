@@ -18,7 +18,7 @@ type issueBlockerEvidence struct {
 	CreatedAt time.Time `json:"created_at"`
 	// ReopenedAt lists the moves out of done in event sequence order.
 	ReopenedAt []time.Time `json:"reopened_at" nullable:"false"`
-	// GenerationObserved distinguishes a daemon's state observation from a step start.
+	// Old daemons can start a generation before writing any Dispatch step.
 	GenerationObserved bool `json:"generation_observed"`
 	// Generations keeps the earliest recorded start of each generation, in generation order.
 	Generations []issueBlockerGeneration `json:"generations" nullable:"false"`
@@ -108,21 +108,28 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	rows, err = pool.Query(ctx, `
-		select observed.value::bigint, min(observed.observed_at)
+		select observed.value::bigint, min(observed.observed_at),
+			coalesce(newest.value = observed.value, false)
 		from issues i join legion_observations observed
 			on observed.project = i.project_key and observed.issue_key = i.key
+		left join legion_current newest
+			on newest.project = i.project_key and newest.issue_key = i.key and newest.field = $2
 		where i.key = $1 and observed.field = $2 and observed.value <> 'null'::jsonb
-		group by observed.value`, key, legion.FieldGeneration)
+		group by observed.value, newest.value`, key, legion.FieldGeneration)
 	if err != nil {
 		return nil, err
 	}
-	starts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[issueBlockerGeneration])
+	byGeneration := make(map[int64]time.Time)
+	var generationObserved, current bool
+	var generation int64
+	var startedAt time.Time
+	_, err = pgx.ForEachRow(rows, []any{&generation, &startedAt, &current}, func() error {
+		byGeneration[generation] = startedAt
+		generationObserved = generationObserved || current
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	byGeneration := make(map[int64]time.Time, len(starts))
-	for _, start := range starts {
-		byGeneration[start.Generation] = start.StartedAt
 	}
 	merges := []issueBlockerMerge{}
 	for _, step := range steps {
@@ -168,7 +175,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	return &issueBlockerEvidence{
-		CreatedAt: createdAt, ReopenedAt: reopened, GenerationObserved: len(starts) != 0,
+		CreatedAt: createdAt, ReopenedAt: reopened, GenerationObserved: generationObserved,
 		Generations: generations, Plans: plans, Merges: merges, PullRequests: pulls, Dependents: dependents,
 	}, nil
 }

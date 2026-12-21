@@ -2,6 +2,7 @@ kind: Added
 body: >-
   The Dispatch issue read can include `blocker_evidence`: generation starts, plan and merge history, and each dependent's link time.
   It lists attributed pull requests in every state and every linked GitHub pull request, including links without a cached head.
+  Its boolean `generation_observed` field is true when Dispatch has recorded a generation reported by the issue's daemon.
   The daemon state and boot event settings accept an optional boolean `blocker_merge_ends_wait`.
   The observed view `GET /legion/v1/state?view=observed` returns each issue's current generation at `issues.<key>.generation`.
   State events report changes to that value as field `generation` (daemon API entry 20261221195623).

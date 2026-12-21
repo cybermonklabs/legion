@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -161,6 +164,57 @@ func TestBlockerMergeUsesForeignGenerationObservationBeforeFirstStepLive(t *test
 	if !read.MergedAt(merged) || read.MergedAt(read.ReadAt) {
 		t.Fatalf("the first generation should prove a merge before the observation, not after it: %+v", read)
 	}
+	r.wantHeld(t, dependent, blocker)
+	r.wantAcceptance(t, dependent, blocker, "")
+
+	setDispatchStatus(t, r.base, blocker, "done")
+	r.tick(t)
+	r.wantStarted(t, dependent)
+}
+
+func TestBlockerMergeHoldsAfterAForeignDaemonRollsBackLive(t *testing.T) {
+	t.Parallel()
+	r := newBlockerCutoverLive(t, true)
+	ctx := cutoverContext(t)
+	const project, repo, number = "FOREIGN", "acme/widgets", 12
+	scratchProject(t, r.base, project, repo)
+	blocker := createDispatchIssue(t, r.base, "Foreign blocker", map[string]any{
+		"project": project, "title": "Foreign blocker", "labels": []string{"legion"}, "force": true,
+	}, asSession)
+	setDispatchStatus(t, r.base, blocker, "in_progress")
+	r.putPlan(t, blocker)
+	r.bindMerge(t, blocker, number)
+	r.github.merge(number, r.dispatchTime(t))
+	if _, err := r.dispatchDB.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ($1, $2, 'generation', '1'::jsonb, $3)`, project, blocker, r.dispatchTime(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	earlier := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/legion/v1/state" {
+			http.NotFound(w, req)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"daemon":{"project":%q,"stateSeq":1,"stateId":"earlier-store"},
+			"settings":{"dispatch_url":%q},"issues":{%q:{"phase":"verifying"}}}`, project, r.base, blocker)
+	}))
+	t.Cleanup(earlier.Close)
+	dispatchCall(t, r.base, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon", map[string]string{
+		"state_url": earlier.URL,
+	}, nil)
+	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "Dispatch to observe the earlier daemon", func() bool {
+		var cleared bool
+		err := r.dispatchDB.QueryRow(ctx, `
+			select value = 'null'::jsonb from legion_current
+			where project = $1 and issue_key = $2 and field = 'generation'`, project, blocker).Scan(&cleared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cleared
+	})
+	dependent := r.dependent(t, "foreign rollback", []string{blocker})
+	r.tick(t)
 	r.wantHeld(t, dependent, blocker)
 	r.wantAcceptance(t, dependent, blocker, "")
 

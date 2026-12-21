@@ -511,6 +511,30 @@ func TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep(t *testin
 	check()
 }
 
+func TestIssueBlockerEvidenceKeepsHistoryWhenTheDaemonStopsReportingGeneration(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project = "PULL"
+	createReferenceAPIProject(t, handler, project)
+	key := createOutcomeIssue(t, handler, project, "Foreign blocker with a merged generation")
+	daemon := newFakeLegionDaemon(t, handler, project)
+	daemon.read(t, database, legionStateOf(project, fmt.Sprintf(`%q:{"phase":"verifying","generation":1}`, key)))
+	before := readBlockerEvidence(t, handler, key)
+	starts, ok := before["generations"].([]any)
+	if before["generation_observed"] != true || !ok || len(starts) != 1 {
+		t.Fatalf("evidence before rollback does not record generation one: %v", before)
+	}
+
+	daemon.read(t, database, legionStateOf(project, fmt.Sprintf(`%q:{"phase":"verifying"}`, key)))
+	after := readBlockerEvidence(t, handler, key)
+	if after["generation_observed"] != false {
+		t.Errorf("generation_observed after a whole read without generation = %v, want false", after["generation_observed"])
+	}
+	if !reflect.DeepEqual(after["generations"], starts) {
+		t.Errorf("generation starts after rollback = %v, want %v", after["generations"], starts)
+	}
+}
+
 func TestIssueBlockerEvidenceReadsReopenBeyondEventPageLimit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
