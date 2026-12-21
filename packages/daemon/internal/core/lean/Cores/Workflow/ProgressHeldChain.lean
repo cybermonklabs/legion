@@ -118,7 +118,7 @@ theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
     intro t ht hs hw hh
     rcases hB t ht hs hw i hh with ⟨a, ha⟩ | ⟨j, hj⟩
     · exact ⟨i, Nat.le_refl i, Or.inl ⟨a, ha⟩⟩
-    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+    · obtain ⟨hji, hg, hinv, hf, hrun, -⟩ := hj
       obtain ⟨-, hm, hid⟩ := C5Frames.taskIndex_found hf
       rcases (invalidAgentWait_keeps hinv).2.2 with ⟨hwait, hat⟩ | hmem
       · have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
@@ -126,7 +126,7 @@ theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
           refine hep _ ?_
           simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
           exact List.getElem_mem hjl
-        obtain ⟨k, hk, hend⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv, hch⟩
+        obtain ⟨k, hk, hend⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv⟩
         exact ⟨k, Nat.le_trans hk (Nat.le_of_lt hji), hend⟩
       · exact ⟨j, Nat.le_of_lt hji, Or.inr ⟨hf, hrun, hmem⟩⟩
 

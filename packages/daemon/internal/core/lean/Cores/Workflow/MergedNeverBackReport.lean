@@ -62,7 +62,7 @@ theorem agentWaitReady_running {s : State} {i : Nat} (h : agentWaitReady s i = t
   · exact absurd h (by simp)
   · rename_i hc
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hc
-    exact hc.1.1.2
+    exact hc.2
 
 theorem ready_of_guard {b c : Bool} (h : ¬ (b || !c) = true) : c = true := by
   cases b <;> cases c <;> simp_all

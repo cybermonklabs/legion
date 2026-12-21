@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -116,6 +117,25 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+
+// The saved start is the fence because a wait between steps need not leave any delivery behind.
+func (w *workflowRuntime) childWaitHolds(ctx context.Context, c supervise.Claim) (bool, error) {
+	var held bool
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil || record.StandsAt(*issue) != phase.AwaitingChildren || issue.ChildrenWait == nil ||
+			!childwait.StartPhase(string(issue.ChildrenWait.Start)) {
+			return err
+		}
+		run, _, open, err := openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
+		held = !open || run.Ref.Task() == issue.ChildrenWait.Owner
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether %s waits to restart %s: %w", c.Issue, c.Token, err)
+	}
+	return held, nil
 }
 
 // worksCurrentRun answers the supervisor's question of whether c still works its issue's current

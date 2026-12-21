@@ -1,6 +1,8 @@
 -- Release obsolete holds without moving saved entries. Keep their exact step obligations. The
 -- ordinary entry repair renders work without saved text and judges a saved review round before
--- restarting its reviewer. Other entries with saved work get their ordinary start here.
+-- restarting its reviewer. Other entries with saved work get their ordinary start here. A step
+-- entered before runs were recorded, with no start saved, keeps the entry on its phases row: the
+-- boot opens its run and the ordinary entry repair sends that entry's work.
 -- The project table and point rows use the shapes in
 -- 20261218200127_legacy_agent_waits, with DeliverBound for an entered step and StartBound only for
 -- an unentered agent wait. The ordinary child-input wait holds a terminal place that never entered.
@@ -308,6 +310,16 @@ begin
         end if;
         if w.running_kind not in ('step','retro') or (w.step_wait = '' and w.start_task = '' and w.start_reason = ''
           and w.start_report = '' and w.step_wait_from = '' and not w.start_first and not w.start_pull_known) then
+          -- A step the release before entered before runs were recorded, and held with no start
+          -- saved, keeps its entry on the role's phases row alone, not completed (the completion
+          -- skip above took a completed row). That entry stands: the boot opens the run that
+          -- release started (workflow's OpenUncountedRuns), and the ordinary entry repair sends
+          -- that entry's work. Nothing is written here, so no new entry is raised for it.
+          if w.running_kind = 'step' and exists (
+            select 1 from phases p where (p.issue,p.step_task,p.step_place,p.role) = (w.issue,w.task,m.position,m.role)
+              and p.entry > 0) then
+            continue;
+          end if;
           raise exception 'obsolete hold before a worker entry has no saved wait inputs: issue %, generation %, task %, kind %, place %',
             w.issue,w.generation,w.task,w.running_kind,m.position;
         end if;

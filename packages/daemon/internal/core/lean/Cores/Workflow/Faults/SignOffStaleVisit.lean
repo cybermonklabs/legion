@@ -12,8 +12,10 @@ step, by the settle's sign-off pass (`settleSignOffs`).
 
 - `Plant.step`: the plant, the copy's step without the visit guard. `Plant.enter` is the copy's `enter` with no
   `clearSignOff`, and `Plant.rejoinedRow` the copy's `rejoinedRow` keeping the acceptance's completion. Every other
-  function in this namespace is copied word for word from Step.lean (`clearRejoinedRound` from Review.lean): each is one
-  the plant must change, since it calls one of the changed functions. Every other definition is the copy's.
+  function in this namespace but `step` is copied word for word from Step.lean (`clearRejoinedRound` from Review.lean):
+  each is one the plant must change, since it calls one of the changed functions. `Plant.step` answers the four events
+  whose handlers change (a report, a pull request event, a settle, a sign-off) with the plant's handlers and every other
+  event with the copy's `step`. Every other definition is the copy's.
 - The state is the one of Go's `TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere`
   (`core/workflow/step_signoff_visit_test.go`): task `a` of LEG-7, on a plan that does not attest, with the implementer,
   the owner's acceptance (owner `LEG-1/architect`) and the tester on its line, stands at its tester's place 3. The
@@ -527,20 +529,14 @@ def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
-/-- **The plant**: the copy's `step` over the functions above. -/
+/-- **The plant**: the copy's `step`, with the events whose handlers change (a report, a pull request event, a settle and
+a sign-off) answered by the functions above; every other event is the copy's. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
-  else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
-    (st.s, st.effects)
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
-  else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
-  else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settle s e.«at»
-  else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
-  else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
-  else (s, [])
+  else Workflow.step s e
 
 end Plant
 

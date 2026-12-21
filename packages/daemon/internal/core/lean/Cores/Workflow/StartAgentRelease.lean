@@ -37,6 +37,25 @@ set_option linter.unusedSimpArgs false
 
 namespace StartAgentRelease
 
+/-! ## The fields the invariant reads -/
+
+/-- The fields the invariant reads beside the tasks. -/
+structure Kept (X Y : State) : Prop where
+  owed : Y.owed = X.owed
+  agents : Y.runningAgents = X.runningAgents
+  known : Y.runningAgentsKnown = X.runningAgentsKnown
+  arch : Y.ownArchitect = X.ownArchitect
+
+/-- The wait on open children puts the task at `ti` awaiting them, and keeps the fields the invariant reads (the
+order of `S6Guarantees`' calls: the notice, then the reason). -/
+theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (reason : String) (kids : List OpenChild := st.s.openChildren) :
+    (awaitChildren st ti t mb c reason n kids).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
+      Kept st.s (awaitChildren st ti t mb c reason n kids).s := by
+  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c reason n (reason := reason) kids
+  rw [h]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-! ## A wait the start reads -/
 
 /-- A held start `invalidAgentWait` keeps is still wanted by its task's step at its place. -/
@@ -649,9 +668,8 @@ theorem pass_keeps {point : Option WorkPoint} :
       exact pass_keeps n j _ R hp (startFrom_keeps hr.1 hs hB)
     · exact pass_keeps n (j + 1) B R (h.2 hr) hB
 
-/-- The copy's starting loop, from a stepping that meets the invariant, leaves one that meets it, wherever each pass
-starts the held start at its index or passes over it (`startPass_loop`'s premise, which `start_hf` proves of the
-copy's loop). -/
+/-- The starting loop preserves the agent invariant in each starting or skipping branch.
+The invariant is on the state, so the induction keeps the stepping's actual time and carry. -/
 theorem pass_inv (point : Option WorkPoint) (generation : Int64) (at_ : Core.Time)
     (f : AgentWaiter → Stepping × Nat → Id (ForInStep (Stepping × Nat)))
     (hf : ∀ a (b : Stepping × Nat), b.1.s.generation = generation → ∃ b', f a b = pure (ForInStep.yield b') ∧
@@ -659,8 +677,19 @@ theorem pass_inv (point : Option WorkPoint) (generation : Int64) (at_ : Core.Tim
       (StartReady b.1.s b.2 ∧ Names point b.1.s b.2 ∧ StartFrom b.1 b.2 b'.1.s b'.1.effects ∧ b'.2 = b.2 ∨
         ¬ (StartReady b.1.s b.2 ∧ Names point b.1.s b.2) ∧ b' = (b.1, b.2 + 1)))
     (xs : List AgentWaiter) (b : Stepping × Nat) (hg : b.1.s.generation = generation) (h : AgentInv b.1.s) :
-    AgentInv (forIn xs b f).run.1.s :=
-  pass_keeps _ _ _ _ (startPass_loop point generation at_ f hf xs b hg) h
+    AgentInv (forIn xs b f).run.1.s := by
+  induction xs generalizing b with
+  | nil => exact h
+  | cons a xs ih =>
+    obtain ⟨b', hfb, hg', hcase⟩ := hf a b hg
+    have hrun : (forIn (a :: xs) b f).run = (forIn xs b' f).run := by
+      rw [List.forIn_cons, hfb]
+      rfl
+    rw [hrun]
+    apply ih b' hg'
+    rcases hcase with ⟨hr, _, hs, _⟩ | ⟨_, rfl⟩
+    · exact startFrom_keeps hr hs h
+    · exact h
 
 /-- A pull request event of a task that stands at a group (`groupEvent`) names a task of the list. -/
 theorem groupEvent_index {s : State} {p : PullRequestEvent} (h : groupEvent s p = true) :
@@ -759,8 +788,8 @@ theorem delivered_keeps (s : State) (e : Core.EffectID) (h : AgentInv s) :
     exact (List.mem_filter.1 ho).1
   · exact waits_of_eq rfl rfl rfl rfl
 
-/-- An agent-available fact, or a held start's work point, keeps the invariant: the reconciling pass withdraws only
-stale held starts (`reconcile_keeps`), and the starting pass keeps it start by start (`pass_inv`). -/
+/-- An agent-available fact or a named start work point keeps the invariant. Reconciliation
+withdraws only stale starts, then `pass_keeps` proves the invariant start by start. -/
 theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) (point : Option WorkPoint)
     (h : AgentInv s) : AgentInv (agentAvailable s at_ generation point).1 := by
   unfold agentAvailable
@@ -776,8 +805,9 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
       rw [hrl]
       cases hl : s.lingers
       · simp only [Bool.false_eq_true, ↓reduceIte]
-        refine pass_inv none generation at_ _ ?hf (reconciled s at_).s.agentWaiters (reconciled s at_, 0)
-          hgen.symm (reconcile_keeps s at_ h)
+        refine pass_keeps _ _ _ _ ?_ (reconcile_keeps s at_ h)
+        refine startPass_loop none generation at_ _ ?hf (reconciled s at_).s.agentWaiters
+          (reconciled s at_, 0) hgen.symm rfl rfl
         start_hf none, generation
       · simp only [↓reduceIte]
         exact reconcile_keeps s at_ h
@@ -785,8 +815,9 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
       simp only [hg', Bool.false_eq_true, ↓reduceIte, Option.isNone_some]
       cases hl : s.lingers
       · simp only [Bool.false_eq_true, ↓reduceIte]
-        refine pass_inv (some pt) generation at_ _ ?hf s.agentWaiters ({ s, effects := [], «at» := at_ }, 0)
-          hgen.symm h
+        refine pass_keeps _ _ _ _ ?_ h
+        refine startPass_loop (some pt) generation at_ _ ?hf s.agentWaiters
+          ({ s, effects := [], «at» := at_ }, 0) hgen.symm rfl rfl
         start_hf (some pt), generation
       · simp only [↓reduceIte]
         exact h

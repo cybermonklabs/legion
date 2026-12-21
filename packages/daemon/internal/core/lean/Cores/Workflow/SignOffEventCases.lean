@@ -145,7 +145,8 @@ example :
     (signOffJudged { own with pullRequest.mergedIntoIssueBase := true } "").1 = signOffChildInWorkflow ∧
     (signOffJudged { openChild with pullRequest := { own.pullRequest with mergedIntoIssueBase := true } } "").1 =
       signOffChildOpen ∧
-    (step { waiting with explicitPlan := true,
+    (step { waiting with
+      explicitPlan := true,
       childrenWait := { (default : ChildrenWait) with owner := "a", start := Reviewing } } e).2.map (·.refuse.code) =
       [waitingOnChildren] := by
   decide +kernel

@@ -318,11 +318,11 @@ theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : S
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (holdsStart st t mb c reason ended).2 := by
   rw [holdsStart_eq]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensSince_awaitChildren _ _ _ _ _ _ _ h
-    | exact opensSince_awaitChildren _ _ _ _ _ _ _ (opensSince_tellEnded _ _ h)
+  split
+  · exact opensSince_awaitChildren _ _ _ _ _ _ _ (opensSince_tellEnded _ _ h)
+  · split
+    · exact opensSince_awaitChildren _ _ _ _ _ _ _ h
+    · exact h
 
 theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool)
@@ -419,7 +419,6 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
       ChildrenHold st.s t ended.phase := by
     unfold ChildrenHold
     rw [hs]
-    simp [putTask]
   have hB : Busy { st.s with tasks := putTask st.s.tasks k u } u ↔ Busy st.s t := by
     rw [EnterExact.busy_put st.s k u hX]
     unfold Busy

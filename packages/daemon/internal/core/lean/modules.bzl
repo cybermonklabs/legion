@@ -1651,8 +1651,7 @@ MODULES = {
     ],
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
-        "Cores.Workflow.SettleFixpoint",
-        "Cores.Workflow.SignOffRules",
+        "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.ReportTaken": [
         "Cores.Workflow.C5Reach",

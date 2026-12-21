@@ -308,11 +308,11 @@ theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb
     (reason : String) (ended : Notice) (h : OpensIn issue owner st) :
     OpensIn issue owner (holdsStart st t mb c reason ended).2 := by
   rw [holdsStart_eq]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensIn_awaitChildren _ _ _ _ _ _ _ h
-    | exact opensIn_awaitChildren _ _ _ _ _ _ _ (opensIn_tellEnded _ _ h)
+  split
+  · exact opensIn_awaitChildren _ _ _ _ _ _ _ (opensIn_tellEnded _ _ h)
+  · split
+    · exact opensIn_awaitChildren _ _ _ _ _ _ _ h
+    · exact h
 
 theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

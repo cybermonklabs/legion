@@ -674,7 +674,7 @@ theorem ledger_engineMove {P : List (String × Int64)} {s : State} {i : Nat} {t 
 keeps only a wait whose step its task's line still has (`staleWait_eq`, `WantsWait`). -/
 theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
     (h : HeldStart s t i) : (stepAt t t.«at»).2 = true := by
-  obtain ⟨-, hid, hpl, hg, -, hv, -⟩ := h
+  obtain ⟨-, hid, hpl, hg, -, hv⟩ := h
   obtain ⟨k, hk, rfl⟩ := mem_getD ht
   have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
     rw [hid]; exact C5Frames.taskIndex_nodup hN hk
@@ -710,7 +710,7 @@ theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.i
 (`invalidAgentWait`, `WantsWait`). -/
 theorem heldStart_phase {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
     (hM : NoMergeWaits s) (h : HeldStart s t i) : phaseAt t ≠ Merging := by
-  obtain ⟨hi, hid, hpl, hg, hep, hv, -⟩ := h
+  obtain ⟨hi, hid, hpl, hg, hep, hv⟩ := h
   obtain ⟨k, hk, rfl⟩ := mem_getD ht
   have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
     rw [hid]; exact C5Frames.taskIndex_nodup hN hk

@@ -13,7 +13,7 @@ Each relation fixes its output: two outputs of one input are one (`settle_moves_
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
 of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`, `settle_moves_iff`).
 These read the settle's pass; `repeated_unique` fixes the rounds, `settle_passes`' first pass
-(`SettlePasses.AttestationsRepeated`), and `ReportRuleSettle.settleRepeatsTo_iff` the repeat. Where the plan does not
+(`SettlePasses.AttestationsRepeated`). Where the plan does not
 attest or the tree lingers, the relation names its output, the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
@@ -64,21 +64,9 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
 
 /-! ## The relations fix the settle -/
 
-/-- `settle_moves`' relation fixes its output: two outputs of one input are one. -/
-theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' : MovesBody st A') : A = A' := by
-  by_cases h : st.s.attests = false ∨ st.s.lingers = true
-  · exact (hA.1 h).trans (hA'.1 h).symm
-  · have ha : st.s.attests = true := by
-      cases hx : st.s.attests
-      · exact absurd (Or.inl hx) h
-      · rfl
-    have hl : st.s.lingers = false := by
-      cases hx : st.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) h
-    obtain ⟨-, -, -, -, _m, -, -, hr⟩ := hA
-    obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
-    exact chain_determines (hr ha hl).2 (hr' ha hl).2
+/-- `settle_moves`' relation fixes its output: two outputs of one input are one (`SettlePasses.moves_determines`). -/
+theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' : MovesBody st A') : A = A' :=
+  SettlePasses.moves_determines hA hA'
 
 /-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's pass (`settlePass`). -/
 theorem settle_moves_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : MovesBody st A) :
@@ -924,8 +912,10 @@ def holdTask : Task := { retroTask with «at» := 2, wait := "", state := TaskAw
 theorem holdOut_writes :
     retroOut.s.runs ≠ [] ∧ retroOut.s.owed ≠ [] ∧
       holdOut.s =
-        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 4,
-          childrenWait := { owner := "x", start := Retro, since := retroCase.«at», children := ["c"],
+        { retroOut.s with
+          tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 4
+          childrenWait := {
+            owner := "x", start := Retro, since := retroCase.«at», children := ["c"]
             reason := childrenWaitReason retroCase.s.issue
               (heldCause (ending0 retroCase).1.phase (ending0 retroCase).1.role false)
               [{ (default : OpenChild) with key := "c" }] } } ∧

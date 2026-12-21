@@ -59,7 +59,7 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String}
+    {explicitPlan : Bool} {openChildren : List OpenChild} {beneath : List String}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect}
@@ -67,7 +67,7 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, x.s.explicitPlan, openChildren, beneath, linked, closeHeld,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld,
       entries, agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.mergeCannotLand, openStep,
       lostWorkers, x.s.awaitingPerson, x.s.ownState⟩,
       effects, x.«at», g, cy⟩ :=
@@ -366,7 +366,7 @@ theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c 
 
 theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
     (h : Kept a st) : Kept a (holdsStart st t mb c r n).2 := by
-  unfold Workflow.holdsStart
+  rw [Rows.holdsStart_eq]
   split
   · exact Kept.awaitChildren (Kept.tellEnded h)
   · split

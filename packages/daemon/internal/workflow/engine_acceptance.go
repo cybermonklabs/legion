@@ -104,7 +104,7 @@ func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record
 // terminalChildren reads the default integration task's child input. Explicit tasks and a
 // merge already made have no such input.
 func (e *Engine) terminalChildren(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) ([]record.OpenChild, error) {
-	if !childwait.Needed(s.plan.Explicit(), record.IssueMerged(pr)) {
+	if !childwait.Hold(s.plan.Explicit(), record.IssueMerged(pr)) {
 		return nil, nil
 	}
 	return e.completionChildren(ctx, tx, s.issue)

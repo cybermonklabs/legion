@@ -726,11 +726,11 @@ theorem opensAfter_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Boo
 theorem opensAfter_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (h : OpensAfter st.effects) : OpensAfter (holdsStart st t mb c reason ended).2.effects := by
   rw [holdsStart_eq]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensAfter_awaitChildren _ _ _ _ _ _ _ h
-    | exact opensAfter_awaitChildren _ _ _ _ _ _ _ (opensAfter_tellEnded _ _ h)
+  split
+  · exact opensAfter_awaitChildren _ _ _ _ _ _ _ (opensAfter_tellEnded _ _ h)
+  · split
+    · exact opensAfter_awaitChildren _ _ _ _ _ _ _ h
+    · exact h
 
 theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

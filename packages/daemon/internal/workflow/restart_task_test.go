@@ -24,10 +24,8 @@ func personsTodo(key string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U"}
 }
 
-// restartedBy is the reason the worker of the first step of a task a todo starts again is told.
 const restartedBy = "Reason: the issue was set to todo while its task was stopped."
 
-// loggedEngine is returnEngine logging into a buffer the test reads.
 func loggedEngine() (*Engine, *bytes.Buffer) {
 	engine := returnEngine()
 	logged := &bytes.Buffer{}
@@ -204,8 +202,6 @@ func stoppedWithItsGateOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine) re
 	return stopsAtTesting(t, pool, engine, root)
 }
 
-// restartsAtStepOne is a person's todo on key, a root held for its stopped task, which restarts
-// the task at step 1, in implementing.
 func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	if result := applyFacts(t, pool, engine)("todo", personsTodo(key)); result.Refusal != nil {
@@ -318,10 +314,8 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
-		name string
-		// held seeds LEGION-208 held as the release finds it, and answers it.
-		held func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
-		// release takes key out of held and checks where it then stands.
+		name    string
+		held    func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	}{
 		{name: "the restart of a stopped task", held: stoppedWithItsGateOpen, release: restartsAtStepOne},
@@ -332,7 +326,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				root := stepRoot(t, pool, phase.Admitted)
 				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-				// Only the default task saves its retro for the issues beneath it (childwait.Needed).
+				// Only the default task saves its retro for the issues beneath it (childwait.Inputs).
 				useDefaultPlanSource(t, pool, root.Key, root.Generation)
 				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -414,8 +408,6 @@ func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
 		Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	root = stopsAtTesting(t, pool, engine, root)
 
-	// numberOf is the number of the pull request the run ref records, as the store reads it
-	// (record.Store.PullRequestOfRun): 0 for none, or for one of another repository than repo.
 	numberOf := func(t *testing.T, ref record.StepRef) int {
 		t.Helper()
 		var pr *record.PullRequest
@@ -579,8 +571,6 @@ func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
 	})
 }
 
-// latestStepOneRun is the latest stored run of task's first step on key; it fails where none is
-// stored.
 func latestStepOneRun(t *testing.T, pool *pgxpool.Pool, key, task string) record.Run {
 	t.Helper()
 	var run record.Run
@@ -595,8 +585,6 @@ func latestStepOneRun(t *testing.T, pool *pgxpool.Pool, key, task string) record
 	return run
 }
 
-// startRecordsHead fails unless one of the step records root's issue wrote after its first writes
-// records is the start of run and names head as its start commit.
 func startRecordsHead(t *testing.T, pool *pgxpool.Pool, root record.Issue, run record.Run, writes int, head string) {
 	t.Helper()
 	for _, write := range stepWrites(t, pool, root.Key)[writes:] {
@@ -610,9 +598,9 @@ func startRecordsHead(t *testing.T, pool *pgxpool.Pool, root record.Issue, run r
 	t.Fatal("the return wrote no start record for its run")
 }
 
-// The first start saves the pull request selected when its task was composed. If an older daemon
-// saved that work in a child wait, the return must use the same text and pull request even when
-// another pull request now ranks first.
+// The return from a saved child wait uses the work and pull request the first start resolved.
+// Because the work itself names no pull request, selecting the new branch favorite could leave
+// the worker's text unchanged while recording the wrong pull request and commit.
 func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *testing.T) {
 	t.Parallel()
 	const (
@@ -648,13 +636,11 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 		t.Fatalf("the first queued start = %+v, want its run's task %q", start, first.Entry.Task)
 	}
 	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx := t.Context()
+	// An owner plan can carry a saved wait, but an open child can no longer
+	// create one. Settle the seeded wait to retire the old run and owed entry together.
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
-			return err
-		}
-		if _, _, err := engine.store.EndRun(ctx, tx, first.Ref, ""); err != nil {
 			return err
 		}
 		issue.SetChildrenWait(&record.ChildrenWait{Owner: first.Ref.Task(), Start: phase.Implementing, Task: first.Entry.Given,
@@ -740,11 +726,11 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						joinEnds(t, pool, engine, root.Key, "y")
 					}
 					if !tc.first {
-						// This is the row an older release left: an admitted origin and saved work,
-						// with neither a selection snapshot nor explicit first-start provenance. It
-						// keeps the mark of the workflow core's wait the row holds in the agent case:
-						// a wait for an agent and its mark are written together, and a
-						// row of no mark is a wait the core does not own, which its loader skips.
+						// An admitted origin and saved work can stand without a selection snapshot
+						// or explicit first-start provenance. Keep the mark of the workflow core's
+						// wait the row holds in the agent case: a wait for an agent and its mark are
+						// written together, and a row of no mark is a wait the core does not own,
+						// which its loader skips.
 						mark := tasksOf(t, pool, engine, root.Key)["y"].AgentWaitEffect
 						seedRecord(t, pool, func(tx pgx.Tx) error {
 							return record.NewStore().KeepWaitedStart(t.Context(), tx, root.Key, root.Generation, "y",

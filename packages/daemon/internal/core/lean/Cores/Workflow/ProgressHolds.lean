@@ -453,7 +453,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     exact running_unheld (hr.2.2.1 t ht).unstarted.1
   | firstPlan s' hr =>
     refine Or.inl fun t ht => ?_
-    exact running_unheld (hr.2.1 t ht).1.1
+    exact running_unheld (hr.2.1 t ht).1
   | runStarted s' hr =>
     refine Or.inl fun t ht => ?_
     exact running_unheld (Writes.runStarted_unstarted hr t ht).1
@@ -564,8 +564,8 @@ def waitingAgent : State :=
 def agentHeld : State :=
   { waitingAgent with
     tasks := waitingAgent.tasks.map fun t => { t with state := TaskAwaitingChildren }
-    childrenWait := { (default : ChildrenWait) with owner := "a", start := Implementing, since := 200,
-      children := ["L-8"] }
+    childrenWait := { (default : ChildrenWait) with
+      owner := "a", start := Implementing, since := 200, children := ["L-8"] }
     childrenWaitedAt := 200 }
 
 /-- (5)'s control: from `waitingAgent`, which keeps the invariant, the close's `AgentAvailable` releases the held start
