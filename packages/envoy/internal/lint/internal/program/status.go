@@ -109,7 +109,9 @@ const (
 	// ReadInert is a func value that runs nothing a rule reads: a function or a literal of the
 	// module the summary keeps none of, since it keeps each one that can, or a function outside
 	// the module, which runs no function of the module but those its call passes, each of which
-	// the census enters at that call.
+	// the census enters at that call. In a Read, Strings[Name] is a literal's Ref, "<path>.<name>"
+	// (literalRef), which Package.Unkept or Package.Idle lists with what it runs outside the
+	// module, and empty for any other value.
 	ReadInert
 	// ReadUnread is any other value: a field, an element, a map's value, a pointee, a local whose
 	// address is taken or that a function literal assigns, a captured variable (but a func value),
@@ -2695,7 +2697,7 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 				if value, ok := b.value(t); ok && value.Func != 0 {
 					read = Read{Kind: ReadFunc, Value: value.Func}
 				} else if !ok {
-					read = Read{Kind: ReadInert}
+					read = Read{Kind: ReadInert, Name: b.str(b.inertName(t))}
 				}
 			}
 		case origin.Kind == ReadCapture:

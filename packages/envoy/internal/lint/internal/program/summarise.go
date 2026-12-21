@@ -986,7 +986,6 @@ func (b *builder) record() {
 		b.pkg.Functions[n.index] = fn
 	}
 	b.recordUnkept()
-	b.recordIdle()
 	b.recordTypes()
 	b.recordStores()
 	b.recordConversions()
@@ -1838,16 +1837,18 @@ func (b *builder) storedParamHolder(n *node) *node {
 }
 
 // storeFunc reads value, a func value n (nil for a package-level declaration) writes into a
-// Store: a function it names, a literal the summary keeps none of (inert), nil, a parameter of n
-// or of a function whose body holds n, which that function never assigns, the function a call of
-// sync.OnceFunc, OnceValue or OnceValues is given, whose result runs it (onceRuns), the result of a
-// call of n's (storeResult), and any other value of n's body by where it comes from
-// (storeOrigins); any other value is open.
+// Store: a function it names, a literal the summary keeps none of by its literalRef, which no
+// summary resolves, so it is inert, nil, a parameter of n or of a function whose body holds n,
+// which that function never assigns, the function a call of sync.OnceFunc, OnceValue or OnceValues
+// is given, whose result runs it (onceRuns), the result of a call of n's (storeResult), and any
+// other value of n's body by where it comes from (storeOrigins); any other value is open.
 func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
 	if targets := b.functionValue(value); len(targets) > 0 {
 		for _, t := range targets {
 			if v, ok := b.value(t); ok {
 				each.values = append(each.values, v)
+			} else if ref, ok := b.literalRef(t); ok {
+				each.values = append(each.values, Value{Func: -(b.ref(ref) + 1)})
 			} else {
 				each.inert = true
 			}
@@ -1891,8 +1892,8 @@ func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
 
 // storeOrigins adds to each what a func value n's body writes into a Store comes from
 // (Sink.FuncOrigins): a function or a literal it names (storeFunc), nil, the result of a call of
-// a function outside the module (inert), the result of a call n keeps (storeResult), a parameter
-// of n where the summary keeps n, a capture read in the function that declares it
+// a function outside the module (outsideAnswer), the result of a call n keeps (storeResult), a
+// parameter of n where the summary keeps n, a capture read in the function that declares it
 // (Sink.Captured), and a func-typed variable or field it copies (Copies); any other origin, an
 // element of a slice, an array or a map among them, is open.
 func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
@@ -1902,7 +1903,7 @@ func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 		case ReadFunc:
 			b.storeFunc(each, origin.Expr, n)
 		case ReadOutside:
-			each.inert = true
+			b.outsideAnswer(each, origin.Call)
 		case ReadEither:
 			b.storeOrigins(each, origin.Of, n)
 		case ReadResult:
@@ -1947,10 +1948,9 @@ func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 }
 
 // storeResult adds result index of call, a call of n's body, to what each holds (StoredResult), or
-// marks it inert where call calls a function outside the module, whose result runs no function of
-// the module but those the call passes, which the census enters at the call; false where n is no
-// function the summary keeps, or the call no call it keeps: a conversion, a builtin, or a call of a
-// function that runs nothing a rule reads.
+// where call calls a function outside the module, that function (outsideAnswer); false where n is
+// no function the summary keeps, or the call no call it keeps: a conversion, a builtin, or a call
+// of a function that runs nothing a rule reads.
 func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, n *node) bool {
 	if n == nil || !n.recorded {
 		return false
@@ -1959,7 +1959,7 @@ func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, 
 		return false
 	}
 	if fn := b.calledFunction(call); fn != nil && fn.Pkg() != nil && !report.InModule(fn.Pkg().Path()) {
-		each.inert = true
+		b.outsideAnswer(each, call)
 		return true
 	}
 	for _, c := range n.calls {
@@ -1969,6 +1969,24 @@ func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, 
 		}
 	}
 	return false
+}
+
+// outsideAnswer adds to each, as a Value of its Ref, the function outside the module whose call
+// answers a stored func value: the value runs that module's code and no function of this one but
+// those the call passes, which the census enters at the call, so it is inert to a rule, and the
+// capability census's walk of the writes judges it as that call (Program.StoredRefs). A call it
+// cannot name marks each inert.
+func (b *builder) outsideAnswer(each *storeWrites, call *ast.CallExpr) {
+	if call == nil {
+		each.inert = true
+		return
+	}
+	fn := b.calledFunction(call)
+	if fn == nil || fn.Pkg() == nil || report.InModule(fn.Pkg().Path()) {
+		each.inert = true
+		return
+	}
+	each.values = append(each.values, Value{Func: -(b.ref(Ref{Path: fn.Pkg().Path(), Name: functionName(fn)}) + 1)})
 }
 
 // storeElements reads value, a slice, an array or a map of func values written into variable

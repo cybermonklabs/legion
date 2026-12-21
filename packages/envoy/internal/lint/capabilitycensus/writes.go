@@ -42,10 +42,17 @@ import (
 // name, the docs ledger's Queue, a graphstore writer, a call outside the module that neither
 // computes only its result (Census.ResultOnly) nor is an outbound read (Census.OutboundReads),
 // and a call of a method or a func value of a field of package api's Deps that Census.Calls does
-// not name; and each call it cannot follow: through a func value that holds no function the
-// program names, of a method of the module's interface whose implementations the program cannot
-// list, or of a parameter some reached caller hands no function. A function the walk passes as a
-// read, or reports, is not entered.
+// not name. It reads a call through a func value, of a parameter among them, and a call of a
+// method of an interface of the module as the census's walks read it (run.shapeOf,
+// walk.paramCallees, reader.unlisted): a call that reading cannot follow reports on this walk
+// too, in its words, since this walk enters the stops the reach walks do not; one through a
+// parameter whose argument names no function reports as on every walk (unread:). A function the
+// value can be, or a method a value of the interface can run, that
+// no summary keeps is judged by what its package's summary lists it as running outside the module
+// (program.Package.Unkept), since an outside call is a write the census reads; and a function
+// outside the module the value can be, as a call of it. An interface of the module the program
+// makes no value of is one only main wires in, which this walk reads nothing of, so it reports. A
+// function the walk passes as a read, or reports, is not entered.
 //
 // The same reader runs beneath each Drops stop, off any transaction, and reports nothing there:
 // each write it finds, and each statement whose SQL it cannot read, is an item of the stop's
@@ -65,6 +72,11 @@ const (
 	docsPath       = report.ModulePath + "/internal/dispatch/docs"
 	graphstorePath = report.ModulePath + "/internal/dispatch/graphstore"
 	pgxModule      = "github.com/jackc/pgx/v5"
+	// cutEnd ends the read-only transaction the pool opens under a cut, which Census.AtCut may
+	// name only while no cut reaches the capability route's context (asOfReadFault), and
+	// asOfAnswers the kind of a row's Read that asOfGate runs at a cut.
+	cutEnd      = "store.endRead"
+	asOfAnswers = "asOfAnswers"
 )
 
 // The patterns write the space between two words of SQL as \s+, so this package's own source
@@ -167,11 +179,14 @@ type writeStatement struct {
 	admitted bool
 }
 
-// paramCall is a call of a function's own parameter of a func type, at index.
-type paramCall struct {
-	fn    *node
+// writeUse is a call c of n's, at site, through a parameter index of a function the walk came into:
+// each edge into that function runs what its call passes there (walk.argumentAt).
+type writeUse struct {
+	n     *node
+	c     *call
+	site  writeSite
 	index int
-	at    place
+	arity int
 }
 
 // heldCall is a call of an implementation the type gate holds: the callee, its call, and whether
@@ -217,7 +232,6 @@ type writesWalk struct {
 	judging    bool
 	sites      map[*node][]writeSite
 	statements []writeStatement
-	paramCalls []paramCall
 	findings   []finding
 	items      map[string]int
 	resolved   map[int]bool
@@ -225,8 +239,10 @@ type writesWalk struct {
 	// builtMet is each Census.BuiltReads entry the walk met at a statement it cannot read.
 	builtMet map[SiteKey]bool
 	// unkept is each call outside the module each function of the program no summary keeps runs
-	// (program.Package.Unkept), by the function's package path and name there, once read.
+	// (program.Package.Unkept), and idle each such function that runs none (program.Package.Idle),
+	// by the function's package path and name there, once read.
 	unkept map[program.Ref][]outsideCall
+	idle   map[program.Ref]bool
 	// assignedVars is each package-level variable the program assigns or takes the address of
 	// (program.Package.AssignedVars), once read.
 	assignedVars map[string]bool
@@ -236,6 +252,11 @@ type writesWalk struct {
 	gate typeGate[heldCall]
 	// rowReads is each rowRead the walk met, which settleRowReads enters.
 	rowReads []*rowRead
+	// reach holds, for the readings the census's walks share (walk.paramCallees,
+	// walk.argumentAt), each edge the walk came into a function through, and uses each call
+	// through a parameter of such a function the walk met.
+	reach *walk
+	uses  map[*node][]writeUse
 }
 
 // writes is each finding of the walk of the capability route's writes, and of the entries of
@@ -250,6 +271,7 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 	layerTypes, faults := c.checkLayerTypes(table.CheckLayers, r)
 	maps.Copy(w.gate.converted, layerTypes)
 	findings = append(findings, faults...)
+	findings = append(findings, c.asOfReadFault(table)...)
 	w.tx, w.begin = c.routeTransaction(handler)
 	if w.tx == nil {
 		w.findings = append(w.findings, c.findingAt(handler, checkWrites, "the census finds no read-only BeginTx the handler's transaction is begun with, "+
@@ -270,7 +292,6 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 	w.visit(handler)
 	w.settleRowReads()
 	w.judgeStatements()
-	w.judgeParamCalls()
 	findings = append(findings, w.findings...)
 	for index, entry := range table.Resolution {
 		if !w.resolved[index] {
@@ -293,6 +314,11 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 	for _, name := range slices.Sorted(maps.Keys(table.DocsReads)) {
 		if len(c.named[name]) == 0 && !c.declaredElsewhere(name) {
 			findings = append(findings, c.staleAt(name, checkWrites, "Census.DocsReads names a method of docs.Service the program does not hold: point the entry at the method it names"))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(table.AtCut)) {
+		if len(c.named[name]) == 0 && !c.declaredElsewhere(name) {
+			findings = append(findings, c.staleAt(name, checkWrites, "Census.AtCut names a function the program does not hold: point the entry at the function it names"))
 		}
 	}
 	return findings
@@ -320,7 +346,7 @@ func (c *checker) newWritesWalk(r *run, table Census, drops bool) *writesWalk {
 		c: c, table: table, drops: drops, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
-		gate: newTypeGate[heldCall](r),
+		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{},
 	}
 	if drops && r.layers != nil {
 		maps.Copy(w.gate.converted, r.layers.converted)
@@ -386,6 +412,51 @@ func (c *checker) capabilityHandler() (*node, []finding) {
 		return nil, []finding{{check: checkWrites, subject: capabilityRoute, message: "the census cannot read the capability route's handler, whose writes it walks: declare it as a method of package api's server"}}
 	}
 	return nil, nil
+}
+
+// asOfReadFault is the fault of Census.AtCut's entry of cutEnd where the capability route's row
+// declares Read with AsOf set to asOfAnswers, the one kind asOfGate runs at a cut, or a Read the
+// census cannot read as a literal; nil where the table names no such entry, or the row declares no
+// Read, or a Read of any other kind.
+func (c *checker) asOfReadFault(table Census) []finding {
+	if _, named := table.AtCut[cutEnd]; !named {
+		return nil
+	}
+	const holds = "Census.AtCut names " + cutEnd + " as run only under a cut, which holds only while no cut reaches the capability route's context"
+	for _, route := range c.read.Table.Routes() {
+		if route.Name() != capabilityRoute {
+			continue
+		}
+		for _, declared := range c.read.Declared {
+			read, set := declared.Fields["Read"]
+			if declared.Declaration != route.Declaration || !set {
+				continue
+			}
+			unread := c.staleAt(cutEnd, checkWrites, holds+", and the census cannot read the route's Read as a readEntry literal of a constant AsOf: write it as one")
+			literal, ok := ast.Unparen(read).(*ast.CompositeLit)
+			if !ok {
+				return []finding{unread}
+			}
+			for _, element := range literal.Elts {
+				field, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					return []finding{unread}
+				}
+				if key, isIdent := field.Key.(*ast.Ident); !isIdent || key.Name != "AsOf" {
+					continue
+				}
+				value := c.pass.TypesInfo.Types[field.Value].Value
+				if value == nil {
+					return []finding{unread}
+				}
+				if kind, ok := c.pass.Pkg.Scope().Lookup(asOfAnswers).(*types.Const); ok && value.ExactString() == kind.Val().ExactString() {
+					return []finding{c.staleAt(cutEnd, checkWrites, holds+", and the route's row declares an as-of read (Read.AsOf "+types.ExprString(field.Value)+
+						"), which asOfGate runs at a cut: take the entry off")}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // routeTransaction is the variable the handler's own read-only BeginTx answers, and that call.
@@ -493,8 +564,8 @@ func (w *writesWalk) release(held heldCall) {
 }
 
 // edge records site, a reached call of callee, and walks callee: but a function Census.OutboundReads
-// names, which the walk passes, and one Census.ResolutionCalls names, which it passes only on the
-// walk from the handler, however the call reaches it.
+// or Census.AtCut names, which the walk passes, and one Census.ResolutionCalls names, which it
+// passes only on the walk from the handler, however the call reaches it.
 func (w *writesWalk) edge(callee *node, site writeSite) {
 	if callee == nil {
 		return
@@ -509,8 +580,36 @@ func (w *writesWalk) edge(callee *node, site writeSite) {
 	if _, read := w.table.OutboundReads[callee.name]; read {
 		return
 	}
+	if _, cut := w.table.AtCut[callee.name]; cut {
+		return
+	}
 	w.sites[callee] = append(w.sites[callee], site)
+	if !site.passed {
+		w.arrive(callee, site)
+	}
 	w.visit(callee)
+}
+
+// arrive keeps site, a reached call that runs callee with its arguments, as an edge the walk came
+// into callee through, where a call through a parameter of callee runs what site passes there
+// (walk.argumentAt), and enters that at each such call the walk met before. Beneath a Drops stop
+// a parameter is read at every call of its function instead (paramUse).
+func (w *writesWalk) arrive(callee *node, site writeSite) {
+	c := writeCall(site)
+	if w.drops || c == nil {
+		return
+	}
+	e := edge{caller: site.caller, call: c, callee: callee}
+	args := w.reach.arguments()
+	if slices.Contains(args.incoming[callee], e) {
+		return
+	}
+	args.incoming[callee] = append(args.incoming[callee], e)
+	for _, use := range slices.Clone(w.uses[callee]) {
+		for _, fn := range w.reach.argumentAt(use.n, use.c, e, use.index, map[argued]bool{}) {
+			w.edge(fn, shifted(fn, use.site, use.arity))
+		}
+	}
 }
 
 // report is a finding of the walk at where in n, or, for the walk beneath a Drops stop, nothing.
@@ -575,12 +674,21 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 	at := place{at: x.Pos()}
 	fn := w.c.calledFunc(x)
 	// ruleAtCallOf stores its rule in the answer for the write to call; the check never runs it.
+	// A function handed to any other call runs where the callee calls it, so one the census holds
+	// none of is judged here, as the summary of another package keeps it at the call
+	// (program.Function.Outside).
 	if fn == nil || funcName(fn) != ruleAtCallOfName {
 		passed := writeSite{caller: n, at: at, expr: x, site: site, passed: true}
 		for _, argument := range x.Args {
-			if value := w.c.functionValue(argument); value != nil && value.lit == nil {
-				w.edge(value, passed)
+			value := w.c.functionValue(argument)
+			if value == nil || value.lit != nil {
+				continue
 			}
+			if handed := w.c.valueFunc(argument); !value.api && value.fn == nil {
+				w.unkeptValue(n, place{at: argument.Pos()}, refName(handed))
+				continue
+			}
+			w.edge(value, passed)
 		}
 		if site != nil {
 			for _, handed := range site.Handed {
@@ -610,6 +718,14 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 		if len(x.Args) > 0 {
 			if value := info.Types[x.Args[0]].Value; value != nil {
 				outside.arg = value.ExactString()
+			}
+		}
+		if selector, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && outside.iface {
+			if selection, ok := info.Selections[selector]; ok {
+				if named, ok := types.Unalias(selection.Recv()).(*types.Named); ok && named.Obj().Pkg() != nil && types.IsInterface(named) &&
+					named.Obj().Pkg().Path()+"."+named.Obj().Name() != outside.path+"."+outside.recv {
+					outside.within = named.Obj().Pkg().Path() + "." + named.Obj().Name()
+				}
 			}
 		}
 		w.outside(n, at, outside, "")
@@ -899,7 +1015,9 @@ func shifted(callee *node, call writeSite, arity int) writeSite {
 }
 
 // valueCall reads a call of an api function's body that names no function: a literal called in
-// place, a call through a func value, and a method of the error interface.
+// place, a method of the error interface, a call through a value of a judge's or a body-target
+// read's type, one through a value of a func type of another module, and a call through any
+// other func value (throughCall).
 func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite, at place) {
 	info := w.c.pass.TypesInfo
 	fun := ast.Unparen(x.Fun)
@@ -934,39 +1052,271 @@ func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite,
 		w.outside(n, at, outsideCall{path: named.Obj().Pkg().Path(), recv: named.Obj().Name(), value: true}, "")
 		return
 	}
-	if site != nil && (len(site.Named) > 0 || len(site.Stored) > 0) {
-		w.implementations(site, call)
-		return
-	}
-	if ident, ok := fun.(*ast.Ident); ok {
-		if variable, ok := info.Uses[ident].(*types.Var); ok {
-			if index := slices.Index(n.params, variable); index >= 0 && !assigned(info, n.body, variable) {
-				w.paramCalls = append(w.paramCalls, paramCall{fn: n, index: index, at: at})
-				return
-			}
-		}
-	}
-	w.report(n, at, "it calls "+types.ExprString(x.Fun)+", a func value that holds no function the census can name, so the walk of the capability route's writes "+
-		"cannot follow it: call the function itself, or store only functions the program names in what it calls through")
+	w.throughCall(n, at, call, len(x.Args))
 }
 
-// moduleInterface reads a call of a method name of an interface of the module: the walk runs each
-// implementation the program lists, and reports a call whose implementations it cannot list, or
-// that a type outside the module can implement.
+// throughCall reads call, a call of n's through a func value, as the census's walks read it
+// (run.shapeOf): it runs each function the value names, and each a variable or a field holds
+// that a parameter of another function stored; a parameter it is, of n or of the function that
+// declares a capture, runs what each call the walk came into that function through passes there
+// (paramUse); a call routeLayerTable's rows or a next-layer parameter settle, and an at-call,
+// runs what the census enters there (run.callees); a test seam or a Deps field the census table
+// names runs nothing; and each function the value can be that the census holds none of is judged
+// by what it runs (unkeptValue). What the census cannot follow reports on this walk too, in the
+// census's own words, since this walk enters the stops the reach walks do not.
+func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
+	r := w.gate.run
+	c := writeCall(call)
+	if c == nil {
+		w.report(n, at, "it calls a func value at a call the census keeps no reading of, so the walk of the capability route's writes cannot follow it: "+
+			"call the function itself")
+		return
+	}
+	s := r.shapeOf(n, c)
+	for _, message := range s.faults {
+		w.report(n, at, message)
+	}
+	switch {
+	case s.quiet:
+		return
+	case s.bodyReads:
+		for _, read := range w.reads {
+			w.edge(read, shifted(read, call, arity))
+		}
+		return
+	case s.settled:
+		for _, fn := range r.callees(c) {
+			w.edge(fn, shifted(fn, call, arity))
+		}
+		return
+	case !s.through:
+		w.report(n, at, "it calls "+callText(n, c)+", a func value that holds no function the program names, so the walk of the capability route's writes "+
+			"cannot follow it: call the function itself, or store only functions the program names in what it calls through")
+		return
+	}
+	for _, fn := range append(slices.Clone(s.fns), s.stored...) {
+		w.edge(fn, shifted(fn, call, arity))
+	}
+	for _, name := range s.unkept {
+		w.unkeptValue(n, at, name)
+	}
+	for _, key := range s.params {
+		w.paramUse(n, c, call, key, arity)
+	}
+}
+
+// paramUse enters what key, a parameter that c, a call of n's at site, runs through, is passed at
+// each call the walk came into key's function through (walk.paramCallees), and keeps the use for
+// each such call the walk meets later (arrive). Beneath a Drops stop it enters what every call of
+// that function the program holds passes there (reader.paramFuncs).
+func (w *writesWalk) paramUse(n *node, c *call, site writeSite, key paramKey, arity int) {
+	if w.drops {
+		got := w.c.paramFuncs(key.fn, key.param, map[any]bool{})
+		for _, fn := range got.fns {
+			w.edge(fn, shifted(fn, site, arity))
+		}
+		return
+	}
+	w.uses[key.fn] = append(w.uses[key.fn], writeUse{n: n, c: c, site: site, index: key.param, arity: arity})
+	for _, fn := range w.reach.paramCallees(n, c, key) {
+		w.edge(fn, shifted(fn, site, arity))
+	}
+}
+
+// unkeptValue judges, at where in n, a func value that can be name ("<path>.<name>"), a function
+// the census holds none of: one outside the module as a call of it, one whose call answers the
+// value among them, and one of the module by what its package's summary lists it as running
+// (unkeptCalls); one no summary lists reports.
+func (w *writesWalk) unkeptValue(n *node, where place, name string) {
+	ref := splitRef(name)
+	if !report.InModule(ref.Path) {
+		call := outsideCall{path: ref.Path, name: ref.Name}
+		if recv, method, ok := strings.Cut(ref.Name, "."); ok {
+			call.recv, call.name = recv, method
+		}
+		w.outside(n, where, call, "")
+		return
+	}
+	census := w.packageName(ref.Path) + "." + ref.Name
+	if !w.unkeptCalls(n, where, ref, census) {
+		w.report(n, where, "it calls a func value that can be "+census+", which no summary keeps or lists as not kept, so the walk of the capability route's writes "+
+			"cannot judge what it runs: call the function itself")
+	}
+}
+
+// splitRef is name, "<path>.<name>" as a Ref writes it, at the first dot past the path's last
+// slash.
+func splitRef(name string) program.Ref {
+	slash := strings.LastIndex(name, "/") + 1
+	dot := strings.Index(name[slash:], ".")
+	if dot < 0 {
+		return program.Ref{Name: name}
+	}
+	return program.Ref{Path: name[:slash+dot], Name: name[slash+dot+1:]}
+}
+
+// refName is fn as a Ref writes it, "<path>.<name>", a method by its type.
+func refName(fn *types.Func) string {
+	if recv := methodType(fn); recv != "" {
+		return fn.Pkg().Path() + "." + recv + "." + fn.Name()
+	}
+	return fn.Pkg().Path() + "." + fn.Name()
+}
+
+// packageName is the name of the package of the program at path, path where it holds none.
+func (w *writesWalk) packageName(path string) string {
+	for _, pkg := range w.c.prog.Packages {
+		if pkg.Path == path {
+			return pkg.Name
+		}
+	}
+	return path
+}
+
+// moduleInterface reads a call of a method name of an interface of the module as the census's
+// walks read the interface (reader.unlisted, unexportedMethod, outsideNamed): the walk runs each
+// implementation the program lists of a type it admits (implementations), and judges what each
+// other value of the interface can run: the method of a type of the module no summary keeps, by
+// what its package's summary lists it as running (unkeptCalls), and the method of a named type
+// outside the module the program converts to the interface, as a call outside the module, each
+// type as interfaceTypes reads it. An interface of an exported method the program makes no value
+// of, and the table names no types for, is one only main wires in, which this walk cannot read,
+// unlike the reach walks, so it reports; one the table names types for runs each, as main makes
+// it, and a type it names that package api's program does not hold reports.
 func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, call writeSite, name string) {
-	if site == nil || len(site.Named) == 0 {
-		w.report(n, at, "it calls "+name+", a method of an interface of the module whose implementations the program cannot list, so the walk of the "+
+	c := writeCall(call)
+	if site == nil || c == nil || site.Call.Names.Interface == 0 {
+		w.report(n, at, "it calls "+name+", a method of an interface of the module at a call the program summary keeps no site of, so the walk of the "+
 			"capability route's writes cannot follow it: call a function the program holds")
 		return
 	}
-	if site.Call.Names.Interface > 0 {
-		key := site.Func.Package.Interfaces[site.Call.Names.Interface-1].Key
-		if w.c.outsideInterface(key) {
-			w.report(n, at, "it calls "+name+", a method of an interface a type outside the module can implement, so the walk of the capability route's "+
-				"writes cannot tell what it runs: call a function the program holds")
+	held := site.Func.Package.Interfaces[site.Call.Names.Interface-1]
+	id := held.Methods[site.Call.Names.Method].ID
+	method, unexported := id[strings.LastIndex(id, ".")+1:], unexportedMethod(held, site.Call.Names.Method)
+	fault := w.c.unlisted(c)
+	if fault != "" {
+		w.report(n, at, fault)
+	}
+	module, outside := w.interfaceTypes(held, id)
+	listed, named := w.c.implementers[held.Name]
+	if named {
+		w.c.implementersMet[held.Name] = true
+	}
+	if missing := slices.DeleteFunc(slices.Clone(listed), w.c.holdsType); fault == "" && len(missing) > 0 {
+		w.report(n, at, "it calls "+name+", whose implementers in Census.Implementers include "+strings.Join(missing, ", ")+", which package api's program does not "+
+			"hold, so the walk cannot follow them: call a function the program holds, or make package api's program hold the type")
+	}
+	if len(module)+len(outside) == 0 && !named && !unexported {
+		w.report(n, at, "it calls "+name+", a method of an interface of the module the program makes no value of, which only main wires in, so the walk of the "+
+			"capability route's writes cannot tell what it runs: call a function the program holds, or name the interface in Census.Implementers with its types")
+	}
+	for _, key := range module {
+		ref := w.methodRef(key, method)
+		if w.c.prog.Func(ref.Path, ref.Name) != nil {
+			continue
+		}
+		census := w.packageName(ref.Path) + "." + ref.Name
+		if !w.unkeptCalls(n, at, ref, census) {
+			w.report(n, at, "it calls "+name+", which runs "+census+", a method no summary keeps or lists as not kept, so the walk of the capability "+
+				"route's writes cannot judge what it runs: call a function the program holds")
 		}
 	}
+	for _, from := range outside {
+		if unexported {
+			break
+		}
+		pointer := strings.HasPrefix(from, "*")
+		from = strings.TrimLeft(from, "*")
+		dot := strings.LastIndex(from, ".")
+		w.outside(n, at, outsideCall{path: from[:dot], recv: from[dot+1:], name: method, pointer: pointer}, "")
+	}
 	w.implementations(site, call)
+}
+
+// interfaceTypes is each type the program makes a value of held of, as program.Conversion keys a
+// type: module, each named type of the module, from the conversions to held and to each
+// interface of the module whose values held takes, each type Census.Implementers names for it
+// that package api's program holds, and, for id, a method of an unexported name (qualified by its
+// package), each type a non-test file of that package declares with a method of that name, which
+// alone can implement it, but a type of a package only test files import, whose value no route
+// makes (reader.productionPath); and outside, each named type outside the module a conversion
+// converts (outsideNamed).
+func (w *writesWalk) interfaceTypes(held program.Interface, id string) (module, outside []string) {
+	if w.c.interfaces == nil {
+		w.c.interfaces = newInterfaceValues(w.c.prog.Packages)
+	}
+	add := func(key string) {
+		key, _, _ = strings.Cut(strings.TrimLeft(key, "*"), "[")
+		if w.c.productionPath(key[:strings.LastIndex(key, ".")]) && !slices.Contains(module, key) {
+			module = append(module, key)
+		}
+	}
+	visited := map[string]bool{}
+	var read func(key string)
+	read = func(key string) {
+		if visited[key] {
+			return
+		}
+		visited[key] = true
+		for _, each := range w.c.interfaces.conversions[key] {
+			switch {
+			case each.via:
+				read(each.from)
+			case !each.outside:
+				add(each.from)
+			case outsideNamed(each) && !slices.Contains(outside, each.from):
+				outside = append(outside, each.from)
+			}
+		}
+	}
+	read(held.Key)
+	for _, name := range w.c.implementers[held.Name] {
+		if !w.c.holdsType(name) {
+			continue
+		}
+		pkgName, typeName, _ := strings.Cut(name, ".")
+		for _, pkg := range w.c.prog.Packages {
+			if pkg.Name == pkgName {
+				add(pkg.Path + "." + typeName)
+			}
+		}
+	}
+	dot := strings.LastIndex(id, ".")
+	if dot < 0 {
+		return module, outside
+	}
+	pkg := w.c.typesPackage(id[:dot])
+	if pkg == nil {
+		return module, outside
+	}
+	for _, each := range pkg.Scope().Names() {
+		typeName, ok := pkg.Scope().Lookup(each).(*types.TypeName)
+		if !ok || typeName.IsAlias() || types.IsInterface(typeName.Type()) || strings.HasSuffix(w.c.pass.Fset.Position(typeName.Pos()).Filename, "_test.go") {
+			continue
+		}
+		if object, _, _ := types.LookupFieldOrMethod(types.NewPointer(typeName.Type()), true, pkg, id[dot+1:]); object != nil {
+			if _, isMethod := object.(*types.Func); isMethod {
+				add(pkg.Path() + "." + each)
+			}
+		}
+	}
+	return module, outside
+}
+
+// methodRef is the Ref of the method name a value of the type key ("<path>.<type>") runs: the one
+// the type declares or takes from an embedded type, as go/types reads it where the pass's packages
+// hold the type, and the type's own otherwise.
+func (w *writesWalk) methodRef(key, name string) program.Ref {
+	path, typeName := key[:strings.LastIndex(key, ".")], key[strings.LastIndex(key, ".")+1:]
+	if pkg := w.c.typesPackage(path); pkg != nil {
+		if declared, ok := pkg.Scope().Lookup(typeName).(*types.TypeName); ok {
+			object, _, _ := types.LookupFieldOrMethod(types.NewPointer(declared.Type()), true, pkg, name)
+			if fn, ok := object.(*types.Func); ok && fn.Pkg() != nil {
+				return program.Ref{Path: fn.Pkg().Path(), Name: methodType(fn) + "." + fn.Name()}
+			}
+		}
+	}
+	return program.Ref{Path: path, Name: typeName + "." + name}
 }
 
 // nonSQLWrite reports whether a call of name, path.recv.method, is a write that is no SQL, which
@@ -997,19 +1347,23 @@ func (w *writesWalk) outboundRead(name string) bool {
 	return read
 }
 
-// unkeptCalls judges, at where in n, each call outside the module that ref, a function of another
-// package no summary keeps, runs, which n's call of it runs through it (program.Package.Unkept);
+// unkeptCalls judges, at where in n, each call outside the module that ref, a function of the
+// module no summary keeps, runs, which n's call of it runs through it (program.Package.Unkept);
 // name is ref as the census names it. Such a function sends no statement and calls nothing the
-// summaries keep, so the walk has nothing else to read of it.
-func (w *writesWalk) unkeptCalls(n *node, where place, ref program.Ref, name string) {
+// summaries keep, so the walk has nothing else to read of it. listed is false where neither
+// Package.Unkept nor Package.Idle lists ref.
+func (w *writesWalk) unkeptCalls(n *node, where place, ref program.Ref, name string) (listed bool) {
 	if w.unkept == nil {
-		w.unkept = map[program.Ref][]outsideCall{}
+		w.unkept, w.idle = map[program.Ref][]outsideCall{}, map[program.Ref]bool{}
 		for _, pkg := range w.c.prog.Packages {
 			for _, fn := range pkg.Unkept {
+				key := program.Ref{Path: pkg.Path, Name: fn.Name}
 				for _, call := range fn.Calls {
-					key := program.Ref{Path: pkg.Path, Name: fn.Name}
 					w.unkept[key] = append(w.unkept[key], outsideIn(pkg, call))
 				}
+			}
+			for _, fn := range pkg.Idle {
+				w.idle[program.Ref{Path: pkg.Path, Name: fn}] = true
 			}
 		}
 	}
@@ -1021,6 +1375,7 @@ func (w *writesWalk) unkeptCalls(n *node, where place, ref program.Ref, name str
 		}
 		w.outside(n, where, call, name)
 	}
+	return len(w.unkept[ref]) > 0 || w.idle[ref]
 }
 
 // depsCall reads x as a call of a method or a func value of a field of package api's Deps: the
@@ -1255,13 +1610,7 @@ func (w *writesWalk) readSummary(n *node) {
 			add(call.At, outside.name, statement)
 		}
 	}
-	paramCalls := map[int]int{}
-	for _, use := range fn.Function.Uses {
-		for _, index := range use.Calls {
-			paramCalls[index] = use.Param
-		}
-	}
-	for index, site := range fn.Calls {
+	for _, site := range fn.Calls {
 		at := placeOf(n, site.Call.At)
 		call := writeSite{caller: n, at: at, site: site}
 		for _, handed := range site.Handed {
@@ -1293,16 +1642,9 @@ func (w *writesWalk) readSummary(n *node) {
 			if !w.nonSQLWrite(n, at, site.Name, site.Callee.Path, recv, method) && !w.outboundRead(site.Name) {
 				w.implementations(site, call)
 			}
-		case len(site.Stored) > 0 || len(site.Named) > 0:
-			w.implementations(site, call)
 		case values[site.Call.At]:
 		default:
-			if param, ok := paramCalls[index]; ok {
-				w.paramCalls = append(w.paramCalls, paramCall{fn: n, index: param, at: at})
-				continue
-			}
-			w.report(n, at, "it calls "+site.Call.Expr+", a func value that holds no function the program names, so the walk of the capability route's writes "+
-				"cannot follow it: call the function itself, or store only functions the program names in what it calls through")
+			w.throughCall(n, at, call, site.Call.Arity)
 		}
 	}
 	slices.SortFunc(statements, func(x, y held) int {
@@ -1336,6 +1678,13 @@ func outsideIn(pkg *program.Package, call program.OutsideCall) outsideCall {
 		held.recv, held.name, _ = strings.Cut(ref.Name, ".")
 		held.pointer = call.Kind == program.OutsidePointerMethod
 		held.iface = call.Kind == program.OutsideInterface
+	}
+	if call.Within > 0 {
+		within := pkg.Refs[call.Within-1]
+		held.within = within.Path + "." + within.Name[:strings.LastIndex(within.Name, ".")]
+	}
+	if call.Arg > 0 {
+		held.arg = pkg.Strings[call.Arg-1]
 	}
 	return held
 }
@@ -1371,10 +1720,12 @@ func outsideStatement(call outsideCall) (statementKind, int, bool) {
 
 // outsideCall is a call outside the module: of a function of path (name), of a method of its type
 // recv (pointer marks a pointer receiver's, iface an interface's), or through a value of its func
-// type recv (value); arg is its first argument where that is a constant, as go/constant writes it.
+// type recv (value); arg is its first argument where that is a constant, as go/constant writes it,
+// and within, for a method of an interface, the named interface of the call's operand,
+// "<path>.<name>", where that embeds recv (program.OutsideCall's Within).
 type outsideCall struct {
-	path, recv, name, arg string
-	pointer, iface, value bool
+	path, recv, name, arg, within string
+	pointer, iface, value         bool
 }
 
 func outsideOf(fn *types.Func) outsideCall {
@@ -1404,8 +1755,9 @@ func (o outsideCall) String() string {
 }
 
 // keys are the entries of Census.ResultOnly that name o: its package, its function, its type
-// where o is a value method's, an interface method's or a call through a value, its method, and
-// its function with its constant first argument ("runtime.GOMAXPROCS(0)").
+// where o is a value method's, an interface method's or a call through a value, its method, its
+// function with its constant first argument ("runtime.GOMAXPROCS(0)"), and the interface of the
+// operand and its method there.
 func (o outsideCall) keys() []string {
 	keys := []string{o.path, o.String()}
 	if o.recv != "" && !o.pointer {
@@ -1413,6 +1765,9 @@ func (o outsideCall) keys() []string {
 	}
 	if o.arg != "" {
 		keys = append(keys, o.String()+"("+o.arg+")")
+	}
+	if o.within != "" {
+		keys = append(keys, o.within, o.within+"."+o.name)
 	}
 	return keys
 }
@@ -2043,49 +2398,30 @@ func writtenTables(text string) []string {
 	return tables
 }
 
-// judgeParamCalls reports each call of a parameter that a reached caller hands no function the
-// walk follows.
-func (w *writesWalk) judgeParamCalls() {
-	for _, call := range w.paramCalls {
-		sites := w.sites[call.fn]
-		if len(sites) == 0 {
-			w.report(call.fn, call.at, "it calls its parameter "+strconv.Itoa(call.index)+", which no call the walk of the capability route's writes reached hands it: "+
-				"call the function itself")
-			continue
-		}
-		for _, site := range sites {
-			if !w.handsFunction(site, call.index, map[*node]bool{}) {
-				w.report(call.fn, call.at, "it calls its parameter "+strconv.Itoa(call.index)+", which "+site.caller.function()+" hands it as no function the "+
-					"walk of the capability route's writes can follow: hand it a function the program names")
+// typesPackage is the package at path among the pass's own and its imports, theirs included; nil
+// where none is.
+func (c *checker) typesPackage(path string) *types.Package {
+	if c.pass.Pkg.Path() == path {
+		return c.pass.Pkg
+	}
+	seen := map[string]bool{}
+	var search func(imports []*types.Package) *types.Package
+	search = func(imports []*types.Package) *types.Package {
+		for _, imported := range imports {
+			if seen[imported.Path()] {
+				continue
+			}
+			seen[imported.Path()] = true
+			if imported.Path() == path {
+				return imported
+			}
+			if found := search(imported.Imports()); found != nil {
+				return found
 			}
 		}
+		return nil
 	}
-}
-
-// handsFunction reports whether site hands the parameter index of the function it runs a function
-// the walk follows: one named in place, one the variable or field it names holds, or the caller's
-// own parameter, which each reached call of the caller hands one.
-func (w *writesWalk) handsFunction(site writeSite, index int, seen map[*node]bool) bool {
-	at := index + site.shift
-	if site.passed || at < 0 {
-		return false
-	}
-	if site.site != nil && slices.ContainsFunc(site.site.Arguments, func(argument program.Argument) bool { return argument.Index == at && len(argument.Funcs) > 0 }) {
-		return true
-	}
-	if site.expr == nil || at >= len(site.expr.Args) {
-		return false
-	}
-	if w.c.functionValue(site.expr.Args[at]) != nil {
-		return true
-	}
-	arg := w.argOf(site.caller, site.expr.Args[at])
-	if arg.param < 0 || seen[site.caller] {
-		return false
-	}
-	seen[site.caller] = true
-	callers := w.sites[site.caller]
-	return len(callers) > 0 && !slices.ContainsFunc(callers, func(up writeSite) bool { return !w.handsFunction(up, arg.param, seen) })
+	return search(c.pass.Pkg.Imports())
 }
 
 // compareSites orders site keys by function, form and ordinal.

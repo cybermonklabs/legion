@@ -402,6 +402,13 @@ func outsideText(pkg *program.Package, call program.OutsideCall) string {
 		}
 		text += " sql " + strconv.Quote(call.SQL.Text)
 	}
+	if call.Within > 0 {
+		within := pkg.Refs[call.Within-1]
+		text += " within " + within.Path + "." + within.Name
+	}
+	if call.Arg > 0 {
+		text += " arg " + pkg.Strings[call.Arg-1]
+	}
 	return text
 }
 

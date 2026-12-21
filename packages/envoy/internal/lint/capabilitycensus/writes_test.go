@@ -55,11 +55,12 @@ func TestAStatementIsReadPastTheCommentsItStartsWith(t *testing.T) {
 
 const textsRows = "internal/dispatch/api/rows_texts.go"
 
-// countStepsCode and countOrAuditCode are the hashes of the code that builds the statements of
-// countSteps and countOrAudit in testdata/writetexts.
+// countStepsCode, countOrAuditCode and countJobsCode are the hashes of the code that builds the
+// statements of countSteps, countOrAudit and countJobs in testdata/writetexts.
 const (
 	countStepsCode   = "4ce04e21a128c5df"
 	countOrAuditCode = "eb27ec720a89dce6"
+	countJobsCode    = "4a685a5a437aca2b"
 )
 
 // A statement whose SQL the fold cannot read passes the walk of the capability route's writes
@@ -68,23 +69,25 @@ const (
 // holds a write reports it, and one a value built at run time feeds is unread. A statement built
 // at run time passes while the code that builds it hashes as its entry pins it, and reports once
 // that code hashes otherwise or holds a string that reads as a write; an entry for a statement the
-// walk reads is stale.
+// walk reads is stale. A builder that returns another builder's results builds what that one does
+// (countJobs).
 func TestASQLTheFoldCannotReadPassesOnlyAsItsConstantsOrItsPin(t *testing.T) {
 	t.Parallel()
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping}, BuiltReads: map[SiteKey]BuiltRead{
 		{Function: "api.countSteps", Form: "Exec", Ordinal: 1}:     {Code: countStepsCode, Reason: "countStatement reads the count of a table its caller names, a constant"},
 		{Function: "api.countDrafts", Form: "Exec", Ordinal: 1}:    {Code: "0000000000000000", Reason: "the count of a table, read when its code hashed otherwise"},
 		{Function: "api.countOrAudit", Form: "Exec", Ordinal: 1}:   {Code: countOrAuditCode, Reason: "an entry whose builder also writes"},
+		{Function: "api.countJobs", Form: "Exec", Ordinal: 1}:      {Code: countJobsCode, Reason: "checkedCountStatement reads the count of a table its caller names, a constant"},
 		{Function: "api.readHeldOrOpen", Form: "Exec", Ordinal: 1}: {Code: "0000000000000000", Reason: "an entry for a statement the walk reads"},
 	}}, "writetexts")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writetexts"), newAnalyzer(census), linttest.Unmatched, apiTree),
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.readHeldOrOpen",
 			"Census.BuiltReads names its statement Exec 1, which the walk of the capability route's writes does not meet as a statement whose SQL it cannot read"),
-		reported(textsRows, 101, "writes", "api.countDrafts", "Census.BuiltReads pins the code that builds its statement as 0000000000000000, and that code now hashes to "),
-		reported(textsRows, 111, "writes", "api.countOrAudit",
+		reported(textsRows, 104, "writes", "api.countDrafts", "Census.BuiltReads pins the code that builds its statement as 0000000000000000, and that code now hashes to "),
+		reported(textsRows, 114, "writes", "api.countOrAudit",
 			`it sends a statement whose SQL the census cannot read, so it cannot tell it from a write, and the code that builds it holds "insert into audits (name) select '", which reads as a write`),
-		reported(textsRows, 69, "writes", "api.touchByKey", `it sends "update steps set seen_at = now() where key = $1", a write off the check's read-only transaction`),
-		reported(textsRows, 79, "writes", "api.readFedLocal", "it sends a statement whose SQL the census cannot read, so it cannot tell it from a write: name the statement with a constant"),
+		reported(textsRows, 72, "writes", "api.touchByKey", `it sends "update steps set seen_at = now() where key = $1", a write off the check's read-only transaction`),
+		reported(textsRows, 82, "writes", "api.readFedLocal", "it sends a statement whose SQL the census cannot read, so it cannot tell it from a write: name the statement with a constant"),
 	)
 }
 
@@ -118,8 +121,20 @@ const settleRows = "internal/dispatch/api/rows_settle.go"
 // function stores into, an element of a map whose literal holds only constants and no function
 // writes, or a leaf the entry names while no non-test file calls the function that sets it
 // (rows_built.go; a test file alone calls WithStepRewrite). The call of that leaf, a func value a
-// context's value holds, reports on the judge's walk and on the walk of the writes alike, since
-// no entry makes a call the census cannot follow followable.
+// context's value holds, reports on the judge's walk and on the walk of the writes alike, in the
+// census's one reading, since no entry makes a call the census cannot follow followable. A helper
+// whose only effect is a call outside the module, which no summary keeps, reports that call
+// wherever a func value or an interface runs it (journal: a literal in a local, os.Remove in a
+// local, os.WriteFile in a field, the one type of an interface, and the one type of its package
+// with a method of an unexported name), a value of a type outside the module runs its method (an
+// *os.File's Sync), and a call of an interface the program makes no value of but in a package only
+// tests import, which only main wires in, reports. An interface's call runs the method of no type
+// of a package only tests import, nor of a test file's type, whose value no route makes (a
+// journaltest sink, which runs the method it embeds, and api's fileNamer, which writes a file).
+// An interface whose types Census.Implementers names runs each, as main makes it, and reports a
+// type package api's program does not hold (journal.Pacer); a walk of the writes meets its entry.
+// The walk passes store.endRead, which Census.AtCut names as run only under a cut, while the
+// capability route's row declares no as-of read: here its Read answers as_of, so the entry reports.
 func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 	t.Parallel()
 	entry := func(function, form string) ResolutionWrite {
@@ -137,6 +152,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"example.com/strategy.Sink.Put": {Module: "example.com/strategy", Version: "v1.0.0", Reason: "a test entry"},
 		},
 		ResolutionCalls: map[string]string{"api.server.refreshSignIn": "the resolution's own renewal of the caller's sign-in"},
+		AtCut:           map[string]string{cutEnd: "a test entry"},
 		BuiltReads: map[SiteKey]BuiltRead{
 			{Function: "api.readFromTable", Form: "QueryRow", Ordinal: 1}: {Code: builtTableCode, Reason: "a test entry"},
 			{Function: "api.readFromKind", Form: "QueryRow", Ordinal: 1}:  {Code: builtKindCode, Reason: "a test entry"},
@@ -148,6 +164,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			entry("api.endSession", "BeginTx"), entry("api.endSession", "Commit"), entry("api.endSignIn", "BeginTx"), entry("api.endSignIn", "Commit"),
 			entry("api.endJudgedSession", "BeginTx"), entry("api.endJudgedSession", "Commit"),
 		},
+		Implementers: map[string][]string{"journal.Pacer": {"journal.filePacer", "journal.lostPacer"}},
 	}, "writesettle")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writesettle"), newAnalyzer(census), linttest.Unmatched, apiTree),
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.endJudgedSession",
@@ -155,9 +172,10 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.endJudgedSession",
 			"Census.Resolution names its Commit 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
 		reported("internal/dispatch/api/rows_built.go", 57, checkUnread, "api.readRewritten", "it calls rewrite, a func value the census cannot follow"),
-		reported("internal/dispatch/api/rows_built.go", 57, "writes", "api.readRewritten", "it calls rewrite, a func value that holds no function the census can name"),
+		reported("internal/dispatch/api/rows_built.go", 57, "writes", "api.readRewritten", "it calls rewrite, a func value the census cannot follow"),
 		reported("internal/dispatch/api/rows_gate.go", 79, "writes", "api.stashRow.Scan",
 			`it sends "insert into stash_reads (key) values ($1)", a write off the check's read-only transaction`),
+		reported("internal/dispatch/api/rows_journal.go", 18, "writes", "api.journalStep", "it calls os.WriteFile through journal.fileSink.Take, outside the module"),
 		reported(settleRows, 103, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),
 		reported(settleRows, 108, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),
 		reported(settleRows, 116, "writes", "api.auditHook.Fire", `it sends "insert into hook_audits (fired_at) values (now())", a write off the check's read-only transaction`),
@@ -169,9 +187,23 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 		reported(settleRows, 63, "writes", "api.endSignIn", "it begins a transaction beside the capability route's own read-only one"),
 		reported(settleRows, 67, "writes", "api.endSignIn", "it commits a transaction"),
 		reported(settleRows, 74, "writes", "api.proofStore.Record", `it sends "insert into proofs (key) values ($1)", a write off the check's read-only transaction`),
+		reported("internal/dispatch/journal/journal.go", 114, "writes", "journal.Pace",
+			"it calls journal.Pacer.Pace, whose implementers in Census.Implementers include journal.lostPacer, which package api's program does not hold"),
+		reported("internal/dispatch/journal/journal.go", 114, "writes", "journal.Pace", "it calls os.WriteFile through journal.filePacer.Pace, outside the module"),
+		reported("internal/dispatch/journal/journal.go", 12, "writes", "journal.Note",
+			"it calls os.WriteFile through journal.function literal at journal.go:11:11, outside the module"),
+		reported("internal/dispatch/journal/journal.go", 18, "writes", "journal.Drop", "it calls os.Remove, outside the module"),
+		reported("internal/dispatch/journal/journal.go", 33, "writes", "journal.Journal.Mark", "it calls os.WriteFile, outside the module"),
+		reported("internal/dispatch/journal/journal.go", 68, "writes", "journal.MarkStep", "it calls os.WriteFile through journal.fileMarker.mark, outside the module"),
+		reported("internal/dispatch/journal/journal.go", 80, "writes", "journal.Flush", "it calls os.File.Sync, outside the module"),
+		reported("internal/dispatch/journal/journal.go", 91, "writes", "journal.Wait",
+			"it calls journal.Clock.Tick, a method of an interface of the module the program makes no value of, which only main wires in"),
 		reported("internal/dispatch/queued/queued.go", 21, "writes", "queued.scanSteps",
 			`it sends "insert into step_counts (seen_at) values (now())", a write off the check's read-only transaction`),
 		reported("internal/dispatch/settings/settings.go", 29, "writes", "settings.Cleanup.Fire", "it calls os.Remove, outside the module"),
+		reported("internal/dispatch/store/store.go", 3, "writes", cutEnd,
+			"Census.AtCut names store.endRead as run only under a cut, which holds only while no cut reaches the capability route's context, "+
+				"and the route's row declares an as-of read (Read.AsOf asOfAnswers)"),
 	)
 }
 
@@ -187,10 +219,13 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 // arguments establish the callback's q; an escape gives no such proof. label's stepName and
 // stepNote have no statement method and answer nothing. So no walk enters poolQueryer's
 // QueryRow, nor the stashRow that stash, a function no route runs, makes (rows_rows.go: scanStep),
-// and neither their hooks, which no walk could follow, nor stashRow's write reports.
+// and neither their hooks, which no walk could follow, nor stashRow's write reports. The capability
+// route's row holds no history (Read.AsOf asOfNoHistory), so Census.AtCut's entry of store.endRead
+// holds, and one that names no function of the program reports.
 func TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone(t *testing.T) {
 	t.Parallel()
-	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, CheckLayers: []string{"api.server.countAnswers", "api.server.goneLayer"}}, "writelayers")
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, CheckLayers: []string{"api.server.countAnswers", "api.server.goneLayer"},
+		AtCut: map[string]string{cutEnd: "a test entry", "store.goneRead": "a test entry"}}, "writelayers")
 	var writes []string
 	for _, line := range linttest.Reported(t, filepath.Join(analysistest.TestData(), "writelayers"), newAnalyzer(census), linttest.Unmatched, apiTree) {
 		if strings.Contains(line, "capabilitycensus: writes:") || strings.Contains(line, "api.stashRow") || strings.Contains(line, "api.poolQueryer") {
@@ -202,6 +237,7 @@ func TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone(t *testing.T) {
 			"Census.CheckLayers names api.server.goneLayer, which is the wrap of no row of routeLayerTable"),
 		reported("internal/dispatch/api/layers.go", 37, "writes", "api.countingWriter.WriteHeader",
 			`it sends "insert into answer_counts (status) values ($1)", a write off the check's read-only transaction`),
+		reported("internal/dispatch/store/store.go", 3, "writes", "store.goneRead", "Census.AtCut names a function the program does not hold"),
 	)
 }
 
@@ -219,12 +255,14 @@ const (
 // type, and a standard-library call by its package, its type or its name, a package of another
 // module named in ResultOnly passing nothing. An unnamed method of a named package or type still
 // reports. A function named with its constant first argument passes only with that argument, and
-// a call named in one function passes there alone, a function literal of its body included.
+// a call named in one function passes there alone, a function literal of its body included. A
+// method of an interface of another module passes as the operand's own interface names it (a
+// hash.Hash's Write, which io.Writer declares), and not as the declaring interface alone.
 func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 	t.Parallel()
 	table := Census{
 		ResultOnly: map[string]string{"reflect.Value.Kind": "a test entry", "example.com/md": "a test entry", "runtime.GOMAXPROCS(0)": "a test entry",
-			"api.spill os.File.Write": "a test entry"},
+			"api.spill os.File.Write": "a test entry", "hash.Hash.Write": "a test entry"},
 		ThirdParty: map[string]ThirdPartyRead{"example.com/md/ast.Node.Kind": {Module: "example.com/md", Version: "v1.0.0", Reason: "a test entry"}},
 	}
 	for _, row := range []struct {
@@ -244,6 +282,8 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 		{"the function literal at internal/dispatch/api/spill.go:9 in api.spill", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, false},
 		{"api.judge", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, true},
 		{"the function literal at internal/dispatch/api/judge.go:9 in api.judge", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, true},
+		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true, within: "hash.Hash"}, false},
+		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true}, true},
 	} {
 		w := &writesWalk{table: table}
 		w.outside(&node{name: row.in}, place{}, row.call, "")

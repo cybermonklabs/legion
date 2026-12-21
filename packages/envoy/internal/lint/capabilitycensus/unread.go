@@ -60,13 +60,15 @@ const (
 // shape is what the census reads of one call that decides how a walk follows it.
 type shape struct {
 	// through marks a call through a func value: fns are the functions it names, params the
-	// parameters it is, of the enclosing function or of the function that declares a capture, and
+	// parameters it is, of the enclosing function or of the function that declares a capture,
 	// stored what each call of a function passes the parameter that function wrote into a variable
-	// or a field the value reads.
+	// or a field the value reads, and unkept each function it can be that the census holds none of
+	// (funcs.unkept), which the walk of the capability route's writes judges.
 	through bool
 	fns     []*node
 	params  []paramKey
 	stored  []*node
+	unkept  []string
 	// settled marks a call routeLayerTable or a next-layer parameter settles (readLayers), an
 	// at-call, and judgeStep's call of its judge parameter; bodyReads a call through a value of
 	// the declared body reads' type; quiet a call of a test seam or a Deps field, which calls
@@ -461,6 +463,7 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 	}
 	inert := got.inert
 	s.stored = slices.Clone(got.free)
+	s.unkept = slices.Clone(got.unkept)
 	for _, key := range got.held {
 		wide := r.c.paramFuncs(key.fn, key.param, map[any]bool{})
 		for _, fn := range wide.fns {
@@ -469,6 +472,11 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 			}
 		}
 		inert = inert || wide.inert
+		for _, name := range wide.unkept {
+			if !slices.Contains(s.unkept, name) {
+				s.unkept = append(s.unkept, name)
+			}
+		}
 		if wide.unread || len(wide.seams) > 0 {
 			s.faults = append(s.faults, "it calls "+expression+", which "+key.fn.function()+" stores from its parameter "+paramName(key)+", and a call of "+
 				key.fn.function()+" passes there a value the census cannot follow: "+paramAdvice)
@@ -618,15 +626,11 @@ func (r *reader) unlisted(c *call) string {
 		return ""
 	}
 	held := c.site.Func.Package.Interfaces[c.site.Call.Names.Interface-1]
-	if held.Name == "" || !report.InModule(c.site.Callee.Path) || strings.Contains(held.Methods[c.site.Call.Names.Method].ID, ".") {
+	if held.Name == "" || !report.InModule(c.site.Callee.Path) || unexportedMethod(held, c.site.Call.Names.Method) {
 		return ""
 	}
 	if r.interfaces == nil {
 		r.interfaces = newInterfaceValues(r.prog.Packages)
-	}
-	outsideNamed := func(each conversion) bool {
-		from := strings.TrimLeft(each.from, "*")
-		return strings.Contains(from, ".") && !strings.HasPrefix(from, "interface{") && !strings.HasPrefix(from, report.ModulePath)
 	}
 	visited := map[string]bool{}
 	var unknown func(key string) bool
@@ -654,6 +658,20 @@ func (r *reader) unlisted(c *call) string {
 	return "it calls " + c.site.Name + ", a method of an interface of the module whose implementations the program cannot list, so the walk cannot tell what " +
 		"it runs: call a function the program holds, make the value a type of the module that implements it, or name the interface in " +
 		"Census.Implementers with the types whose method runs something a rule reads"
+}
+
+// unexportedMethod reports whether held's method at index has an unexported name (its Id qualified
+// by its package), which only types of the interface's own package implement.
+func unexportedMethod(held program.Interface, index int) bool {
+	return strings.Contains(held.Methods[index].ID, ".")
+}
+
+// outsideNamed reports whether each converts a named type outside the module, which runs code
+// outside the module: neither a type of the module, nor one the conversion cannot name (an
+// interface literal, any, a type parameter).
+func outsideNamed(each conversion) bool {
+	from := strings.TrimLeft(each.from, "*")
+	return strings.Contains(from, ".") && !strings.HasPrefix(from, "interface{") && !strings.HasPrefix(from, report.ModulePath)
 }
 
 // holdsType reports whether the program holds name, "<package name>.<type>", among the types the
