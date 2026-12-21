@@ -598,7 +598,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		select exists (select 1 from target),
 			case when not exists (select 1 from removed) then '{}'::text[]
 				when $2 = 'person' then array[$3::text]
-				else `+groupMembersSQL("$3")+` end
+				else `+listedGroupMembersSQL("$3")+` end
 	`, key, kind, name).Scan(&project, &admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
@@ -619,7 +619,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	return access, event, nil
 }
 
-func groupMembersSQL(nameExpr string) string {
+func listedGroupMembersSQL(nameExpr string) string {
 	return `array(select member.person from access_group_members member
 		where member.group_name = ` + nameExpr + `)`
 }
@@ -967,7 +967,7 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 		return nil, err
 	}
 	var admitted []string
-	if err := tx.QueryRow(ctx, `select `+groupMembersSQL("$1"), name).Scan(&admitted); err != nil {
+	if err := tx.QueryRow(ctx, `select `+listedGroupMembersSQL("$1"), name).Scan(&admitted); err != nil {
 		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
 	}
 	tag, err := tx.Exec(ctx, `delete from access_groups where name = $1`, name)
