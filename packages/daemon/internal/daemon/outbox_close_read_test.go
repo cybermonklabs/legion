@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -362,10 +363,18 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 	const defaultTip = "3333333333333333333333333333333333333333"
 	rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
 	issue := taskBranchIssue
-	issue.Phase, issue.Status, issue.DefaultBranch = phase.Verifying, "testing", "trunk"
+	issue.Phase, issue.Status = phase.Verifying, "testing"
 	putOutboxIssue(t, rig.pool, rig.records, issue)
 	branch := rig.branch(t, "t")
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// The standing update intentionally keeps the recorded repository and its default branch.
+		tag, err := tx.Exec(ctx, `update issues set default_branch = 'trunk' where key = $1`, issue.Key)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("expected one recorded issue for the trunk fixture, updated %d", tag.RowsAffected())
+		}
 		for _, pr := range []record.PullRequest{
 			{Issue: issue.Key, Repo: "acme/widgets", Number: 43, State: record.PullRequestOpen, Branch: branch, Base: "main", HeadSHA: otherHead, Failing: []string{}},
 			{Issue: issue.Key, Repo: "acme/widgets", Number: 44, State: record.PullRequestOpen, Branch: branch, Base: "trunk", HeadSHA: ownHead, Failing: []string{}},
