@@ -699,11 +699,18 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
       await writing.promise;
     });
     await waitFor(() => expect(transport.connections).toHaveLength(2));
-    // The reads the applied rows ask for land after the assertions above: they are let in here,
-    // so React applies them inside `act` and not as this row ends.
-    await act(async () => {
-      await Promise.resolve();
-    });
+    // The hold releases a commit after the write answers: useHeldThroughAnswer's effect cleanup
+    // sets `answering` false once `pending` turns false. Wait for it so that update lands inside
+    // act and not as this row ends. Apply may be gone by then (its rows now hold the document), so
+    // a fresh query that finds it re-enabled or finds it gone both pass; the held element's own
+    // aria-disabled would stay "true" on a detached node and never settle.
+    await waitFor(() =>
+      expect(
+        within(panel)
+          .queryByRole("button", { name: "Apply to this document" })
+          ?.getAttribute("aria-disabled") ?? null
+      ).toBeNull()
+    );
   } finally {
     writing.resolve();
     applyKeptRows.mockRestore();
