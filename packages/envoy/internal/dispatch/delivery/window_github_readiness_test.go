@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -21,6 +23,9 @@ func newReadinessTestReconcile(t *testing.T, repos ...string) (*WindowReconcile,
 	// A GraphQL fixture with no CI check runs must not be paired with the legacy test's
 	// synthetic passing CI record, which names runs the observation correctly rejects.
 	r, fake := newWindowTestReconcile(t, &windowTestCI{}, repos...)
+	// The regular fixtures model instantaneous responses. The lane and scale tests
+	// replace this client with one whose request clock advances on HTTP and slot waits.
+	r.github = fake.app.newHoldingClient(githubapp.WithLimits(ratelimit.New(r.pool)), githubapp.WithRateLimitClock(r.clock))
 	r.WithGitHubReadiness([]string{"acme/widgets"})
 	fake.readinessRepos = map[string]bool{"acme/widgets": true}
 	return r, fake
