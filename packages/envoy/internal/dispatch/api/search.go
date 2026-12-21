@@ -83,6 +83,19 @@ const (
 	// Past it, or any other embedder failure, search answers keyword-only and says so (LEGION-549)
 	// rather than making every search wait indefinitely on a degraded embedder.
 	searchEmbedTimeout = 3 * time.Second
+	// searchEmbedWaitReserve is the part of a search's bound that the wait for its query embedding
+	// leaves the page statement (queryEmbedding.collect): a search of the present collects the
+	// embedding in its open transaction, after its read and capped count, and the page statement
+	// runs in that transaction after it. An embedding that has not answered when only this much of
+	// the bound is left is ended, and the search answers by keywords from its read. With
+	// production's 15 s bound the embedding's own 3 s bound (searchEmbedTimeout) ends it first,
+	// so the reserve binds only a bound under about 4.7 s; what holds production's transaction to
+	// its bound is the page statement's timeout after the wait (runMeaningSearch). 1.7 s is the
+	// cold meaning page statement after the candidate walk of #8323, which is not merged yet, on
+	// #8323's recipe fixture at production's 0.687 ms per cold read (dispatch://LINUX-2878); the
+	// statement this code runs reads 14.7 to 17.2 s cold there, which no reserve within the bound
+	// leaves room for, and 0.30 to 0.44 s warm.
+	searchEmbedWaitReserve = 1700 * time.Millisecond
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
 	// the query means nothing to on the page, where every row is read as an answer, and give it
@@ -3458,7 +3471,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	degraded := ""
 	var arguments []any
-	if vector, err := embedding.collect(); err != nil {
+	// The embedding is collected in this open transaction, since the page statement must read the
+	// read's snapshot, so the wait is held to the search's bound less what the page statement needs
+	// (collect, searchEmbedWaitReserve).
+	vector, waited, err := embedding.collect(read.deadline.Add(-searchEmbedWaitReserve))
+	if err != nil {
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
@@ -3466,6 +3483,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
+	}
+	if waited {
+		// countBM25 bounded the page statement to what the bound left when the count ended; the
+		// wait since spent part of it, so the page statement takes only what is left, and the read,
+		// the wait and the page statement together stay within the one bound.
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
 	}
 	if parameters.versions == nil {
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
@@ -3985,24 +4010,48 @@ func readyEmbedding(vector []float32) *queryEmbedding {
 	return &queryEmbedding{vector: vector, recorded: true}
 }
 
-// collect answers the query's vector, or why it has none, once the embedding has answered. For an
-// embedding made beside the read, it records the wait as an embed_wait step, takes the wait out of
-// the open statement step (outsideStatement), so the statement step is the statement's own time,
-// writes the embedding's own step (record), and records it as one the search waited for: its time
-// as embed_us and its failure's reason as the search's fallback reason (noteEmbedding). Its wait is
-// the embedding's own bound (searchEmbedTimeout), or the end of the search's context, which ends
-// the embedding's.
-func (e *queryEmbedding) collect() ([]float32, error) {
+// collect answers the query's vector, or why it has none, once the embedding has answered or
+// deadline has passed, whichever comes first, and whether it waited for it. For an embedding made
+// beside the read, it records the wait as an embed_wait step, takes the wait out of the open
+// statement step (outsideStatement), so the statement step is the statement's own time, writes the
+// embedding's own step (record), and records it as one the search waited for: its time as embed_us
+// and its failure's reason as the search's fallback reason (noteEmbedding). Its wait is the
+// embedding's own bound (searchEmbedTimeout), the end of the search's context, which ends the
+// embedding's, or deadline, past which it ends the embedding: runMeaningSearch waits in its open
+// transaction, so deadline keeps that wait within the search's bound, with room left for the page
+// statement (searchEmbedWaitReserve). An embedding deadline ends answers embed_timeout, as one its
+// own bound ends does, and its embed_wait step ends timed_out.
+func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
 	if e.recorded {
-		return e.vector, e.err
+		return e.vector, false, e.err
 	}
 	wait := e.trace.start(searchStepEmbedWait)
-	<-e.done
+	outcome := searchOutcomeOK
+	select {
+	case <-e.done:
+	default:
+		waited = true
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-e.done:
+		case <-timer.C:
+			e.cancel()
+			<-e.done
+			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
+				// The embedding saw its context cancelled (embed_cancelled), but the search lives:
+				// the time it had for the embedding ran out, as its own bound running out does. An
+				// embedder's own error, or the search's context ending, keeps its own reason.
+				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
+				e.err = fmt.Errorf("embedding did not answer before %s of the search's bound was left: %w", searchEmbedWaitReserve, e.err)
+			}
+		}
+		timer.Stop()
+	}
 	e.cancel()
-	e.trace.outsideStatement(wait.end(searchOutcomeOK))
+	e.trace.outsideStatement(wait.end(outcome))
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
-	return e.vector, e.err
+	return e.vector, waited, e.err
 }
 
 // unavailable is whether the search collected the embedding and it had failed, so the statement
