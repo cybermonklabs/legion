@@ -25,6 +25,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/asks:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:go_files",  # keep
         "//packages/envoy/internal/dispatch/graphcensus:go_files",  # keep
+        "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
         "//packages/envoy/internal/dispatch/refs:go_files",  # keep
         "//packages/envoy/internal/dispatch/store:go_files",  # keep
         "//packages/envoy/internal/pgmigrate/pgmigratetest:go_files",  # keep
