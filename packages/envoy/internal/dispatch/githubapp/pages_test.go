@@ -412,6 +412,9 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 		}{
 			{"a next link after the items GitHub counts", []string{`{"items":[1,2],"total_count":2}`}, 2, ""},
 			{"an empty page that names a next page", []string{`{"items":[1],"total_count":3}`, `{"items":[],"total_count":3}`}, 1, "with 1 of the 3 items GitHub counts listed"},
+			// Page 2 lists the third item of page 1's count but counts two, so the walk ends at the
+			// count and no short-count check sees it: only a total that changed refuses it.
+			{"a total that changes between its pages", []string{`{"items":[1,2],"total_count":3}`, `{"items":[3],"total_count":2}`}, 3, "GitHub counts 2 items, and counted 3 on page 1"},
 		} {
 			t.Run(listing.name+"/"+end.name, func(t *testing.T) {
 				var calls atomic.Int32

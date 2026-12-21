@@ -138,13 +138,13 @@ const (
 )
 
 // landed is whether unit already merged, as the bot's own merge: each layer merged at its tested
-// head, in stack order, each squash commit on the one before it and the first on the commit the
-// bot read before its post (MergeAction.Main), or on mainAt where it posted none. It answers the
-// top layer's commit, from which the landing goes on: the next read of main must be that commit
-// (mergeUnit, finish). A merge whose answer the bot lost is such a merge, and so is one GitHub's
-// auto-merge made on the bot's post. The journal confirms the unit's row with each layer's commit.
-// A unit whose layers did not merge that way ends the landing (unitStopped): another merge reached
-// main.
+// head, in stack order, each squash commit on the one before it and the first on mergeParent: the
+// commit the bot read before its post (MergeAction.Main), or mainAt where no row journals the unit.
+// It answers the top layer's commit, from which the landing goes on: the next read of main must be
+// that commit (mergeUnit, finish). A merge whose answer the bot lost is such a merge, and so is one
+// GitHub's auto-merge made on the bot's post. The journal confirms the unit's row, on that same
+// first parent, with each layer's commit. A unit whose layers did not merge that way ends the
+// landing (unitStopped): another merge reached main.
 func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (unitState, string, error) {
 	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.ConfirmedAt.IsZero() }); i >= 0 {
 		return unitLanded, merges[i].top().Commit, nil
@@ -165,7 +165,8 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if merged == 0 {
 		return unitOpen, "", nil
 	}
-	own, reason, err := l.ownMerge(ctx, merges, unit, pulls, layers, mainAt)
+	parent := mergeParent(merges, unit, mainAt)
+	own, reason, err := l.ownMerge(ctx, unit, pulls, layers, parent)
 	if err != nil {
 		return unitOpen, "", err
 	}
@@ -176,7 +177,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 			}
 		}
 	}
-	id, found, err := l.journalled(ctx, merges, unit, mainAt)
+	id, found, err := l.journalled(ctx, merges, unit, parent)
 	if err != nil {
 		return unitOpen, "", err
 	}
@@ -187,22 +188,28 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 }
 
 // ownMerge is whether pulls, unit's pull requests as just read, merged as the bot would have:
-// every layer at its tested head, and each squash commit (layers, as pulls name them) on the one
-// before it, the first on the commit the bot read before its post. reason says what is not so.
-func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Member, pulls []PullRequestState, layers []MergeLayer, mainAt string) (bool, string, error) {
+// every layer at its tested head, and each layer's squash commit on the one before it, the
+// first on parent (mergeParent). reason says what is not so.
+func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullRequestState, layers []MergeLayer, parent string) (bool, string, error) {
 	for i, m := range unit {
 		if !pulls[i].Merged || pulls[i].Head != m.Head || pulls[i].MergeCommit == "" {
 			return false, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head), nil
 		}
 	}
-	parent := mainAt
+	return chainedOn(ctx, l.reads, l.s.Repo, parent, layers)
+}
+
+// mergeParent is the commit the bot's merge of unit stands on: main as the bot read it before its
+// post (MergeAction.Main), from the unit's latest journal row, or mainAt where none journals it.
+// Before the group's first merge the bot may have read a commit other than the staging's base, one
+// that holds the same tree (sameTree).
+func mergeParent(merges []MergeAction, unit []Member, mainAt string) string {
 	for i := len(merges) - 1; i >= 0; i-- {
 		if a := merges[i]; a.of(unit) && a.Main != "" {
-			parent = a.Main
-			break
+			return a.Main
 		}
 	}
-	return chainedOn(ctx, l.reads, l.s.Repo, parent, layers)
+	return mainAt
 }
 
 // chainedOn is whether the squash commits of layers, bottom first, are each one commit on the one
@@ -231,15 +238,17 @@ func squashOn(ctx context.Context, reads LandReads, repo, parent string, number 
 	return read, "", nil
 }
 
-// journalled is the id of unit's open journal row, journalling one on main at mainAt where none is
-// open, and whether the bot found the unit's merge done rather than read its own call's answer:
-// only a stack merge request this step read merged is the bot's own answer.
-func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (int64, bool, error) {
+// journalled is the id of unit's open journal row, journalling one on main at parent, the commit
+// its merge stands on (mergeParent), where none is open, and whether the bot found the unit's merge
+// done rather than read its own call's answer: only a stack merge request this step read merged is
+// the bot's own answer. A row GitHub refused stays open until its failure posts: IntendMerge then
+// answers that row and sets its main_before to parent, the commit mergeParent read from it.
+func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []Member, parent string) (int64, bool, error) {
 	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.settled() && a.Refused == "" }); i >= 0 {
 		a := merges[i]
 		return a.ID, a.Request == "" || !l.merged[a.Request], nil
 	}
-	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
+	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, parent)
 	return id, true, err
 }
 
