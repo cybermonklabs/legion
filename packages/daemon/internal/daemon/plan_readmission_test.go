@@ -95,8 +95,19 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
 				t.Fatalf("the plan of %s at generation 0 after the next change of %s started = %+v, want %+v as given", child, root, got, given)
 			}
-			if got := r.storedPlan(root, 1); !reflect.DeepEqual(got, ran) {
-				t.Fatalf("the plan of %s at generation 1 after its next change started = %+v, want %+v as it ran", root, got, ran)
+			// The root's return to the workflow moves on the base ancestry epoch of each of its tasks
+			// that holds a passed head, at every generation (record's readBasesAgain, INFRA-6532
+			// t-g1-f3), so an answer of a read begun while the root was out is refused. Its plan
+			// otherwise stays as it ran.
+			moved := *ran
+			moved.Tasks = slices.Clone(ran.Tasks)
+			for i := range moved.Tasks {
+				if moved.Tasks[i].PassedHead != "" {
+					moved.Tasks[i].BaseAncestryEpoch++
+				}
+			}
+			if got := r.storedPlan(root, 1); !reflect.DeepEqual(got, &moved) {
+				t.Fatalf("the plan of %s at generation 1 after its next change started = %+v, want %+v as it ran, each epoch of a passed head moved on once", root, got, &moved)
 			}
 			if _, recorded := r.d.state().Issues[child]; recorded {
 				t.Fatalf("%s is recorded before its release, want it unrecorded", child)
