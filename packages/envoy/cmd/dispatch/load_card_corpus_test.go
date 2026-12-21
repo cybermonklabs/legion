@@ -1,19 +1,27 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // writeLoadPlan writes steps as the plan load-card-corpus reads, one JSON object a line.
@@ -47,8 +55,7 @@ func loadPlanDocument(project, id string) []any {
 
 // load-card-corpus writes each version a plan names through the accessor (versions.Insert), at
 // the plan's number and time, with the schema version its own text needs (pmdoc.DocumentSince of
-// the tree it parses to), as the server's own writers record it; and it runs the whole plan in one
-// transaction, so a step that fails leaves nothing of the plan behind.
+// the tree it parses to), as the server's own writers record it.
 func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *testing.T) {
 	// Not parallel: the command installs pmdoc's process-wide block schema from the store.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
@@ -132,39 +139,16 @@ func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *te
 			t.Errorf("version %d's form row records schema version %s, want %d, what its own text needs", row.number, shown, want[w.number])
 		}
 	}
-
-	const failed = "8c3e2f1a-6b7d-4e59-a0c4-1d2e3f4a5b6c"
-	broken := []any{
-		map[string]string{"sql": `insert into projects (key, name, default_assignee) values ('GONE', 'Gone', 'card-questions@example.test')`},
-		map[string]string{"sql": `insert into artifacts (id, project_key, slug, name, kind, is_primary, created_by)
-			values ('` + failed + `', 'GONE', 'notes-md', 'notes.md', 'doc', false, '{"kind":"user","id":"alice"}')`},
-		map[string]any{"version": map[string]any{"artifact_id": failed, "number": 1, "markdown": plain, "created_at": first.Format(time.RFC3339Nano)}},
-		map[string]string{"sql": `insert into no_such_table values (1)`},
-	}
-	out.Reset()
-	errOut.Reset()
-	if code := loadCardCorpus(ctx, []string{writeLoadPlan(t, broken)}, databaseURL, &out, &errOut); code != 1 ||
-		!strings.Contains(errOut.String(), "step 4, a statement") {
-		t.Fatalf("a plan whose fourth and last step fails exited %d, want 1 naming step 4, after its version was written:\n%s%s", code, out.String(), errOut.String())
-	}
-	var projects, documents, versions int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from projects where key = 'GONE'),
-		       (select count(*) from artifacts where id = $1),
-		       (select count(*) from artifact_versions where artifact_id = $1)`, failed).Scan(&projects, &documents, &versions); err != nil {
-		t.Fatalf("read what the failed plan left: %v", err)
-	}
-	if projects != 0 || documents != 0 || versions != 0 {
-		t.Errorf("a plan whose last step failed left %d projects, %d documents and %d versions of its own, want none", projects, documents, versions)
-	}
 }
 
 // load-card-corpus runs each statement of the plan as one insert, update or delete inside the
-// plan's transaction, and only its version steps write a version: a step of two commands, a step
-// of another kind and a statement that writes a version table are refused with nothing of the plan
-// written; a step that ends the transaction, and a commit whose answer is an error, exit 3, since
-// the database may then hold part of the plan; and a statement that only names a version table in
-// a string literal, as a production document's text may, loads.
+// plan's transaction, once Postgres has explained it, and only its version steps write a version.
+// A step Postgres will not explain (COPY, transaction control, TRUNCATE, more than one command, a
+// relation it cannot find) is refused before it runs; a step of another kind, a statement that
+// writes a version table and a load whose session counts no writes are refused after; in each,
+// nothing of the plan is written. A commit whose answer is an error, and a step whose reply is
+// lost, exit 3, since the database may then hold part of the plan; and a statement that only names
+// a version table in a string literal, as a production document's text may, loads.
 func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction(t *testing.T) {
 	// Not parallel: the command installs pmdoc's process-wide block schema from the store.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
@@ -177,101 +161,177 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 		t.Fatalf("make the table whose constraint is checked at commit: %v", err)
 	}
 	text := "# Pager\n\nThe night watch hands the pager over.\n"
-	version := func(id string, number int) any {
-		return map[string]any{"version": map[string]any{"artifact_id": id, "number": number, "markdown": text,
+	sql := func(statement string) any { return map[string]string{"sql": statement} }
+	// plan is the statements that make the row's document and its project, then more.
+	plan := func(project, document string, more ...any) []any {
+		return append(loadPlanDocument(project, document), more...)
+	}
+	version := func(document string, number int) any {
+		return map[string]any{"version": map[string]any{"artifact_id": document, "number": number, "markdown": text,
 			"created_at": "2026-12-19T10:00:00Z"}}
 	}
-	sql := func(statement string) any { return map[string]string{"sql": statement} }
+	const lost = `insert into projects (key, name, default_assignee) values ('LSTB', 'Lost', 'a@example.test')`
 	for _, row := range []struct {
 		name, project, document string
-		steps                   []any
-		code                    int
-		says                    string
+		// steps is the row's plan, built from its project and document alone.
+		steps func(project, document string) []any
+		// loseReplyTo sends the load through a proxy that drops the reply to this statement.
+		loseReplyTo string
+		// trackCountsOff turns track_counts off for the load's session.
+		trackCountsOff bool
+		code           int
+		says           []string
 		// kept is how many of the plan's projects, documents and versions the database holds after it.
 		kept [3]int
 	}{
 		{
+			name: "a statement whose relation does not exist", project: "ERR", document: "2f4a6c8e-1b3d-4f5a-9c7e-0d2f4a6c8e1b",
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`insert into no_such_table values (1)`)) },
+			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: relation "no_such_table" does not exist`, "nothing of the plan is written"},
+		},
+		{
 			name: "two commands in one step", project: "TWO", document: "1a3e5c7d-0b2f-4d6a-8c1e-3f5a7b9d1e20",
-			steps: []any{sql(`insert into projects (key, name, default_assignee) values ('TWO', 'Two', 'a@example.test'); ` +
-				`insert into projects (key, name, default_assignee) values ('TWOB', 'Two', 'a@example.test')`)},
-			code: 1, says: "step 1, a statement: ERROR: cannot insert multiple commands into a prepared statement",
+			steps: func(p, d string) []any {
+				return plan(p, d, sql(`insert into projects (key, name, default_assignee) values ('TWOB', 'Two', 'a@example.test'); `+
+					`insert into projects (key, name, default_assignee) values ('TWOC', 'Two', 'a@example.test')`))
+			},
+			code: 1, says: []string{"step 4, a statement: explain refuses it, so it does not run: ERROR: cannot insert multiple commands into a prepared statement"},
+		},
+		{
+			// Through the simple protocol, an EXPLAIN of this step would run its commit.
+			name: "an insert and a commit in one step", project: "ICM", document: "4b6d8f0a-3c5e-4a7b-9d0f-2a4c6e8b0d3f",
+			steps: func(p, d string) []any {
+				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
+			},
+			code: 1, says: []string{"step 5, a statement: explain refuses it, so it does not run: ERROR: cannot insert multiple commands into a prepared statement"},
 		},
 		{
 			name: "a commit step", project: "CMT", document: "2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31",
-			steps: append(loadPlanDocument("CMT", "2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31"),
-				version("2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31", 1), sql(`commit`), version("2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31", 2)),
-			code: 3, says: "step 5, a statement: COMMIT ended the plan's transaction: the database may hold part or all of the plan",
-			kept: [3]int{1, 1, 1},
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`commit`), version(d, 2)) },
+			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "commit"`, "nothing of the plan is written"},
 		},
 		{
 			name: "a commit and chain step", project: "CHN", document: "8b0f2d4e-7c9a-4e3b-9d8f-0a2b4c6e8f97",
-			steps: append(loadPlanDocument("CHN", "8b0f2d4e-7c9a-4e3b-9d8f-0a2b4c6e8f97"),
-				version("8b0f2d4e-7c9a-4e3b-9d8f-0a2b4c6e8f97", 1), sql(`commit and chain`), version("8b0f2d4e-7c9a-4e3b-9d8f-0a2b4c6e8f97", 2)),
-			code: 3, says: "step 5, a statement: COMMIT ended the plan's transaction: the database may hold part or all of the plan",
-			kept: [3]int{1, 1, 1},
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`commit and chain`), version(d, 2)) },
+			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "commit"`},
 		},
 		{
 			name: "a rollback and chain step", project: "RCH", document: "1e3c5a7b-0f2d-4b6e-9a1c-3d5e7f9b1c20",
-			steps: append(loadPlanDocument("RCH", "1e3c5a7b-0f2d-4b6e-9a1c-3d5e7f9b1c20"),
-				version("1e3c5a7b-0f2d-4b6e-9a1c-3d5e7f9b1c20", 1), sql(`rollback and chain`), version("1e3c5a7b-0f2d-4b6e-9a1c-3d5e7f9b1c20", 2)),
-			code: 3, says: "step 5, a statement: ROLLBACK ended the plan's transaction: the database may hold part or all of the plan",
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`rollback and chain`), version(d, 2)) },
+			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "rollback"`},
 		},
 		{
 			name: "a rollback step", project: "RBK", document: "9c1a3e5f-8d0b-4f4c-8e9a-1b3c5d7f9a08",
-			steps: append(loadPlanDocument("RBK", "9c1a3e5f-8d0b-4f4c-8e9a-1b3c5d7f9a08"),
-				version("9c1a3e5f-8d0b-4f4c-8e9a-1b3c5d7f9a08", 1), sql(`rollback`)),
-			code: 3, says: "step 5, a statement: ROLLBACK ended the plan's transaction: the database may hold part or all of the plan",
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`rollback`)) },
+			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "rollback"`},
 		},
 		{
 			name: "a savepoint step", project: "SVP", document: "3c5a7e9f-2d4b-4f8c-8e3a-5b7c9d1f3a42",
-			steps: append(loadPlanDocument("SVP", "3c5a7e9f-2d4b-4f8c-8e3a-5b7c9d1f3a42"),
-				version("3c5a7e9f-2d4b-4f8c-8e3a-5b7c9d1f3a42", 1), sql(`savepoint after_the_document`)),
-			code: 1, says: "step 5, a statement: SAVEPOINT is not an insert, an update or a delete; nothing of the plan is written",
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`savepoint after_the_document`)) },
+			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "savepoint"`},
 		},
 		{
-			// The truncate takes the version's form row and resets the transaction's count of the
+			// The truncate would take the version's form row and reset the transaction's count of the
 			// table, so the forged row the next step inserts would read as the version's own.
 			name: "a truncate step", project: "TRN", document: "0d2b4f6a-9e1c-4a5d-8f0b-2c4d6e8a0b19",
-			steps: append(loadPlanDocument("TRN", "0d2b4f6a-9e1c-4a5d-8f0b-2c4d6e8a0b19"),
-				version("0d2b4f6a-9e1c-4a5d-8f0b-2c4d6e8a0b19", 1), sql(`truncate artifact_version_forms`),
-				sql(`insert into artifact_version_forms (version_id, schema_version)
-					select id, 99 from artifact_versions where artifact_id = '0d2b4f6a-9e1c-4a5d-8f0b-2c4d6e8a0b19'`)),
-			code: 1, says: "step 5, a statement: TRUNCATE TABLE is not an insert, an update or a delete; nothing of the plan is written",
+			steps: func(p, d string) []any {
+				return plan(p, d, version(d, 1), sql(`truncate artifact_version_forms`),
+					sql(`insert into artifact_version_forms (version_id, schema_version)
+						select id, 99 from artifact_versions where artifact_id = '`+d+`'`))
+			},
+			code: 1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "truncate"`},
+		},
+		{
+			// A COPY from the client waits for copy data, which the loader never sends.
+			name: "a copy from stdin step", project: "CPY", document: "5c7e9a1b-4d6f-4b8c-8a0e-3c5e7a9b1d4f",
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`copy load_deferred from stdin`)) },
+			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "copy"`},
+		},
+		{
+			name: "a select step", project: "SEL", document: "6d8f0b2c-5e7a-4c9d-9b1f-4d6f8b0c2e5a",
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`select 1`)) },
+			code:  1, says: []string{"step 5, a statement: SELECT 1 is not an insert, an update or a delete; nothing of the plan is written"},
+		},
+		{
+			name: "an insert step whose reply is lost", project: "LST", document: "3a5c7e9b-2d4f-4a6c-8e1b-3d5f7a9c1e2d",
+			steps:       func(p, d string) []any { return plan(p, d, version(d, 1), sql(lost)) },
+			loseReplyTo: lost,
+			code:        3, says: []string{"step 5, a statement: ", "the database may hold part or all of the plan"},
 		},
 		{
 			name: "a statement that inserts a version", project: "VER", document: "4d6b8f0a-3e5c-4a9d-9f4b-6c8d0e2a4b53",
-			steps: append(loadPlanDocument("VER", "4d6b8f0a-3e5c-4a9d-9f4b-6c8d0e2a4b53"),
-				sql(`insert into artifact_versions (artifact_id, number, markdown) values ('4d6b8f0a-3e5c-4a9d-9f4b-6c8d0e2a4b53', 1, 'Whole, with no form row')`)),
-			code: 1, says: "artifact_versions was written outside the plan's versions: the load's counts there are 1 inserted, 0 updated and 0 deleted, where its 0 versions insert 0 and nothing else",
+			steps: func(p, d string) []any {
+				return plan(p, d, sql(`insert into artifact_versions (artifact_id, number, markdown) values ('`+d+`', 1, 'Whole, with no form row')`))
+			},
+			code: 1, says: []string{"artifact_versions was written outside Insert: the transaction's counts there are 1 inserted, 0 updated and 0 deleted, where 0 versions written through Insert make 0 inserts and nothing else"},
 		},
 		{
 			name: "a statement that updates a form row", project: "FRM", document: "5e7c9a1b-4f6d-4b0e-8a5c-7d9e1f3b5c64",
-			steps: append(loadPlanDocument("FRM", "5e7c9a1b-4f6d-4b0e-8a5c-7d9e1f3b5c64"), version("5e7c9a1b-4f6d-4b0e-8a5c-7d9e1f3b5c64", 1),
-				sql(`update artifact_version_forms set schema_version = schema_version + 1
-					where version_id in (select id from artifact_versions where artifact_id = '5e7c9a1b-4f6d-4b0e-8a5c-7d9e1f3b5c64')`)),
-			code: 1, says: "artifact_version_forms was written outside the plan's versions: the load's counts there are 1 inserted, 1 updated and 0 deleted, where its 1 versions insert 1 and nothing else",
+			steps: func(p, d string) []any {
+				return plan(p, d, version(d, 1), sql(`update artifact_version_forms set schema_version = schema_version + 1
+					where version_id in (select id from artifact_versions where artifact_id = '`+d+`')`))
+			},
+			code: 1, says: []string{"artifact_version_forms was written outside Insert: the transaction's counts there are 1 inserted, 1 updated and 0 deleted, where 1 versions written through Insert make 1 inserts and nothing else"},
+		},
+		{
+			name: "a load whose session counts no writes", project: "TRC", document: "7e9a1c3d-6f8b-4d0e-8c2a-5e7a9c1d3f6b",
+			steps: func(p, d string) []any {
+				return plan(p, d, sql(`insert into artifact_versions (artifact_id, number, markdown) values ('`+d+`', 1, 'Whole, with no form row')`))
+			},
+			trackCountsOff: true,
+			code:           1, says: []string{"the version tables' writes cannot be checked: track_counts is off"},
 		},
 		{
 			name: "a commit whose answer is an error", project: "DFR", document: "6f8d0b2c-5a7e-4c1f-9b6d-8e0f2a4c6d75",
-			steps: append(loadPlanDocument("DFR", "6f8d0b2c-5a7e-4c1f-9b6d-8e0f2a4c6d75"),
-				sql(`insert into load_deferred values (1), (1)`)),
-			code: 3, says: "commit the load: ERROR: duplicate key value violates unique constraint",
+			steps: func(p, d string) []any { return plan(p, d, sql(`insert into load_deferred values (1), (1)`)) },
+			code:  3, says: []string{"commit the load: ERROR: duplicate key value violates unique constraint"},
 		},
 		{
 			name: "a version table named only in a string literal", project: "LIT", document: "7a9e1c3d-6b8f-4d2a-8c7e-9f1a3b5d7e86",
-			steps: append(loadPlanDocument("LIT", "7a9e1c3d-6b8f-4d2a-8c7e-9f1a3b5d7e86"),
-				sql(`update issues set title = 'Where artifact_versions and artifact_version_forms keep each version' where key = 'LIT-1'`),
-				version("7a9e1c3d-6b8f-4d2a-8c7e-9f1a3b5d7e86", 1)),
-			code: 0, says: "load-card-corpus: statements=4 versions=1, in one transaction",
+			steps: func(p, d string) []any {
+				return plan(p, d, sql(`update issues set title = 'Where artifact_versions and artifact_version_forms keep each version' where key = '`+p+`-1'`),
+					version(d, 1))
+			},
+			code: 0, says: []string{"load-card-corpus: statements=4 versions=1, in one transaction"},
 			kept: [3]int{1, 1, 1},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			loadURL := databaseURL
+			if row.loseReplyTo != "" {
+				loadURL = loseReplyTo(t, databaseURL, row.loseReplyTo)
+			}
+			if row.trackCountsOff {
+				var superuser bool
+				if err := database.Pool.QueryRow(ctx, "select rolsuper from pg_roles where rolname = current_user").Scan(&superuser); err != nil {
+					t.Fatalf("read whether the test's login is a superuser: %v", err)
+				}
+				if !superuser {
+					testdb.SkipOutsideCI(t, "the test's login is no superuser, and only a superuser may turn track_counts off")
+				}
+				target, err := url.Parse(loadURL)
+				if err != nil {
+					t.Fatalf("parse the test database's URL: %v", err)
+				}
+				query := target.Query()
+				// No space after -c: pgx reads the + that Encode writes for a space as a +.
+				query.Set("options", "-ctrack_counts=off")
+				target.RawQuery = query.Encode()
+				loadURL = target.String()
+			}
+			// A step that hangs fails the row at this deadline rather than holding the test.
+			rowCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
 			var out, errOut bytes.Buffer
-			code := loadCardCorpus(ctx, []string{writeLoadPlan(t, row.steps)}, databaseURL, &out, &errOut)
+			code := loadCardCorpus(rowCtx, []string{writeLoadPlan(t, row.steps(row.project, row.document))}, loadURL, &out, &errOut)
 			said := out.String() + errOut.String()
-			if code != row.code || !strings.Contains(said, row.says) {
-				t.Fatalf("load-card-corpus exited %d, want %d saying %q:\n%s", code, row.code, row.says, said)
+			if code != row.code {
+				t.Errorf("load-card-corpus exited %d, want %d:\n%s", code, row.code, said)
+			}
+			for _, words := range row.says {
+				if !strings.Contains(said, words) {
+					t.Errorf("load-card-corpus exited %d without saying %q:\n%s", code, words, said)
+				}
 			}
 			var kept [3]int
 			if err := database.Pool.QueryRow(ctx, `
@@ -285,6 +345,128 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			}
 		})
 	}
+}
+
+// loseReplyTo starts a proxy to the Postgres server databaseURL names and answers the URL that
+// reaches the server through it. The proxy passes each connection through, but once a client sends
+// statement in a Parse message, as load-card-corpus sends a plan's statement, it drops what the
+// server sends from then on and, once the server is ready for the next query, so the statement has
+// run, closes the client's connection: the statement takes effect in the server, and its reply is
+// lost.
+func loseReplyTo(t *testing.T, databaseURL, statement string) string {
+	t.Helper()
+	target, err := url.Parse(databaseURL)
+	if err != nil || target.Host == "" {
+		t.Fatalf("the test database's URL names no host to proxy: %v", err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go passLosingReply(client, target.Host, statement)
+		}
+	}()
+	proxied := *target
+	proxied.Host = listener.Addr().String()
+	query := proxied.Query()
+	// The proxy reads the protocol's messages, which TLS would hide.
+	query.Set("sslmode", "disable")
+	proxied.RawQuery = query.Encode()
+	return proxied.String()
+}
+
+// passLosingReply carries one connection of loseReplyTo's proxy between client and the server at
+// address.
+func passLosingReply(client net.Conn, address, statement string) {
+	defer func() { _ = client.Close() }()
+	server, err := net.Dial("tcp", address)
+	if err != nil {
+		return
+	}
+	defer func() { _ = server.Close() }()
+	var losing atomic.Bool
+	answered := make(chan struct{})
+	go func() {
+		// Closing the client once the server's side ends lets a client waiting for the server to
+		// hang up, as pgconn's cancel request does for up to 15 s, see it at once.
+		defer func() {
+			_ = client.Close()
+			close(answered)
+		}()
+		reader := bufio.NewReader(server)
+		for {
+			message, err := readPostgresMessage(reader, true)
+			if err != nil {
+				return
+			}
+			if losing.Load() {
+				if message[0] == 'Z' {
+					return
+				}
+				continue
+			}
+			if _, err := client.Write(message); err != nil {
+				return
+			}
+		}
+	}()
+	reader := bufio.NewReader(client)
+	startup, err := readPostgresMessage(reader, false)
+	if err != nil {
+		return
+	}
+	if _, err := server.Write(startup); err != nil {
+		return
+	}
+	for {
+		message, err := readPostgresMessage(reader, true)
+		if err != nil {
+			return
+		}
+		if message[0] == 'P' {
+			// A Parse message's body is the statement's name and its text, each ended by a zero byte.
+			parts := bytes.SplitN(message[5:], []byte{0}, 3)
+			if len(parts) == 3 && string(parts[1]) == statement {
+				losing.Store(true)
+			}
+		}
+		if _, err := server.Write(message); err != nil {
+			return
+		}
+		if losing.Load() && message[0] == 'S' {
+			<-answered
+			return
+		}
+	}
+}
+
+// readPostgresMessage reads one message of the Postgres protocol: a type byte, where typed, then a
+// length that counts itself, then the body. Only the startup message has no type byte.
+func readPostgresMessage(reader *bufio.Reader, typed bool) ([]byte, error) {
+	head := 4
+	if typed {
+		head = 5
+	}
+	message := make([]byte, head)
+	if _, err := io.ReadFull(reader, message); err != nil {
+		return nil, err
+	}
+	length := binary.BigEndian.Uint32(message[head-4:])
+	if length < 4 {
+		return nil, fmt.Errorf("a message whose length is %d", length)
+	}
+	body := make([]byte, length-4)
+	if _, err := io.ReadFull(reader, body); err != nil {
+		return nil, err
+	}
+	return append(message, body...), nil
 }
 
 func quotedOrNull(text *string) string {
