@@ -69,8 +69,7 @@
  *  OPTIONAL-value option leaves a token that begins with a dash ALONE, which is why `--debug
  *  --ui` opens the UI - and that half is the one that matters here: it is why `--shuffle
  *  --project chromium` names `chromium` to `projectsOnCommandLine`, rather than swallowing the
- *  `--project` and answering that the run names no project
- *  (`e2e/__tests__/projects-on-command-line.test.ts` holds the row). It TAKES a token that does
+ *  `--project` and answering that the run names no project. It TAKES a token that does
  *  not begin with a dash, which is why `--shuffle e2e/claim.e2e.ts` shuffles by that path and
  *  filters no file. That is the half `timingFileWithoutProject` rests on, and the two rows named
  *  above are its evidence. A VARIADIC option (`--project <project-name...>`) behaves as a
