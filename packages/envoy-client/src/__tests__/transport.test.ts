@@ -155,6 +155,36 @@ describe("EnvoyClient", () => {
     });
   });
 
+  test("posts both wire subjects for a configured short team wildcard", async () => {
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.team.bridge", "notifications.team.bridge.>"],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: ["team.bridge.>"],
+      port: 0,
+      title: "Envoy QA",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(recorded.requests).toHaveLength(1);
+    expect(await recorded.requests[0]?.json()).toHaveProperty("topics", [
+      "notifications.team.bridge",
+      "notifications.team.bridge.>",
+    ]);
+  });
+
   test("a subscription without a client instance id carries no client_instance_id", async () => {
     const recorded = recordFetch([
       jsonResponse({

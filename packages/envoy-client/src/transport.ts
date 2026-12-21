@@ -697,12 +697,18 @@ export type UnsubscribeInput = {
  * the listener judges that on a fresh read of the deployed stream's subjects, which a newer build
  * may have widened, and keeps a base nothing captures yet in the session's row and consumer filter
  * with a warning (`registrationTopics` in `stream-topics.ts`).
+ * Configuration readers may keep the user's spelling; validation still checks the wire subject.
  */
-export function expandSubscriptionTopics(topics: readonly string[]): readonly string[] {
+export function expandSubscriptionTopics(
+  topics: readonly string[],
+  options?: { readonly preserveSpelling?: boolean }
+): readonly string[] {
+  const preserveSpelling = options?.preserveSpelling === true;
   const expanded = new Set<string>();
   for (const supplied of topics) {
-    const topic = normalizeSubscriptionTopic(supplied);
-    const base = topic.endsWith(".>") ? topic.slice(0, -2) : undefined;
+    const wireTopic = normalizeSubscriptionTopic(supplied);
+    const topic = preserveSpelling ? supplied : wireTopic;
+    const base = wireTopic.endsWith(".>") ? wireTopic.slice(0, -2) : undefined;
     if (base === undefined || base.includes("*") || base.includes(">")) {
       expanded.add(topic);
       continue;
@@ -713,7 +719,7 @@ export function expandSubscriptionTopics(topics: readonly string[]): readonly st
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );
     }
-    expanded.add(base);
+    expanded.add(preserveSpelling ? supplied.slice(0, -2) : base);
     expanded.add(topic);
   }
   return [...expanded];
