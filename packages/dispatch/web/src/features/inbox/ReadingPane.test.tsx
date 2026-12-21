@@ -4,7 +4,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -17,6 +17,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { myAsksKey } from "../../api/queries";
 import type {
@@ -445,12 +446,14 @@ const EARLIER_APPROVAL = {
 } satisfies NonNullable<NonNullable<InboxRow["approval"]>["approved"]>;
 
 /** Opens the current card's More without toggling it closed on a repeated read. */
-function openHeadMore(): void {
+async function openHeadMore(user?: UserEvent): Promise<void> {
   const button = screen
     .getByTestId("inbox-pane")
     .querySelector<HTMLButtonElement>("[data-ask-more]");
   if (button === null) throw new Error("the card has no More control");
-  if (button.getAttribute("aria-expanded") !== "true") fireEvent.click(button);
+  if (button.getAttribute("aria-expanded") !== "true") {
+    await (user ?? userEvent.setup()).click(button);
+  }
 }
 
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
@@ -465,7 +468,7 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     expect(opened).toEqual(["artifact-1"]);
     // What `surface="pane"` means where the editor is built: no presence, and no edits.
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
-    openHeadMore();
+    await openHeadMore();
     expect(await screen.findByRole("menuitem", { name: "Skip to the answer" })).toBeDefined();
   } finally {
     view.unmount();
@@ -654,7 +657,7 @@ test("an approval marks the version against a baseline answered with no reading"
     expect(marks.text.length).toBeGreaterThan(0);
     expect(drawn[0]).toEqual(marks);
     // The marked blocks are what the head offers to step through.
-    openHeadMore();
+    await openHeadMore();
     expect(await screen.findByRole("menuitem", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
@@ -683,7 +686,7 @@ test("an approval of a document nobody has approved marks nothing and offers no 
     expect(await screen.findByLabelText("Document version 4")).toBeDefined();
     await waitFor(() => expect(screen.queryByText("Loading version…")).not.toBeInTheDocument());
     expect(drawn).toEqual([]);
-    openHeadMore();
+    await openHeadMore();
     expect(screen.queryByRole("menuitem", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -715,7 +718,7 @@ test("an approval whose version drew marks offers Next change", async () => {
   });
 
   try {
-    openHeadMore();
+    await openHeadMore();
     expect(await screen.findByRole("menuitem", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
@@ -740,7 +743,8 @@ test("Next change in the shared head moves the reading column to the marked bloc
       ),
   });
   try {
-    openHeadMore();
+    const user = userEvent.setup();
+    await openHeadMore(user);
     const next = await screen.findByRole("menuitem", { name: "Next change" });
     const column = screen.getByTestId("inbox-pane-scroller");
     const block = column.querySelector(`.${CHANGED_BLOCK_CLASS}`);
@@ -753,7 +757,7 @@ test("Next change in the shared head moves the reading column to the marked bloc
     );
     try {
       column.scrollTop = 10;
-      fireEvent.click(next);
+      await user.click(next);
       expect(column.scrollTop).toBe(110);
     } finally {
       blockRect.mockRestore();
@@ -788,7 +792,7 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
     expect(await screen.findByLabelText("Document version 4")).toBeDefined();
     await waitFor(() => expect(drawn).toHaveLength(1));
     expect(drawn[0]?.text.length).toBeGreaterThan(0);
-    openHeadMore();
+    await openHeadMore();
     expect(screen.queryByRole("menuitem", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -2404,8 +2408,11 @@ test("a project document's head names the project and the document, and opens it
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes#b-rollout")
+    await waitFor(async () =>
+      expect(await openPage()).toHaveAttribute(
+        "href",
+        "/projects/CORE/documents/design-notes#b-rollout"
+      )
     );
   } finally {
     view.unmount();
@@ -2418,13 +2425,13 @@ test("a project document's head names the project and the document, and opens it
 // ---------------------------------------------------------------------------------------------
 
 /** The head's **Open page**, reached through More when the card owns it. */
-function openPage(): HTMLElement {
+async function openPage(user?: UserEvent): Promise<HTMLElement> {
   const pane = screen.getByTestId("inbox-pane");
   const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
   if (head?.querySelector("[data-ask-more-menu] a") == null) {
     return within(pane).getByRole("link", { name: "Open page" });
   }
-  openHeadMore();
+  await openHeadMore(user);
   return within(head).getByRole("menuitem", { name: "Open page" });
 }
 
@@ -2507,8 +2514,8 @@ test("Open page of a decision block in a second document opens that document at 
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
+    await waitFor(async () =>
+      expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
     );
   } finally {
     view.unmount();
@@ -2526,13 +2533,14 @@ test("Open page of a decision block in a second document opens that document at 
     // The document is read and its room is open; the room has not synced, so the editor has
     // drawn no block and the heading above `ship_it` is not found yet.
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
   }
 });
 
-test("Open page of a decision block in a second document opens that document at the block before the column settles on it", () => {
+test("Open page of a decision block in a second document opens that document at the block before the column settles on it", async () => {
+  jest.useFakeTimers();
   const { opened, view } = renderPane({
     ask: talkDecisionAsk(),
     createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
@@ -2542,8 +2550,13 @@ test("Open page of a decision block in a second document opens that document at 
   try {
     // The first draw, before the settle: the column has opened no room yet.
     expect(opened).toEqual([]);
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage(userOnFakeClock())).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit"
+    );
+    expect(opened).toEqual([]);
   } finally {
+    realClock();
     view.unmount();
   }
 });
@@ -2557,8 +2570,8 @@ test("Open page of a decision block in the spec opens the spec at its section he
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
+    await waitFor(async () =>
+      expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
     );
   } finally {
     view.unmount();
@@ -2574,7 +2587,7 @@ test("Open page of a decision block with no heading above it in a second documen
 
   try {
     await drawnAt(runtime, "ship_it");
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
   }
@@ -2586,7 +2599,7 @@ test("Open page of a decision block in a second document the column cannot read 
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
   }
@@ -2597,7 +2610,7 @@ test("Open page of an approval request for a second document opens that document
 
   try {
     await screen.findByTestId("inbox-pane");
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md");
   } finally {
     view.unmount();
   }
@@ -2608,7 +2621,7 @@ test("Open page of an approval request for the spec opens the spec, with no frag
 
   try {
     await screen.findByTestId("inbox-pane");
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/spec");
   } finally {
     view.unmount();
   }
@@ -2624,7 +2637,7 @@ test("Open page of a question on text quoted from a second document opens that d
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-quoted");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-quoted");
   } finally {
     view.unmount();
   }
@@ -2640,7 +2653,7 @@ test("Open page of a question on text quoted from the spec opens the spec at the
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-quoted");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-quoted");
   } finally {
     view.unmount();
   }
@@ -2656,7 +2669,7 @@ test("Open page of a question on a quote that names no block opens the quoted do
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md");
   } finally {
     view.unmount();
   }
@@ -2667,7 +2680,7 @@ test("Open page of a question in no document opens the issue page", async () => 
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1");
   } finally {
     view.unmount();
   }
@@ -2678,7 +2691,7 @@ test("Open page of a decision block whose row names no document opens the issue 
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1");
   } finally {
     view.unmount();
   }
@@ -2689,7 +2702,7 @@ test("Open page of a question on quoted text whose row names no document opens t
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1");
   } finally {
     view.unmount();
   }
@@ -2701,7 +2714,7 @@ test("Open page of an approval request whose row names no document opens the iss
   try {
     // `getArtifact` is refused by default, so the column falls back to the card.
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1");
   } finally {
     view.unmount();
   }
@@ -2714,7 +2727,7 @@ test("Open page of an approval request for a project document opens the document
 
   try {
     await screen.findByTestId("inbox-pane");
-    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes");
+    expect(await openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes");
   } finally {
     view.unmount();
   }
@@ -2731,7 +2744,7 @@ test("Open page of a question on text quoted from a project document opens the d
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes#b-quoted");
+    expect(await openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes#b-quoted");
   } finally {
     view.unmount();
   }
@@ -2742,7 +2755,7 @@ test("Open page of a question in a project document with no block and no quote o
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes");
+    expect(await openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes");
   } finally {
     view.unmount();
   }
@@ -2758,11 +2771,11 @@ test("Open page of a decision block's Reply thread in a second document opens th
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
+    await waitFor(async () =>
+      expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
     );
     // The link `o` follows on a thread row (`Inbox.tsx`).
-    expect(openPage()).toHaveAttribute("data-inbox-owner");
+    expect(await openPage()).toHaveAttribute("data-inbox-owner");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2779,8 +2792,8 @@ test("Open page of a decision block's Reply thread in the spec opens the spec at
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
+    await waitFor(async () =>
+      expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
     );
   } finally {
     view.unmount();
@@ -2798,7 +2811,7 @@ test("Open page of a decision block's Reply thread with no heading above it in a
 
   try {
     await drawnAt(runtime, "ship_it");
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2816,7 +2829,7 @@ test("Open page of a decision block's Reply thread opens its document at the blo
   try {
     // The room is open and has not synced, so the editor has drawn no block.
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2835,7 +2848,7 @@ test("Open page of a decision block's Reply thread whose document cannot be read
         screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")
       ).not.toBeNull()
     );
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2850,7 +2863,7 @@ test("Open page of a decision block's Reply thread opens the thread's own page w
 
   try {
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2863,7 +2876,7 @@ test("Open page of a decision block's Reply thread opens the thread's own page w
 
   try {
     await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a"));
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2900,8 +2913,8 @@ test("Open page of a decision block's Reply thread in a project document opens t
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute(
+    await waitFor(async () =>
+      expect(await openPage()).toHaveAttribute(
         "href",
         "/projects/CORE/documents/design-notes?ask=ask-a#b-rollout"
       )
@@ -2919,7 +2932,7 @@ test("Open page of an approval request's Reply thread opens the thread's own pag
 
   try {
     await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2936,7 +2949,7 @@ test("Open page of the Reply thread of a question on quoted text opens the threa
 
   try {
     await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2950,7 +2963,7 @@ test("Open page of the Reply thread of a question in no document opens the threa
 
   try {
     await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2978,8 +2991,8 @@ test("Open page of a comment thread anchored in a project document opens the thr
 
   try {
     await drawnAt(runtime, "b-1");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute(
+    await waitFor(async () =>
+      expect(await openPage()).toHaveAttribute(
         "href",
         "/projects/CORE/documents/spec?comment=comment-1#b-rollout"
       )
@@ -2996,7 +3009,7 @@ test("a document that cannot be read falls back to the card, with Open page at t
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toBeDefined();
+    expect(await openPage()).toBeDefined();
     // Never the document page's own repair or rebuild prompt: the column opened no document.
     expect(opened).toEqual([]);
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
@@ -3022,7 +3035,7 @@ test("a document the editor is refused admission to leaves the column on the car
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(openPage()).toBeDefined();
+    expect(await openPage()).toBeDefined();
     expect(
       screen.queryByText(/Upload markdown to replace and repair this document/)
     ).not.toBeInTheDocument();
@@ -3167,7 +3180,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
     // The head names the owner and opens the thread's own page.
     const pane = screen.getByTestId("inbox-pane");
     expect(within(pane).getByText("CORE-1")).toBeTruthy();
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
     await waitFor(() => expect(listComments).toHaveBeenCalled());
   } finally {
     view.unmount();
@@ -3226,7 +3239,7 @@ test("an issue message conversation reads the issue's messages", async () => {
   );
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
+    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
     await waitFor(() =>
       expect(listIssueMessages.mock.calls.map(([key]) => key)).toContain("CORE-1")
     );
@@ -3246,7 +3259,7 @@ test("an Agent row shows the session's name and reads that session's messages", 
     expect(within(pane).getByText("Planner")).toBeTruthy();
     // An Agent row has no reference, so the head draws no copy control at all.
     expect(pane.querySelector("[data-copy-ref]")).toBeNull();
-    expect(openPage()).toHaveAttribute("href", "/agents/planner/live");
+    expect(await openPage()).toHaveAttribute("href", "/agents/planner/live");
     await waitFor(() =>
       expect(listAgentMessages.mock.calls.map(([id]) => id)).toContain("planner")
     );
@@ -3317,7 +3330,10 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(body).toHaveAttribute("data-inbox-pane-body", "document");
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
-    expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
+    expect(await openPage(userOnFakeClock())).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/spec?comment=comment-1"
+    );
     // Nothing opened the document: an anchor nothing can be placed at opens no room.
     await tick(DOCUMENT_SETTLE_MS * 2);
     expect(runtime.connections).toHaveLength(0);
