@@ -493,7 +493,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	}
 	told := noReaderNoticesTold(t, rig, publisher)
 	for _, notice := range told {
-		for _, want := range []string{rig.issue.Key, readerPod, idleRigUnpushed.Head, "one commit on a working copy or a bookmark that origin does not hold",
+		for _, want := range []string{rig.issue.Key, readerPod, idleRigUnpushed.Head, "one commit that origin does not hold",
 			"No role shim of this pod was asked", "did not say in its hello that it reads a workspace"} {
 			if !strings.Contains(notice.Reason, want) {
 				t.Fatalf("the notice reads %q, want it to say %q", notice.Reason, want)

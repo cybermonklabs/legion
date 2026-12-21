@@ -150,9 +150,9 @@ func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, all
 // the disk's word, so a refusal answered as an empty read would have the disk deleted. The read
 // through the pod's launcher (Runtime.launcherWorkspaceWork, PodWorkspaceWork's read of the pod it
 // chose) answers the launcher's refusal as an error that says the launcher refused and gives its
-// reason, and names the pod on its empty answer too. An all-head read whose reply does not affirm
-// that scope, as an older launcher's does not, is an error too, which says so. The controls are a
-// launcher that read one commit, for each scope, whose answer is that work in that pod.
+// reason, and names the pod on its empty answer too. An all-head read whose reply affirms only
+// ordinary side-head coverage is an error too. The controls are a launcher that read one commit,
+// for each scope, whose answer is that work in that pod.
 func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -165,7 +165,7 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	}{
 		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, false, []string{"the launcher refused", "the working copy is stale"}},
 		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, false, nil},
-		{"an_older_launcher_did_not_read_every_head", shimwire.WorkspaceWorkResult{OK: true, Head: commit}, true, []string{"did not affirm"}},
+		{"a_launcher_affirmed_only_ordinary_scope", shimwire.WorkspaceWorkResult{OK: true, Head: commit, SideHeads: true}, true, []string{"did not affirm"}},
 		{"control:_an_all_head_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}, AllHeads: true}, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,8 +286,14 @@ func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 						return
 					}
 					reply := shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head}
-					if allHeads && affirm {
-						reply.AllHeads, reply.Count, reply.Commits = true, 1, []string{head}
+					if allHeads {
+						if affirm {
+							reply.AllHeads, reply.Count, reply.Commits = true, 1, []string{head}
+						} else {
+							// This reply proves ordinary side-head coverage, but not the
+							// all-head scope the fallback asked for.
+							reply.SideHeads = true
+						}
 					}
 					if err := writer.WriteFrame(reply); err != nil {
 						answered <- err
@@ -303,11 +309,11 @@ func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 				t.Fatalf("the launcher answered: %v", sent)
 			}
 			if affirm {
-				if err != nil || !work.HoldsWork() || work.PodUID != "pod-a" {
-					t.Fatalf("the all-head read = %+v, %v; want the side head in pod-a", work, err)
+				if err != nil || work.PodUID != "pod-a" || work.Head != head || work.Count != 1 || !slices.Equal(work.Commits, []string{head}) {
+					t.Fatalf("the all-head read = %+v, %v; want commit %s in pod-a", work, err, head)
 				}
-			} else if err == nil {
-				t.Fatalf("the launcher did not affirm its all-head read, but answered %+v", work)
+			} else if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) {
+				t.Fatalf("the launcher did not affirm its all-head read, but answered %+v, %v; want an ordinary failed read", work, err)
 			}
 		})
 	}

@@ -53,7 +53,7 @@ A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds wh
 A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
 The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.
-The launcher reads every visible jj commit and every Git ref outside jj's own of the disk, and not only the work under a working copy or a bookmark ([Pausing a project](pausing-a-project.md#pausing-a-project) says what that read counts).
+The launcher reads every visible jj commit and every Git ref outside jj's own of the disk, not only the work the ordinary workspace read counts ([Pausing a project](pausing-a-project.md#pausing-a-project) says what that read counts).
 A launcher that cannot make that read, as on an older worker image, keeps the pod as one that could not read the disk (`unowned_workspace_unread`).
 For launchers that do not support the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
@@ -394,19 +394,19 @@ The claim records which agent its session is (`supervise.Claim.SessionAgent`), s
 A start the daemon queues for a child's own architect does as the first does too: the child's first phase start queues one, and each later phase start of the child queues one for an architect that failed, the move into `accepting` among them (`childArchitectStart` and `reviveArchitect`, `internal/workflow`).
 Such a release arms no backstop, and it leaves the issue's wake marks and the open backstops of an earlier release as it found them.
 
-What the read counts is every commit under a working copy, a local bookmark or a side head the clone made that no remote branch or tag reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
+What the read counts is every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
 A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
-A commit with no change and no description counts for nothing, and so does a commit that a remote branch or tag reaches:
+A commit with no change and no description counts for nothing, and so does a commit that a branch or tag on origin reaches:
 it is on GitHub, and the next pod's workspace fetch brings it back.
 So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), and `main`'s commits newer than the issue's branch read as nothing unpushed.
-A commit that a fetch left visible after the remote rewrote or deleted its branch does not count either: origin's branch reached it when the fetch brought it in, and it may be another issue's or person's work, so a release can take it.
+An otherwise-unreferenced commit that an origin fetch left visible after origin rewrote or deleted its branch does not count: origin's branch reached it when the fetch brought it in, and it may be another issue's or person's work, so a release can take it.
 An older pod's reader can answer the ordinary read without counting side heads.
 When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
 That read also counts commits a fetch left visible, so it can keep a pod for those commits.
-If the launcher cannot affirm the all-head read, the read fails and the release keeps the pod.
+If the launcher cannot affirm the all-head read, the read fails. A release that would delete the disk keeps the pod, while a release that retains its volume follows the retained-volume rule described above.
 jj alone can be wrong about which commits a remote branch reaches: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it.
 A role's `git fetch --depth=1 origin main` in the pod's whole clone writes `main`'s new tip into `.git/shallow`, and jj then reads every older commit of `main` as one no remote branch reaches; Legion's own fetches ask for no depth.
-So where jj lists work, the read also asks Git, which reads each commit's parents from the commit itself, and leaves out each listed commit that a remote branch, a tag or a merged head reaches in Git (`lessGitReaches`, `internal/workspace/work.go`).
+So where jj lists work, the read also asks Git, which reads each commit's parents from the commit itself, and leaves out each listed commit that an origin branch, an origin tag or a merged head reaches in Git (`lessGitReaches`, `internal/workspace/work.go`). The read asks jj for the origin tag targets and fails if that query fails; a local tag alone does not prove that origin holds its target.
 Where the clone has a `.git/shallow` and work is still listed, the read checks that Git holds the whole history `origin`'s refs reach; where Git lacks part of it, the read fails, naming `git fetch --unshallow origin` in the clone, and the release declines as for any read that failed (`historyWhole`).
 The wake task of a release and the plugin's recreated-workspace notice say so in the same words (`internal/workflow/workspace-after-release.txt`).
 The daemon sends the read the final head of each of the issue's merged pull requests that the issue's record names (`store.Store.MergedHeads`): the merge snapshot's head, the head a start of a next change was written with, in a queued start or in a claim's pending task, and the head of each task's pull request that merged.

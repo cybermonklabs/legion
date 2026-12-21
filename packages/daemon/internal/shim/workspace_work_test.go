@@ -145,6 +145,19 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			}
 			return nil
 		}},
+		{name: "15 an imported local tag later deleted leaves its side head as work", make: func(f *workFixture) []string {
+			tree := f.git(f.clone, "rev-parse", "main^{tree}")
+			head := f.git(f.clone, "commit-tree", tree, "-p", "main", "-m", "local imported work")
+			f.git(f.clone, "tag", "local-temporary", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.git(f.clone, "tag", "-d", "local-temporary")
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.requireVisibleHead(head, "the commit the local tag left")
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only commit %s: %q", head, got)
+			}
+			return []string{head}
+		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			f := newWorkFixture(t)

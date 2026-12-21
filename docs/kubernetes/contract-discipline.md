@@ -183,13 +183,13 @@ A built-in reviewer whose recorded plugin contract equals this daemon's uses tha
 Each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) uses its own shim's answer directly, regardless of its recorded contract.
 A legacy or unrecorded-contract built-in reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
 If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
-A work-bearing or failed shim read returns directly.
+A work-bearing shim answer, or a failure other than missing side-head affirmation, returns directly.
 
 The launcher also reads the issue workspace when no role process runs there.
 When an older shim or launcher answers clean without affirming that its read counts side heads, the daemon asks the same pod's launcher for its all-head read.
 An all-head reply must affirm that scope.
 If no launcher can make it, the read fails rather than proving the disk clean; a partial read is not a no-reader decline and cannot be confirmed away.
-The all-head fallback also counts commits a fetch left visible, so it can keep a pod for those commits until the pod has a current reader.
+The all-head fallback also counts commits a fetch left visible, so it can keep a pod for those commits.
 The launcher read covers the other roles' private paths and the retired review-clone root.
 In a gVisor pod the read uses its own user, mount, PID and IPC namespaces.
 In a microVM pod it keeps the container's `/proc`, as the role does, and the launcher clears the read's user namespace when it ends ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).

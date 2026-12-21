@@ -2744,9 +2744,9 @@ func (s *supervision) useRoundConfirmation(ctx context.Context, issue, round str
 // the pod can go (workspaceRead.authorized), and nil otherwise: the check both last words make
 // under the pod's launch turn (replacementDue, issueReplacementDue), over the holds read again under
 // that turn (clockWithHoldsNow). A read of the ordinary scope, which a round makes where the holds
-// the replacement read before the turn showed no unused pod (replaceForRound), counts only the
-// commits a working copy or a bookmark reaches, so it is refused here as a read that found work
-// is, whatever confirmation it carries.
+// the replacement read before the turn showed no unused pod (replaceForRound), does not count every
+// visible or Git-referenced commit, so it is refused here as a read that found work is, whatever
+// confirmation it carries.
 func unusedDiskRefusal(issue string, clock roundClock, read workspaceRead) error {
 	if clock.holds.unused() && (!read.allHeads || !read.authorized()) {
 		return fmt.Errorf("%w: the unused post-pause disk of %s needs an all-head clean read, or a person's confirmation over an all-head read that found no reader", errReplacementNotDue, issue)

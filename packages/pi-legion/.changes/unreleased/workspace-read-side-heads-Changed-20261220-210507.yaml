@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
-  The notice a resumed worker gets when its workspace was recreated says that the idle release does
-  not take a pod whose workspace holds a commit on a working copy, a bookmark or a side head left
-  with `jj new` that no remote branch or tag holds, and that a commit a fetch left visible after
-  the remote rewrote or deleted its branch may not be kept, in the daemon's own words.
+  The notice a resumed worker gets when its workspace was recreated says the workspace read
+  protects an unpushed local tag or locally made side head when the release would delete the disk,
+  while a commit an origin fetch left visible may not be kept, in the daemon's own words.
 time: 2026-12-20T21:05:07Z
 custom:
   Issue: workspace-read-side-heads

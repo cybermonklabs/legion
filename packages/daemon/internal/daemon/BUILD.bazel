@@ -154,7 +154,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
-    "//packages/pi-shared:src/workspace-recreated.ts",  # keep
 ] + _ENVOY_BINARIES
 
 go_test(
