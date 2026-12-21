@@ -36,7 +36,19 @@ set -uo pipefail
 selected_labels() {
   LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
 }
-# Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and runs nothing.
+# browser_runtime_inputs <launcher's script text> <rc>: from the tree's root, write the browser
+# identities to <rc> with the tree's own dispatch-browser-runtime-inputs.sh, or with the
+# launcher's copy where the tree predates the script, as a compatible commit can.
+browser_runtime_inputs() {
+  local own=.github/scripts/dispatch-browser-runtime-inputs.sh
+  if [ -f "$own" ]; then
+    bash "$own" --bazelrc "$2"
+  else
+    bash -c "$1" dispatch-browser-runtime-inputs.sh --bazelrc "$2"
+  fi
+}
+# Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and
+# browser_runtime_inputs and runs nothing.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
 browser_inputs_from_launcher=${2:-}
@@ -240,13 +252,8 @@ if [ -s "$labels" ]; then
     && bun packages/contracts/scripts/gen-api.ts >> "$W/prepare.log" 2>&1 \
     && (cd packages/contracts && bun run build:dispatch) >> "$W/prepare.log" 2>&1 \
     || { tail -n 60 "$W/prepare.log"; fail_setup "the browser preparation failed"; }
-  browser_inputs=.github/scripts/dispatch-browser-runtime-inputs.sh
-  if [ -f "$browser_inputs" ]; then
-    bash "$browser_inputs" --bazelrc "$W/runtime.bazelrc"
-  else
-    # A compatible commit can predate the shared script.
-    bash -c "$browser_inputs_from_launcher" dispatch-browser-runtime-inputs.sh --bazelrc "$W/runtime.bazelrc"
-  fi > "$W/runtime.log" 2>&1 || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
+  browser_runtime_inputs "$browser_inputs_from_launcher" "$W/runtime.bazelrc" > "$W/runtime.log" 2>&1 \
+    || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
   space "before the test run"
 

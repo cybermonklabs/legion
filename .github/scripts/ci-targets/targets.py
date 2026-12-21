@@ -622,7 +622,11 @@ def runtime_key_options_changed(base, paths):
     """Whether changed CI execution inputs can alter a leg's runtime Bazel options."""
     identity_sources = ("tools/bazelci/cmd/runtime-inputs/", "tools/bazelci/runtimeinputs/",
                         "tools/bazelci/inputidentity/")
-    if any(path.startswith(identity_sources) and not path.endswith("_test.go") for path in paths):
+    # The browser runtime script writes the browser identities, so an edit of any of its lines can
+    # change their values, as an edit of their Go producer can; the scan below reads only writer lines.
+    identity_scripts = {".github/scripts/dispatch-browser-runtime-inputs.sh"}
+    if any((path.startswith(identity_sources) and not path.endswith("_test.go")) or path in identity_scripts
+           for path in paths):
         return True
     if not paths:
         return False
