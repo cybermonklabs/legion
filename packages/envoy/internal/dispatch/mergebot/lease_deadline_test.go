@@ -72,7 +72,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
 	t.Run("control", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		r.b.Writes = leaseBoundWrites{g}
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if heads := standing(g); len(heads) != 0 || !landed(t, r) {
 			t.Fatalf("with the whole lease: successes standing on unmerged heads %v, staging=%+v calls=%v", heads, r.first(t), g.calls)
 		}
@@ -118,7 +118,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
 			t.Fatalf("with 20 s of the lease left the bot journalled %d units, posted %v and merged %v", rows, g.posts(), g.merges())
 		}
 		r.b.WindowLease = lease
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if !landed(t, r) {
 			t.Fatalf("with the whole lease: staging=%+v calls=%v", r.first(t), g.calls)
 		}
@@ -131,7 +131,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
 func TestMergeBotJustInTimeCheckMintsTheMergeCredentialBeforeItsPost(t *testing.T) {
 	t.Run("before each unit's post", func(t *testing.T) {
 		r, g := newLandingRig(t)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if !landed(t, r) {
 			t.Fatalf("the group did not land: staging=%+v calls=%v", r.first(t), g.calls)
 		}

@@ -66,6 +66,9 @@ func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testin
 						}
 						now.set(botPassAt.Add(time.Second))
 						in.Snapshot.BaseSHA = "next-base"
+						for i := range in.Snapshot.PullRequests {
+							in.Snapshot.PullRequests[i].GitHubReadiness.Base = in.Snapshot.BaseSHA
+						}
 					}
 					deliverEvaluation(t, pool, bot, botRepo, in.Snapshot, in.Evaluation)
 					bot.Step(t.Context())

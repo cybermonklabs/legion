@@ -33,7 +33,7 @@ func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 // A landing land finished stays landed through drain and off.
 func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 	r, g := newLandingRig(t)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	if !landed(t, r) {
 		t.Fatalf("control: land did not land the group: merges=%v staging=%+v", g.merges(), r.first(t))
 	}
@@ -123,7 +123,7 @@ func TestMergeBotLandStagesAgainWhatPassedInDrain(t *testing.T) {
 func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 4
-	r.step(t)
+	r.landSteps(t, g, 2)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("setup merges = %v", got)
 	}

@@ -59,7 +59,7 @@ func TestStagingPermanentBuildFailureEndsAtTheDatabaseBound(t *testing.T) {
 				refusal = &conflicts.StaleStackError{Number: 999}
 			}
 			r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, err: refusal}
-			r.b.Now = func() time.Time { t.Fatal("stall timeout read the pod clock"); return time.Time{} }
+			r.freezeReadinessClock()
 			r.step(t)
 			if r.first(t).Verdict != "" {
 				t.Fatal("a young failed build ended before its bound")
@@ -103,7 +103,7 @@ func TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp(t *testing.T) {
 	r := newStagingRig(t)
 	r.g.jobs[100] = redStagingJobs()
 	r.b.StagingGitHub = unreadableStagingCause{r.g}
-	r.b.Now = func() time.Time { t.Fatal("completed-run bound read the pod clock"); return time.Time{} }
+	r.freezeReadinessClock()
 	r.step(t)
 	if s := r.first(t); s.Verdict != "" || s.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("completion was not preserved before the evidence error: %+v", s)

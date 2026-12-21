@@ -109,8 +109,6 @@ func requireDesignGateCheck(r *stagingRig, check string) {
 	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), check)
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
-		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), check)
-		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), check)
 		o := pr.GitHubReadiness
 		o.Rules.Required = append(o.Rules.Required, check)
 		o.Rules.Checks.CheckApps[check] = []int64{5341305}
@@ -288,8 +286,7 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 
 func recheckGroup(t *testing.T, r *stagingRig) {
 	t.Helper()
-	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+	r.evaluate(r.b)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
 		t.Fatalf("recording the group failed: %s", r.logs.String())
 	}

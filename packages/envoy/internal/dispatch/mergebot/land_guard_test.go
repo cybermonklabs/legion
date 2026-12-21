@@ -38,7 +38,7 @@ func recordedWaits(t *testing.T, r *stagingRig) mergebot.LandingWait {
 // stays in flight, and the group the bot records says ruleset_not_cut_over. Each case's head-3
 // holds a success the journal does not hold, which the start sweep posts failure on once it may.
 // Once the rules are cut over, the same staging lands, and the next group waits for nothing. The
-// control, with the rules cut over from the first step, lands at once.
+// control, with the rules cut over from the first step, lands with fresh observations at each base.
 func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T) {
 	cutOverBut := func(edit func(*mergewindow.BranchRules)) mergewindow.BranchRules {
 		rules := cutOverRules()
@@ -64,6 +64,9 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		{"a merge_queue rule", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeQueue = true })},
 		{"no merge-bot", cutOverBut(func(r *mergewindow.BranchRules) { delete(r.CheckApps, mergewindow.BotCheckRunName) })},
 		{"merge-bot from another App", cutOverBut(func(r *mergewindow.BranchRules) { r.CheckApps[mergewindow.BotCheckRunName] = []int64{actionsApp} })},
+		{"merge-bot from both this App and another", cutOverBut(func(r *mergewindow.BranchRules) {
+			r.CheckApps[mergewindow.BotCheckRunName] = []int64{mergebot.MergeBotApp, actionsApp}
+		})},
 		{"rules not read", mergewindow.BranchRules{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -82,7 +85,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 				t.Fatalf("the group says it waits for %q, want %q", waits, mergebot.WaitsRulesetNotCutOver)
 			}
 			r.readiness.Snapshot.Rules = cutOverRules()
-			r.step(t)
+			r.landSteps(t, g, 4)
 			lands(t, r, g)
 		})
 	}
@@ -124,7 +127,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 				t.Fatalf("the passed staging left flight: staging=%+v failure=%q logs=%s", s, landingFailure(t, r), r.logs.String())
 			}
 			r.readiness.Snapshot.Rules = cutOverRules()
-			r.step(t)
+			r.landSteps(t, g, 4)
 			lands(t, r, g)
 		})
 	}
@@ -132,7 +135,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		r, g := newLandingRig(t)
 		g.checks["head-3"] = "success"
 		r.readiness.Snapshot.Rules = cutOverRules()
-		r.step(t)
+		r.landSteps(t, g, 4)
 		lands(t, r, g)
 	})
 }

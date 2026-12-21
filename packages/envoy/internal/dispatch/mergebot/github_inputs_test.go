@@ -165,12 +165,7 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 	if failure := landingFailure(t, r); failure != "" {
 		t.Fatalf("a stale read must wait, not reject the landing: %s", failure)
 	}
-	s := &r.readiness.Snapshot
-	s.BaseSHA = g.main
-	for i := range s.PullRequests {
-		setStagingGitHubInputs(&s.PullRequests[i], s.BaseSHA)
-	}
-	r.step(t)
+	r.landSteps(t, g, 1)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("a fresh read did not allow the next unit: merges=%v", got)
 	}

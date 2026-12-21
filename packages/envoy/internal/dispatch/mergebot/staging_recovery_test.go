@@ -280,7 +280,7 @@ func TestMergeBotRecoveryNoRunWithinTheGraceIsAStartCancel(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.noRuns = true
-	r.b.Now = func() time.Time { t.Fatal("recovery read the pod clock"); return time.Time{} }
+	r.freezeReadinessClock()
 	r.step(t)
 	if s := r.first(t); len(s.Cancels) != 0 || len(s.Pushes) != 1 {
 		t.Fatalf("start was cancelled before the database grace: %+v", s)

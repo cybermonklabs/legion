@@ -32,7 +32,10 @@ func TestWindowAndBotShareObservedCheckPolicyAcrossModes(t *testing.T) {
 				setRequiredGitHubCheck(&low, check, "SUCCESS")
 				in := botInput([]mergewindow.PullRequest{high, low}, 4)
 				in.Mode = mode
-				in.Snapshot.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Bot: mode != mergebot.ModeOff}
+				in.Snapshot.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Check: mergewindow.CheckRunName}
+				if mode != mergebot.ModeOff {
+					in.Snapshot.Producer.Check, in.Snapshot.Producer.Bot = mergewindow.BotCheckRunName, true
+				}
 				requireLowerFree(t, in.Snapshot)
 				bot := mergebot.Build(in)
 				if !slices.ContainsFunc(bot.LeftOut, func(left mergebot.LeftOut) bool {

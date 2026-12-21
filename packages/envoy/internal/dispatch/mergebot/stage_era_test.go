@@ -60,9 +60,7 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 			r.g.mu.Lock()
 			delete(r.g.jobs, 100)
 			r.g.mu.Unlock()
-			for range 4 {
-				r.step(t)
-			}
+			r.landSteps(t, g, 4)
 
 			all := r.all(t)
 			if len(all) != 2 {
