@@ -8,6 +8,7 @@ import type {
 } from "../../api/types";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
+import { notDueAtEveryHead } from "./check-facts";
 import type { CheckState, StatementState } from "./page-words";
 
 /**
@@ -143,14 +144,16 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
 }
 
 /** What a check's state is read from: the server's answer over its results, the results
- *  themselves, and what the check reads and when it runs (`subject`, `when`), which say whether
- *  that answer is read against its program's current deploy (`readsTheLiveDeploy`). The page
- *  passes the check's own `CheckBlock`, which carries all of them. `when` is required, as the API
- *  types declare it, so no caller can leave it out and have a check of the live deploy read as a
- *  check of the code; `subject` is optional there, as here. `pass_stands` is declared required by
+ *  themselves, what the check reads and when it runs (`subject`, `when`), which say whether
+ *  that answer is read against its program's current deploy (`readsTheLiveDeploy`), and the read
+ *  of a Bazel target's reports at a head (`ci`), which says whether the target is due there. The
+ *  page passes the check's own `CheckBlock`, which carries all of them. `when` is required, as the
+ *  API types declare it, so no caller can leave it out and have a check of the live deploy read as
+ *  a check of the code; `subject` is optional there, as here. `pass_stands` is declared required by
  *  the API types and is missing from what the deployed server sends, so it is optional here and
  *  the page reads a payload without it rather than throwing over the whole issue page. */
 export type CheckStateReads = Pick<CheckBlock, "results" | "when"> & {
+  readonly ci?: CheckBlock["ci"];
   readonly pass_stands?: CheckBlock["pass_stands"];
   readonly subject?: CheckBlock["subject"];
 };
@@ -195,6 +198,11 @@ export interface CheckStanding {
  *   check of that repository alone: it waits only while such a pull request is open in that
  *   repository, and the server compares it only with that repository's heads. No result decides
  *   its state, so it reads neither Passed nor Failed.
+ * - **Not due at this head:** A check a Bazel target proves, whose target the pull request's run
+ *   did not select at the head the server read (`ci.case` is `target_not_selected`). The server
+ *   answers yes there with no result, since the merge group's run decides the check, so that yes
+ *   is read as no pass: a target no run tested never reads Passed, whatever result an older head
+ *   derived.
  *
  * **A due check that reads the live deploy is the server's answer alone, but for an answer of
  * `no` for no result.** A check of production or of the graph, run after the merge or on the
@@ -237,6 +245,7 @@ export interface CheckStanding {
  */
 export function checkStanding(check: CheckStateReads): CheckStanding {
   if (check.pass_stands?.reason === "not_yet_due") return { state: "not-yet-due" };
+  if (notDueAtEveryHead(check)) return { state: "not-due" };
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }

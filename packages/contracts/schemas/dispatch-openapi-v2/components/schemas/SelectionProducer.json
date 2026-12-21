@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "check_run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "job": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "check_run_id"
+  ],
+  "type": "object"
+}

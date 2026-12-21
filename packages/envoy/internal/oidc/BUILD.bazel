@@ -7,6 +7,7 @@ go_library(
         "clientcheck.go",
         "codeflow.go",
         "discovery.go",
+        "github.go",
         "google.go",
         "iap.go",
         "issuers.go",
@@ -70,4 +71,15 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# envoy-client's dispatch-job-result.test.ts holds its copies of the verifier's two waits for an
+# issuer, discoveryAttemptTimeout and DefaultKeysFetchTimeout, to these sources.
+# keep
+exports_files(
+    [
+        "discovery.go",
+        "keys.go",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )

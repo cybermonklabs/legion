@@ -80,6 +80,7 @@ import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import {
   NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_DUE_LABEL,
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
 } from "./check-facts";
@@ -199,6 +200,10 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   check: {
     failed: "Failed",
     "no-result": "No result",
+    /** A Bazel target the pull request's run did not select at the head the server read: the
+     *  server answers yes there with no result, since the merge group's run decides the check, so
+     *  the check reads neither Passed nor No result. */
+    "not-due": NOT_DUE_LABEL,
     "not-yet-due": NOT_YET_DUE_LABEL,
     /** The newest result that stands does not stand at the commit the server names for the
      *  check: it was recorded against another commit, or against an older wording of the
@@ -1298,6 +1303,9 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
+  ci_target: "Bazel target",
+  ci_test: "test case",
+  ci_config: "configuration",
   /** The GitHub repository, as `owner/repo`, at whose pull request heads a check is read
    *  (`ci_repo`, read from block schema version 14 and created from version 19). */
   ci_repo: "CI repository",
@@ -1485,6 +1493,7 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     check: {
       failed: "check-failed",
       "no-result": "check-no-result",
+      "not-due": "check-not-due",
       "not-yet-due": "check-not-yet-due",
       older: "check-older",
       passed: "check-passed",

@@ -253,6 +253,15 @@ func v2BodyBytes(r *http.Request) []byte {
 	return decoded.raw
 }
 
+// v2BodyMembers returns the decoder's top-level JSON members. Callers must not mutate the map.
+func v2BodyMembers(r *http.Request) map[string]json.RawMessage {
+	decoded, ok := decodedV2(r)
+	if !ok || !decoded.bodyRead {
+		panic(fmt.Sprintf("v2BodyMembers: the decoder read no body of %s %s", r.Method, r.Pattern))
+	}
+	return decoded.members
+}
+
 // v2Upload is the file part of an upload to a route the decoder reads, and nil for an upload sent
 // as the JSON object its row's Body.Type describes, or a multipart upload with no file part. Its
 // declared fields are v2Body's.

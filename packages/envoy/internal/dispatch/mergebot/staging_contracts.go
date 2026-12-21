@@ -17,6 +17,7 @@ type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
+	// RunJobs returns its attempt's jobs in a slice the caller may compact.
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	ExecutedTargets(context.Context, string, int64) ([]ExecutedTarget, error)
 	AttemptStarted(context.Context, string, int64, int) (time.Time, error)

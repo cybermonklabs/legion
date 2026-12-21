@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Before the first merge from a staging, the merge bot requires a passing result for each
+  issue check whose Bazel target the staging run reached. A head with an unproved reached
+  check leaves the staging. Incomplete selection defers the exact group and notifies linked
+  issues without excluding heads that have no known failure. A later readiness failure
+  does not erase checks already known to have failed. A review refusal holds its head
+  until a new review event or a new head.
+time: 2026-12-21T10:47:40Z
+custom:
+  Issue: pr11643

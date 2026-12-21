@@ -1,0 +1,150 @@
+# The tests that this change adds, and the existing tests whose assertions it changes, one on each
+# line; each fails at the merge base of the change,
+# as bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/t-tr-display.red.txt
+# shows with that merge base as <commit> (the header of scripts/red-at-base.sh gives the format).
+# A go line names, after its test's own file, each test file of the package the test needs from the
+# head: a file that declares a helper it calls, anew or other than the base declares it, and the
+# files those need in turn, with the fixtures they read that the base lacks.
+# The lines read their inputs from the run's environment: the go lines of packages/envoy need
+# DISPATCH_TEST_DATABASE_URL and those of packages/daemon LEGION_TEST_PG_DSN, each naming a
+# PostgreSQL server whose role may create databases, and the module cache must hold each module's
+# requirements, since the tool reads no network. The bun and cmd lines need the checkout's
+# node_modules (bun install), which the tool mirrors into its worktree.
+# A cmd line runs its test file with the package's own test flags, which a bun line cannot pass:
+# packages/dispatch's test:web preloads, which register the DOM the Verification tab renders into,
+# and packages/proof-editor's timeout. A cmd line reads RED for any failure, a file that does not
+# load at the base among them.
+# The stale-schema row is a cmd line because its file builds only with the tag multiprocess, which a
+# go line cannot pass. It reads DISPATCH_TEST_DATABASE_URL as the go lines do, and its rewind fails
+# at the base with "the rewind found no tuple of the check CI target migration", since the base has
+# no such migration.
+# The two browser rows this change adds or changes are cmd lines at the end, run as
+# packages/dispatch's e2e script runs them (bun run e2e), with one row's title as the grep: "target
+# checks show their current head and provenance" (packages/dispatch/e2e/verification.e2e.ts, with
+# the helpers it imports that the base lacks or holds otherwise) and "a reset ends the backend of a
+# reset its row gave up on, then empties the database" (packages/dispatch/e2e/reset.e2e.ts, which
+# runs against the base's e2e/reset.ts). They need Chromium and a PostgreSQL server for the harness
+# (DISPATCH_E2E_PG_IMAGE or DISPATCH_E2E_PG_BIN, as packages/dispatch/e2e/README.md says), and a
+# short TMPDIR such as /tmp/r: the harness puts its PostgreSQL socket under the tool's TMPDIR, and
+# a socket path holds at most 107 bytes.
+# Both fail at the base in setup, before an assertion of this change's behaviour, because they need
+# code only this change supplies: the first stops in shipStagedCheckAttributes, since blocks.json
+# there declares no ci_config attribute of check, and the second at its first INSERT, since the
+# base has none of the five append-only CI report tables. So each has a planted fault at the head,
+# in code this change supplies and with no test file changed, under which the unchanged row fails
+# at a named assertion; without the fault it passes. The first row's fault, VerificationTab.tsx
+# labelling a target check "CI check", fails it at verification-targets.ts:318, where "Bazel
+# target" must show. The second row's fault, the reset never truncating the report tables (IF false
+# for IF reports_held in e2e/reset.ts), fails it at reset.e2e.ts:351, "the reset emptied
+# ci_target_reports"; so does its control, e2e/reset.ts as the base has it, which does not empty
+# the five tables.
+# One added test is a guard, and no line names it: "a not-due head does not hide another head
+# without a result" (packages/dispatch/web/src/features/verification/VerificationTab.targets.test.tsx)
+# passes at the base, whose tab reads "No pass stands" for every answer no. Its planted fault, a
+# Check that reads check.ci?.case === "target_not_selected" for notDueAtEveryHead(check), makes it
+# read "Not due at this head" and fail at VerificationTab.targets.test.tsx:227. The statement-rules
+# line "a not-due head does not hide another head with no result, a failure or an unknown answer"
+# holds the same rule on the issue page and fails at the base at its two-not-due-heads control.
+# Fixture-backed lines. This change adds null ci_target, ci_test and ci_config to the checks of the
+# pmdoc fixtures editor-frames-check, requirements-tasks-and-checks and task-form-typed-check in
+# testdata/fixtures.json, to the live-policy tree of task-form-typed-check in
+# testdata/task-form-live.json, and to three decode answers in testdata/engine-answers.json. Three
+# lines compare with those values and fail at the base at that comparison: the proof-editor
+# task-form-body and task-form-paste cmd lines, whose toEqual tells null from absent, and the last
+# cmd line, the browser row "task-form readings:task-form-typed-check"
+# (packages/dispatch/e2e/task-form.e2e.ts, which needs what the browser rows above need), whose
+# paste comparison keeps a null attribute the installed schema does not declare.
+# The pmdoc Go tests that read these fixtures have no line: their assertions are unchanged, and the
+# change alters only their input. Go reads a null of an attribute with no written default as absent
+# (nullReadsAbsent in pmdoc/schema.go) and compares a missing key as null (sameAttrMap in
+# pmdoc/attrs.go), so each tree they compare with is the same before and after the change. At the
+# base they stop in setup, where FromJSON refuses the fixture's pm_json (typed block "check" does
+# not declare attributes "ci_config", "ci_target", "ci_test"), before any comparison:
+# TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem,
+# TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes, TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes,
+# TestExchangePreservesAllIdentifiedStructuralNodes, TestCanonicalRenderingIsUnchangedByExchangeSupport,
+# TestOlderManifestsReadTypedBlockYjsFixtures, TestValidDocumentRenderWithLayoutIsTheValidatingRender
+# and TestWalkMatchesTheReferenceWalk; for each of the three fixtures,
+# TestParseMatchesMilkdownForFixtures, TestRenderParseRoundTrip, TestReadMatchesProseMirrorJSON,
+# TestRenderMatchesMilkdownForFixtures, TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures,
+# TestReadUnsharedReadsWhatReadReads and TestUpdateFromEmptyEqualsAuthoredByBrowser; and
+# TestTaskFormInventory/typed/check and TestTaskFormReadings/corpus/task-form-typed-check.
+# TestFixturesAreWithinSchema has no line for the same reason: it reads each fixture as input, and
+# its assertion is unchanged. At the base it fails at its own check that each fixture reads
+# (fixtures_test.go:299), because the base's schema does not declare the three attributes.
+# No line covers the schema_defaults rule text and its derivations entry in task-form-live.json and
+# task-form-paste.json: no test compares them, since pmdoc/gen/gen.ts writes them and only
+# pmdoc/gen:check reads them, in the whole table it regenerates.
+# task-form-paste.json changes nothing else. Stage 2 of task-form-paste.test.ts compares two
+# pastes the run makes, and stage 3 a paste with the fixture's box states, block types and words;
+# neither holds the attributes, and both pass at the base with the head's fixtures, as does
+# TestAFoldedHistoryReadsAsTheMergedHistory in docs.
+go packages/daemon/internal/intake ^TestCheckStateEventTakesEachTargetCase$ packages/daemon/internal/intake/decode_check_state_test.go
+go packages/daemon/internal/workflow ^TestCIOwnedCoversATargetCheck$ packages/daemon/internal/workflow/check_task_test.go
+go packages/daemon/internal/workflow ^TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks$ packages/daemon/internal/workflow/check_task_test.go
+go packages/envoy/cicase ^TestTargetCasesAreKnown$ packages/envoy/cicase/cicase_test.go
+go packages/envoy/internal/dispatch/model ^TestTheCICaseTagIsContractsList$ packages/envoy/internal/dispatch/model/check_state_payload_test.go
+# check_constraints_test.go gives a kind to each check constraint this change's migrations add; at
+# the base no such constraint exists, so the classification it adds fails there.
+go packages/envoy/internal/dispatch/store ^TestEveryCheckConstraintHasAKind$ packages/envoy/internal/dispatch/store/check_constraints_test.go
+go packages/envoy/internal/dispatch/pmdoc ^TestTargetSelectorsAreReadBeforeTheyCanBeCreated$ packages/envoy/internal/dispatch/pmdoc/ci_target_test.go
+go packages/envoy/internal/dispatch/pmdoc ^TestNoTwoTypeMigrationsRaiseBlocksToOneVersion$ packages/envoy/internal/dispatch/pmdoc/type_migrations_test.go
+go packages/envoy/internal/dispatch/docs ^TestTargetSelectorsKeepTheCIOwnedRules$ packages/envoy/internal/dispatch/docs/ci_target_test.go
+go packages/envoy/internal/dispatch/docs ^TestCIConfigurationReaderProjectionPreservesStoredText$ packages/envoy/internal/dispatch/docs/ci_target_test.go
+go packages/envoy/internal/dispatch/docs ^TestCIConfigurationRefusalNamesItsOffendingAttribute$ packages/envoy/internal/dispatch/docs/ci_target_test.go
+go packages/envoy/internal/dispatch/citarget ^TestTargetOutcomes$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestAnEmptyReachedIsACompleteSelection$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestFailuresAttemptsExternalAndFinalShards$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestNewestSelectionDecidesAtAHead$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestOverflowMarksGiveNoPassButKeepFailures$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestIdenticalRetriesKeepTheDecidingCheckRun$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestCheckStateMapsEachAnswer$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestTheWritersReportShapeDecodes$ packages/envoy/internal/dispatch/citarget/outcome_test.go packages/envoy/internal/dispatch/citarget/testdata/selection-report.json packages/envoy/internal/dispatch/citarget/testdata/target-report.json
+go packages/envoy/internal/dispatch/citarget ^TestConfigurationSelectorMatchesAtTheHead$ packages/envoy/internal/dispatch/citarget/configuration_test.go packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestRepeatedQualifiedCasesAreNotAnExactCasePass$ packages/envoy/internal/dispatch/citarget/duplicate_cases_test.go packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestIndependentInvocationsDoNotSupersedeBazelAttempts$ packages/envoy/internal/dispatch/citarget/invocations_test.go packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestContradictoryCompletedSummariesEstablishNoPass$ packages/envoy/internal/dispatch/citarget/invocations_test.go packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestNamedCaseFailureDominatesOtherShardsWithoutAPass$ packages/envoy/internal/dispatch/citarget/invocations_test.go packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestNamedCaseAcrossShardsAndRuns$ packages/envoy/internal/dispatch/citarget/invocations_test.go packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestCanonicalLabelsShareImmutableIdentities$ packages/envoy/internal/dispatch/citarget/invocations_test.go packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/cireports ^TestReportBoundsAreStoredBounds$ packages/envoy/internal/dispatch/cireports/appends_test.go packages/envoy/internal/dispatch/cireports/helpers_test.go packages/envoy/internal/dispatch/cireports/main_test.go
+go packages/envoy/internal/dispatch/cireports ^TestAReportIsImmutable$ packages/envoy/internal/dispatch/cireports/appends_test.go packages/envoy/internal/dispatch/cireports/helpers_test.go packages/envoy/internal/dispatch/cireports/main_test.go
+go packages/envoy/internal/dispatch/cireports ^TestAContradictoryDuplicateIsRefusedWhole$ packages/envoy/internal/dispatch/cireports/appends_test.go packages/envoy/internal/dispatch/cireports/helpers_test.go packages/envoy/internal/dispatch/cireports/main_test.go
+go packages/envoy/internal/dispatch/cireports ^TestAReportMarksTheIssuesWhoseHeadItIs$ packages/envoy/internal/dispatch/cireports/appends_test.go packages/envoy/internal/dispatch/cireports/helpers_test.go packages/envoy/internal/dispatch/cireports/main_test.go
+go packages/envoy/internal/dispatch/cireports ^TestAReportIsStoredInTheSpellingTheReadsCompare$ packages/envoy/internal/dispatch/cireports/appends_test.go packages/envoy/internal/dispatch/cireports/helpers_test.go packages/envoy/internal/dispatch/cireports/main_test.go
+go packages/envoy/internal/dispatch/cireports ^TestStateAtReadsOneCommitOfOneRepository$ packages/envoy/internal/dispatch/cireports/reads_test.go packages/envoy/internal/dispatch/cireports/helpers_test.go packages/envoy/internal/dispatch/cireports/main_test.go
+go packages/envoy/internal/dispatch/cireports ^TestStateAtNamesTheDecidingReport$ packages/envoy/internal/dispatch/cireports/reads_test.go packages/envoy/internal/dispatch/cireports/helpers_test.go packages/envoy/internal/dispatch/cireports/main_test.go
+go packages/envoy/internal/dispatch/api ^TestEveryDocumentWriteRefusesABrokenTargetCheck$ packages/envoy/internal/dispatch/api/ci_check_test.go
+go packages/envoy/internal/dispatch/api ^TestTargetSelectorsRoundTripAndRefuseEveryManualResult$ packages/envoy/internal/dispatch/api/ci_check_test.go
+go packages/envoy/internal/dispatch/api ^TestTargetCheckResultsAtAPullRequestHead$ packages/envoy/internal/dispatch/api/results_ci_target_test.go
+go packages/envoy/internal/dispatch/api ^TestATargetThePullRequestRunDidNotSelectIsNotDueAtItsHead$ packages/envoy/internal/dispatch/api/results_ci_target_test.go
+go packages/envoy/internal/dispatch/api ^TestATargetFailureInAnyConfigurationFailsAConfiguredCheck$ packages/envoy/internal/dispatch/api/results_ci_target_test.go
+go packages/envoy/internal/dispatch/api ^TestTheMergeBotGateReadsATargetCheckFromStoredReports$ packages/envoy/internal/dispatch/api/results_ci_target_test.go
+go packages/envoy/internal/dispatch/api ^TestTargetCheckStatesFollowStoredReports$ packages/envoy/internal/dispatch/api/check_states_targets_test.go packages/envoy/internal/dispatch/api/results_ci_target_test.go
+go packages/envoy/internal/dispatch/api ^TestATargetResultIDNamesTheRepositoryLowerCased$ packages/envoy/internal/dispatch/api/check_states_targets_test.go packages/envoy/internal/dispatch/api/results_ci_target_test.go
+go packages/envoy/cmd/dispatch ^TestAProcessCreatesAStagedElementOnlyWhenTold$ packages/envoy/cmd/dispatch/settings_test.go
+cmd packages/envoy/cmd/dispatch stale-schema-rewind-undoes-the-ci-target-migration packages/envoy/cmd/dispatch/schema_versions_multiprocess_test.go -- go test -tags multiprocess -count=1 -v -run ^TestTwoProcessesNeverAdmitAStaleSchemaWrite$ .
+bun packages/contracts target.configuration.words.trim.Go.space.and.retain.the.byte-order.mark packages/contracts/src/go-blank.test.ts
+bun packages/envoy-client a.target.s.derived.result.names.the.Bazel.target.and.its.evidence.in.place.of.a.CI.run packages/envoy-client/src/__tests__/results-ci-heads.test.ts
+bun packages/envoy-client a.target.the.pull.request.s.run.did.not.select.is.not.due.at.that.head,.never.a.pass.or.no.result packages/envoy-client/src/__tests__/results-ci-heads.test.ts
+bun packages/envoy-client a.head.whose.target.the.pull.request.s.run.did.not.select.reads.not.due,.never.yes packages/envoy-client/src/__tests__/results-ci-heads.test.ts
+bun packages/envoy-client a.target.with.no.result.names.its.target.before.the.reason,.not.another.head.s.pass packages/envoy-client/src/__tests__/results-ci-heads.test.ts
+bun packages/dispatch reads.check.s.target.selectors.from.20.before.creating.them.from.21 packages/dispatch/web/src/features/doc/schema.test.ts
+bun packages/dispatch a.target.check.names.its.Bazel.target,.its.selectors,.its.execution.kinds.and.its.job packages/dispatch/web/src/features/issue-page/check-facts.test.ts
+bun packages/dispatch an.unproved.target.keeps.its.selectors.and.reason.beside.another.head.s.result packages/dispatch/web/src/features/issue-page/check-facts.test.ts
+bun packages/dispatch a.target.the.pull.request.s.run.did.not.select.names.it.and.says.why.nothing.was.derived packages/dispatch/web/src/features/issue-page/check-facts.test.ts
+bun packages/dispatch a.type.the.model.gives.no.state.has.no.state.words,.and.the.ask,.the.check.and.the.decision.have.theirs packages/dispatch/web/src/features/issue-page/page-words.test.ts
+bun packages/dispatch a.target.the.pull.request.s.run.did.not.select.reads.Not.due.at.this.head,.never.Passed packages/dispatch/web/src/features/issue-page/statement-rules.test.ts
+bun packages/dispatch a.not-due.head.does.not.hide.another.head.with.no.result,.a.failure.or.an.unknown.answer packages/dispatch/web/src/features/issue-page/statement-rules.test.ts
+bun packages/dispatch the.issue.log.line.reads.each.reason.and.each.CI.case.as.words packages/dispatch/web/src/features/issue/event-description.test.ts
+cmd packages/dispatch target-checks-name-their-bazel-target packages/dispatch/web/src/features/verification/VerificationTab.targets.test.tsx packages/dispatch/web/src/features/verification/verification-tab-fixture.tsx -- bun test --no-install --timeout 60000 --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline ./web/src/features/verification/VerificationTab.targets.test.tsx -t target.checks.name.their.Bazel.target,.its.case,.configuration,.execution.kinds.and.job
+cmd packages/dispatch unproved-target-shows-the-current-heads-reason packages/dispatch/web/src/features/verification/VerificationTab.targets.test.tsx packages/dispatch/web/src/features/verification/verification-tab-fixture.tsx -- bun test --no-install --timeout 60000 --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline ./web/src/features/verification/VerificationTab.targets.test.tsx -t an.unproved.target.shows.the.current.head.s.reason.beside.an.older.target.pass
+cmd packages/dispatch not-selected-target-reads-not-due packages/dispatch/web/src/features/verification/VerificationTab.targets.test.tsx packages/dispatch/web/src/features/verification/verification-tab-fixture.tsx -- bun test --no-install --timeout 60000 --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline ./web/src/features/verification/VerificationTab.targets.test.tsx -t a.target.the.pull.request.s.run.did.not.select.reads.Not.due.at.this.head,.never.a.pass
+cmd packages/dispatch unsafe-job-page-is-no-link packages/dispatch/web/src/features/verification/VerificationTab.targets.test.tsx packages/dispatch/web/src/features/verification/verification-tab-fixture.tsx -- bun test --no-install --timeout 60000 --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline ./web/src/features/verification/VerificationTab.targets.test.tsx -t a.job.page.that.is.no.http.or.https.address.shows.as.its.text,.never.as.a.link
+cmd packages/proof-editor size-created-from-19-read-by-this-manifest packages/proof-editor/tests/manifest-schema.test.ts -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/manifest-schema.test.ts -t task.skills.and.docs.are.created.at.16,.size.is.read.from.16.and.created.from.19,.and.a.version-15.editor.knows.none.of.them
+cmd packages/proof-editor target-selectors-read-not-created packages/proof-editor/tests/manifest-schema.test.ts -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/manifest-schema.test.ts -t this.manifest.s.editor.reads.a.check.s.stored.target.selectors.and.creates.none.of.them,.which.an.editor.of.21.creates
+cmd packages/proof-editor task-form-body-reads-the-typed-check packages/proof-editor/tests/task-form-body.test.ts packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/task-form-body.test.ts -t task-form-typed-check:.a.body.reads.its.tasks.with.their.state,.an.empty.first.paragraph.and.the.blocks
+cmd packages/proof-editor live-parser-reads-the-typed-check packages/proof-editor/tests/task-form-paste.test.ts packages/envoy/internal/dispatch/pmdoc/testdata/task-form-live.json -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/task-form-paste.test.ts -t stage.1:.the.live.parser.reads.task-form-typed-check.as.its.live-policy.tree
+cmd packages/dispatch target-checks-show-their-current-head-and-provenance packages/dispatch/e2e/verification.e2e.ts packages/dispatch/e2e/verification-targets.ts packages/dispatch/e2e/verification.ts packages/dispatch/e2e/block-schema.ts -- bun run e2e -- e2e/verification.e2e.ts --project=chromium --workers=1 --retries=0 --grep=target.checks.show.their.current.head.and.provenance
+cmd packages/dispatch a-reset-empties-the-ci-report-tables packages/dispatch/e2e/reset.e2e.ts -- bun run e2e -- e2e/reset.e2e.ts --project=chromium --workers=1 --retries=0 --grep=a.reset.ends.the.backend.of.a.reset.its.row.gave.up.on,.then.empties.the.database
+cmd packages/dispatch task-form-typed-check-paste-keeps-its-live-tree packages/envoy/internal/dispatch/pmdoc/testdata/task-form-live.json -- bun run e2e -- e2e/task-form.e2e.ts --project=chromium --workers=1 --retries=0 --grep=task-form.readings:task-form-typed-check

@@ -6,8 +6,8 @@ import (
 )
 
 // ciOKCheck is the name of the verdict job of cybermonklabs/legion's .github/workflows/ci.yaml,
-// which needs every other job of its run and judges them (mergebot.CIOKCheck, the check the merge
-// bot requires).
+// which needs every other job of its run but selection-report, which only sends a report, and
+// judges them (mergebot.CIOKCheck, the check the merge bot requires).
 const ciOKCheck = "ci-ok"
 
 // NamesCIOK reports whether name, a check run's name or a `ci_check` trimmed as the rules read it,
@@ -27,7 +27,7 @@ func NamesCIOK(name string) bool {
 // settler.
 //
 // The start is the check run's own, GitHub's started_at: a check run has no creation time, and
-// Dispatch reads no workflow run. ci-ok needs every other job of its run, so its check run starts
+// Dispatch reads no workflow run. ci-ok needs every test job of its run, so its check run starts
 // once they end: a run of ci.yaml that began before the instant, or a re-run of one, posts a ci-ok
 // that started after it, and that ci-ok proves no check either. The rule loses those verdicts.
 //

@@ -11,8 +11,9 @@ A derivation or a history goes in `.github/ci-notes/<the workflow file's name wi
 `ci.yaml` has no omnibus notes file: a fact its code does not show stays beside the step or in narrowly scoped notes for that job.
 The graph jobs use ci-job-targets.md, ci-job-test-arm64.md, ci-job-test-x86_64.md and ci-job-test-browser.md.
 A derivation that belongs to test targets rather than to a step of a workflow goes in a note named for those targets, as envoy-go-tests.md holds the derivations of Envoy's Go test targets.
-`.github/scripts/check-workflow-files.sh` holds each workflow file to 64,000 bytes and 45 unique reusable workflow calls. It also checks YAML, timeout bookkeeping, Postgres service settings, reusable workflow permissions, required check names and conditions, Bun test reporting, cache save and restore pairs, and the go test lines of the jobs that report results to Dispatch; its header describes the checks.
-It also refuses, in every action file under `.github/actions`, a `${{` outside `runs`, an input's `default` and an output's `value`: the runner reads it there as an expression with no context, and fails to load the action for every job that uses it.
+`.github/scripts/check-workflow-files.sh` holds each workflow file to 64,000 bytes and 45 unique reusable workflow calls. Its header lists rules 1 to 14, including YAML, timeout bookkeeping, Postgres service settings, reusable workflow permissions, required checks, Bun test reporting and cache save and restore pairs.
+The Dispatch results action's [caller test](../../packages/envoy/internal/dispatch/api/dispatch_results_action_callers_test.go) checks the Go test flags in the jobs it reports.
+The workflow checker also refuses, in every action file under `.github/actions`, a `${{` outside `runs`, an input's `default` and an output's `value`: the runner reads it there as an expression with no context, and fails to load the action for every job that uses it.
 The number is 64,000 because GitHub starts no run at all for a workflow file above its cap of 500 KB and signals that only as a run with no jobs in it, so the limit a reader is held to is a readable file rather than a parser's limit.
 The Bazel test `//.github/scripts:check_workflow_files` (declared in `.github/scripts/families/workflow_checks.bzl`) runs the check in a test leg of ci.yaml wherever a change reaches it, and `.github/workflows/workflow-files.yaml` runs it a second time in a file small enough to start when `ci.yaml` is too large to.
 actionlint 1.7.12 checks every workflow file in those same two places, with `.github/actionlint.yaml`, and the shellcheck 0.11.0 it hands each inline `run:` body reads at warning severity, so a finding of either fails the pull request.
@@ -30,7 +31,7 @@ It also checks the `private-names` check's conditions and permitted posting jobs
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.
 It also runs the checker over a workflow whose `on:` list holds an item that is no event name, between a file that sorts before it and one that sorts after it, each with a fault the run still reports.
-`//.github/scripts:ci_workflow_rules_test` runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12 to 14 and 18.
+`//.github/scripts:ci_workflow_rules_test` runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12 to 14.
 
 `//.github/scripts:workflow_paths_test` runs `.github/scripts/workflow_paths.test.sh` for the YAML loader's duplicate-key and aliased-merge-key refusals and its valid alias/merge controls, and for `events()`'s reading of each form of a workflow's `on:`, an `on:` list item that is no event name among them; not for the CI path model.
 YAML requires unique mapping keys and treats an alias as another occurrence of its node ([YAML 1.2.2, representation graph](https://yaml.org/spec/1.2.2/#321-representation-graph)); a written key may override a merged key ([YAML merge type](https://yaml.org/type/merge.html)).

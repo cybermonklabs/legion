@@ -156,9 +156,8 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
 /** `dispatch results`: each check of an issue's Verification document with every result recorded
  *  against it, and at a cut the checks and results recorded by then, or the route's answer whole
  *  as JSON with `json`, which at a cut is still the JSON alone, the cut's `Left out at` line going
- *  to stderr (`withLeftOut`); or, with `project`, the results CI jobs and Dispatch's own reads of
- *  CI-results runs stored for checks of the spec files, of which Dispatch keeps no history, so
- *  `--as-of` with `project` is refused before any request (`resultsProblem`). `--at` is refused
+ *  to stderr (`withLeftOut`). The project form lists stored spec check results at one commit;
+ *  it refuses `--as-of` before any request (`resultsProblem`). `--at` is refused
  *  with a cut before this runs: beside `--as-of` before any request (`check.ts`), and under a
  *  token's cut right after whoami (`readAtCut`). */
 export async function resultsCommand(

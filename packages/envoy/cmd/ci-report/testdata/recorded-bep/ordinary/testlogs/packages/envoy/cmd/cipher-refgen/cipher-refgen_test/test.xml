@@ -1,0 +1,88 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.160" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestACallOfANameTwoDeclarationsShareIsRefused" timestamp="2026-12-19T21:54:21.587Z">
+		<testcase classname="cipher-refgen" name="TestACallOfANameTwoDeclarationsShareIsRefused" time="0.160"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="3" time="0.020" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI" timestamp="2026-12-19T21:54:18.939Z">
+		<testcase classname="cipher-refgen" name="TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI" time="0.020"></testcase>
+		<testcase classname="cipher-refgen" name="TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/one_release_platform" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI/test_tag" time="0.020"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.007" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestANoAccountLiteralRefgenCannotReadIsRefused" timestamp="2026-12-19T21:54:19.959Z">
+		<testcase classname="cipher-refgen" name="TestANoAccountLiteralRefgenCannotReadIsRefused" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.100" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestANoAccountRefusalReadsEveryProvidersReason" timestamp="2026-12-19T21:54:19.950Z">
+		<testcase classname="cipher-refgen" name="TestANoAccountRefusalReadsEveryProvidersReason" time="0.100"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="13" time="0.190" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestARefusalIsWrittenOnlyThroughARegisteredWriter" timestamp="2026-12-19T21:54:19.967Z">
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter" time="0.190"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/WriteHeader" time="0.010"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.CrossOriginProtection" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Error" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.FileServer" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.NotFound" time="0.010"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.Redirect" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeContent" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeFile" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.ServeMux" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/http.StripPrefix" time="0.010"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_broker&#39;s_own_source" time="0.140"></testcase>
+		<testcase classname="cipher-refgen" name="TestARefusalIsWrittenOnlyThroughARegisteredWriter/the_fixture&#39;s_writers_alone" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="3" time="0.000" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestAStorePackageCallsNoExit" timestamp="2026-12-19T21:54:18.939Z">
+		<testcase classname="cipher-refgen" name="TestAStorePackageCallsNoExit" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestAStorePackageCallsNoExit/store_exit" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestAStorePackageCallsNoExit/store_without_exit" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.530" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestAVerbatimJSONFieldIsNamedAsTheJSONItIs" timestamp="2026-12-19T21:54:20.452Z">
+		<testcase classname="cipher-refgen" name="TestAVerbatimJSONFieldIsNamedAsTheJSONItIs" time="0.310"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.482" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestAnAliasedResponseWithNoDocNamesItsOwnSource" timestamp="2026-12-19T21:54:22.191Z">
+		<testcase classname="cipher-refgen" name="TestAnAliasedResponseWithNoDocNamesItsOwnSource" time="0.170"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.040" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestConfigReadsEachProvidersVariables" timestamp="2026-12-19T21:54:19.950Z">
+		<testcase classname="cipher-refgen" name="TestConfigReadsEachProvidersVariables" time="0.040"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.994" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestConfigReadsEachStoresVariables" timestamp="2026-12-19T21:54:18.956Z">
+		<testcase classname="cipher-refgen" name="TestConfigReadsEachStoresVariables" time="0.830"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="2.221" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestLifetimeRefusalDocumentsItsStructuredBound" timestamp="2026-12-19T21:54:20.452Z">
+		<testcase classname="cipher-refgen" name="TestLifetimeRefusalDocumentsItsStructuredBound" time="0.370"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.264" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestOnlyTheHoldStepsClassesListTheHoldsRefusals" timestamp="2026-12-19T21:54:18.648Z">
+		<testcase classname="cipher-refgen" name="TestOnlyTheHoldStepsClassesListTheHoldsRefusals" time="0.120"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.850" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestOnlyTheRenewCredentialListsEnrollmentNotLive" timestamp="2026-12-19T21:54:17.799Z">
+		<testcase classname="cipher-refgen" name="TestOnlyTheRenewCredentialListsEnrollmentNotLive" time="0.850"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.300" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestRefusalsPrintsEachRouteOfTheAPIPage" timestamp="2026-12-19T21:54:20.151Z">
+		<testcase classname="cipher-refgen" name="TestRefusalsPrintsEachRouteOfTheAPIPage" time="0.200"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="8" time="0.170" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestSecretFormCallbacksKeepExitCodesChecked" timestamp="2026-12-19T21:54:18.912Z">
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked" time="0.170"></testcase>
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked/changed_row" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked/foreign_handler" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked/literal_callback" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked/registered_checked_function" time="0.150"></testcase>
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked/shadowed_row" time="0.020"></testcase>
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked/undocumented_handler_exit" time="0.000"></testcase>
+		<testcase classname="cipher-refgen" name="TestSecretFormCallbacksKeepExitCodesChecked/unknown_callback" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.030" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestSettingsFieldsAreDocumented" timestamp="2026-12-19T21:54:19.950Z">
+		<testcase classname="cipher-refgen" name="TestSettingsFieldsAreDocumented" time="0.030"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.090" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestTheApprovalPagesRoutesAreReadInTheirOwnPackage" timestamp="2026-12-19T21:54:20.452Z">
+		<testcase classname="cipher-refgen" name="TestTheApprovalPagesRoutesAreReadInTheirOwnPackage" time="0.090"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.596" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestTheCarriedRouteNamesItsBodyAndItsRefusals" timestamp="2026-12-19T21:54:21.595Z">
+		<testcase classname="cipher-refgen" name="TestTheCarriedRouteNamesItsBodyAndItsRefusals" time="0.290"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.230" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestTheReleaseDocumentsEachNamesVariables" timestamp="2026-12-19T21:54:22.191Z">
+		<testcase classname="cipher-refgen" name="TestTheReleaseDocumentsEachNamesVariables" time="0.230"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.485" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestTheServiceClassRefusesAnUnreadableIssuer503" timestamp="2026-12-19T21:54:21.102Z">
+		<testcase classname="cipher-refgen" name="TestTheServiceClassRefusesAnUnreadableIssuer503" time="0.330"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.350" name="github.com/sjawhar/envoy/cmd/cipher-refgen.TestTheSignInClassRefusesPastTheRateLimit" timestamp="2026-12-19T21:54:20.981Z">
+		<testcase classname="cipher-refgen" name="TestTheSignInClassRefusesPastTheRateLimit" time="0.350"></testcase>
+	</testsuite>
+</testsuites>

@@ -39,8 +39,8 @@ A `run` event with no later `pass`, `fail` or `skip` for that test means the tes
 A package's own result is the event with its `Package` and no `Test`.
 `gotestsum tool slowest --jsonfile <file> --threshold 1s` lists the tests of one file that took more than one second.
 
-Standalone scripts that invoke `go test` directly (`packages/envoy/scripts/backend-count.sh` and `forced-order.sh`) write each run's events to a file of their own under `$RUNNER_TEMP/go-test-events/` when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
-`.github/scripts/ci_workflow_rules.py` (rule 18 of `check-workflow-files.sh`) checks the `go test` lines of any job that runs the results action.
+Standalone scripts that invoke `go test` directly (`packages/envoy/scripts/backend-count.sh` and `forced-order.sh`) write each run's events to a file of their own under `$RUNNER_TEMP/go-test-events/` when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not; `forced-order.sh`, which also runs as a Bazel test, writes them to its test outputs instead when it has those and no `RUNNER_TEMP`, where the leg's spec report of its target holds them.
+Neither passes `-v` after `-json`: `-json` runs the test binary with `-test.v=test2json`, whose frame marks keep a line a test prints from reading as Go's verdict, and a `-v` after it would give `-test.v=true` instead.
 The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum, installed by `.github/actions/install-gotestsum`, which the tool-fallback jobs run (`.github/workflows/tool-fallback.yaml`).
 On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
 Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.

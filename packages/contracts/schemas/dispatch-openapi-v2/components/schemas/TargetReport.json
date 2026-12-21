@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bazel_configuration": {
+      "type": "string"
+    },
+    "check_run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "job": {
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/GroupMember"
+      },
+      "type": "array"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "records": {
+      "items": {
+        "$ref": "#/components/schemas/CITargetRecord"
+      },
+      "type": "array"
+    },
+    "run_attempt": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "summaries": {
+      "items": {
+        "$ref": "#/components/schemas/Summary"
+      },
+      "type": "array"
+    },
+    "unit": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "run_attempt",
+    "check_run_id",
+    "job",
+    "unit",
+    "bazel_configuration",
+    "recorded_at",
+    "records",
+    "summaries"
+  ],
+  "type": "object"
+}

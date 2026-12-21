@@ -1,0 +1,21 @@
+-- 20261216170841_spec_check_results_one_per_run_check.up.sql
+--
+-- A result is one row for each check, run, attempt and check run of a project: the key of one
+-- job's write of one check (POST /api/v1/projects/{key}/results). A job that retries a write whose
+-- answer it lost meets this key, and the route answers it with the stored row where the verdict is
+-- the same, and 409 RESULT_ALREADY_RECORDED where it is not (specresults.Insert). Another attempt
+-- of the run, a re-run, is another row.
+--
+-- The index is built in the migration's transaction, not concurrently: the loader refuses a
+-- concurrent unique build (internal/dispatch/store/README.md), and the table is small, since
+-- production's broker mints no results token and so no job has written to it. The build holds the
+-- table's writes for its length, and a read waits for nothing.
+--
+-- The build fails on two rows of one key, naming that key, and the boot fails with it: no writer
+-- before this one writes a check of one run's attempt and check run twice but a retry of the same
+-- write, and the release before this one answers a write that meets the key with 500, the row it
+-- wrote first still stored. Rolling back past it is an image rollback alone: the release before
+-- reads the table as it did. By hand, the down file drops the index.
+-- squawk-ignore require-concurrent-index-creation
+create unique index spec_check_results_run_check
+    on spec_check_results (project_key, check_id, run_id, attempt, check_run_id);

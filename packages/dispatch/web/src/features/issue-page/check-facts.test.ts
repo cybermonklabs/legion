@@ -244,3 +244,96 @@ test("a check the server gives no ci draws no CI fact", () => {
     expect(Object.keys(factsByName(block))).toEqual(["when", "surface", "run", "negative_control"]);
   }
 });
+
+/** The Bazel target the target checks below select. */
+const TARGET = "//example:checks_test";
+
+/** The job that reported the deciding target report: GitHub's address of a job names its
+ *  workflow run (9001) and its check run (77). */
+const JOB_URL = "https://github.com/acme/widgets/actions/runs/9001/job/77";
+
+// A target check names its target in place of a CI job's name, under the label the document draws
+// `ci_target` under: the case, the configuration the check names, how CI got the records and the
+// job that reported, which names its run and check run. Catches: the body naming the target as a
+// job, under "CI check", as a job check's `ci.run`.
+test("a target check names its Bazel target, its selectors, its execution kinds and its job", () => {
+  const facts = factsByName(
+    check({
+      ci: ciRead({
+        case: "target_pass",
+        check_run_id: 77,
+        commit: RESULT_COMMIT,
+        execution: ["executed", "reused-remote"],
+        job_name: "unit-tests / test",
+        job_url: JOB_URL,
+        result: "ci-run:target:77",
+        run: TARGET,
+        run_id: 9001,
+        target: TARGET,
+        test: "TestA/sub",
+      }),
+      ci_config: "natslive race",
+      ci_target: `@@${TARGET}`,
+      ci_test: "TestA/sub",
+      results: [recorded({ id: "ci-run:target:77", role: "ci" })],
+      run: "",
+    })
+  );
+  expect(facts.ci_target).toBe(
+    `${TARGET} case "TestA/sub"; configuration natslive race; executed, reused-remote; job unit-tests / test; ${JOB_URL}`
+  );
+  expect(nodeFactLabel("ci_target")).toBe("Bazel target");
+  expect(facts.ci_check).toBeUndefined();
+  expect(facts.ci_unproved).toBeUndefined();
+});
+
+// A selected target with no report at the head keeps its selectors and the server's reason,
+// whatever result an older head derived.
+test("an unproved target keeps its selectors and reason beside another head's result", () => {
+  const detail = "selected target has no report at the current head";
+  const facts = factsByName(
+    check({
+      ci: ciRead({
+        case: "target_no_result",
+        commit: RESULT_COMMIT,
+        detail,
+        run: TARGET,
+        state: "no_result",
+        target: TARGET,
+        test: "TestA/sub",
+      }),
+      ci_config: "race",
+      ci_target: TARGET,
+      ci_test: "TestA/sub",
+      results: [recorded({ commit_sha: OTHER_HEAD, id: "ci-run:target:older", role: "ci" })],
+      run: "",
+    })
+  );
+  expect(facts.ci_target).toBe(`${TARGET} case "TestA/sub"; configuration race`);
+  expect(facts.ci_check).toBeUndefined();
+  expect(facts.ci_unproved).toBe(detail);
+});
+
+// A target the pull request's run did not select names the target and says, in the server's
+// words, why that head derived nothing: the merge group's run decides it.
+test("a target the pull request's run did not select names it and says why nothing was derived", () => {
+  const detail = `the run at ${RESULT_COMMIT} did not select ${TARGET}; the merge group's run decides it`;
+  const facts = factsByName(
+    check({
+      ci: ciRead({
+        case: "target_not_selected",
+        commit: RESULT_COMMIT,
+        detail,
+        run: TARGET,
+        state: "not_selected",
+        target: TARGET,
+      }),
+      ci_target: TARGET,
+      pass_stands: { answer: "yes" },
+      run: "",
+    })
+  );
+  expect(facts.ci_target).toBe(TARGET);
+  expect(facts.ci_check).toBeUndefined();
+  expect(facts.ci_unproved).toBe(detail);
+});

@@ -613,25 +613,11 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // head before it writes what GitHub answered (writeUnderHeadLock), so a `synchronize` that moves
 // the pull request while GitHub answers leaves the former head's record as it was.
 //
-// A pass then reads each CI-results run an event missed (readCIResultsRuns): the completed runs of
-// the two CI-results workflows of each repository a project defaults to, created since the
-// listing's watermark, or once each CIResultsSweepInterval since CIResultsSweepReach ago, the
-// longest a run can hold a fresh report, resumed from the sweep's own position where a pass cut it
-// short (readRunsOf), whose latest attempt no read is recorded of, at most CIResultsReadsPerPass
-// of them, each read with the reader of CI-results runs (CIResults) under the same bound, pace and
-// limits as the heads. A process's first listing of each workflow of each repository lists the
-// runs of its recent window (recentSince, recentUntil) ahead of any sweep's older windows
-// (readRecentRuns), and moves neither a watermark nor a sweep's resume position, so the listings
-// from the watermark miss no run, the sweep still lists every run of CIResultsSweepReach in later
-// passes, and no pass reads more than CIResultsReadsPerPass runs. A bound pass with a reader of
-// the runs (CIResults) leaves them a share of its bound (CIResultsShare): it stops taking up heads
-// once only that share is left, reads the runs, and takes up the heads it left in what remains, so
-// heads a pass cannot read within its bound, as a new process's first passes hold, never keep the
-// runs from being read. A rate limit ends the heads and the runs alike, and its caller's end and
-// its bound end the pass where it stands. Its counts are on the pass's one line (report).
+// A rate limit, its caller's end and its bound end the pass where it stands. Its counts are on the
+// pass's one line (report).
 //
 // PassTimeout bounds the pass; its caller owns the loop and its lease.
-// On timeout the pass logs where it stopped and leaves untouched heads and runs for a later pass.
+// On timeout the pass logs where it stopped and leaves untouched heads for a later pass.
 // A rate-limit record can finish after that timeout (githubapp.LimitRecordTimeout).
 // A test's PassDeadline ends the pass in that bound's place.
 //
@@ -651,10 +637,6 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	// The period counts as served before anything can end the pass, a limit in force or a writer
 	// that does not bind among them (serve).
 	r.serve(r.clock())
-	// The process's first pass fixes where its recent listings start (recentSince).
-	if r.recentSince.IsZero() {
-		r.recentSince = r.clock().Add(-r.period() - CIResultsRecentReach)
-	}
 	// The context the caller handed this pass, kept before the pass's own bound goes on it. Its
 	// cancellation is the process shutting down, which the row records apart from the bound
 	// (passOutcome). It is what the attempt is recorded on, so a pass cut by its own bound is
@@ -662,17 +644,10 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
-	// headsUntil is the moment on the pass's clock the heads leave the rest of the bound to the
-	// CI-results runs (CIResultsShare), a share of PassTimeout, and zero, which leaves the heads the
-	// whole bound, for a pass with no PassTimeout or no reader of CI-results runs.
-	var headsUntil time.Time
 	if r.PassTimeout > 0 || !r.PassDeadline.IsZero() {
 		bounded, done := r.PassDeadline.WithTimeout(r.deadlineClock(), ctx, r.PassTimeout)
 		defer done()
 		ctx = bounded
-		if r.CIResults != nil && r.PassTimeout > 0 {
-			headsUntil = r.deadlineClock().Now().Add(r.PassTimeout - r.PassTimeout/CIResultsShare)
-		}
 	}
 	// The row this pass leaves behind, opened before it reads anything and closed on every way
 	// out below, on a context detached from the pass's own (duty.LeaseCall).
@@ -716,17 +691,9 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		hooks.expiryChecked()
 	}
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
-	// The heads until headsUntil, then the CI-results runs, then the heads headsUntil left, in what
-	// is left of the bound. A rate limit ends all three where it stands.
-	var rest []unreadHead
+	// A rate limit ends the heads where it stands.
 	var where string
-	rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
-	if at == nil {
-		at, where = r.readCIResultsRuns(ctx, &c)
-	}
-	if at == nil && len(rest) > 0 {
-		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
-	}
+	at, where = r.takeUp(ctx, writer, heads, &c, expired)
 	// A head whose record was gone that a rate limit stopped the pass short of marks the issues
 	// that hold its pull request now, so no state computed from a record that is gone waits for a
 	// later pass (leftUnstamped); a pass that its own bound ended marks nothing, and leaves the
@@ -772,28 +739,22 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	return heads
 }
 
-// takeUp takes up heads in turn (takeUpHead), until the last of them, the pass's own bound, a rate
-// limit or, where until is not zero, the moment until on the pass's clock (deadlineClock), which
-// leaves a share of the bound to the CI-results runs (Pass). It answers the heads until left, which
-// the pass takes up after the runs, and the limit that ended the pass with the head it ended at.
-// A head under way at until is taken up whole, as one under way at the bound is cut short. Each
-// head it takes up leaves expired, the heads whose record checkExpired found gone, so what is left
-// there once the pass's last takeUp returns is the heads it did not reach.
-func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, until time.Time, expired map[headKey]unreadHead) (rest []unreadHead, at *stop, where string) {
-	for i, head := range heads {
+// takeUp takes up heads in turn (takeUpHead), until the last of them, the pass's own bound or a
+// rate limit. It answers the limit that ended the pass with the head it ended at. Each head it
+// takes up leaves expired, the heads whose record checkExpired found gone, so what is left there
+// once takeUp returns is the heads it did not reach.
+func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, expired map[headKey]unreadHead) (at *stop, where string) {
+	for _, head := range heads {
 		if r.cutShort(ctx, c) {
-			return nil, nil, ""
-		}
-		if !until.IsZero() && !r.deadlineClock().Now().Before(until) {
-			return heads[i:], nil, ""
+			return nil, ""
 		}
 		c.unread++
 		delete(expired, head.key())
 		if at := r.takeUpHead(ctx, writer, head, c); at != nil {
-			return nil, at, head.repo + "#" + strconv.Itoa(head.number)
+			return at, head.repo + "#" + strconv.Itoa(head.number)
 		}
 	}
-	return nil, nil, ""
+	return nil, ""
 }
 
 // takeUpHead takes up one head: it stamps a head whose records carry it on by itself, and reads

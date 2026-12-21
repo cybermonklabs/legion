@@ -28,18 +28,11 @@ const PrivateNamesCheck = "private-names"
 // out for them (Ready). The gate's answer still fails them, as the results route does.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
-// CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
-// has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
-// at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
-// fails after its read at the head answers them alone with its error. No readiness rule reads it.
-// DesignGateNotOpen means a required design gate did not read open. A failed read returns an
-// error instead (Bot.readIssue).
-// StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
-// log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
-// waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
-// the pull request's stored open head and a check applies there: every applicable check fails.
-// UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
-// owner/repo, with the value it holds: such a check fails at every pull request.
+// CIHeads counts the heads selected for checks that name a CI job. A check that names a Bazel
+// target reads its stored reports and adds no head. No readiness rule uses this count.
+// DesignGateNotOpen means a required design gate did not read open. A failed read returns an error.
+// StaleHead and UnreadableCIRepo tell the operator why the gate refuses a check no result can
+// pass. A stale head fails each applicable check. An unreadable CI repository fails that check.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -50,17 +43,22 @@ type IssueResults struct {
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
+	GroupChecks        []GroupTargetCheck
 }
 
-// StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at
-// (Asked), where they differ or the stored pull request is no longer open.
+// StaleHead compares the open head Dispatch stored with the head the bot asked at.
 type StaleHead struct {
 	Stored, Asked string
 }
 
-// UnreadableCIRepo is a check, by its block id, and the `ci_repo` value Dispatch cannot read.
+// UnreadableCIRepo identifies a check whose ci_repo is not readable.
 type UnreadableCIRepo struct {
 	Check, Value string
+}
+
+// GroupTargetCheck identifies one before-merge check and the exact Bazel result it needs.
+type GroupTargetCheck struct {
+	Block, Target, Test, Config string
 }
 
 // Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it

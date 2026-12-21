@@ -142,7 +142,7 @@ func serverOf(serverURL string) (url.URL, error) {
 // createEmptyDatabase makes a database of its own on the server serverURL names and answers its
 // name, NewDatabaseName's of "cold_migration". It is a copy of template1's files (strategy
 // file_copy) with JIT off (testdb.WithoutJIT), as each template the store's tests migrate is
-// (storetest's OpenFrom; docs/testing.md, "A database a Go test creates"), so the migration runs
+// (storetest's OpenFrom; docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates"), so the migration runs
 // as theirs does. A database it made and could not turn JIT off on, it drops again.
 func createEmptyDatabase(ctx context.Context, serverURL string) (string, error) {
 	name, err := testdb.NewDatabaseName("cold_migration")

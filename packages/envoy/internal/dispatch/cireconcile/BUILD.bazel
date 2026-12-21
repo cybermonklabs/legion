@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "apps.go",
         "cireconcile.go",
-        "ciresults.go",
         "counts.go",
         "heads.go",
         "pacing.go",
@@ -30,7 +29,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
-        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_google_go_github_v93//github",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -42,7 +40,6 @@ go_library(
 go_test(
     name = "cireconcile_test",
     srcs = [
-        "ciresults_test.go",
         "github_test.go",
         "harness_test.go",
         "heads_test.go",
@@ -86,7 +83,6 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/processes",
-        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",

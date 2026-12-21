@@ -145,7 +145,7 @@ func TestLoadRefusesAHalfConfiguredGitHubIssuer(t *testing.T) {
 // TestAResultEntryOfTheOldFormIsRefused prevents a branch's own copy of its workflow
 // from being treated as the trusted results workflow.
 func TestAResultEntryOfTheOldFormIsRefused(t *testing.T) {
-	const oldForm = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com"
+	const oldForm = "example-org/example-repo=.github/workflows/results.yaml=refs/heads/*=EXAMPLE=ada@example.com"
 	e := withGitHub()
 	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = oldForm
 	_, err := github.LoadConfig(getenv(e))
@@ -169,7 +169,7 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 	if c.Results != nil {
 		t.Fatalf("Results = %v, want nil when BROKER_EXCHANGE_RESULT_WORKFLOWS is unset", c.Results)
 	}
-	const workflow = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main"
+	const workflow = "example-org/example-repo=.github/workflows/results.yaml=refs/heads/main"
 	e := withGitHub()
 	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = workflow + "=refs/heads/*=EXAMPLE=ada@example.com\n " + workflow + "=refs/heads/*/*=EXAMPLE=ada@example.com "
 	c, err = github.LoadConfig(getenv(e))
@@ -177,8 +177,8 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []github.ResultEntry{
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*", Project: "EXAMPLE", Person: "ada@example.com"},
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*/*", Project: "EXAMPLE", Person: "ada@example.com"},
+		{Repository: "example-org/example-repo", Workflow: ".github/workflows/results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*", Project: "EXAMPLE", Person: "ada@example.com"},
+		{Repository: "example-org/example-repo", Workflow: ".github/workflows/results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*/*", Project: "EXAMPLE", Person: "ada@example.com"},
 	}
 	if !slices.Equal(c.Results, want) {
 		t.Fatalf("Results = %v, want %v", c.Results, want)
@@ -187,9 +187,9 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 		"example-org/example-repo", workflow + "=refs/heads/*=EXAMPLE",
 		workflow + "==EXAMPLE=ada@example.com", workflow + "=refs/heads/*=EXAMPLE=ada@example.com=a-session",
 		workflow + "=refs/*/main=EXAMPLE=ada@example.com", workflow + "=refs/heads/[x=EXAMPLE=ada@example.com",
-		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=refs/heads/*=EXAMPLE=ada@example.com",
-		"example-org/example-repo=.github/workflows/ci-results.yaml=main=refs/heads/*=EXAMPLE=ada@example.com",
-		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/tags/v1=refs/heads/*=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/results.yaml=refs/heads/*=refs/heads/*=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/results.yaml=main=refs/heads/*=EXAMPLE=ada@example.com",
+		"example-org/example-repo=.github/workflows/results.yaml=refs/tags/v1=refs/heads/*=EXAMPLE=ada@example.com",
 	} {
 		e := withGitHub()
 		e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = bad
@@ -215,7 +215,7 @@ func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
 // a write.
 func TestAResultEntryNeedsTheProfilesFile(t *testing.T) {
 	e := withGitHub()
-	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com"
+	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = "example-org/example-repo=.github/workflows/results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com"
 	c, err := github.LoadConfig(getenv(e))
 	if err != nil {
 		t.Fatal(err)

@@ -582,6 +582,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
 	},
+	"ci_report_overflow": {
+		meets: "ci_report_overflow_kind_check and ci_report_overflow_check: a target's mark, which names its target, and a commit's selection mark, which names none",
+		rows:  []map[string]string{{"kind": "'target'", "target": "'//seed:target'"}, {"kind": "'selection'", "target": "''"}},
+	},
 	"comment_blocks": {
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
@@ -751,7 +755,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":  {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_access.principal_kind": {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_default_repo_ids": {
+		meets: "project_default_repo_ids_check, a row of a repository's ids and a row of a refusal, never both",
+		rows:  []map[string]string{{"refusal": "null"}, {"repo_id": "null", "owner_id": "null", "refusal": "'seed refusal'"}},
+	},
 	"project_rank_orders.rank_order": {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",

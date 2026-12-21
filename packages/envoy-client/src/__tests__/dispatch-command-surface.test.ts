@@ -197,6 +197,8 @@ function answerFor(
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case "GET /api/v2/projects/ACME/ci-targets":
+      return response({ reports: [] });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
     // An arbitrary rendering response, not a valid empty comparison day from the server.

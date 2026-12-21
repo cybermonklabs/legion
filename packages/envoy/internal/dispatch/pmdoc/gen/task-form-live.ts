@@ -8,9 +8,10 @@
 //
 // gen.ts derives the current live-policy tree through the head's documentFromJSON(schema, json)
 // and withNullAlignmentsAsNone. The derivation may add only absent plan_task size/skills/docs
-// (block schema version 16, #8725, c45f34c8) and issue (version 17, #8196, d32f68c9), and absent
-// check branches (version 18, #6335, aa8dc2d4), each as null, and change only
-// table_cell/table_header alignment null to "none" (#8501, 48cd1b3b8).
+// (block schema version 16, #8725, c45f34c8) and issue (version 17, #8196, d32f68c9), absent
+// check branches (version 18, #6335, aa8dc2d4) and ci_target/ci_test/ci_config (version 20,
+// #11212), each as null, and change only table_cell/table_header alignment null to "none"
+// (#8501, 48cd1b3b8).
 // assertLiveDerivation refuses every other difference.
 // The derived capture ties to the head's pm_json with those same policies applied.
 //
@@ -42,7 +43,7 @@ export const LIVE_ALIGNMENT_POLICY = {
 
 /** The schema-default rule applied to live and paste expectations, never to the raw capture. */
 export const LIVE_SCHEMA_DEFAULT_POLICY = {
-  rule: "plan_task size/skills/docs/issue and check branches absent -> null; preserve every other attribute, text, mark and node",
+  rule: "plan_task size/skills/docs/issue and check branches/ci_target/ci_test/ci_config absent -> null; preserve every other attribute, text, mark and node",
   implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
   sources: [
     {
@@ -65,6 +66,12 @@ export const LIVE_SCHEMA_DEFAULT_POLICY = {
       block_schema_version: 18,
       pull_request: "https://github.com/cybermonklabs/legion/pull/6335",
       commit: "aa8dc2d493a6bf87db13eeed418ff02ef512e217",
+    },
+    {
+      node: "check",
+      attributes: ["ci_target", "ci_test", "ci_config"],
+      block_schema_version: 20,
+      pull_request: "https://github.com/cybermonklabs/legion/pull/11212",
     },
   ],
   raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",

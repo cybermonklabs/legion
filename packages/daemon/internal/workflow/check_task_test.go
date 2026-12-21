@@ -263,7 +263,7 @@ func TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck(t *test
 // the close's wait does (unreadCause, which adds " since the merge" to no read), and an empty
 // answer, which the store refuses to hold (record.Postgres.PutCheckRead), reads as one that does
 // not decode. A decoded answer names no cause, whether it lists a check a look runs (an
-// after_merge or default_branch check that names no ci_check) or none.
+// after_merge or default_branch check that CI does not prove) or none.
 func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T) {
 	t.Parallel()
 	answer := func(checks ...dispatch.CheckBlock) json.RawMessage {
@@ -300,6 +300,37 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 				t.Fatalf("the look's checks of %s = %+v, unread %q; want %+v, unread %q", tc.name, checks, unread, tc.checks, tc.unread)
 			}
 		})
+	}
+}
+
+// A check that names a Bazel target is CI's as one that names a CI job is: CIOwned reads a target
+// written with spaces around it, and neither a blank job nor a blank target makes a check CI's. A
+// look runs no after_merge check that names only a target.
+func TestCIOwnedCoversATargetCheck(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		check dispatch.CheckBlock
+		owned bool
+	}{
+		{name: "a target with spaces around it", check: dispatch.CheckBlock{CITarget: " //x:y "}, owned: true},
+		{name: "a job", check: dispatch.CheckBlock{CICheck: "deploy"}, owned: true},
+		{name: "a blank job and a blank target", check: dispatch.CheckBlock{CICheck: " ", CITarget: " "}},
+		{name: "neither", check: dispatch.CheckBlock{}},
+	} {
+		if got := tc.check.CIOwned(); got != tc.owned {
+			t.Errorf("CIOwned of %s = %t, want %t", tc.name, got, tc.owned)
+		}
+	}
+	target := dispatch.CheckBlock{BlockID: "c-target", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CITarget: "//example:checks_test"}
+	after := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}
+	encoded, err := json.Marshal(answerOf("LEGION-209", nil, target, after))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := &record.CheckRead{Issue: "LEGION-209", Generation: 3, ReadAt: checkOpened, Answer: encoded, RecordedAt: checkOpened}
+	if checks, unread, _ := lookChecksOf(read); unread != "" || !reflect.DeepEqual(checks, []dispatch.CheckBlock{after}) {
+		t.Fatalf("the look's checks = %+v, unread %q; want only %s", checks, unread, after.BlockID)
 	}
 }
 
@@ -353,7 +384,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			}
 			line := lines[at]
 			for _, want := range []string{"The newest read of the Verification document is not usable", unread, "The daemon asked for a fresh read of the checks.",
-				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names no ci_check",
+				"`dispatch results --issue LEGION-208`", "after_merge or default_branch check", "names neither ci_check nor ci_target",
 				"Record a production or graph check's result at the commit dispatch results names as its program's deploy, which must hold merge commit merge-43.",
 				"Record any other check's result at a commit of the merge's branch that holds merge commit merge-43."} {
 				if !strings.Contains(line, want) {

@@ -136,6 +136,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/citarget",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
@@ -266,6 +267,7 @@ go_test(
         "block_pointer_links_test.go",
         "check_branches_test.go",
         "ci_check_test.go",
+        "ci_target_test.go",
         "clock_seams_test.go",
         "closed_edit_source_gate_test.go",
         "closed_issue_comment_test.go",
@@ -839,21 +841,6 @@ go_test_part(
     # Its own tags, as docs_norace_test's: a plain build, which takes neither docs_test's race-build
     # memory nor a sandbox exit, and starts the Postgres server docs_test's services name.
     tags = [],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
-        "//packages/envoy/internal/dispatch/docs/docstest:all_files",
-        "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
-    ],
-    visibility = ["//visibility:public"],
 )
 
 # The concurrent_witness planted faults of packages/dispatch patch this file, so the check that

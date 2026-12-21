@@ -14,8 +14,7 @@ body: |-
   risk fields, priority titles and owners, step rating reasons, artifact summaries, token names,
   actor origins, search records, reply errors and quotes, anchor quotes, handoff bodies, a
   Define's selected words and the words, meanings and links of the definitions a model writes for
-  it, the test output Dispatch's read of a CI-results run keeps as a spec check result's observed,
-  from the job's report, whose bytes it leaves as they are, and the model a provider says served a
+  it, the observed text of a spec check result, and the model a provider says served a
   Define's or a Rewrite's call, in the calls each keeps and in the Define use's word question. A
   Define use whose provider names no served model writes the configured deployment to its word
   question with line feeds too. Configured deployments, provider requests and deployment values

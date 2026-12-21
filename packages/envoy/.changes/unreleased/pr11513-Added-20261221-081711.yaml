@@ -1,0 +1,5 @@
+kind: Added
+body: Store and read Bazel target observations and CI selection reports in Dispatch.
+time: 2026-12-21T08:17:11.974682459Z
+custom:
+    Issue: pr11513

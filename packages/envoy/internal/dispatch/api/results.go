@@ -733,6 +733,11 @@ type issueCheckResults struct {
 // (R3): its open ones there, or where none is open there the one that merged last there. Those
 // heads alone are its subjects, no check run of another repository is read for it, and where the
 // issue has no pull request there its `ci` is the case no_head and names that repository.
+// A check that names a Bazel target in `ci_target` is a check CI proves too: its `ci` at each of
+// those heads is derived from the reports CI stored at that head's commit (targetCheckCI), it
+// reads no check run, and its derived result's id is
+// ci-run:target:<check run id>:<document>:<block>:<repository>:<head>, with <repository>
+// lower-cased.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
 // The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
@@ -1045,19 +1050,20 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
-// docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
-// from the rows the read loaded. Only such a check is CI's to the results routes; any other is
-// an ordinary check, whatever its ci_check says.
+// CI proves: it carries ci_check or ci_target and keeps the rules of such a check, the attribute
+// rules of docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult
+// answers from the rows the read loaded. Only such a check is CI's to the results routes; any
+// other is an ordinary check, whatever its selectors say.
 func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
 
 // refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
-// CHECK_PROVED_BY_CI, naming the block and the check run that answers for it. Whether a result
-// is recorded against the block is read through q, the pool before the transaction opens and the
-// transaction itself under the locks, and only for a check that would otherwise be CI's.
+// CHECK_PROVED_BY_CI, naming the block and the check run or the Bazel target that answers for it.
+// Whether a result is recorded against the block is read through q, the pool before the
+// transaction opens and the transaction itself under the locks, and only for a check that would
+// otherwise be CI's.
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
 	if !docs.CarriesCICheck(check.Attributes) {
 		return nil
@@ -1065,6 +1071,11 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
 	if err != nil || rule != "" {
 		return err
+	}
+	if check.Attributes.CITarget != "" {
+		return errorf(apicode.CheckProvedByCI,
+			"check %s is proved by Bazel target %q: dispatch results reads its target reports, and no role records a result",
+			check.BlockID, check.Attributes.CITarget)
 	}
 	return errorf(apicode.CheckProvedByCI,
 		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",
@@ -1168,10 +1179,11 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost), a host of this Dispatch's own, or an
-// issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
-// `…` in its place. No line is stored: each is written when the record, its dry run or the results
-// read answers it, by the projects Dispatch holds then.
+// (holdsLink), a host of this Dispatch's own, or an issue key of a project this Dispatch holds.
+// Every other host stays, one below `.internal.` included, since a host name is no private
+// reference. Each run of consecutive dropped words leaves one `…` in its place. No line is
+// stored: each is written when the record, its dry run or the results read answers it, by the
+// projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
@@ -1226,20 +1238,6 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-// privateHost is the host rule of .github/scripts/check-private-names.sh, read in any case as that
-// script reads it: a host below `.internal.`. It also takes a host that ends in `.internal` with no
-// ASCII letter or digit after it (a full stop, a parenthesis or a hyphen included). It reads
-// case-insensitively, so the Kelvin sign U+212A and the long s U+017F, which fold to `k` and `s`,
-// count as letters after a host too, while `é` does not. Its trailing `.internal` is what the
-// script refuses only in a pull request's own text (check-pr-text.sh turns it on there), where it
-// still lets metadata.google.internal and host.docker.internal pass: over the whole repository it
-// reads no such ending, since those names are well known and not private there. The line is pasted
-// into public text with no reader in between, so it is stricter than either on purpose. The line
-// drops every word holding one, written without a scheme too, the two well-known names and the
-// script's reserved example hosts with them, since no line needs such a host. A Tailscale MagicDNS
-// host is no private host: the line keeps it.
-var privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
-
 // readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
 	rows, err := q.Query(ctx, `select key from projects`)
@@ -1285,11 +1283,10 @@ func (w lineWords) drops(word string) bool {
 	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
 }
 
-// holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
-// issue key of a project this Dispatch holds.
+// holds reports whether word holds `://`, a host of this Dispatch's own or an issue key of a
+// project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || privateHost.MatchString(word) ||
-		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
+	return holdsLink(word) || w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
 }
 
 // holdsHost reports whether word holds a host of this Dispatch's own, in any case: none with no
@@ -1367,11 +1364,11 @@ func blockContent(node *pmdoc.Node) string {
 
 // checkResultLine is the pull-request body line one recorded result implies. Dispatch writes it
 // rather than each caller, so every writer writes one grammar. Its reading carries no word
-// holding `://` (holdsLink), no private or Dispatch host, no word that is not plain but for the
+// holding `://` (holdsLink), no host of this Dispatch's own, no word that is not plain but for the
 // `…` that marks each run of consecutive dropped words or a cut, and no word holding an issue
-// key of a project Dispatch holds as lineWordsFor reads one (lineWords). A public host written as
-// `www.` and a domain, which GitHub renders as a link, is kept, and the check's block id and the
-// role are printed as written.
+// key of a project Dispatch holds as lineWordsFor reads one (lineWords). Every other host written
+// without a scheme is kept, a `www.` one GitHub renders as a link among them, and the check's block
+// id and the role are printed as written.
 //
 // The tail is the reading the role recorded (Observed) and not the check's own words, which
 // every reader of the pull request can read on the issue and which a pass and a fail would

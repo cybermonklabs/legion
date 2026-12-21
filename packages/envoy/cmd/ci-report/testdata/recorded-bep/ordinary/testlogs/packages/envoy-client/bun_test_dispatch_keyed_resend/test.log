@@ -1,0 +1,15 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //packages/envoy-client:bun_test_dispatch_keyed_resend
+-----------------------------------------------------------------------------
+bun test v1.4.4 (38afee6c8)
+
+::group::src/__tests__/dispatch-keyed-resend-live.test.ts:
+(pass) a keyed write a real Dispatch refused because it could not resolve the caller > case: the refused attempt stores nothing, and the resend under its key lands once [1766.68ms]
+(pass) a keyed write a real Dispatch refused because it could not resolve the caller > control: the same write by two calls, each under a fresh key, lands twice [218.95ms]
+
+::endgroup::
+
+ 2 pass
+ 0 fail
+ 2 expect() calls
+Ran 2 tests across 1 file. [20.59s]

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="2" assertions="2" failures="0" skipped="0" time="20.586104599">
+  <testsuite name="src/__tests__/dispatch-keyed-resend-live.test.ts" file="src/__tests__/dispatch-keyed-resend-live.test.ts" tests="2" assertions="2" failures="0" skipped="0" time="20.526933571" hostname="runnervm0bzw9">
+    <testsuite name="a keyed write a real Dispatch refused because it could not resolve the caller" file="src/__tests__/dispatch-keyed-resend-live.test.ts" line="74" tests="2" assertions="2" failures="0" skipped="0" time="1.984" hostname="runnervm0bzw9">
+      <testcase name="case: the refused attempt stores nothing, and the resend under its key lands once" classname="a keyed write a real Dispatch refused because it could not resolve the caller" time="1.76668" file="src/__tests__/dispatch-keyed-resend-live.test.ts" line="164" assertions="1" />
+      <testcase name="control: the same write by two calls, each under a fresh key, lands twice" classname="a keyed write a real Dispatch refused because it could not resolve the caller" time="0.218953" file="src/__tests__/dispatch-keyed-resend-live.test.ts" line="196" assertions="1" />
+    </testsuite>
+  </testsuite>
+</testsuites>

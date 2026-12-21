@@ -40,8 +40,9 @@
 # GROUP_HELD_PAUSE_SECONDS apart, and one that never sees exits 1 UNKNOWN, so ci-ok fails and posts
 # no pass. Gone force-cancels this run (GITHUB_RUN_ID, with GH_TOKEN, which
 # needs actions: write) and waits, up to GROUP_HELD_WAIT_SECONDS (300 when unset), for GitHub to
-# end the job. ci-ok needs every other job, so they have all ended by then: the force-cancel ends
-# ci-ok alone, its check run concludes cancelled, with no verdict, and the run concludes cancelled.
+# end the job. ci-ok needs every job a group's run starts, so they have all ended by then: the
+# force-cancel ends ci-ok alone, its check run concludes cancelled, with no verdict, and the run
+# concludes cancelled.
 # A refused force-cancel, or a job still running at the wait's end, exits 1, so ci-ok fails and
 # still posts no pass. The judge step after it reads no branch, so a group the queue lets go in the
 # seconds between the two steps still gets its verdict, on a head no group of the queue holds.

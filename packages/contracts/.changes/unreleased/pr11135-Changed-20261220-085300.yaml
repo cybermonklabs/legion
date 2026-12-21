@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The description of `POST /api/v1/projects/{key}/results` names the merge bot's staging push, a
+  `push` run of `ci.yaml` on `refs/heads/automation/merge-bot/*`, among the runs whose GitHub
+  Actions token writes a result, and its check run's `head_sha` must be the token's `sha` there,
+  as on `merge_group` and `schedule`.
+time: 2026-12-20T08:53:00Z
+custom:
+  Issue: pr11135

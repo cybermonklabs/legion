@@ -1,0 +1,8 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //bazel/go/testdata/wrapped:pipeline_test
+-----------------------------------------------------------------------------
+=== RUN   TestTools
+--- PASS: TestTools (0.02s)
+=== NAME  
+PASS
+declared tool and user env reached the inner

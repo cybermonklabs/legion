@@ -363,10 +363,12 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertNotIn("merge_group.base_sha", CI_TEXT)
         report_steps = CI_DOC["jobs"]["pr-title"]["steps"]
         report_base = next(step for step in report_steps if "edited-migrations-base.sh" in str(step.get("run", "")))
-        report = next(step for step in report_steps if "quality/quality report" in str(step.get("run", "")))
+        report = next(step for step in report_steps if "quality-report-start.sh" in str(step.get("run", "")))
         self.assertLess(report_steps.index(report_base), report_steps.index(report))
         self.assertIn('.github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"', report_base["run"])
-        self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', report["run"])
+        report_script = (SCRIPTS / "quality-report-start.sh").read_text()
+        self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', report_script)
+        self.assertIn("quality/quality report", report_script)
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
             self.assertEqual(runs(report_base, Evaluator(make_context(CI_DOC, event)), "quality base"),
                              event == "pull_request")

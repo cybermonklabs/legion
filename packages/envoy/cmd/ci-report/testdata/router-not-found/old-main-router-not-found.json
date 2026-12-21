@@ -1,0 +1,15 @@
+{
+  "server_commit": "b13e819d57758044a6879fb02979b07cb6a8e333",
+  "transport": "one HTTPS request straight to the production Dispatch server, with no proxy and no credential",
+  "method": "POST",
+  "url": "https://dispatch.ci-results.test/api/v2/projects/ACME/ci-targets",
+  "status": 404,
+  "headers": {
+    "content-type": "application/json",
+    "date": "Mon, 21 Dec 2026 02:44:01 GMT",
+    "link": "</api/v2/openapi>; rel=\"service-desc\"",
+    "x-content-type-options": "nosniff",
+    "content-length": "120"
+  },
+  "body": "{\"code\":\"NO_ROUTE\",\"error\":\"no route for POST /api/v2/projects/ACME/ci-targets\",\"hint\":\"GET /api/v2 lists every route\"}\n"
+}

@@ -518,7 +518,7 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 // openAPIResultsToken is the broker's answer for a workflow token narrowed to recording results.
 func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	const repository = "example-org/example-repo"
-	const workflow = repository + "/.github/workflows/ci-results.yaml"
+	const workflow = repository + "/.github/workflows/results.yaml"
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: e2ePerson,

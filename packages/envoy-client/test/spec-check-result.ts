@@ -10,7 +10,7 @@ export const SPEC_COMMIT = "1111111111111111111111111111111111111111";
 /** One result a CI job stored for check p-1 of ACME's spec files at SPEC_COMMIT, as Dispatch
  *  serves it: Dispatch's record number and an in-toto statement of the job's run. */
 export function storedSpecResult(seq: number, verdict: string, leg: string, attempt: number) {
-  const workflow = "example-org/example-repo/.github/workflows/ci-results.yaml";
+  const workflow = "example-org/example-repo/.github/workflows/results.yaml";
   return {
     id: `00000000-0000-4000-8000-0000000000${seq}`,
     seq,

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -38,7 +37,6 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -51,7 +49,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(ActionsRunPullRequestHead|AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryIDs|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds but one: the token mint
 // of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
@@ -78,6 +76,8 @@ import (
 //     commit_held.go, merges.go, pull_request_heads.go, and github_prs.go's read of a commit's pull
 //     requests), all under the route table's one tag (routeContext); the delivery settings save
 //     stands for them.
+//   - default_repository_ids_fill: the startup fill of missing project repository IDs
+//     (api.RunDefaultRepositoryIDsFill).
 //   - merge_window: delivery/window_reconcile.go, from its pass and its refresh, and the head row
 //     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
@@ -85,9 +85,7 @@ import (
 //     (Evaluator.renew, through mintCheckToken), its App identity read, its check-run reads and
 //     its check-run writes, all on the context of the pass.
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
-//     the GitHub intake and the job intake; and delivery/ci_results.go, from the GitHub intake's
-//     read of a completed CI-results run (readCIResultsRun), whose row reads a push run as far as
-//     its caller's file (CIResults.readCaller's RepositoryToken and File).
+//     the GitHub intake and the job intake.
 //   - architecture_import: architecture/importer.go and flight.go, from the leased pass and the
 //     import a push starts.
 //   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
@@ -97,11 +95,7 @@ import (
 //   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
-//     the row makes it send with a second head that has no record; and delivery/ci_results.go,
-//     github_runs.go (ReadArtifactFile among them) and the spec files' reader (specresults),
-//     from the pass's reads of the CI-results runs an event missed (readCIResultsRuns), whose row
-//     reads a scheduled run as far as its report's download (ReadArtifactFile's RepositoryToken
-//     and ArtifactZip).
+//     the row makes it send with a second head that has no record.
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
 //   - webhook_redelivery: redeliver/listing.go and sweep.go.
@@ -129,10 +123,6 @@ import (
 //     api/gate_results.go places checks using stored heads; it asks GitHub nothing
 //     to place them. The issue-results, staging-readiness and direct gate rows
 //     drive those reads and require no GitHub call.
-//
-// Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
-// ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
-// caller's kind as the sites it reaches do.
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -146,12 +136,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
 	}
 	// The project of the results read's issue, the architecture source both architecture imports
-	// read, an approval no writers-only read has answered, which the merge window's refresh reads,
-	// and the project whose default repository's CI-results runs the GitHub intake and the CI
-	// reconcile pass read (ciResultsGitHub).
+	// read, and an approval no writers-only read has answered, which the merge window's refresh
+	// reads.
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
-		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -173,7 +161,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		coreReset:      time.Now().Add(time.Hour).Unix(),
 		coreResetReady: make(chan struct{}),
 	}
-	ciResults := newCIResultsGitHub(func() int64 {
+	stagingFake := newStagingGitHub(func() int64 {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
 		return fake.coreReset
@@ -181,7 +169,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// The counter excludes rate-limit reads, so requests counts those separately.
 	var answered, requests, rollupQueries atomic.Int64
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !ciResults.serve(w, r) {
+		if !stagingFake.serve(w, r) {
 			fake.serve(w, r)
 		}
 	}, Record: func(r *http.Request) {
@@ -451,6 +439,32 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 		}},
+		{"default_repository_ids_fill", "the startup fill of missing default repository IDs", "default_repository_ids_fill", func(t *testing.T) {
+			const project, repo = "IDFILL", "acme/id-fill"
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee, default_repo) values ($1, $1, 'alice', $2)
+			`, project, repo); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				api.RunDefaultRepositoryIDsFill(ctx, appCtx.APIDeps())
+			}()
+			defer func() {
+				cancel()
+				testwait.Returns(t, "the repository ID fill to stop", func() { <-done })
+			}()
+			testwait.Eventually(t, "the fill to record the IDs GitHub gave the repository", func() bool {
+				var found bool
+				err := database.Pool.QueryRow(ctx, `
+					select exists(select 1 from project_default_repo_ids where project = $1 and repo = $2 and repo_id = 4242 and owner_id = 1)
+				`, project, repo).Scan(&found)
+				return err == nil && found
+			})
+		}},
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
 		}},
@@ -483,20 +497,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
-			})
-		}},
-		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {
-			owner, name, _ := strings.Cut(ciResultsRepo, "/")
-			file := strings.ReplaceAll(contracts.CIResultsPushPath[strings.LastIndex(contracts.CIResultsPushPath, "/")+1:], ".", "_")
-			publishGitHubEvent(t, eventPublisher, contracts.GithubWorkflowSubject(owner, name, file, "completed"), map[string]string{
-				"kind": "workflow", "action": "completed", "repo": ciResultsRepo, "path": contracts.CIResultsPushPath,
-				"event": "push", "branch": "topic", "head_branch": "topic", "status": "completed", "conclusion": "success",
-				"head_sha": ciResultsHead, "run_id": strconv.Itoa(ciResultsPushRun), "run_attempt": "1",
-			})
-			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
-			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
-				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
 			})
 		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
@@ -544,7 +544,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					Run(ctx, reconcileLeases)
 			})
 		}},
-		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart), its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
+		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart) and its heads", "ci_reconcile", func(t *testing.T) {
 			// A second head with no record beside seedCIReconcileHead's: the start read asks for no
 			// rollup of a lone head with no record, which the pass reads whatever its rollup says,
 			// and asks for the rollups of two (cireconcile.readRollups).
@@ -560,10 +560,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			ciReconcilerFor(t).Pass(t.Context())
 			if rollupQueries.Load() == queries {
 				t.Fatal("the pass's start read sent no query of the CI rollups (cireconcile.readRollups), so the row reaches neither call of cireconcile/start.go")
-			}
-			download := fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", ciResultsRepo, ciResultsArtifact)
-			if !ciResults.saw(download) {
-				t.Fatalf("the pass's read of CI-results run %d asked for no download of its report (%s)", ciResultsScheduledRun, download)
 			}
 		}},
 		{"ci_verify_request", "the verify loop's answer to a verify request (cireconcile.Reconciler.Verify)", "ci_verify", func(t *testing.T) {
@@ -805,21 +801,6 @@ func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]
 	}, nil
 }
 
-// The CI-results runs of the rows that drive the reader of CI-results runs (delivery.CIResults):
-// ciResultsRepo is the default repository of the seeded project CIR, ciResultsPushRun the completed
-// push run of ci-results-push.yaml the GitHub intake reads, ciResultsScheduledRun the completed
-// scheduled run of ci-results.yaml, the one run the CI reconcile pass lists, both at ciResultsHead,
-// and ciResultsJob and ciResultsArtifact the scheduled run's go-checks job and its report.
-const (
-	ciResultsRepo         = "acme/ciresults"
-	ciResultsHead         = "7100710071007100710071007100710071007100"
-	ciResultsPushRun      = 7101
-	ciResultsScheduledRun = 7102
-	ciResultsJob          = 601
-	ciResultsArtifact     = 7102001
-)
-
-// The staging readiness row holds a completed run at this ref and commit.
 const (
 	stagingRepo = "acme/bot-staging"
 	stagingID   = "019404f0-0000-7000-8000-000000000098"
@@ -828,129 +809,54 @@ const (
 	stagingRun  = 99
 )
 
-// ciResultsSpecFiles is .dispatch/spec at ciResultsHead: one requirement and one program check of
-// the job go-checks, so a read of the scheduled run looks for go-checks' report.
-var ciResultsSpecFiles = map[string]string{"widgets.yaml": `---
-type: requirement
-id: the-widgets-hold
-kind: behavior
-text:
-  - The widgets hold on each commit.
----
-type: check
-id: widget-passes
-serves: the-widgets-hold
-subject: code
-procedure: program
-test:
-  runner: go
-  selector: example.com/widgets TestWidget
-  job: go-checks
-claim: The widget test passes.
-procedure_text:
-  - The program runs the widget test one time.
-failing_example:
-  - A widget test that fails.
-`}
-
-// ciResultsGitHub answers, on the callers' fake GitHub, what an installation token reads of
-// ciResultsRepo: the two runs, the listing of ci-results.yaml (the scheduled run) and of
-// ci-results-push.yaml (none), the scheduled run's jobs and its report's listing, and the spec
-// files at ciResultsHead. Every other path of the repository is a 404, the push run's caller file
-// and the report's download among them, so the GitHub intake's read of the push run ends at the
-// caller's file (CIResults.readCaller) and the CI reconcile pass's read of the scheduled run at the
-// report's download (delivery.ReadArtifactFile). It records each path it is asked for.
-type ciResultsGitHub struct {
+// stagingGitHub answers, on the callers' fake GitHub, what an installation token reads of
+// stagingRepo's staging run (the merge_bot_staging_readiness row): its listing, its first attempt
+// and that attempt's jobs.
+type stagingGitHub struct {
 	mux   *http.ServeMux
 	reset func() int64
-	mu    sync.Mutex
-	asked map[string]bool
 }
 
-func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
-	g := &ciResultsGitHub{mux: http.NewServeMux(), reset: reset, asked: map[string]bool{}}
+func newStagingGitHub(reset func() int64) *stagingGitHub {
+	g := &stagingGitHub{mux: http.NewServeMux(), reset: reset}
 	encode := func(w http.ResponseWriter, value any) { _ = json.NewEncoder(w).Encode(value) }
-	notFound := func(w http.ResponseWriter) { http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound) }
 	firstPage := func(r *http.Request) bool { page := r.URL.Query().Get("page"); return page == "" || page == "1" }
 	created := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
-	run := func(id int, path, event, branch string, referenced []any) map[string]any {
-		return map[string]any{"id": id, "run_attempt": 1, "path": path, "event": event, "status": "completed", "conclusion": "success",
-			"head_branch": branch, "head_sha": ciResultsHead, "created_at": created, "updated_at": created,
-			"repository": map[string]any{"full_name": ciResultsRepo}, "referenced_workflows": referenced}
-	}
-	runs := map[string]map[string]any{
-		strconv.Itoa(ciResultsPushRun): run(ciResultsPushRun, contracts.CIResultsPushPath, "push", "topic", []any{map[string]any{
-			"path": ciResultsRepo + "/" + contracts.CIResultsPath + "@refs/heads/main", "ref": "refs/heads/main", "sha": ciResultsHead,
-		}}),
-		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
-	}
-	repo := "/repos/" + ciResultsRepo
-	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
-		listed, total := []any{}, 0
-		if r.PathValue("file") == contracts.CIResultsPath {
-			total = 1
-			if firstPage(r) {
-				listed = append(listed, runs[strconv.Itoa(ciResultsScheduledRun)])
-			}
+	staging := "/repos/" + stagingRepo
+	stagingAttempt := map[string]any{"id": stagingRun, "run_attempt": 1, "head_sha": stagingSHA, "head_branch": stagingRef, "event": "push",
+		"path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "created_at": created, "run_started_at": created, "updated_at": created,
+		"actor": map[string]any{"login": "example-app[bot]"}}
+	g.mux.HandleFunc("GET "+staging+"/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		listed := []any{}
+		if firstPage(r) {
+			listed = append(listed, stagingAttempt)
 		}
-		encode(w, map[string]any{"total_count": total, "workflow_runs": listed})
+		encode(w, map[string]any{"total_count": 1, "workflow_runs": listed})
 	})
-	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		held, ok := runs[r.PathValue("id")]
-		if !ok {
-			notFound(w)
-			return
-		}
-		encode(w, held)
+	g.mux.HandleFunc(fmt.Sprintf("GET %s/actions/runs/%d/attempts/1", staging, stagingRun), func(w http.ResponseWriter, _ *http.Request) {
+		encode(w, stagingAttempt)
 	})
-	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}/attempts/{attempt}/jobs", func(w http.ResponseWriter, r *http.Request) {
+	g.mux.HandleFunc(fmt.Sprintf("GET %s/actions/runs/%d/attempts/1/jobs", staging, stagingRun), func(w http.ResponseWriter, r *http.Request) {
 		jobs := []any{}
 		if firstPage(r) {
-			jobs = append(jobs, map[string]any{"id": ciResultsJob, "name": "go-checks", "status": "completed", "conclusion": "success", "run_attempt": 1,
-				"head_sha": ciResultsHead, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", ciResultsRepo, ciResultsJob)})
+			jobs = append(jobs,
+				map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/501", "status": "completed",
+					"conclusion": "failure", "completed_at": created, "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure",
+					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"})
 		}
-		encode(w, map[string]any{"total_count": 1, "jobs": jobs})
-	})
-	g.mux.HandleFunc("GET "+repo+"/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
-		artifacts := []any{}
-		if firstPage(r) {
-			artifacts = append(artifacts, map[string]any{"id": ciResultsArtifact, "name": "spec-report--go-checks--1", "size_in_bytes": 1024,
-				"digest": "sha256:" + strings.Repeat("0", 64), "expired": false,
-				"workflow_run": map[string]any{"id": ciResultsScheduledRun, "head_sha": ciResultsHead}})
-		}
-		encode(w, map[string]any{"total_count": 1, "artifacts": artifacts})
-	})
-	g.mux.HandleFunc("GET "+repo+"/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("ref") != ciResultsHead+":"+specresults.Dir {
-			notFound(w)
-			return
-		}
-		entries := []any{}
-		for name, content := range ciResultsSpecFiles {
-			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(content)})
-		}
-		encode(w, map[string]any{"sha": "tree-" + ciResultsHead, "truncated": false, "tree": entries})
-	})
-	g.mux.HandleFunc("GET "+repo+"/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		content, ok := ciResultsSpecFiles[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
-		if !ok {
-			notFound(w)
-			return
-		}
-		encode(w, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
+		encode(w, map[string]any{"total_count": 3, "jobs": jobs})
 	})
 	return g
 }
 
-// serve answers requests for ciResultsRepo and reports whether it answered.
-func (g *ciResultsGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") ||
-		!strings.HasPrefix(r.URL.Path, "/repos/"+ciResultsRepo+"/") {
+// serve answers r where an installation token asks for a path of stagingRepo, with the core
+// budget's headers the fake GitHub's other answers carry, and reports whether it answered.
+func (g *stagingGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") || !strings.HasPrefix(r.URL.Path, "/repos/"+stagingRepo+"/") {
 		return false
 	}
-	g.mu.Lock()
-	g.asked[r.URL.Path] = true
-	g.mu.Unlock()
 	header := w.Header()
 	header.Set("X-RateLimit-Resource", githubrate.Core)
 	header.Set("X-RateLimit-Limit", "5000")
@@ -959,11 +865,4 @@ func (g *ciResultsGitHub) serve(w http.ResponseWriter, r *http.Request) bool {
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(g.reset(), 10))
 	g.mux.ServeHTTP(w, r)
 	return true
-}
-
-// saw reports whether an installation token asked for path.
-func (g *ciResultsGitHub) saw(path string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.asked[path]
 }

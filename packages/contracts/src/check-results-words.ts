@@ -6,6 +6,7 @@ import type {
   CheckResult,
   PassStandsSubject,
 } from "./dispatch-api";
+import { goTrimSpace } from "./go-blank";
 
 // check-results-words.ts holds the words of the state at each head of a check, which
 // `dispatch results` prints on the line of each head and the Verification tab shows in the row of
@@ -34,6 +35,32 @@ export function derivedResult(
     return results.find((result) => result.id.startsWith(CI_RESULT_ID_PREFIX));
   }
   return ci.result === undefined ? undefined : results.find((result) => result.id === ci.result);
+}
+
+/** A target check's selectors and evidence in words, and apart from them the page of the job that
+ *  reported the deciding result, which each reader links or prints after the words itself. */
+export interface CITargetSource {
+  words: string;
+  jobUrl?: string;
+}
+
+/**
+ * A target check's selectors and evidence, which `dispatch results`, the Verification tab and the
+ * issue page name in place of a CI job: the target and its case from the read, the configuration
+ * from the check, since the read names none, the effective records' execution kinds, and the job
+ * that reported the deciding result, never its conclusion. A blank selector adds no words. A check
+ * whose read names no target is a job's, and gets undefined.
+ */
+export function ciTargetSource(check: CheckBlock): CITargetSource | undefined {
+  const ci = check.ci;
+  if (ci?.target === undefined) return undefined;
+  const parts = [`${ci.target}${ci.test === undefined ? "" : ` case ${JSON.stringify(ci.test)}`}`];
+  const configuration = check.ci_config === undefined ? "" : goTrimSpace(check.ci_config);
+  if (configuration) parts.push(`configuration ${configuration}`);
+  if (ci.execution?.length) parts.push(ci.execution.join(", "));
+  if (ci.job_name !== undefined) parts.push(`job ${ci.job_name}`);
+  const words = parts.join("; ");
+  return ci.job_url === undefined ? { words } : { jobUrl: ci.job_url, words };
 }
 
 /**
@@ -72,10 +99,15 @@ export function passFromWords(pass: Pick<CheckPassStands, "no_role" | "roles">):
  * `<place> at <commit>: `. A pass of a session that held no role of its recording issue is named
  * in words where the server says one counts there (`no_role`), never as a blank role, as
  * `dispatch results` names it on the check's own line. A pass and a fail at the head name both,
- * and what ends that state; a head whose CI run Dispatch could not read names the run.
+ * and what ends that state; a head whose CI run Dispatch could not read names the run. A target
+ * the pull request's run did not select reads yes at its head with no result, since the merge
+ * group's run decides it, so its words say it is not due there rather than that a pass stands.
  */
 export function subjectStateWords(subject: PassStandsSubject): string {
   const ids = subject.results ?? [];
+  if (subject.ci?.case === "target_not_selected") {
+    return `not due: the pull request's run did not select Bazel target ${subject.ci.target}; the merge group's run decides it.`;
+  }
   if (subject.answer === "yes") {
     const named = passFromWords(subject);
     const from = named === "" ? "yes." : `yes, ${named}.`;

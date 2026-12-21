@@ -236,6 +236,13 @@ issue removes a possible open part from check placement. A fork's claim decides 
 issue, rank and readiness, but its branch never matches a branch of the repository it targets.
 The ordinary results routes do not use the bot's issue assignment.
 
+A `before_merge` check that names a Bazel target (`ci_target`) reads no check run and no snapshot:
+the read derives it at the head from the target and selection reports CI stored for that commit
+([Checks a Bazel target proves](/legion/dispatch/server/bazel-target-checks/)).
+A target the pull request's run did not select is not due at the head, so it holds nothing back
+there; a target it selected with no report, and one no selection report names, fail the check.
+Such a check adds no head to `ci_heads` below.
+
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
 `issues`. It counts those reads, one for each pull request with an issue that Ready passed in a
@@ -489,12 +496,12 @@ whose stacked prefix exactly matches it, omitting that prefix and its upper laye
 units proceed. A strict part of the held unit is not held. The whole-candidate hold reader matches
 only the exact full sequence.
 
-`stalled` and `cancelled_three_times` use a separate infrastructure cooldown, not the unknown
-hold counter. Consecutive such endings of the same ordered number/head sequence use **30 minutes,
-1 hour, 2 hours and 4 hours**, capped at **4 hours**. The deadline is measured from that ending's
-database `ended_at`. A different latest terminal verdict resets the next level to one, and
-different heads have a different key. Expired cooldowns permit another attempt; changing a
-staging ID alone does not reset the level.
+`stalled` and `cancelled_three_times` use an infrastructure cooldown, not the unknown hold counter.
+A landing that lacks a staging selection also uses that cooldown for the exact group.
+Consecutive cooldowns for the same ordered numbers and heads last 30 minutes, 1 hour, 2 hours and then 4 hours.
+The deadline starts at the database's `ended_at`.
+An ending without a cooldown resets the next duration to 30 minutes.
+A new head has its own sequence. A new staging ID does not reset the duration.
 
 One-unit cooldowns can omit their unit from a larger proposal. An exact whole-group cooldown
 defers that matching candidate without consuming its half ordinal. The next half read can select
@@ -504,12 +511,20 @@ staging API schema does not expose that deadline.
 See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go),
 [StagingCooldown and StagingUnitCooldown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
 and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go).
-If the latest group records a built member as held or draft, or still-current readiness fails
-at the end, the staging ends `not_ready` and writes no failure exclusion. The staging loop has no
-staging-run cancellation writer; it ignores that run's eventual result.
+Before landing begins, if the latest group records a built member as held or draft, or its readiness fails at the end of testing, the staging ends `not_ready` and writes no failure exclusion.
+The staging loop has no staging-run cancellation writer; it ignores that run's eventual result.
 [`StaleStackError`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go)
 names an upper member that lacks its lower head. That member leaves as `stale_stack` and its
 unchanged head stays excluded.
+
+A member leaves as `group_check_failed` when the staging did not prove a reached check of its issue.
+Its exact head stays excluded.
+If a later member is not ready before the first merge, the bot stops the landing but keeps each known failed check and excludes its head.
+Incomplete selection evidence defers the exact group without excluding any additional head.
+The bot still names known failed checks in the affected members' notices.
+The other notices say the group evidence is incomplete, not that a specific member caused the stop.
+A member that GitHub refused for review leaves as `refused`.
+It stays excluded until GitHub reports a later review event on that head, or the pull request has a new head.
 
 [MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/merge_bot_tell.go)
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
@@ -601,6 +616,8 @@ test. A merge at another head or on another parent does not count as the bot's.
 
 A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
 of a merge (a 4xx answer other than 429) and a stack merge GitHub failed each stop the landing.
+For a GitHub refusal, the bot reads the review decision on the exact head it tested.
+It records a `refused` departure only for `REVIEW_REQUIRED` or `CHANGES_REQUESTED`.
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the

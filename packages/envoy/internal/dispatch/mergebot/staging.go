@@ -432,6 +432,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if err != nil {
 		return false, errors.Join(completionErr, err)
 	}
+	jobs, state := stagingJobViews(jobs, s.SHA)
 	var failedJobs []FailedJob
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
 		return job.FailedInSetupStep
@@ -459,7 +460,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if completionErr != nil || pushRun.ID == 0 {
 		return false, completionErr
 	}
-	state := judgeRun(jobs, s.SHA)
 	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
 	case cievidence.ClassFail:
 		// A run GitHub ended failed is red, whatever its jobs listing shows: a run that failed

@@ -132,21 +132,28 @@ const WRITE_RECIPIENTS_RULE =
   "Claims and routes can change before publication. The published delivery record remains authoritative.";
 
 const ASK_QUESTION_CONTRACT =
-  "The question names the concrete case first: which machines, files, sessions or people, and the " +
-  "numbers. It asks the choice in those terms, saying what happens to whom under each option " +
-  '("Ship Friday and risk signing out 1,240 users, or hold to Monday?"), never "How should we ' +
-  'proceed?" or "Which option?", because a reader cannot work back from a general question to ' +
-  "the case. It carries every fact the reader needs to decide and nothing " +
-  "that does not change the decision. Generalize only after the specifics, if at all. Neither a " +
+  "Name the concrete decision and who or what it affects. Keep only facts that change the decision. " +
+  "State each choice and its consequence in the selectable options, not in the question. Neither a " +
   "recommendation nor a fixed number of options is required; give a recommendation only when you " +
   "have a clear reason. A request for one act only the person can do (an approval, a credential, " +
   "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
 
 const ASK_OPTIONS_CONTRACT =
-  "Options carry only the real choices: each is within your rules, and a person could choose " +
-  "it. Add no option that breaks your rules or that no one would choose. Each option has a " +
-  "label, and its description says what that approach costs. A request for one act only the " +
-  "person can do has the two options Done and Can't.";
+  "Offer only real choices that obey the applicable constraints. Put each in a separate " +
+  "selectable option with a label and its consequence. Do not invent alternatives for a " +
+  "free-text question or a request for one act. " +
+  "For a request for one act, Done and Can't are optional completion responses.";
+
+const RELEASE_ASK_OPTIONS = [
+  {
+    label: "Hold to Monday",
+    description: "Release three days late, after a migration review.",
+  },
+  {
+    label: "Ship Friday",
+    description: "Release on time, with an unreviewed migration.",
+  },
+];
 
 /** Who an ask is for, written once for the tool descriptions and Dispatch skill.
  *  An agent may name a recipient at creation through the API, but cannot hand an existing ask on. */
@@ -861,8 +868,8 @@ const PLAN_TASK_WRITE_RULES =
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
-  "no recorded result, is proved by CI";
+  "A check whose ci_check names a CI check run other than merge-bot or merge-window, or whose " +
+  "ci_target names a Bazel test target, and that holds no recorded result, is proved by CI";
 
 /**
  * The `images` argument of the three tools that write text a person reads: local picture files,
@@ -976,6 +983,11 @@ const ASK_BOUND_RULE =
   "Dispatch bounds an ask's question and its options together, refuses a longer one and names " +
   "the bound, and `dispatch limits` prints it. An ask is short and asks one thing; its reasoning " +
   "goes in the document, not in the question.";
+
+export const DISPATCH_ASK_QUESTION_MAX_UNITS = 1000;
+const CLI_ASK_QUESTION_BOUND =
+  `The dispatch ask command accepts at most ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 units ` +
+  "in the submitted question, not counting options or references and images the command appends.";
 
 /**
  * Longest phase handoff body the Dispatch server accepts on
@@ -1229,8 +1241,7 @@ function resultProblem(value: unknown): string | undefined {
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
   "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit.";
 
 /** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
  *  them: one owner, and each form's own arguments alone. */
@@ -1243,17 +1254,14 @@ function resultsProblem(value: unknown): string | undefined {
   if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
-    }
-    if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results it prints.`;
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -1923,22 +1931,8 @@ export const dispatchToolSpecs = [
     name: "dispatch_ask",
     example: {
       issue: "DSP-1",
-      question:
-        "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the " +
-        "sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a " +
-        "wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships " +
-        "Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user " +
-        "waits on 4.2, and 1,240 forced sign-ins cost more than three days.",
-      options: [
-        {
-          label: "Hold to Monday",
-          description: "4.2 ships three days late, with the column drop reviewed.",
-        },
-        {
-          label: "Ship Friday",
-          description: "On time; a wrong drop signs out 1,240 users.",
-        },
-      ],
+      question: "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
+      options: RELEASE_ASK_OPTIONS,
     },
     description:
       `${ASK_IS_FOR_A_PERSON} ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
@@ -1961,12 +1955,13 @@ export const dispatchToolSpecs = [
       "never a message. Measure what you can first, and put the measurement and the size of the " +
       "population it covers in the question; drop an option that cannot fix most of that " +
       "population, and never offer it cut down. Offer an option not to act (Hold) only where not " +
-      "acting is a real choice and the question names its cost. Set urgency high " +
+      "acting is a real choice. Its option says what not acting costs. Set urgency high " +
       "when your work halts on the answer, and keep working on everything else. " +
       "Anchor a to-do about a document passage, thread reply_to/reply_to_ask, or cite a dispatch:// " +
       `reference — it must be answerable from its own text and anchor alone, never "see above". ` +
-      `A quote anchor is pinned to its block. ${ASK_BOUND_RULE} The lines images appends count ` +
-      `toward that bound, and an ask has at most 8 options. ${RELATED_CHECK_RESULT} ` +
+      `A quote anchor is pinned to its block. ${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} ` +
+      "Image references count toward the server bound. An ask has at most 8 options. " +
+      `${RELATED_CHECK_RESULT} ` +
       `An ask among the related items shows its state and a link to the original ask. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
@@ -1981,7 +1976,9 @@ export const dispatchToolSpecs = [
         .optional(),
       question: z
         .string()
-        .describe(`${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE} ${WRITE_RECIPIENTS_RULE}`),
+        .describe(
+          `${CLI_ASK_QUESTION_BOUND} ${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE} ${WRITE_RECIPIENTS_RULE}`
+        ),
       options: z
         .array(
           z.object({
@@ -2013,22 +2010,8 @@ export const dispatchToolSpecs = [
     name: "dispatch_edit_ask",
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
-      question:
-        "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the " +
-        "sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a " +
-        "wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships " +
-        "Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user " +
-        "waits on 4.2, and 1,240 forced sign-ins cost more than three days.",
-      options: [
-        {
-          label: "Hold to Monday",
-          description: "4.2 ships three days late, with the column drop reviewed.",
-        },
-        {
-          label: "Ship Friday",
-          description: "On time; a wrong drop signs out 1,240 users.",
-        },
-      ],
+      question: "The release 4.2 migration review is scheduled for Monday. When should it ship?",
+      options: RELEASE_ASK_OPTIONS,
     },
     description:
       `${ASK_IS_FOR_A_PERSON} ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
@@ -2966,9 +2949,9 @@ export const dispatchToolSpecs = [
       "Record one result of one check of an issue's Verification document, or retract a result " +
       "recorded before. A record prints the pull-request body line it implies. Write that line " +
       "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
-      "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
-      "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
-      "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
+      "carries no link to Dispatch and no issue key: Dispatch keeps only words of letters, " +
+      "digits and plain punctuation, and of those leaves out every word that holds `://`, a " +
+      "host of Dispatch's own, or an issue key of one of its projects. Each run of " +
       "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
@@ -2980,8 +2963,9 @@ export const dispatchToolSpecs = [
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
       "or of an issue above it holds is 400 UNKNOWN_CHECK. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch reads its result from that run, so a record for it is 409 " +
-      "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +
+      "Dispatch reads its result from that run, or from CI's reports of that target, so a record " +
+      "for it is 409 CHECK_PROVED_BY_CI from every role, which names the check and the run or " +
+      "the target. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +
@@ -3025,11 +3009,13 @@ export const dispatchToolSpecs = [
       "the result was recorded on, and a caller whose credential carries a person. Every other " +
       "caller is 403 RETRACTION_FORBIDDEN. A result retracted already is 409 RESULT_RETRACTED. " +
       "With project, a CI job records its own result of one check of the spec files " +
-      "(.dispatch/spec) at the commit it tested. The job runs the command under agent-secrets " +
-      "result-grant, which gives it the secrets broker's proxy placeholder of its run as " +
-      "DISPATCH_RESULTS_TOKEN; the command presents that placeholder alone and trades nothing, " +
-      "and the airlock proxy puts the run's results token in its place. Dispatch refuses this form " +
-      "from every other credential. The call sends commit, check, verdict and " +
+      "(.dispatch/spec) at the commit it tested. The command takes its credential from " +
+      "DISPATCH_RESULTS_TOKEN alone and trades nothing: the job's own GitHub Actions OIDC " +
+      "token, which .github/actions/dispatch-results asks GitHub for and which goes out as a " +
+      "Bearer token, or the secrets broker's proxy placeholder of its run, which agent-secrets " +
+      "result-grant gives it and which goes out as DPoP <placeholder> while the airlock proxy " +
+      "puts the run's results token in its place. Dispatch refuses this form from every other " +
+      "credential. The call sends commit, check, verdict and " +
       "observed. Dispatch takes the job, the procedure and the recorder from the token, from " +
       "GitHub and from the spec files at the commit. The recorder is the run, and no person. " +
       "Spec files that the graph logic refuses hold no check: 409 SPEC_FILES_REFUSED names the " +
@@ -3048,12 +3034,12 @@ export const dispatchToolSpecs = [
       "proxy gives itself after the write may have left it (Cipher-Proxy-Forwarded: unknown) is " +
       "asked again under the same key and, if no answer settles it, prints " +
       '{"write_outcome_unknown":"<code>"} and exits 1. A call that Dispatch\'s check of the ' +
-      "run's token (429 " +
-      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
-      "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
-      `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
-      "under, and no round starts in its " +
-      "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
+      "job's token turns away before anything is stored (429 BROKER_TOKEN_RATE_LIMITED or 503 " +
+      "BROKER_UNAVAILABLE for the broker's placeholder, 503 ACTIONS_ISSUER_UNAVAILABLE for the " +
+      "job's own token) is asked again after the answer's Retry-After, or a second. The whole " +
+      `call has one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every ` +
+      "write runs under, and no round starts in its " +
+      "last 22 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -3176,6 +3162,22 @@ export const dispatchToolSpecs = [
     },
   },
   {
+    name: "dispatch_ci_targets",
+    example: {
+      project: "ACME",
+      commit: "4086481cc79380029ef5fc9c399356917316a22e",
+      target: "//example:checks_test",
+    },
+    description:
+      "Read the stored CI reports for one Bazel target at a commit of a project's default repository. Prints JSON with the newest reports first.",
+    arguments: (z) => ({
+      project: z.string().describe("The project key, such as ACME."),
+      commit: z.string().describe(`The tested commit: ${COMMIT_ID_RULE_WORDS}.`),
+      target: z.string().describe("The Bazel target label, such as //example:checks_test."),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_merge_bot_shadow",
     example: { repo: "cybermonklabs/legion", day: "2026-12-07" },
     description:
@@ -3280,9 +3282,12 @@ export const dispatchToolSpecs = [
       `${CHECK_PROVED_BY_CI}: ` +
       "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
       "must stand, each in that pull request's own repository, and derives one result from the " +
-      "run that its ci_check names at each head it reads. It reads none at the head of a pull " +
-      "request the check does not apply to. Where the issue has no open or merged pull request " +
-      "in a check's ci_repo, that check reads no_head. The derived result at the open pull request of the highest " +
+      "run that its ci_check names at each applicable head. A check that names ci_target reads " +
+      "the reports CI stored for that Bazel target at each applicable head instead. It names " +
+      "`Bazel target <label>` and its evidence where a job check names `CI run <name>, <conclusion>`. " +
+      "A target the pull request's run did not select is not due at that head. Its line prints " +
+      "`not due` and names the target; the merge group's run decides it. Where the issue has no " +
+      "open or merged pull request in a check's ci_repo, that check reads no_head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
@@ -3309,38 +3314,26 @@ export const dispatchToolSpecs = [
       "newest first in Dispatch's record order, one " +
       "line each: its record number, the check, the verdict, the job, the leg of the matrix, " +
       "the run and its attempt, and the commit. check limits the read to one check, and json " +
-      "prints the stored results array as JSON. With reads, it prints instead each read that " +
-      "Dispatch recorded of a CI-results run of the project at that commit, newest first, one " +
-      "line each: the run and its attempt, the run's workflow file and event, the outcome, " +
-      "with the code and the reason of a refusal or the count of results a recorded read " +
-      "wrote, and the time of the read; a commit with no recorded read says so, check does not " +
-      "go with reads, and json prints the run_reads array as JSON (or the same one-line " +
-      "notice when Dispatch answered no run_reads). " +
+      "prints the stored results array as JSON. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
         .string()
         .describe(
-          "A project key such as ACME. With commit, the read prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the project's spec files, or with reads the reads Dispatch recorded of the project's CI-results runs."
+          "A project key such as ACME. With commit, the read prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the project's spec files."
         )
         .optional(),
       commit: z
         .string()
         .describe(
-          `With project: the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, the read prints.`
+          `With project: the commit (${COMMIT_ID_RULE_WORDS}) whose results the read prints.`
         )
         .optional(),
       check: z
         .string()
         .describe(
-          "With project: the id of one check of the spec files, whose results alone the read prints. Does not go with reads."
-        )
-        .optional(),
-      reads: z
-        .boolean()
-        .describe(
-          "With project and commit: print each read Dispatch recorded of a CI-results run of the project at that commit in place of the results, newest first. Does not go with check."
+          "With project: the id of one check of the spec files, whose results alone the read prints."
         )
         .optional(),
       at: z
@@ -3363,7 +3356,7 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, this prints the results array where each stored result is an in-toto statement, or with reads the run_reads array (or the one-line notice when Dispatch answered no run_reads).'
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, this prints the results array where each stored result is an in-toto statement.'
         )
         .optional(),
     }),
@@ -4163,7 +4156,9 @@ export const dispatchToolSpecs = [
     name: "dispatch_limits",
     example: {},
     description:
-      "The bounds this Dispatch server holds a write to, read from the server itself: how long one block of a body may be and how many blocks a body may hold, how many options an ask may have and how long an ask's question and options are together, how long a body an event carries whole may be, and how many bytes a request, a document and a handoff body may hold. Dispatch refuses a text over a bound and names the block or the field it passed; no tool and no command cuts or refuses your text before the server reads it, so these numbers are what decides whether a write is taken.",
+      "Print the server's limits for write bodies, ask wording and options, requests, documents, and handoffs. " +
+      "The server refuses a write that exceeds a limit and names the field or block. " +
+      "For the separate command-line question limit, run dispatch ask --help.",
     arguments: () => ({}),
     strict: true,
   },

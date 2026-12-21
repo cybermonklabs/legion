@@ -1,0 +1,36 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //bazel/sh:deadline_test
+-----------------------------------------------------------------------------
+setup hang
+  PASS: it fails with timeout's status
+  PASS: it names the deadline it hit
+  PASS: the work never started
+  PASS: it stopped at the deadline, not after the hang
+cleanup hang
+  PASS: it fails with timeout's status
+  PASS: it names the deadline it hit
+  PASS: the work ran before the hang
+  PASS: it stopped at the deadline, not after the hang
+  PASS: the process the command started stopped with it
+clean pass
+  PASS: it passes
+  PASS: the command's output is kept, with the deadline as TEST_TIMEOUT
+  PASS: the deadline prints nothing
+  PASS: the command reads the deadline's end, its start plus 2 s in epoch seconds, as LEGION_DEADLINE_END (read 1797463022)
+own failure
+  PASS: the command's status is kept
+  PASS: no deadline line
+outside TERM
+  PASS: the command started
+  PASS: deadline.sh fails
+  PASS: it stopped at once, not at its deadline
+  PASS: no deadline line
+  PASS: the process the command started stopped
+usage
+  PASS: a deadline with a unit is refused
+  PASS: the refusal names the deadline
+  PASS: a deadline of 0 is refused
+  PASS: a deadline with no command is refused
+
+Results: 24 passed, 0 failed
+PASS: deadline.sh stops a hang in setup or cleanup at its deadline and names it, and keeps a run that ends inside it

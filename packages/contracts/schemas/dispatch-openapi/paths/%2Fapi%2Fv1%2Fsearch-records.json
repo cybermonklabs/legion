@@ -62,6 +62,7 @@
             "token",
             "service",
             "broker-token",
+            "actions-token",
             "shared-token",
             "anonymous"
           ],

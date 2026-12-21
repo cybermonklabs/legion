@@ -733,6 +733,16 @@ class ParseLog(unittest.TestCase):
         self.assertEqual(self.parse(["##[group]Run bazel build //docs/site:build", "INFO: Build completed successfully",
                                      "##[group]Run the next step"])["problems"], [])
 
+    def test_the_docker_canary_step_owes_a_summary_before_bazel_prints_a_test(self):
+        step = '##[group]Run bash .github/scripts/ci-leg.sh docker-canary "$GITHUB_JOB" "1"'
+        following = "##[group]Run the next step"
+        self.assertEqual(self.parse([step, "ERROR: Build did NOT complete successfully", following])["problems"],
+                         ["a `bazel test` printed no test summary after it began its step or showed a test "
+                          "(Bazel stopped before printing one, or the log is cut)"])
+        whole = [step, "//packages/envoy/internal/dockercanary:dockercanary_test PASSED in 3.0s",
+                 "Executed 1 out of 1 test: 1 test passes.", following]
+        self.assertEqual(self.parse(whole)["problems"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

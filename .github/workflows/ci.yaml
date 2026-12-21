@@ -4,20 +4,14 @@ name: CI
 # merge bot's staging push among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
-# What a run tests and where, and ALL, the event condition each job writes out in full:
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
-  # Every event of a non-draft head, a label's too, runs the cheap checks (gate, targets, pr-title,
-  # build, the reached fast tests) and its ci-ok judges them; merge-window:held starts no build or
-  # test. A draft's events run gate, pr-title's report and ci-ok.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
-  # The merge bot's staging pushes (ci-route.sh's group route): each staging's
-  # automation/merge-bot/<staging>/<n> starts that tree's CI.
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   push:
     branches: ['automation/merge-bot/**']
@@ -78,9 +72,9 @@ permissions:
 # why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
+  DISPATCH_STAGING_MEMBERS: ${{ vars.DISPATCH_STAGING_MEMBERS }}
 
 jobs:
-  # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   gate:
     if: github.event_name == 'pull_request'
@@ -123,6 +117,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
+      actions: read # the live test times (select.sh)
     outputs:
       # By `<job>-<leg>`: each test job's legs and their limits (no if: reads them), then each leg's
       # test step limit and, on a run that owes the daily pair, its daily step's.
@@ -145,7 +140,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
           printf 'route=%s\n' "$(cat "$RUNNER_TEMP/route")" >> "$GITHUB_OUTPUT"
-      # This job's one fetch of history, which every job that reads history makes after checkout.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Fetch HEAD's and main's history, without their files
         timeout-minutes: 2
@@ -196,21 +190,15 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # why: .github/ci-notes/ci-job-targets.md#the-live-test-times
       - name: Select each leg's tests from the graph
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
+          CHECK_RUN_ID: ${{ job.check_run_id }} # the selection snapshot's producer
           CI_LEG_FRESH: ${{ inputs.fresh }}
-        run: |
-          route=$(cat "$RUNNER_TEMP/route")
-          impacted=()
-          if [ "$route" = pull_request ]; then
-            base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
-            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
-            impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
-          fi
-          bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
-          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-targets/select.sh
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
@@ -226,6 +214,47 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+
+  # why: .github/actions/dispatch-results/README.md#the-selection-report
+  selection-report:
+    needs: [gate, targets]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request' || (github.event_name == 'push' && vars.DISPATCH_STAGING_MEMBERS == 'true')) }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: download
+        name: Download this run's selection
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ci-targets
+          path: ci-targets
+      - if: ${{ !cancelled() && hashFiles('ci-targets/selection-snapshot.json') != '' }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Report the selection to Dispatch
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
+          SELECTION_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          bazel-selection: ci-targets/selection-snapshot.json
 
   # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   pr-title:
@@ -336,14 +365,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           QUALITY_REPORT: ${{ vars.QUALITY_REPORT }}
-        run: |
-          if [ "$QUALITY_REPORT" = off ]; then echo "The repository variable QUALITY_REPORT is off: no report"; exit 0; fi
-          go -C tools/quality/cmd/quality build .
-          git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
-          BASE=$(cat "$RUNNER_TEMP/base.txt")
-          export BASE
-          # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
-          HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" --base "$BASE" --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
+        run: bash .github/scripts/quality-report-start.sh
 
       - name: Wait for the quality report and judge it
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -437,15 +459,8 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
-      # --keep_going names every target that fails, not only the first; a target incompatible with
-      # this runner's platform (an x86_64-only image) is skipped, not failed.
       - name: Build this leg's part of the targets the change reaches
-        run: |
-          list=$RUNNER_TEMP/ci-targets/build-parts/${{ matrix.leg }}.txt
-          [ -f "$list" ] || { echo "::error::the selection holds no $list, so what the change reaches is unknown"; exit 1; }
-          if [ ! -s "$list" ]; then echo "build: leg ${{ matrix.leg }} holds no target to build"; exit 0; fi
-          echo "build: leg ${{ matrix.leg }}, $(wc -l < "$list") target(s) from the selection"
-          bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="$list"
+        run: bash .github/scripts/ci-targets/build-part.sh "${{ matrix.leg }}"
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 }}
@@ -461,8 +476,11 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
+    # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
     permissions: &leg-permissions
       contents: read
+      checks: read
+      id-token: write
     services:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -641,6 +659,7 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
           host-go: 'true'
+          prepare-leg-tools: ${{ github.job == 'test-arm64' || github.job == 'test-x86_64' }}
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
       # The fixed graph path is part of each graph-reading test's key through env_inherit.
       # why: .github/ci-notes/ci-job-test-arm64.md#the-build-graph-for-the-tests-that-read-it
@@ -657,9 +676,10 @@ jobs:
           .github/scripts/ci-graph.sh --env /tmp/ci-graph.jsonl >> "$GITHUB_ENV"
       # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
+        id: docker-canary
         name: Check the test Docker's contract
         if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
-        run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
+        run: bash .github/scripts/ci-leg.sh docker-canary "$GITHUB_JOB" "${{ matrix.leg }}"
       - &postgres-settings
         name: Read the service's settings back
         if: steps.restores.outputs.empty != 'true'
@@ -668,18 +688,16 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      # The sizing program comes from Bazel (`bazel run`), so the step waits on the remote cache, or
-      # on a build where the cache misses: 140 s from nothing in a build-cluster pod. The limit only
-      # stops a hung step.
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 10
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}" "$CI_LEG_TOOLS/connections"
       - &validate
         name: Validate this leg's selection
         run: bash .github/scripts/ci-leg.sh validate "$GITHUB_JOB" "${{ matrix.leg }}"
       - &prepare
+        id: prepare
         name: Prepare this leg's tests
         run: bash .github/scripts/ci-leg.sh prepare "$GITHUB_JOB" "${{ matrix.leg }}"
       # A step that writes per-target identities goes here, before the rc file is frozen. The
@@ -713,6 +731,7 @@ jobs:
       # and the verdict their minutes inside the job's limit.
       - &daily
         name: Run the daily pair from nothing and compare it
+        id: daily
         if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
@@ -776,6 +795,27 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - &results
+        name: Report the results of this leg's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          report: ${{ runner.temp }}/spec-report/*.jsonl
+          bazel-results: |
+            ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
+            ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+            ${{ steps.docker-canary.outputs.invoked == 'true' && format('{0}/leg/docker-canary', runner.temp) || '' }}
+            ${{ github.job == 'test-x86_64' && steps.prepare.outputs.smoke-image == 'true' && format('{0}/leg/smoke-image', runner.temp) || '' }}
+            ${{ github.job == 'test-x86_64' && steps.prepare.outputs.held-port-image == 'true' && format('{0}/leg/held-port-image', runner.temp) || '' }}
+          bazel-results-check-run-unit: ${{ steps.docker-canary.outputs.invoked == 'true' && format('{0}/leg/docker-canary', runner.temp) || '' }}
+          unit: ${{ github.job }}
+          use-bazel-build: 'true'
 
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
@@ -808,7 +848,6 @@ jobs:
       LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
-      # The release route's previous build (the two-build wrappers' PREVIOUS); empty elsewhere.
       TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
     steps:
       - *checkout
@@ -832,7 +871,6 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
       # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's host-go build of the SDK.
@@ -877,7 +915,6 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
       - *setup-bun
-      # The docs site's build runs on Node 24.
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -916,7 +953,6 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      # Restore only on the leg that declares this cache, never on the cold comparison.
       # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
       - id: worker-tar-cache
         if: steps.restores.outputs.worker-tar-cache == 'true' && !inputs.fresh && env.CI_DAILY_PAIR != 'true'
@@ -961,6 +997,7 @@ jobs:
       - *upload-warning
       - *verdict
       - *failed-targets
+      - *results
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
@@ -978,6 +1015,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-browser'] }}
+    # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
     permissions: *leg-permissions
     env:
       GOPROXY: https://proxy.golang.org|direct
@@ -1012,6 +1050,22 @@ jobs:
         with: *upload-with
       - *verdict
       - *failed-targets
+      # Its container cannot start tailscaled.
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this leg's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, from which ci-report's deadline is set
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          bazel-results: |
+            ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
+            ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+          unit: ${{ github.job }}
+          join-tailnet: 'false'
 
   daily-report:
     needs: [targets, test-arm64, test-x86_64, test-browser]

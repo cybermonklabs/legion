@@ -124,6 +124,9 @@ inputs:
       register setup-go's go problem matcher; a job that sets this runs no actions/setup-go.
     required: false
     default: "false"
+  prepare-leg-tools:
+    description: Build the host test leg's tools in the same Bazel invocation as the runner identity tool.
+    default: "false"
   test-docker:
     description: >-
       'true' in a job that runs requires-docker tests (bazel/sh/defs.bzl): start the Docker of
@@ -374,24 +377,35 @@ runs:
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"
 
-    # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
-    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A job that uses no
-    # remote cache skips it: it reuses no test result from another run, so its tests need no
-    # identity. Query-only and installation-check jobs use none.
     # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
     - name: Record runner and service input identities
-      if: steps.cache.outputs.use == 'true'
+      if: inputs.prepare-leg-tools == 'true' || steps.cache.outputs.use == 'true'
+      env:
+        PREPARE_LEG_TOOLS: ${{ inputs.prepare-leg-tools }}
+        USE_REMOTE_CACHE: ${{ steps.cache.outputs.use }}
       shell: bash
       run: |
         set -euo pipefail
         # Bazel writes its client's environment into its build events.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         started=$(date +%s%N)
-        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
-        execution_root=$(bazel info --config=ci execution_root)
+        if [ "$PREPARE_LEG_TOOLS" = true ]; then
+          tools="$RUNNER_TEMP/ci-leg-tools"
+          args=()
+          if [ "$USE_REMOTE_CACHE" = true ]; then args+=(--with-runner-identity); fi
+          bash "$GITHUB_WORKSPACE/.github/scripts/build-ci-report-tool.sh" --prepare "$tools" "${args[@]}"
+          echo "CI_LEG_TOOLS=$tools" >> "$GITHUB_ENV"
+        fi
+        if [ "$USE_REMOTE_CACHE" != true ]; then exit 0; fi
         mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
-        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        if [ "$PREPARE_LEG_TOOLS" = true ]; then
+          install "$tools/runtime-inputs" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        else
+          bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+          binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+          execution_root=$(bazel info --config=ci execution_root)
+          cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        fi
         # Not waited for: the warm-up and runtime-inputs read through one page cache, so a file
         # both read comes from the disk once, and starting now is no slower than waiting.
         if [ -e "$RUNNER_TEMP/legion-runner-warm.done" ]; then

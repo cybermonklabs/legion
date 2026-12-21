@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `POST /api/v1/projects/{key}/results` takes a GitHub Actions token of a `push` run of `ci.yaml`
+  on the merge bot's staging branches (`refs/heads/automation/merge-bot/*`), beside a
+  `pull_request`, `merge_group` or `schedule` run: the staging push tests the group the bot stages.
+  Its check run's `head_sha` must be the token's `sha`, as on `merge_group` and `schedule`. A push
+  of any other ref is still `403 RUN_EVENT_REFUSED`, which now names the ref.
+time: 2026-12-20T08:41:22Z
+custom:
+  Issue: pr11135

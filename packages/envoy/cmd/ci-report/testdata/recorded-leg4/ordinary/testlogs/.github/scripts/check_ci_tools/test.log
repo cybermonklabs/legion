@@ -1,0 +1,4 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //.github/scripts:check_ci_tools
+-----------------------------------------------------------------------------
+.github/ci-tools.yaml holds 59 row(s), each agreeing with the pin that installs it, and 6 no_second_source entries; 6 tool URL(s) fetched by the 378 file(s) under .github that rule 3 reads, this manifest not among them, name one of those; of 478 file(s) under .github swept, none names a tool blob by a registry reference

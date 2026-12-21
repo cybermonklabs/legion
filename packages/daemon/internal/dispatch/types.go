@@ -505,8 +505,8 @@ type IssueResults struct {
 
 // CheckBlock is one check of the Verification document as the results read answers it: its block
 // id, the document it is in, when it is proved (CheckBeforeMerge, CheckAfterMerge,
-// CheckDefaultBranch), the branches it names, the CI check that proves it where one does, what it
-// reads and the deployed program it reads, every commit and branch its results are compared with,
+// CheckDefaultBranch), the branches it names, the CI check or Bazel target that proves it where
+// one does, what it reads and the deployed program it reads, every commit and branch its results are compared with,
 // why there are none where none is, and whether a pass of it stands there. Branches is each branch
 // name and `<owner>/<repo>:<branch>` entry of the block's `branches`, as the block writes it, and
 // nil where it names none: Dispatch compares a before_merge check that names branches only with
@@ -520,12 +520,20 @@ type CheckBlock struct {
 	When            string       `json:"when"`
 	Branches        []string     `json:"branches,omitempty"`
 	CICheck         string       `json:"ci_check,omitempty"`
+	CITarget        string       `json:"ci_target,omitempty"`
 	CIRepo          string       `json:"ci_repo,omitempty"`
 	Subject         string       `json:"subject,omitempty"`
 	Program         string       `json:"program,omitempty"`
 	ComparedWith    []CheckBasis `json:"compared_with"`
 	ComparedNothing string       `json:"compared_nothing,omitempty"`
 	PassStands      PassStands   `json:"pass_stands"`
+}
+
+// CIOwned reports whether CI proves check, by the job its `ci_check` names or the Bazel target its
+// `ci_target` names. No role runs or records such a check, also while CI has reported nothing for
+// it.
+func (check CheckBlock) CIOwned() bool {
+	return strings.TrimSpace(check.CICheck) != "" || strings.TrimSpace(check.CITarget) != ""
 }
 
 // CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed

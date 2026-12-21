@@ -36,7 +36,7 @@ func resultGrant(t *testing.T, m *Machine, checkRunID string, expires time.Time)
 	}
 	grant := oauthstore.MintedGrant{
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
-		Subject: "ci-results@example-org/example-repo", Session: "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml",
+		Subject: "ci-results@example-org/example-repo", Session: "ci-results:example-org/example-repo/.github/workflows/results.yaml",
 		Principal: "ci-results@example-org/example-repo", Scopes: []string{oauthwire.ScopeResults},
 		Extra:     map[string]any{"ci": oauthwire.CIRun{Repository: "example-org/example-repo", CheckRunID: checkRunID}},
 		ExpiresAt: expires.UTC().Truncate(time.Microsecond), EntryDigest: resultEntryDigest,

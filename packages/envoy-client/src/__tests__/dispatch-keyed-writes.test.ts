@@ -2594,31 +2594,38 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ timeout: true, unsettled: false, posts: 1 });
   });
 
-  // Dispatch's check of the token answered 503 before any handler ran, and the deadline ended the
-  // pause before the next attempt: the write ends with that answer, which says why nothing was
-  // stored, and not with the bare timeout.
-  test("a pause the deadline ends after the token check's 503 ends with that 503", async () => {
-    const deadline = new AbortController();
-    const { fetchImpl, sent } = scripted(
-      [refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")],
-      { judged: beforeTheLayer }
-    );
-    const retry: DispatchWriteRetry = {
-      ...pacing().retry,
-      pause: (_ms, signal) => {
-        deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
-        return Promise.reject(signal.reason);
-      },
-    };
-    const error = await failure(
-      make(fetchImpl, retry, { deadline: deadline.signal }).recordSpecCheckResult("ACME", result)
-    );
-    expect({
-      code: error instanceof DispatchServiceError ? error.code : error.name,
-      unknown: writeOutcomeUnknown(error),
-      posts: sent.length,
-    }).toEqual({ code: "BROKER_UNAVAILABLE", unknown: false, posts: 1 });
-  });
+  // Dispatch's check of the token answered 503 before any handler ran, for a broker that answered
+  // nothing or for a GitHub Actions issuer whose discovery document or keys it could not read, and
+  // the deadline ended the pause before the next attempt: the write ends with that answer, which
+  // says why nothing was stored, and not with the bare timeout.
+  test.each([
+    ["BROKER_UNAVAILABLE", "the secrets broker cannot be reached"],
+    [
+      "ACTIONS_ISSUER_UNAVAILABLE",
+      "GitHub Actions' token issuer cannot be reached to check this GitHub Actions token",
+    ],
+  ])(
+    "a pause the deadline ends after the token check's 503 %s ends with that 503",
+    async (code, said) => {
+      const deadline = new AbortController();
+      const { fetchImpl, sent } = scripted([refusal(503, code, said)], { judged: beforeTheLayer });
+      const retry: DispatchWriteRetry = {
+        ...pacing().retry,
+        pause: (_ms, signal) => {
+          deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+          return Promise.reject(signal.reason);
+        },
+      };
+      const error = await failure(
+        make(fetchImpl, retry, { deadline: deadline.signal }).recordSpecCheckResult("ACME", result)
+      );
+      expect({
+        code: error instanceof DispatchServiceError ? error.code : error.name,
+        unknown: writeOutcomeUnknown(error),
+        posts: sent.length,
+      }).toEqual({ code, unknown: false, posts: 1 });
+    }
+  );
 
   // A presentation of the credential that fails inside the write loop never left the process, so
   // it reaches nothing, and the write does not end as one whose outcome is unknown.

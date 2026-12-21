@@ -146,18 +146,18 @@ func TestEachNonCIEnvelopeCarriesTheBody(t *testing.T) {
 	}
 }
 
-// A CI-results run, a run of the default branch with its copy, and a finished Actions job carry no
-// body: GitHub's lane carries their body in the CI copies alone.
+// The run of the default branch with its copy and a finished Actions job carry
+// no body: GitHub's lane carries their body in the CI copies alone.
 func TestCIAndDerivedEnvelopesCarryNoBody(t *testing.T) {
 	t.Parallel()
-	ciResults := changedBody(t, "workflow-run-with-pr.json", func(body map[string]any) {
-		body["workflow_run"].(map[string]any)["path"] = CIResultsPath
+	legacyReport := changedBody(t, "workflow-run-with-pr.json", func(body map[string]any) {
+		body["workflow_run"].(map[string]any)["path"] = ".github/workflows/ci-results.yaml"
 	})
 	for _, row := range []struct {
 		delivery bodyDelivery
 		want     int
 	}{
-		{bodyDelivery{"a CI-results run", "workflow_run", ciResults}, 1},
+		{bodyDelivery{"a retired CI-results run naming a pull request", "workflow_run", legacyReport}, 0},
 		{bodyDelivery{"a default-branch run and its copy", "workflow_run", fixtureRaw(t, "workflow-run-default-branch-push.json")}, 2},
 		{bodyDelivery{"a finished Actions job", "check_run", fixtureRaw(t, "check-run-actions-job-without-pr.json")}, 1},
 	} {

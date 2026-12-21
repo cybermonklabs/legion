@@ -157,7 +157,11 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  MergeBotShadowV2,
+  MergeBotStagingsV2,
+  paths,
+} from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -323,9 +327,10 @@ export class DispatchGatewayError extends DispatchServiceError {
 /** The two headers Cipher's proxy writes on an answer of its own (`proxy/record.go`, `ownAnswer`):
  *  its code, and whether the request may have left the proxy (`false`, `unknown`, or `true` on a
  *  service's answer it carried, which has no code). Every write reads them (`proxyOwnAnswer`): a
- *  person's review goes through the proxy (`reviewArtifact`), and a CI job's result write goes
- *  through it as the secrets broker's airlock (`airlockCredential`), named by the job's
- *  `HTTPS_PROXY`, which this client does not see. */
+ *  person's review goes through the proxy (`reviewArtifact`), and a CI job's result write under a
+ *  broker's result grant goes through it as the secrets broker's airlock (`airlockCredential`,
+ *  results-credential.ts), named by the job's `HTTPS_PROXY`, which this client does not see. A
+ *  job's write with its own GitHub Actions token goes through no proxy of the broker's. */
 const PROXY_CODE_HEADER = "Cipher-Proxy-Code";
 const PROXY_FORWARDED_HEADER = "Cipher-Proxy-Forwarded";
 
@@ -1936,13 +1941,17 @@ class AirlockOutcomeUnknownError extends Error {
 }
 
 /**
- * Dispatch's two answers of its check of a broker token that judged nothing, before any handler
- * ran (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
+ * Dispatch's answers of its check of a token that judged nothing, before any handler ran. Of a
+ * broker token (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
  * BROKER_TOKEN_RATE_LIMITED`, the address's bucket of checks is spent and nothing was asked of
- * the broker, and `503 BROKER_UNAVAILABLE`, the broker answered nothing. A request answered so did
- * nothing, so a write answered so stored nothing, though one of them is a 5xx.
+ * the broker, and `503 BROKER_UNAVAILABLE`, the broker answered nothing. Of a CI job's own GitHub
+ * Actions token (`actionsTokenActor`, actions_token.go beside it): `503
+ * ACTIONS_ISSUER_UNAVAILABLE`, GitHub's discovery document or key set could not be read. A
+ * request answered so did nothing, so a write answered so stored nothing, though two of them are
+ * 5xx.
  */
 const TOKEN_NOT_CHECKED: Readonly<Partial<Record<string, number>>> = {
+  ACTIONS_ISSUER_UNAVAILABLE: 503,
   BROKER_TOKEN_RATE_LIMITED: 429,
   BROKER_UNAVAILABLE: 503,
 };
@@ -3132,6 +3141,19 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
   }
 
+  async ciTargetReports(
+    project: string,
+    commit: string,
+    target: string
+  ): Promise<
+    paths["/api/v2/projects/{key}/ci-targets"]["get"]["responses"][200]["content"]["application/json"]
+  > {
+    return this.#json("GET", ["api", "v2", "projects", project, "ci-targets"], undefined, {
+      commit,
+      target,
+    });
+  }
+
   /** Stagings begun on one UTC day, including unsent pushes and issue departures. */
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
@@ -4238,10 +4260,7 @@ export class DispatchClient {
     return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
   }
 
-  /** Every result CI jobs and Dispatch's own reads of CI-results runs stored for checks of
-   *  `project`'s spec files at `commit`, of `check` alone when it is given, newest first in
-   *  Dispatch's record order, and in `run_reads` every read Dispatch recorded of a CI-results run
-   *  of the project at `commit`, whatever `check` says. */
+  /** Lists stored spec check results at one commit, newest first in Dispatch's record order. */
   async specCheckResults(
     project: string,
     commit: string,

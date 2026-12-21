@@ -27,6 +27,7 @@ type CheckRun struct {
 	AppID              int64
 	Name               string
 	HeadSHA            string
+	HTMLURL            string
 	ExternalID         string
 	Status, Conclusion string
 }
@@ -49,6 +50,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 		ID      int64  `json:"id"`
 		Name    string `json:"name"`
 		HeadSHA string `json:"head_sha"`
+		HTMLURL string `json:"html_url"`
 		App     *struct {
 			ID int64 `json:"id"`
 		} `json:"app"`
@@ -64,7 +66,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	if answer.App != nil {
 		appID = answer.App.ID
 	}
-	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID}, nil
+	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID, HTMLURL: answer.HTMLURL}, nil
 }
 
 // CheckRunAnnotationMessages reads every annotation page for a job's check run, following each

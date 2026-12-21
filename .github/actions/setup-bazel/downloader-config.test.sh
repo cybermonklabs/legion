@@ -23,6 +23,8 @@ done < <(compgen -e GIT_)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/actions/setup-bazel/go-test-report.sh disable=SC1091
+source "$script_dir/go-test-report.sh"
 version_file="$script_dir/../../../.bazelversion"
 bazel_real="${TEST_SRCDIR:?}/${DOWNLOADER_BAZEL:?}"
 
@@ -49,4 +51,4 @@ HOME_RC_SCRIPT="$script_dir/home-rc.sh" BAZEL_VERSION_FILE="$version_file" \
   GOROOT= GOOS= GOARCH= GOEXPERIMENT= \
   GOMODCACHE="${TEST_TMPDIR:?}/go-mod" GOCACHE="${TEST_TMPDIR:?}/go-cache" \
   GOPATH="${TEST_TMPDIR:?}/go-path" GOFLAGS=-p=1 \
-  "${TEST_SRCDIR:?}/${DOWNLOADER_GO:?}" test -count=1 -v -timeout 10m "$script_dir/testdata/downloader-config_test.go"
+  go_test_report "${TEST_SRCDIR:?}/${DOWNLOADER_GO:?}" -count=1 -timeout 10m "$script_dir/testdata/downloader-config_test.go"

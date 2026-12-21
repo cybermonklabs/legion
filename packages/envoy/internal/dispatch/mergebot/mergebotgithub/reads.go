@@ -4,6 +4,7 @@ package mergebotgithub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -162,6 +163,58 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	return state, nil
 }
 
+// ReviewDecision checks the refused pull request at its tested head. A decision at a later
+// head, a partial response, or an unread decision proves no review refusal.
+func (r Reads) ReviewDecision(ctx context.Context, repo string, number int, head string) (string, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	const query = `query($owner:String!,$name:String!,$number:Int!){
+		repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewDecision}}
+	}`
+	body, status, headers, err := r.client.GraphQL(ctx, token, query, map[string]any{"owner": owner, "name": name, "number": number})
+	if err == nil {
+		err = githubapp.CheckResponse(status, headers, body)
+	}
+	if err != nil {
+		return "", err
+	}
+	var response struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					Head     string          `json:"headRefOid"`
+					Decision json.RawMessage `json:"reviewDecision"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return "", err
+	}
+	if len(response.Errors) != 0 {
+		return "", errors.New("GitHub returned errors reading the review decision")
+	}
+	pr := response.Data.Repository.PullRequest
+	if pr.Head != head || pr.Head == "" {
+		return "", fmt.Errorf("the review decision's head %q does not match the refused head %q", pr.Head, head)
+	}
+	if len(pr.Decision) == 0 {
+		return "", errors.New("GitHub omitted the review decision")
+	}
+	var decision string
+	if err := json.Unmarshal(pr.Decision, &decision); err != nil {
+		return "", fmt.Errorf("read GitHub review decision: %w", err)
+	}
+	return decision, nil
+}
+
 // FailedTargets is what the jobs of run's attempt say of its failure (mergebot.RunFailures): the
 // failed-target file of each failed job, in the jobs' order, and whether a job was cancelled beside
 // them. A producer must upload each file as the artifact named
@@ -217,7 +270,13 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 // RunFailuresOf is FailedTargets' rule over one attempt's jobs, shared with ci-ok's check of its
 // own run (merge-bot-check untouched). uploaded is called at most once, and only when a job
 // failed; read only for a job that its failed-target file explains.
+// For staging the caller's scratch slice is compacted to exclude the advisory selection relay.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) ([]byte, error)) (mergebot.RunFailures, error) {
+	if staging {
+		jobs = slices.DeleteFunc(jobs, func(job delivery.FetchedJob) bool {
+			return job.Name == mergebot.SelectionReportJob
+		})
+	}
 	var failed []delivery.FetchedJob
 	cancelled := 0
 	verdictName := mergebot.CIOKCheck

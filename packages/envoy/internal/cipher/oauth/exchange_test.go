@@ -82,7 +82,7 @@ const (
 	workflowAudience = "https://broker.example/ci"
 	// resultsWorkflow is taken at the repository's default branch. resultsCaller on the tested
 	// branch calls that copy, whose commit is workflowSHA, not the run's commitSHA.
-	resultsWorkflow    = ".github/workflows/ci-results.yaml"
+	resultsWorkflow    = ".github/workflows/results.yaml"
 	resultsWorkflowRef = "refs/heads/main"
 	resultsCaller      = ".github/workflows/ci.yaml"
 	resultsSession     = "ci-results:" + repository + "/" + resultsWorkflow

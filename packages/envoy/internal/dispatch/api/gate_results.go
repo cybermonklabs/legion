@@ -45,8 +45,10 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // ResultsAt reads the issue's acceptance and the checks that apply to the pull request at head.
 // It uses the stored pull request heads to place checks and fails an applicable check if the
 // requested head is not the stored open head. A missing stored pull request is an error.
-// CI checks use the window snapshot rather than a GitHub check-run listing. CIHeads counts the
-// heads a listing read would have selected, including when a later read fails.
+// CI job checks use the window snapshot rather than a GitHub check-run listing. CIHeads counts
+// the heads a listing read would have selected, including when a later read fails.
+// Bazel target checks read the reports CI stored at that head. GroupChecks identifies those
+// applicable checks regardless of whether a report proved them at the pull request head.
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
 // A failed read returns an error, which the bot takes as facts not read.
@@ -240,6 +242,12 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			continue
 		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
+		attributes := docs.CheckAttributesOfBlock(check)
+		if attributes.CITarget != "" && validCICheck(check, slices.ContainsFunc(check.Results, isRecordedCheckResult)) {
+			results.GroupChecks = append(results.GroupChecks, mergebot.GroupTargetCheck{
+				Block: check.BlockID, Target: attributes.CITarget, Test: attributes.CITest, Config: attributes.CIConfig,
+			})
+		}
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
 		}
@@ -256,6 +264,11 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 	}
 	return results
+}
+
+// An at-head read can attach derived CI rows. Those are evidence, not recorded results.
+func isRecordedCheckResult(result displaymodel.CheckResult) bool {
+	return !strings.HasPrefix(result.ID, ciResultIDPrefix)
 }
 
 // namesBranches is whether check names branches (INFRA-6538's R3, `branches`).

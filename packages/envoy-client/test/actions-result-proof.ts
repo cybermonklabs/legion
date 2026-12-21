@@ -105,8 +105,8 @@ Other options:
   --default-branch <branch>  Expected real default branch (default: main)
   --negative-ref <ref>       Real refs/heads/... for nonancestor, offdefault and checkrun-mismatch
   --negative-commit <sha>    Pinned head of that real ref, not an invented commit
-  --audience <audience>      OIDC audience (default: the candidate's DISPATCH_SERVER_URL);
-                             an http(s) origin is also passed as DISPATCH_SERVED_ORIGINS
+  --audience <origin>        An http(s) origin the candidate serves, passed to it as
+                             DISPATCH_SERVED_ORIGINS (default: its DISPATCH_SERVER_URL)
   --local-forged            Forged-token smoke only, with explicitly marked fixture run claims
   --help                    Print this text without starting processes
 
@@ -193,6 +193,12 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
   if (options.sandboxCommit === options.checkedAncestor)
     throw new Error("A must be strictly older than B");
   if (options.audience === "") throw new Error("audience must not be empty");
+  const origin = options.audience === undefined ? undefined : audienceOrigin(options.audience);
+  if (options.audience !== undefined && origin === undefined) {
+    throw new Error(
+      "--audience must be an http(s) origin as Dispatch writes one: a candidate takes a token minted for its DISPATCH_SERVER_URL or a served origin, and no other"
+    );
+  }
   if (options.defaultBranch === "") throw new Error("default branch must not be empty");
   if (options.localForged && context !== "forged-token")
     throw new Error("--local-forged is only for forged-token");
@@ -206,7 +212,7 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
     if (!COMMIT.test(options.negativeCommit ?? ""))
       throw new Error("this probe needs --negative-commit");
   }
-  return options;
+  return origin === undefined ? options : { ...options, audience: origin };
 }
 
 /**
@@ -236,25 +242,21 @@ function audienceOrigin(audience: string): string | undefined {
 }
 
 /**
- * The candidate settings an explicit audience adds. A candidate that reads
- * DISPATCH_RESULTS_OIDC_AUDIENCE takes it there. A candidate that takes a token minted for its
- * DISPATCH_SERVER_URL or a served origin takes an http(s) origin through DISPATCH_SERVED_ORIGINS.
- * Without an audience the driver adds neither: the token's audience is DISPATCH_SERVER_URL.
+ * The candidate setting an explicit audience adds: the origin proofOptions took, as
+ * DISPATCH_SERVED_ORIGINS, since a candidate takes a token minted for its DISPATCH_SERVER_URL or a
+ * served origin. Without an audience the driver adds none: the token's audience is
+ * DISPATCH_SERVER_URL.
  */
 export function audienceEnvironment(audience: string | undefined): Record<string, string> {
-  if (audience === undefined) return {};
-  const origin = audienceOrigin(audience);
-  return origin === undefined
-    ? { DISPATCH_RESULTS_OIDC_AUDIENCE: audience }
-    : { DISPATCH_RESULTS_OIDC_AUDIENCE: origin, DISPATCH_SERVED_ORIGINS: origin };
+  return audience === undefined ? {} : { DISPATCH_SERVED_ORIGINS: audience };
 }
 
 /**
- * The audience the token carries: an explicit one as audienceEnvironment passes it to the
- * candidate, else serverUrl, the candidate's own DISPATCH_SERVER_URL.
+ * The audience the token carries: the origin proofOptions took, else serverUrl, the candidate's own
+ * DISPATCH_SERVER_URL.
  */
 export function proofAudience(audience: string | undefined, serverUrl: string): string {
-  return audience === undefined ? serverUrl : (audienceOrigin(audience) ?? audience);
+  return audience ?? serverUrl;
 }
 
 /** Only equality/presence booleans leave the token decoder. The candidate still verifies it. */

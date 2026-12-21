@@ -90,7 +90,8 @@ func ExecutedByCI(root string) (Execution, error) {
 					continue
 				}
 				candidate := path.Clean(line[loc[0]:loc[1]])
-				if isScript(candidate) && (isYAML || strings.HasPrefix(candidate, ".github/") || strings.HasPrefix(candidate, "bazel/")) {
+				if isScript(candidate) && (isYAML || strings.HasPrefix(candidate, ".github/") ||
+					strings.HasPrefix(candidate, "bazel/") || candidate == "packages/envoy-client/bin/dispatch.ts") {
 					queue = append(queue, candidate)
 				}
 				if strings.HasPrefix(candidate, ".github/") && !strings.HasPrefix(candidate, ".github/workflows/") && !isScript(candidate) && !isTest(candidate) {

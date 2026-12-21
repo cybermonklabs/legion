@@ -103,6 +103,10 @@ const CHECK_CI_CASE_WORDS: Readonly<
   github_unreadable: "GitHub did not answer",
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
+  target_pass: "CI's reports of its Bazel target passed",
+  target_fail: "CI's reports of its Bazel target failed",
+  target_no_result: "CI has reported no result of its Bazel target",
+  target_not_selected: "the pull request's run did not select its Bazel target",
 };
 
 /** A `check.state_changed`'s words, in the Pinned tab and the Activity tab alike: the state of

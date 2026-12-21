@@ -55,9 +55,11 @@ const GLYPH_PATHS: Readonly<Record<string, string>> = {
   "ask-resolved": ASK_CLOSED,
   "ask-retracted": ASK_CLOSED,
   "ask-withdrawn": ASK_CLOSED,
-  /** The retracted check is a pass taken back, so its tick is struck through. */
+  /** The retracted check is a pass taken back, so its tick is struck through. A check not due at
+   *  its head is passed on to the merge group's run, so it points forward twice. */
   "check-failed": "M4 4 l8 8 M12 4 l-8 8",
   "check-no-result": "M2 8 h12",
+  "check-not-due": "M3 3 l5 5 l-5 5 M9 3 l5 5 l-5 5",
   "check-not-yet-due": "M4 2 h8 M4 14 h8 M5 2 v2 l6 8 v2 M11 2 v2 l-6 8 v2",
   "check-older": "M8 2 a6 6 0 1 0 0.01 0 Z M8 5 v3 l2 2",
   "check-passed": "M2 9 l4 4 l8 -10",

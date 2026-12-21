@@ -20,7 +20,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
 			"spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at " +
 			"every boot. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
-			"lowercase with one trailing .git trimmed, and null clears it. The default " +
+			"lowercase with one trailing .git trimmed, and null clears it; a set also records GitHub's ids of the " +
+			"repository and its owner, read through Dispatch's GitHub App, as PUT /api/v1/projects/{key}/default-repository " +
+			"does, keeping them on a failed read of the repository the project holds already and deleting them on a " +
+			"failed read of a change. The default " +
 			"belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 " +
 			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
 			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +

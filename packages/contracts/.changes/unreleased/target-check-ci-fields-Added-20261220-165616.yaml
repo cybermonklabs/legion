@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The OpenAPI `CheckCI` schema gains `target`, `test`, `execution`, `job_name`, `job_url`,
+  `run_id`, `run_attempt`, `check_run_id` and `reports` for a check a Bazel target proves, and its
+  `state` gains `not_selected`.
+time: 2026-12-20T16:56:16Z
+custom:
+  Issue: pr11212

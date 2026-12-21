@@ -1,0 +1,5 @@
+kind: Added
+body: Expose the Dispatch Bazel report routes and the typed ci-targets command.
+time: 2026-12-21T08:16:38.324856834Z
+custom:
+    Issue: pr11513

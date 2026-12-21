@@ -1,0 +1,22 @@
+{"Action":"start","Package":"github.com/sjawhar/envoy/internal/lint/headcuts"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Output":"exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Output":"Executing tests from //packages/envoy/internal/lint/headcuts:headcuts_test\n"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Output":"-----------------------------------------------------------------------------\n"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported","Output":"=== RUN   TestAPlainCutOffTheListIsReported\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported","Output":"=== PAUSE TestAPlainCutOffTheListIsReported\n","OutputType":"frame"}
+{"Action":"pause","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported"}
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule","Output":"=== RUN   TestEveryEntryNamesAFileOfTheModule\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule","Output":"=== PAUSE TestEveryEntryNamesAFileOfTheModule\n","OutputType":"frame"}
+{"Action":"pause","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule"}
+{"Action":"cont","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported","Output":"=== CONT  TestAPlainCutOffTheListIsReported\n","OutputType":"frame"}
+{"Action":"cont","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule","Output":"=== CONT  TestEveryEntryNamesAFileOfTheModule\n","OutputType":"frame"}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule","Output":"--- PASS: TestEveryEntryNamesAFileOfTheModule (0.00s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestEveryEntryNamesAFileOfTheModule","Elapsed":0}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported","Output":"--- PASS: TestAPlainCutOffTheListIsReported (5.43s)\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Test":"TestAPlainCutOffTheListIsReported","Elapsed":5.43}
+{"Action":"output","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Output":"PASS\n","OutputType":"frame"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/lint/headcuts","Elapsed":5.526}

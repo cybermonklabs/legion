@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reports": {
+      "items": {
+        "$ref": "#/components/schemas/TargetReport"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "reports"
+  ],
+  "type": "object"
+}

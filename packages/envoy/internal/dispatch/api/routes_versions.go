@@ -485,6 +485,8 @@ type routeRow struct {
 	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
 	// applies the credential's own limits inside its answer.
 	CallerIntrospection bool
+	// ActionsReport admits a GitHub Actions credential, but not a broker results token.
+	ActionsReport bool
 	// DelegationRead admits a delegated token to this computation, which stores nothing, at each
 	// version that mounts the row. A row that a /api/v1 route file answers for takes the mark from
 	// that file's declaration instead (routeDecl.DelegationRead), so both versions admit alike
@@ -564,11 +566,7 @@ type apiRoute struct {
 	// header names (linkSuccessor): a route file's Successor, the /api/v2 mount of a routeRow served
 	// in both versions, a test hook's /api/v2/_test path. Zero on every /api/v2 route.
 	Successor successor
-	// ResultsScope is true on the route files whose declaration states it (routeDecl.ResultsScope).
-	// No routeRow states it, so a results token may call only caller-introspection routes on
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	// versions that states neither ResultsScope nor CallerIntrospection, before the route does
-	// anything.
+	// ResultsScope admits a broker results token or a GitHub Actions token to a legacy write.
 	ResultsScope bool
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
 	// the /api/v2 route each of them has as its Successor, and on no other. The limited-token gate

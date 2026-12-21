@@ -536,9 +536,35 @@ var (
 
 // The conditions of a check result's record and retraction, and of a step's and a plan's write.
 var (
-	ResultInputInvalid     = Condition{"result input invalid"}
-	ResultCountsContradict = Condition{"result counts contradict its verdict"}
-	ResultOfCICheck        = Condition{"result of a check CI proves"}
+	ResultInputInvalid              = Condition{"result input invalid"}
+	CIReportContradicts             = Condition{"CI observations contradict a recorded invocation"}
+	CIReportWrongTestedTree         = Condition{"CI report names another tested tree"}
+	CIReportWrongJob                = Condition{"CI report has another sender or producer job"}
+	CIReportCredentialRequired      = Condition{"CI report lacks an Actions job credential"}
+	ActionsReportInvalidAudience    = Condition{"Actions token audience invalid"}
+	ActionsReportExpiredToken       = Condition{"Actions token expired"}
+	ActionsReportInvalidToken       = Condition{"Actions token invalid"}
+	ActionsReportIssuerUnreadable   = Condition{"Actions token issuer unreadable"}
+	CIReportEventRefused            = Condition{"CI report event not admitted"}
+	CIReportWorkflowRefused         = Condition{"CI report workflow not admitted"}
+	CIReportRepositoryRefused       = Condition{"CI report repository not admitted"}
+	CIReportRepositoryIDsDiffer     = Condition{"CI report repository IDs differ"}
+	CIReportRepositoryIDsMissing    = Condition{"CI report repository IDs not recorded"}
+	CIReportRepositoryIDsUnreadable = Condition{"CI report repository IDs unreadable"}
+	CIReportWrongBaseBranch         = Condition{"CI report pull request base is not default"}
+	CIReportDefaultBranchNotShown   = Condition{"CI report default branch not shown"}
+	CIReportDefaultBranchUnreadable = Condition{"CI report default branch unreadable"}
+	CIReportWrongCheckRunCommit     = Condition{"CI report names another check run commit"}
+	CIReportWrongCheckRun           = Condition{"CI report check run does not belong to the run attempt"}
+	CIReportCheckRunNotShown        = Condition{"CI report check run not shown"}
+	CIReportCheckRunUnreadable      = Condition{"CI report check run unreadable"}
+	CIReportWorkflowNotShown        = Condition{"CI report job workflow not shown"}
+	CIReportWorkflowUnreadable      = Condition{"CI report job workflow unreadable"}
+	CIReportJobMissing              = Condition{"CI report check run maps to no job"}
+	CIReportJobAmbiguous            = Condition{"CI report check run maps to multiple jobs"}
+	CIReportJobNameShared           = Condition{"CI report job name is shared"}
+	ResultCountsContradict          = Condition{"result counts contradict its verdict"}
+	ResultOfCICheck                 = Condition{"result of a check CI proves"}
 	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
 	// absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
