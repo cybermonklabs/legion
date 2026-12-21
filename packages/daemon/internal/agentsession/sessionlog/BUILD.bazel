@@ -5,6 +5,8 @@ go_library(
     name = "sessionlog",
     srcs = [
         "append.go",
+        "fork.go",
+        "line.go",
         "log.go",
         "pg.go",
         "read.go",
@@ -33,6 +35,7 @@ go_test(
     srcs = [
         "actors_test.go",
         "contract_test.go",
+        "fork_test.go",
         "log_test.go",
     ],
     deadline = 900,  # keep
@@ -51,6 +54,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

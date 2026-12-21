@@ -20,13 +20,17 @@ import (
 type Log interface {
 	// Create records a new session with no events and no lease, or returns a session with the same key.
 	Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error)
+	// CreateFork records a new session and its opening checkpoint in the same transaction.
+	// Its first event has seq s.Fork.Seq+1. A key already taken returns that session instead.
+	CreateFork(ctx context.Context, id uuid.UUID, creator event.Actor, s SessionSpec, open event.Event) (uuid.UUID, error)
 	// Children are the children of parent that its close reaches: those not started detached, in
 	// the order they were created.
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
-	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
-	// request), unfenced. The actor's permission and any requested workspace are checked before
-	// the delivery id. A permitted repeat by the same actor and relay returns the first seq,
-	// even after the session ends.
+	// OpenChildren includes detached children but excludes ended children.
+	OpenChildren(ctx context.Context, parent uuid.UUID) ([]ChildRef, error)
+	// AppendInput appends an unfenced input or request. Permission is checked before finding
+	// repeats. A repeated delivery by the same actor and relay or a repeated rewind request
+	// by the same actor returns the first seq, even after the session ends.
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
@@ -50,6 +54,15 @@ type Log interface {
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
 	// Permit checks an actor's action against the session's owner and ancestry without reading its events.
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
+	// Head reads the session row without reading its events.
+	Head(ctx context.Context, sid uuid.UUID) (Head, error)
+	// Checkpoint reads the latest checkpoint at or before at, else the first, or nil if none.
+	Checkpoint(ctx context.Context, sid uuid.UUID, at int64) (*event.Event, error)
+	Checkpoints(ctx context.Context, sid uuid.UUID) ([]CheckpointRef, error)
+	NewestRewind(ctx context.Context, sid uuid.UUID) (*CheckpointRef, error)
+	Line(ctx context.Context, sid uuid.UUID, at int64) ([]SeqRange, error)
+	// ConfirmRewound returns the committed checkpoint's seq or zero under the shared answer lock.
+	ConfirmRewound(ctx context.Context, sid uuid.UUID, requestSeq int64) (int64, error)
 	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
 	// unfinished inputs and calls at or before that seq. It never reads all events.
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
@@ -97,16 +110,32 @@ type AppendOpts struct {
 // or among roots of the same owner. After the creation checks pass, Create with a key already
 // taken there returns that session instead of creating another.
 type SessionSpec struct {
-	Parent      *uuid.UUID
-	Root        uuid.UUID
-	Key         string
-	Detached    bool
-	Agent       string
-	AgentDigest string
-	Workspace   *event.WorkspaceRef
-	Depth       int
-	Tools       []string
-	Env         map[string]string
+	Parent          *uuid.UUID
+	Root            uuid.UUID
+	Key             string
+	Detached        bool
+	Agent           string
+	AgentDigest     string
+	Workspace       *event.WorkspaceRef
+	Depth           int
+	Tools           []string
+	Env             map[string]string
+	Fork            *ForkPoint
+	OneTurn         bool
+	ParentSeq       int64
+	WorktreePending bool
+}
+
+type ForkPoint struct {
+	Session uuid.UUID
+	Seq     int64
+	Keep    []string // nil adds no tool restriction; an empty list withdraws every tool.
+}
+
+type ChildRef struct {
+	ID        uuid.UUID
+	ParentSeq int64 // Zero for a child with no recorded start seq; a rewind keeps it.
+	Detached  bool
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
@@ -149,6 +178,8 @@ type Head struct {
 	CompactPending    bool
 	ClosePending      bool
 	CreatedAt         time.Time
+	PendingRewinds    []int64
+	WorktreePending   bool
 }
 
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
@@ -166,6 +197,11 @@ type Snapshot struct {
 }
 
 var (
+	ErrForkPoint     = errors.New("sessionlog: the fork point is not an event of the source's conversation")
+	ErrRewinding     = errors.New("sessionlog: the session is rewinding; send the input again after the rewind")
+	ErrRewindPoint   = errors.New("sessionlog: the rewind point is not an event of the session's conversation")
+	ErrNotRewindable = errors.New("sessionlog: a child or one-turn session cannot be rewound")
+	ErrHeadMoved     = errors.New("sessionlog: the session's head is not the head the rewind request names")
 	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
 	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
 	// ErrHeld is an Acquire while another owner's lease is live.

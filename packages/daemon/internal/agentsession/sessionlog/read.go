@@ -175,6 +175,121 @@ func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to 
 	return out, nil
 }
 
+func (l *PG) Head(ctx context.Context, sid uuid.UUID) (Head, error) {
+	var head Head
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		head, err = readHead(ctx, tx, sid)
+		return err
+	})
+	return head, err
+}
+
+func (l *PG) Checkpoint(ctx context.Context, sid uuid.UUID, at int64) (*event.Event, error) {
+	var checkpoint *event.Event
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		evs, _, err := queryEvents(ctx, tx, `seq = coalesce(
+			(select seq from checkpoint_index where session_id = $1 and seq <= $2 order by seq desc limit 1),
+			(select seq from checkpoint_index where session_id = $1 order by seq limit 1))`, sid, at)
+		checkpoint = nil
+		if len(evs) != 0 {
+			checkpoint = &evs[0]
+		}
+		return err
+	})
+	return checkpoint, err
+}
+
+const checkpointRefColumns = `seq, covers_to_seq, method, coalesce(fork_seq, 0),
+	coalesce(rewind_to_seq, 0), coalesce(rewind_request_seq, 0), closed_children`
+
+func scanCheckpointRef(row pg.Row) (CheckpointRef, error) {
+	var ref CheckpointRef
+	var method string
+	err := row.Scan(&ref.Seq, &ref.CoversTo, &method, &ref.ForkSeq, &ref.RewindTo, &ref.RewindRequest, &ref.ClosedChildren)
+	ref.Method = event.Method(method)
+	return ref, err
+}
+
+func (l *PG) Checkpoints(ctx context.Context, sid uuid.UUID) ([]CheckpointRef, error) {
+	var refs []CheckpointRef
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		refs = refs[:0]
+		rows, err := tx.Query(ctx, pg.Read(`select `+checkpointRefColumns+` from checkpoint_index where session_id = $1 order by seq`, sid))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			ref, err := scanCheckpointRef(rows)
+			if err != nil {
+				return err
+			}
+			refs = append(refs, ref)
+		}
+		return rows.Err()
+	})
+	return refs, err
+}
+
+func (l *PG) NewestRewind(ctx context.Context, sid uuid.UUID) (*CheckpointRef, error) {
+	var rewind *CheckpointRef
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		ref, err := scanCheckpointRef(tx.QueryRow(ctx, pg.Read(`select `+checkpointRefColumns+` from checkpoint_index
+			where session_id = $1 and method = 'rewind' order by seq desc limit 1`, sid)))
+		rewind = nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err == nil {
+			rewind = &ref
+		}
+		return err
+	})
+	return rewind, err
+}
+
+func (l *PG) OpenChildren(ctx context.Context, parent uuid.UUID) ([]ChildRef, error) {
+	var children []ChildRef
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		children = children[:0]
+		rows, err := tx.Query(ctx, pg.Read(`select id, coalesce(parent_seq, 0), detached from sessions
+			where parent_id = $1 and state = 'open' order by created_at, id`, parent))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var child ChildRef
+			if err := rows.Scan(&child.ID, &child.ParentSeq, &child.Detached); err != nil {
+				return err
+			}
+			children = append(children, child)
+		}
+		return rows.Err()
+	})
+	return children, err
+}
+
+func (l *PG) ConfirmRewound(ctx context.Context, sid uuid.UUID, requestSeq int64) (int64, error) {
+	var seq int64
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		// The lock is normally uncontended. A test can hold it exclusively across the commit
+		// to interrupt the gateway before it answers an already committed request.
+		if _, err := tx.Exec(ctx, pg.Read(`select pg_advisory_xact_lock_shared($1)`, RewindAnswerKey(sid, requestSeq))); err != nil {
+			return err
+		}
+		seq = 0
+		err := tx.QueryRow(ctx, pg.Read(`select seq from checkpoint_index where session_id = $1 and rewind_request_seq = $2`,
+			sid, requestSeq)).Scan(&seq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return seq, err
+}
+
 // readHead reads session sid's row.
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (
@@ -185,21 +300,30 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 		owner      string
 		expires    *time.Time
 		state      string
+		forkSource *uuid.UUID
+		fork       ForkPoint
 	)
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, detached, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
-			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors
+			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors,
+			fork_session, coalesce(fork_seq, 0), fork_keep, one_turn, coalesce(parent_seq, 0), worktree_pending, pending_rewinds
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt, &owner, &h.Ancestors)
+		&h.CreatedAt, &owner, &h.Ancestors, &forkSource, &fork.Seq, &fork.Keep,
+		&h.Spec.OneTurn, &h.Spec.ParentSeq, &h.WorktreePending, &h.PendingRewinds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
 	if err != nil {
 		return Head{}, err
 	}
+	if forkSource != nil {
+		fork.Session = *forkSource
+		h.Spec.Fork = &fork
+	}
+	h.Spec.WorktreePending = h.WorktreePending
 	h.Owner, err = event.ParseActor(owner)
 	if err != nil {
 		return Head{}, err
