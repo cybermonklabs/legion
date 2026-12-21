@@ -18,6 +18,8 @@ type issueBlockerEvidence struct {
 	CreatedAt time.Time `json:"created_at"`
 	// ReopenedAt lists the moves out of done in event sequence order.
 	ReopenedAt []time.Time `json:"reopened_at" nullable:"false"`
+	// GenerationObserved distinguishes a daemon's state observation from a step start.
+	GenerationObserved bool `json:"generation_observed"`
 	// Generations keeps the earliest recorded start of each generation, in generation order.
 	Generations []issueBlockerGeneration `json:"generations" nullable:"false"`
 	// Plans includes prior versions of a generation, not just its newest plan.
@@ -166,7 +168,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	return &issueBlockerEvidence{
-		CreatedAt: createdAt, ReopenedAt: reopened, Generations: generations, Plans: plans, Merges: merges,
-		PullRequests: pulls, Dependents: dependents,
+		CreatedAt: createdAt, ReopenedAt: reopened, GenerationObserved: len(starts) != 0,
+		Generations: generations, Plans: plans, Merges: merges, PullRequests: pulls, Dependents: dependents,
 	}, nil
 }

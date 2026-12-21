@@ -107,6 +107,68 @@ func TestBlockerMergeNextChangeBeforeFirstStepHoldsDependentLive(t *testing.T) {
 	}
 }
 
+func TestBlockerMergeUsesForeignGenerationObservationBeforeFirstStepLive(t *testing.T) {
+	t.Parallel()
+	r := newBlockerCutoverLive(t, true)
+	ctx := cutoverContext(t)
+	const project, repo, number = "FOREIGN", "acme/widgets", 12
+	scratchProject(t, r.base, project, repo)
+	blocker := createDispatchIssue(t, r.base, "Foreign blocker", map[string]any{
+		"project": project, "title": "Foreign blocker", "labels": []string{"legion"}, "force": true,
+	}, asSession)
+	setDispatchStatus(t, r.base, blocker, "in_progress")
+	r.putPlan(t, blocker)
+	r.bindMerge(t, blocker, number)
+	dependent := r.dependent(t, "foreign generation", []string{blocker})
+	merged := r.dispatchTime(t)
+	r.github.merge(number, merged)
+
+	r.tick(t)
+	r.wantHeld(t, dependent, blocker)
+
+	observedAt := r.dispatchTime(t)
+	if _, err := r.dispatchDB.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ($1, $2, 'generation', '2'::jsonb, $3)`, project, blocker, observedAt); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(t)
+	records := record.NewStoreWithBlockerMerges(r.cfg.Project, 2*r.cfg.ControllerWakeInterval, r.clock.Now)
+	read, err := store.ReadOnly(ctx, r.st.Pool(), "read foreign blocker evidence", func(ctx context.Context, tx pgx.Tx) (*record.BlockerMerge, error) {
+		local, err := records.Issue(ctx, tx, blocker)
+		if err != nil {
+			return nil, err
+		}
+		if local != nil {
+			t.Fatalf("foreign blocker has a local issue record: %+v", local)
+		}
+		rows, err := records.DispatchIssuesOf(ctx, tx, []string{blocker})
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) != 1 {
+			t.Fatalf("want one mirror row for %s, got %d", blocker, len(rows))
+		}
+		return rows[0].Merge, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read == nil || !read.Known || len(read.Generations) != 2 ||
+		read.Generations[1].Generation != 2 || !read.Generations[1].StartedAt.Equal(observedAt) {
+		t.Fatalf("want generation two from the Dispatch observation at %s, got %+v", observedAt, read)
+	}
+	if !read.MergedAt(merged) || read.MergedAt(read.ReadAt) {
+		t.Fatalf("the first generation should prove a merge before the observation, not after it: %+v", read)
+	}
+	r.wantHeld(t, dependent, blocker)
+	r.wantAcceptance(t, dependent, blocker, "")
+
+	setDispatchStatus(t, r.base, blocker, "done")
+	r.tick(t)
+	r.wantStarted(t, dependent)
+}
+
 func TestBlockerMergeCacheRejectsPreviousLocalGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := cutoverContext(t)

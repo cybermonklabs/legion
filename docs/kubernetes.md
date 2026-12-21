@@ -315,6 +315,10 @@ This section is a file of its own: [`docs/rollbacks/20261201223438_merged_new_wo
 
 This section is a file of its own: [`docs/rollbacks/20261201223437_done_by_checks.md`](rollbacks/20261201223437_done_by_checks.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass).
 
+#### Rolling back the release that publishes issue generations
+
+See [Rolling back the release that publishes issue generations](rollbacks/20261221211049_blocker_merge_reads.md#rolling-back-the-release-that-publishes-issue-generations).
+
 #### Rolling back the release whose deployment defines roles
 
 This section is a file of its own: [`docs/rollbacks/20261130141605_deployment_roles.md`](rollbacks/20261130141605_deployment_roles.md#rolling-back-the-release-whose-deployment-defines-roles).

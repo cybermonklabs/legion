@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,6 +21,8 @@ import (
 
 const blockerMergeReadBudget = 2 * issueRead
 
+var errBlockerMergeReadLimit = errors.New("blocker merge read reached its own deadline")
+
 func (w *workflowRuntime) readBlockerMerges(ctx context.Context, keys []string, blockers map[string][]string, observe func(dispatch.Issue)) []record.BlockerMerge {
 	if len(keys) == 0 {
 		return nil
@@ -29,19 +32,31 @@ func (w *workflowRuntime) readBlockerMerges(ctx context.Context, keys []string, 
 	deadline, _ := ctx.Deadline()
 	reads := make([]record.BlockerMerge, 0, len(keys))
 	for i, key := range keys {
+		now := time.Now()
 		err := ctx.Err()
-		if err == nil && !time.Now().Before(deadline) {
+		if err == nil && !now.Before(deadline) {
 			err = context.DeadlineExceeded
 		}
 		if err != nil {
 			w.log.Warn("stopped reading blocker merges", "unread_blockers", len(keys)-i, "error", err)
-			// Only an attempted read can replace the stored evidence or start an unread wait.
 			break
 		}
-		bounded, cancel := context.WithTimeout(ctx, issueRead)
+		bounded := ctx
+		var cancelRead context.CancelFunc
+		if readDeadline := now.Add(issueRead); readDeadline.Before(deadline) {
+			bounded, cancelRead = context.WithDeadlineCause(ctx, readDeadline, errBlockerMergeReadLimit)
+		}
 		read, err := w.readBlockerMerge(bounded, key, blockers[key], observe)
-		cancel()
+		if cancelRead != nil {
+			cancelRead()
+		}
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && bounded.Err() == context.DeadlineExceeded &&
+				context.Cause(bounded) != errBlockerMergeReadLimit {
+				// The tick ran out of time; this read must not replace evidence or start a lapse clock.
+				w.log.Warn("stopped reading blocker merges", "unread_blockers", len(keys)-i, "error", err)
+				break
+			}
 			w.log.Warn("cannot confirm a blocker's merge", "blocker", key, "error", err)
 		}
 		reads = append(reads, read)
@@ -62,6 +77,7 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 	observe(issue)
 	read.Seq, read.Repo = issue.LastSeq, issue.ResolvedRepo
 	read.CreatedAt, read.Reopened, read.LegionRun = evidence.CreatedAt, evidence.ReopenedAt, issue.HandedOver
+	read.GenerationObserved = evidence.GenerationObserved
 	read.Generations = make([]record.BlockerGeneration, len(evidence.Generations))
 	for i, generation := range evidence.Generations {
 		read.Generations[i] = record.BlockerGeneration(generation)

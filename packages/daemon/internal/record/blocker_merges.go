@@ -12,24 +12,26 @@ import (
 // BlockerMerge is what one controller read saw of a blocker: one Dispatch read at the blocker's
 // sequence and the GitHub reads of its pull requests. Only a complete read can prove a merge.
 type BlockerMerge struct {
-	Issue           string              `json:"-"`
-	ReadAt          time.Time           `json:"-"`
-	Seq             int64               `json:"seq"`
-	Known           bool                `json:"known"`
-	Repo            string              `json:"repo"`
-	Partner         string              `json:"partner,omitempty"`
-	LegionRun       bool                `json:"legionRun"`
-	LocalGeneration uint64              `json:"localGeneration"`
-	CreatedAt       time.Time           `json:"createdAt,omitzero"`
-	Reopened        []time.Time         `json:"reopened,omitempty"`
-	Generations     []BlockerGeneration `json:"generations"`
-	Plans           []BlockerPlan       `json:"plans,omitempty"`
-	Merges          []BlockerTaskMerge  `json:"merges,omitempty"`
-	Pulls           []BlockerPull       `json:"pulls,omitempty"`
-	Dependents      []BlockerDependent  `json:"dependents,omitempty"`
+	Issue           string    `json:"-"`
+	ReadAt          time.Time `json:"-"`
+	Seq             int64     `json:"seq"`
+	Known           bool      `json:"known"`
+	Repo            string    `json:"repo"`
+	Partner         string    `json:"partner,omitempty"`
+	LegionRun       bool      `json:"legionRun"`
+	LocalGeneration uint64    `json:"localGeneration"`
+	// GenerationObserved is false when Dispatch has only step starts or no generation history.
+	GenerationObserved bool                `json:"generationObserved"`
+	CreatedAt          time.Time           `json:"createdAt,omitzero"`
+	Reopened           []time.Time         `json:"reopened,omitempty"`
+	Generations        []BlockerGeneration `json:"generations"`
+	Plans              []BlockerPlan       `json:"plans,omitempty"`
+	Merges             []BlockerTaskMerge  `json:"merges,omitempty"`
+	Pulls              []BlockerPull       `json:"pulls,omitempty"`
+	Dependents         []BlockerDependent  `json:"dependents,omitempty"`
 }
 
-// BlockerGeneration records the first step's start, which may precede the first plan.
+// BlockerGeneration records the first observation or step start, whichever came earlier.
 type BlockerGeneration struct {
 	Generation uint64    `json:"generation"`
 	StartedAt  time.Time `json:"startedAt"`
@@ -117,6 +119,10 @@ func (m *BlockerMerge) MergedAt(at time.Time) bool {
 }
 
 func (m *BlockerMerge) planAt(at time.Time) *BlockerPlan {
+	// A step start alone cannot rule out a newer generation that has not started a step.
+	if m.LegionRun && m.LocalGeneration == 0 && !m.GenerationObserved {
+		return nil
+	}
 	var selected *BlockerPlan
 	for i := range m.Plans {
 		p := &m.Plans[i]

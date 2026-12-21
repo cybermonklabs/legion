@@ -11,14 +11,16 @@ import (
 
 // BlockerEvidence is Dispatch's issue snapshot and the records that can end a wait on it.
 type BlockerEvidence struct {
-	Issue        Issue               `json:"-"`
-	CreatedAt    time.Time           `json:"created_at"`
-	ReopenedAt   []time.Time         `json:"reopened_at"`
-	Generations  []BlockerGeneration `json:"generations"`
-	Plans        []BlockerPlan       `json:"plans"`
-	Merges       []BlockerMerge      `json:"merges"`
-	PullRequests []BlockerPull       `json:"pull_requests"`
-	Dependents   []BlockerDependent  `json:"dependents"`
+	Issue      Issue       `json:"-"`
+	CreatedAt  time.Time   `json:"created_at"`
+	ReopenedAt []time.Time `json:"reopened_at"`
+	// GenerationObserved distinguishes a daemon's state observation from a step start.
+	GenerationObserved bool                `json:"generation_observed"`
+	Generations        []BlockerGeneration `json:"generations"`
+	Plans              []BlockerPlan       `json:"plans"`
+	Merges             []BlockerMerge      `json:"merges"`
+	PullRequests       []BlockerPull       `json:"pull_requests"`
+	Dependents         []BlockerDependent  `json:"dependents"`
 }
 
 // BlockerGeneration records the earlier of Dispatch's first observation and the first step's start.

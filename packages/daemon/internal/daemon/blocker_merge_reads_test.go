@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -57,7 +59,7 @@ func TestBlockerMergeReadsShareOneTickDeadline(t *testing.T) {
 	prior := record.BlockerMerge{Issue: "CODE-4", Seq: 1, ReadAt: now.Add(-time.Second), Known: true}
 	save([]record.BlockerMerge{prior})
 
-	scan := func(wantKeys []string) {
+	scan := func(wantKeys, wantStored []string) {
 		t.Helper()
 		order, err := store.ReadOnly(ctx, pool, "order the tick's blocker reads", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			return records.BlockerMergeReadOrder(ctx, tx, keys)
@@ -88,20 +90,27 @@ func TestBlockerMergeReadsShareOneTickDeadline(t *testing.T) {
 			if !slices.Equal(attempted, wantKeys) {
 				t.Errorf("attempted %v, want %v", attempted, wantKeys)
 			}
-			if len(reads) != len(wantKeys) {
-				t.Fatalf("observations = %+v, want one per attempted read and none for skipped keys", reads)
+			var stored []string
+			for _, read := range reads {
+				stored = append(stored, read.Issue)
+			}
+			if !slices.Equal(stored, wantStored) {
+				t.Errorf("observations for %v, want %v; a tick deadline must not save an observation", stored, wantStored)
 			}
 		})
 		save(reads)
 	}
 
-	scan([]string{"CODE-1", "CODE-2"})
+	scan([]string{"CODE-1", "CODE-2"}, []string{"CODE-1"})
 	now = now.Add(time.Minute)
+	if rows := load([]string{"CODE-2"}); len(rows) != 1 || rows[0].Merge != nil {
+		t.Fatalf("blocker cut off by the tick deadline started an unread wait: %+v", rows)
+	}
 	if rows := load([]string{prior.Issue}); len(rows) != 1 || rows[0].Merge == nil ||
 		!rows[0].Merge.Known || !rows[0].Merge.ReadAt.Equal(prior.ReadAt) {
 		t.Fatalf("skipped blocker lost its prior observation: %+v", rows)
 	}
-	scan([]string{"CODE-3", "CODE-4", "CODE-1", "CODE-2"})
+	scan([]string{"CODE-2", "CODE-3", "CODE-4", "CODE-1"}, []string{"CODE-2", "CODE-3", "CODE-4"})
 	now = now.Add(time.Minute)
 	rows := load(keys)
 	if len(rows) != len(keys) {
@@ -111,5 +120,48 @@ func TestBlockerMergeReadsShareOneTickDeadline(t *testing.T) {
 		if row.Key != keys[i] || row.Merge == nil || row.Merge.Known != (i >= 2) {
 			t.Errorf("row %d = %+v, want %s with a recent observation (known = %t)", i, row, keys[i], i >= 2)
 		}
+	}
+	if rows[0].Merge == nil || !rows[0].Merge.ReadAt.Equal(now.Add(-maxAge)) {
+		t.Errorf("tick deadline replaced the earlier failed read: %+v", rows[0].Merge)
+	}
+}
+
+func TestBlockerMergeReadsDistinguishTickDeadlineFromReadFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		budget       time.Duration
+		cleanup      time.Duration
+		serviceError error
+		wantSaved    bool
+	}{
+		{name: "tick cut off a read", budget: issueRead / 2},
+		{name: "Dispatch failed at the tick deadline", budget: issueRead / 2, serviceError: errors.New("Dispatch refused the read"), wantSaved: true},
+		{name: "per-read timeout before the tick", budget: blockerMergeReadBudget, cleanup: issueRead, wantSaved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.budget)
+				defer cancel()
+				w := workflowRuntime{
+					log: quietLogger(),
+					blockerEvidence: func(ctx context.Context, _ string) (dispatch.BlockerEvidence, error) {
+						<-ctx.Done()
+						time.Sleep(tc.cleanup)
+						if tc.serviceError != nil {
+							return dispatch.BlockerEvidence{}, tc.serviceError
+						}
+						return dispatch.BlockerEvidence{}, fmt.Errorf("reading Dispatch: %w", ctx.Err())
+					},
+				}
+				reads := w.readBlockerMerges(ctx, []string{"CODE-1"}, nil, func(dispatch.Issue) {})
+				if tc.wantSaved {
+					if len(reads) != 1 || reads[0].Known {
+						t.Fatalf("read observations = %+v, want one unknown observation", reads)
+					}
+				} else if len(reads) != 0 {
+					t.Fatalf("read observations = %+v, want no observation", reads)
+				}
+			})
+		})
 	}
 }

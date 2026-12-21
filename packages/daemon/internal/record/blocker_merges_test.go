@@ -72,9 +72,10 @@ func TestBlockerMergeWaitsForTheNewGenerationPlan(t *testing.T) {
 	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
 	merge := BlockerMerge{
 		Known: true, LegionRun: true, Repo: repo, CreatedAt: start, ReadAt: at(10),
-		Generations: []BlockerGeneration{{Generation: 1, StartedAt: at(1)}},
-		Plans:       []BlockerPlan{{Generation: 1, MadeAt: at(2), NeedsKnown: true, Merging: []string{"ship"}}},
-		Merges:      []BlockerTaskMerge{{Generation: 1, Task: "ship", Repo: repo, Number: 1, StartedAt: at(3)}},
+		GenerationObserved: true,
+		Generations:        []BlockerGeneration{{Generation: 1, StartedAt: at(1)}},
+		Plans:              []BlockerPlan{{Generation: 1, MadeAt: at(2), NeedsKnown: true, Merging: []string{"ship"}}},
+		Merges:             []BlockerTaskMerge{{Generation: 1, Task: "ship", Repo: repo, Number: 1, StartedAt: at(3)}},
 		Pulls: []BlockerPull{
 			{Repo: repo, Number: 1, HeadRepo: repo, Branch: "feature/one", Base: "main", DefaultBranch: "main",
 				State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(4), ClosedAt: at(4)},
@@ -89,6 +90,36 @@ func TestBlockerMergeWaitsForTheNewGenerationPlan(t *testing.T) {
 	}
 	if !merge.MergedSince(at(3)) || merge.MergedSince(at(8)) {
 		t.Fatal("a link before the first generation merged can use its window; a link in the next generation cannot")
+	}
+}
+
+func TestForeignLegionBlockerNeedsAnObservedGeneration(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	start := time.Unix(100, 0).UTC()
+	step := start.Add(time.Second)
+	merged := start.Add(2 * time.Second)
+	readAt := start.Add(3 * time.Second)
+	merge := BlockerMerge{
+		Known: true, LegionRun: true, Repo: repo, CreatedAt: start, ReadAt: readAt,
+		Generations: []BlockerGeneration{{Generation: 1, StartedAt: step}},
+		Plans:       []BlockerPlan{{Generation: 1, MadeAt: start, NeedsKnown: true, Merging: []string{"ship"}}},
+		Merges:      []BlockerTaskMerge{{Generation: 1, Task: "ship", Repo: repo, Number: 1, StartedAt: step}},
+		Pulls: []BlockerPull{
+			{Repo: repo, Number: 1, HeadRepo: repo, Branch: "feature/one", Base: "main", DefaultBranch: "main",
+				State: PullRequestMerged, CreatedAt: step, MergedAt: merged, ClosedAt: merged},
+		},
+	}
+	if merge.MergedAt(readAt) || merge.MergedSince(start) {
+		t.Fatal("a first step cannot tell us a foreign blocker has not started another generation")
+	}
+	merge.GenerationObserved = true
+	if !merge.MergedAt(readAt) || !merge.MergedSince(start) {
+		t.Fatal("the observed generation's merged plan should end the wait")
+	}
+	merge.GenerationObserved, merge.LocalGeneration = false, 1
+	if !merge.MergedAt(readAt) {
+		t.Fatal("the local generation does not need a Dispatch observation")
 	}
 }
 

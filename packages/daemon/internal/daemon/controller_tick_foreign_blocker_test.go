@@ -238,6 +238,56 @@ func TestThePeriodicTurnUsesTheBlockerEvidenceSnapshot(t *testing.T) {
 	}
 }
 
+func TestThePeriodicTurnUsesTheSameProjectBlockerEvidenceSnapshot(t *testing.T) {
+	t.Parallel()
+	const project, dependent, blocker = "CAPTURE", "CAPTURE-50", "CAPTURE-7"
+	for _, tc := range []struct {
+		name        string
+		evidenceSeq int64
+		wantStatus  string
+		wantSeq     int64
+		wantSlots   []string
+	}{
+		{name: "reopened after the summary", evidenceSeq: 6, wantStatus: "in_progress", wantSeq: 6},
+		{name: "older evidence leaves the summary in place", evidenceSeq: 4, wantStatus: "done", wantSeq: 5, wantSlots: []string{dependent}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			// The started dependent makes the tick list the project to check for children.
+			seedStartedWaiter(t, pool, dependent, blocker)
+			seedTickMirror(t, pool, blocker, "in_progress", 3)
+			seedFixtureRank(t, pool, project, []string{dependent}, nil, []string{dependent})
+
+			client := &tickDispatch{summaries: []dispatch.IssueSummary{
+				{Key: blocker, Status: "done", LastSeq: 5},
+			}}
+			at := time.Now()
+			records := record.NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return at })
+			w := tickRuntimeWithStore(t, pool, client, project, records)
+			w.now = func() time.Time { return at }
+			w.blockerEvidence = func(_ context.Context, key string) (dispatch.BlockerEvidence, error) {
+				if key != blocker {
+					t.Fatalf("read evidence for %s, want %s", key, blocker)
+				}
+				return dispatch.BlockerEvidence{Issue: dispatch.Issue{
+					Key: key, Project: project, Status: "in_progress", LastSeq: tc.evidenceSeq,
+					LinksKnown: true, ResolvedRepo: "acme/widgets",
+				}}, nil
+			}
+			w.tokens = refusingOwnerTokens{}
+
+			w.applyControllerTick(t.Context(), at)
+
+			if slots := tickSlotted(t, pool); !slices.Equal(slots, tc.wantSlots) {
+				t.Errorf("slotted issues = %v, want %v", slots, tc.wantSlots)
+			}
+			if row := tickMirrored(t, pool)[blocker]; row.Status != tc.wantStatus || row.Seq != tc.wantSeq {
+				t.Errorf("mirror status of %s = %q at sequence %d, want %q at sequence %d", blocker, row.Status, row.Seq, tc.wantStatus, tc.wantSeq)
+			}
+		})
+	}
+}
+
 // seedStartedWaiter records key as an issue the daemon has started that waits on blocker: it took
 // a slot, gave it back for the wait, and so stands in the project's waiting line
 // (record.Issue.ReleasedForWaitAt), which is where the turn finds the key it waits on

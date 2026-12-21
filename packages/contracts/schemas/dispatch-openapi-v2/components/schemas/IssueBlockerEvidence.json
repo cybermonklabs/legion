@@ -11,6 +11,9 @@
       },
       "type": "array"
     },
+    "generation_observed": {
+      "type": "boolean"
+    },
     "generations": {
       "items": {
         "$ref": "#/components/schemas/IssueBlockerGeneration"
@@ -46,6 +49,7 @@
   "required": [
     "created_at",
     "reopened_at",
+    "generation_observed",
     "generations",
     "plans",
     "merges",

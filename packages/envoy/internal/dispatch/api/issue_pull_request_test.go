@@ -318,6 +318,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	wantEmpty := map[string]any{
 		"created_at": createdAt, "reopened_at": []any{}, "generations": []any{}, "plans": []any{},
 		"merges": []any{}, "pull_requests": []any{}, "dependents": []any{},
+		"generation_observed": false,
 	}
 	if got := readBlockerEvidence(t, handler, key); !reflect.DeepEqual(got, wantEmpty) {
 		t.Errorf("empty blocker_evidence = %v, want %v", got, wantEmpty)
@@ -423,6 +424,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	got := readBlockerEvidence(t, handler, key)
 	want := map[string]any{
 		"created_at": createdAt, "reopened_at": []any{firstReopen, secondReopen},
+		"generation_observed": false,
 		"generations": []any{
 			map[string]any{"generation": float64(1), "started_at": firstStart.Add(-time.Minute).Format(time.RFC3339Nano)},
 			map[string]any{"generation": float64(2), "started_at": secondStart.Add(-time.Second).Format(time.RFC3339Nano)},
@@ -476,12 +478,15 @@ func TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep(t *testin
 	other := createOutcomeIssue(t, handler, project, "Another issue starts another change")
 	first := stepStart.Add(-time.Minute)
 	second := stepStart.Add(time.Minute)
-	seedLegionObservation(t, database, project, key, "generation", "1", stepStart.Add(time.Second))
-	seedLegionObservation(t, database, project, key, "generation", "2", second)
 	seedLegionObservation(t, database, project, key, "generation", "null", second.Add(time.Second))
-	seedLegionObservation(t, database, project, key, "generation", "2", second.Add(2*time.Second))
 	seedLegionObservation(t, database, project, other, "generation", "3", second)
 	seedLegionObservation(t, database, "OTHER", key, "generation", "3", second)
+	if got := readBlockerEvidence(t, handler, key)["generation_observed"]; got != false {
+		t.Errorf("generation_observed from null or another issue or project = %v, want false", got)
+	}
+	seedLegionObservation(t, database, project, key, "generation", "1", stepStart.Add(time.Second))
+	seedLegionObservation(t, database, project, key, "generation", "2", second)
+	seedLegionObservation(t, database, project, key, "generation", "2", second.Add(2*time.Second))
 	putStepOK(t, handler, key, uuid.NewString(), withFields(implementerStart(daemonSessionOf(project)), map[string]any{
 		"started_at": first,
 	}))
@@ -491,8 +496,12 @@ func TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep(t *testin
 	}
 	check := func() {
 		t.Helper()
-		if got := readBlockerEvidence(t, handler, key)["generations"]; !reflect.DeepEqual(got, want) {
-			t.Fatalf("generation starts = %v, want %v", got, want)
+		got := readBlockerEvidence(t, handler, key)
+		if got["generation_observed"] != true {
+			t.Errorf("generation_observed = %v, want true", got["generation_observed"])
+		}
+		if !reflect.DeepEqual(got["generations"], want) {
+			t.Fatalf("generation starts = %v, want %v", got["generations"], want)
 		}
 	}
 	check()
