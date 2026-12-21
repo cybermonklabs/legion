@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -425,5 +427,46 @@ func TestAHandoffWithNoBucketCarriesNothingAndMakesNone(t *testing.T) {
 	}
 	if _, err := bus.OpenKeyValue(t.Context(), client.ConnectedConn(), client.JS(), bus.WebhookRedeliveryBucket); !bus.BucketMissing(err) {
 		t.Fatalf("open the redelivery bucket after the handoff: %v, want it missing", err)
+	}
+}
+
+// A pass of the running loop (holdCarry.pass) logs a carry it could not make: at INFO while the
+// process has no NATS connection, as at boot before its first one, and at WARN for any other
+// failure, which says the two sweeps may not hold each other; a pass a shutdown cut short logs
+// nothing. Each pass is due again holdCarryInterval on.
+func TestAHoldCarryPassLogsTheCarryItCouldNotMake(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		open     error
+		shutdown bool
+		want     []slog.Level
+	}{
+		{"no NATS connection", errNATSNotConnected, false, []slog.Level{slog.LevelInfo}},
+		{"a refused open", errors.New(`bus: NATS denied the publish to "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery"`), false, []slog.Level{slog.LevelWarn}},
+		{"a shutdown", context.Canceled, true, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			log := &logtest.Recorder{}
+			carry := &holdCarry{logger: slog.New(log), open: func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, row.open }}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if row.shutdown {
+				cancel()
+			}
+			before := time.Now()
+			next := carry.pass(ctx)
+			if next.Before(before.Add(holdCarryInterval)) || next.After(time.Now().Add(holdCarryInterval)) {
+				t.Errorf("the pass is due again at %s, want %s after it", next.Format(time.RFC3339Nano), holdCarryInterval)
+			}
+			var got []slog.Level
+			for _, record := range log.Records() {
+				got = append(got, record.Level)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Errorf("the pass logged at %v, want %v: %v", got, row.want, log.Records())
+			}
+		})
 	}
 }
