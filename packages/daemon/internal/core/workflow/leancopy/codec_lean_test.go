@@ -88,7 +88,7 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant), AttestationRun: g.run()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {

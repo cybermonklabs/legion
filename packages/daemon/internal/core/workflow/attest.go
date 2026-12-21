@@ -10,8 +10,8 @@ import (
 )
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
-// it: the input Task, the Attester task, the Position and StepID of the run's step, the Entry
-// and join Attempt it was read on, the input's SourceHead, and the read's head, verdict and report.
+// it: the input Task, the Attester task, the step Position, the standing Entry and join Attempt
+// it was judged against, the reporting run's StepID, and the source and read heads, verdict and report.
 type Attestation struct {
 	Task       string
 	Attester   string
@@ -33,8 +33,8 @@ type Input struct {
 }
 
 // AttestationRead is the completion route's ancestry read of the commit an attesting completion
-// names (intake.AttestationRead); Head "" is no read. Entry is the entry of the run the completion
-// is of, as the route read it, not the entry the claim serves (Report.Entry).
+// names (intake.AttestationRead); Head "" is no read. Entry is the standing entry against which
+// the route checked ancestry, not the entry the claim serves (Report.Entry).
 type AttestationRead struct {
 	Task     string
 	Position int64
@@ -650,6 +650,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 			return nil, "ATTESTATION_OLD_HEAD", oldHeadWords(r.Commit, in.Key, in.Head)
 		}
 	}
+	stepID := attestationStepID(s, t, entry, r)
 	var kept []Attestation
 	for _, id := range inputs {
 		verdict := VerdictPass
@@ -659,10 +660,29 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		if slices.Contains(failed, id) {
 			verdict = VerdictFail
 		}
-		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: entry.StepID,
+		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: stepID,
 			Attempt: t.JoinAttempt, SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""
+}
+
+// An accepted report behind the standing entry can attest the current head, but it did not
+// read the linked pull request heads of a later launch. The loader reads its own run by entry.
+// If that run is missing, leave the step ID empty: the outbox will not publish the verdict.
+func attestationStepID(s State, t Task, entry Run, r Report) string {
+	if r.Entry <= 0 || r.Entry >= entry.Entry {
+		return entry.StepID
+	}
+	matches := func(run Run) bool {
+		return run.Task == t.ID && run.Place == t.At && run.Role == r.Role && r.Claim != "" && run.Claim == r.Claim && run.Entry == r.Entry
+	}
+	if matches(s.AttestationRun) {
+		return s.AttestationRun.StepID
+	}
+	if i := slices.IndexFunc(s.Runs, matches); i >= 0 {
+		return s.Runs[i].StepID
+	}
+	return ""
 }
 
 // attestationReport is the inputs a report of task's step fails, failed naming them and fails

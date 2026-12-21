@@ -153,6 +153,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
+		if err == nil {
+			s.AttestationRun, err = c.attestationRun(ctx, tx, *issue, lines, &s, e.Report)
+		}
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
 	case workflow.EventSettle:
@@ -640,6 +643,24 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Role, y.Role), cmp.Compare(x.Entry, y.Entry))
 	})
 	return runs, nil
+}
+
+// attestationRun supplies the run of the entry the claim reports, without adding it to the runs
+// that decide where the report stands.
+func (c Core) attestationRun(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, s *workflow.State, report workflow.Report) (workflow.Run, error) {
+	if !s.Attests || report.Claim == "" || report.Entry <= 0 {
+		return workflow.Run{}, nil
+	}
+	site, found := workflow.ReportSiteOf(*s, report)
+	if !found || report.Entry >= site.Entry.Entry {
+		return workflow.Run{}, nil
+	}
+	run, found, err := c.store.RunOfEntry(ctx, tx, issue.Key, issue.Generation, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
+	if err != nil || !found {
+		return workflow.Run{}, err
+	}
+	read, _ := c.runOf(issue, lines, run)
+	return read, nil
 }
 
 // entries is the highest entry the record holds for each worker role of issue, by role, as the

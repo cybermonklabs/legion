@@ -104,6 +104,10 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+
+	// AttestationRun is a report's earlier run, loaded only to identify its launch for
+	// publication. It does not stand in for any current run in Runs.
+	AttestationRun Run
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -215,7 +219,7 @@ type Run struct {
 	Role      string
 	Claim     string
 	Entry     int64
-	StepID    string // The run's step record ID.
+	StepID    string
 	MovedBack bool
 	Given     bool
 	Reviewed  string

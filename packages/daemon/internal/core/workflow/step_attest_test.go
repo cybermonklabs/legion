@@ -39,6 +39,43 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
+func TestLateAttestationNamesTheReportingStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		keepRun  bool
+		wantStep string
+	}{
+		{name: "reporting run held", keepRun: true, wantStep: "reported-step"},
+		{name: "reporting run missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := attesting()
+			if tc.keepRun {
+				s.Runs[2].StepID = "reported-step"
+			} else {
+				s.Runs = s.Runs[:2]
+			}
+			s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, StepID: "latest-step", Given: true})
+			// The completion route proves ancestry against the standing entry even though the
+			// agent still serves entry 1. The head of c's pull request stayed at c1.
+			report := cReport(func(r *Report) { r.Read.Entry = 2 })
+			got, effects := Step(s, NewReport(200, report))
+			if got.Tasks[2].State != TaskPassed {
+				t.Fatalf("late tester report did not pass task c: %+v", effects)
+			}
+			want := []Attestation{evidenceOfC("a", "a1", VerdictPass), evidenceOfC("b", "b1", VerdictPass)}
+			for i := range want {
+				want[i].Entry = 2
+				want[i].StepID = tc.wantStep
+			}
+			if !slices.Equal(got.Evidence, want) {
+				t.Fatalf("attestations = %+v, want %+v", got.Evidence, want)
+			}
+		})
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
