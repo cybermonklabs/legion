@@ -1,8 +1,12 @@
 kind: Changed
 body: >-
   A testing or review run records the head of each pull request it reads at launch.
-  The daemon publishes a separate attestation for each recorded pull request and
-  never uses a later head for that write.
+  The daemon publishes a separate attestation for each pull request: the attester's own
+  at the read head the workflow core checked, an attested input's own at its passed head,
+  and a linked one at its launch head. A later verdict of the same task, attester and
+  place also reaches every pull request an earlier verdict named, so a fail revokes a
+  pass the later run did not read again. A verdict that names no pull request is still
+  published, without one.
 time: 2026-12-21T10:28:19Z
 custom:
     Issue: INFRA-3570
