@@ -47,6 +47,7 @@ go_test(
         "rig_test.go",
         "tools_test.go",
     ],
+    args = ["-test.parallel=4"],  # keep
     deadline = 900,  # keep
     embed = [":answer"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
@@ -59,7 +60,11 @@ go_test(
     # The pinned Oh My Pi opens the session database with Bun's SQL client, which refuses the
     # postgres service's one-iteration SCRAM verifier, so the server is postgres_bun's.
     services = ["postgres_bun"],
-    tags = ["x86_64"],  # keep
+    tags = [
+        "cpu:3",
+        "resources:memory:1550",
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
