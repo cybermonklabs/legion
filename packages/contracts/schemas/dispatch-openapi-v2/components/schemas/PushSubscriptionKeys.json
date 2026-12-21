@@ -7,5 +7,9 @@
       "type": "string"
     }
   },
+  "required": [
+    "p256dh",
+    "auth"
+  ],
   "type": "object"
 }

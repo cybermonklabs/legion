@@ -76,6 +76,7 @@ var (
 	PushDisabled           = Condition{"push is off"}
 	PushDestinationRefused = Condition{"endpoint does not name an allowed push service"}
 	PushDeviceLabelTooLong = Condition{"push device label exceeds its character limit"}
+	PushBodyInput          = Condition{"push registration is missing an endpoint or has missing or invalid device keys"}
 )
 
 // The conditions of a path value written in no form the object it names takes.

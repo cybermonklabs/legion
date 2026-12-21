@@ -25,7 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.PushOriginMissing, Code: apicode.OriginRefused},
 			{Condition: apicode.PushDisabled, Code: apicode.PushOff},
 			{Condition: apicode.PushDestinationRefused, Code: apicode.PushEndpointRefused},
-			{Condition: apicode.PushDeviceLabelTooLong, Code: apicode.InvalidQuery},
+			{Condition: apicode.PushDeviceLabelTooLong, Code: apicode.InvalidBody},
+			{Condition: apicode.PushBodyInput, Code: apicode.InvalidBody},
 		},
 	}
 })

@@ -66,6 +66,22 @@ func TestCookieRequestRecordsLastRequestOnlyWithoutAConfirmer(t *testing.T) {
 			t.Errorf("last_request_at after a cookie request (repeat %t) = %v, previous = %v", repeat, at, previous)
 		}
 	}
+	var old time.Time
+	if err := database.Pool.QueryRow(ctx, `update people set last_request_at = now() - interval '2 hours' where email = $1 returning last_request_at`, login).Scan(&old); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := withConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("confirmed cookie login with an old request = %q, %v", got, err)
+	}
+	if at := read(t); at == nil || !at.Equal(old) {
+		t.Errorf("a cookie with a membership confirmer changed the old last_request_at: %v, want %s", at, old)
+	}
+	if got, err := withoutConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("cookie login with an old request = %q, %v", got, err)
+	}
+	if at := read(t); at == nil || !at.After(old.Add(time.Hour)) {
+		t.Errorf("an old last_request_at did not advance: %v, previous = %s", at, old)
+	}
 }
 
 // The boot's retirement of the refresh tokens stored in plain text is bounded: a sign-in pool that

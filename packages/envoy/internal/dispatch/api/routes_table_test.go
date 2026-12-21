@@ -666,7 +666,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefused(t, route, "anonymous")
 				expectAdmitted(t, route, "cookie")
 				for _, token := range []string{"bearer", withP0} {
-					requirePushAnswer(t, probe(t, route, token), http.StatusForbidden, apicode.BrowserSignInRequired.Name())
+					response := probe(t, route, token)
+					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
+						t.Errorf("token answered %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body)
+					}
 				}
 			}
 		})

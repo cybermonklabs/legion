@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -204,6 +206,81 @@ func TestPushSubscriptionKeepsTheNewDeviceAndEvictsTheLeastRecentSuccess(t *test
 	}
 }
 
+func TestReregisteringASolePushDeviceKeepsItsNoticeUntilAuthorityChanges(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{pushPublicKey: pushTestPublicKey})
+	pushSQL(t, database, `insert into user_sessions (login, generation) values ('alice', 7)`)
+	register := func(login string) {
+		t.Helper()
+		response := pushTestRequest(t, handler, http.MethodPost, pushSubscriptionsPath, login, testServerURL, pushTestBody(pushTestEndpoint, "Phone"))
+		requirePushAnswer(t, response, http.StatusOK, "")
+	}
+	markNoticed := func() time.Time {
+		t.Helper()
+		var noticed time.Time
+		if err := database.Pool.QueryRow(t.Context(), `update push_subscriptions set noticed_at = now() where endpoint = $1 returning noticed_at`, pushTestEndpoint).Scan(&noticed); err != nil {
+			t.Fatal(err)
+		}
+		return noticed
+	}
+	requireNotice := func(login string, generation int64, want *time.Time) {
+		t.Helper()
+		var gotLogin string
+		var gotGeneration int64
+		var got *time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select login, session_generation, noticed_at from push_subscriptions where endpoint = $1`, pushTestEndpoint).Scan(&gotLogin, &gotGeneration, &got); err != nil {
+			t.Fatal(err)
+		}
+		if gotLogin != login || gotGeneration != generation || (want == nil) != (got == nil) || (want != nil && got != nil && !got.Equal(*want)) {
+			t.Errorf("subscription = %q generation %d noticed %v, want %q generation %d noticed %v", gotLogin, gotGeneration, got, login, generation, want)
+		}
+	}
+
+	register("alice")
+	requireNotice("alice", 7, nil)
+	noticed := markNoticed()
+	register("alice")
+	requireNotice("alice", 7, &noticed)
+
+	pushSQL(t, database, `update user_sessions set generation = 8 where login = 'alice'`)
+	register("alice")
+	requireNotice("alice", 8, nil)
+	noticed = markNoticed()
+	if err := pushstore.Put(t.Context(), database.Pool, pushstore.Subscription{
+		Endpoint: pushTestEndpoint, Login: "alice", SessionGeneration: 7, Origin: testServerURL,
+	}, testServerURL, nil); err != nil {
+		t.Fatal(err)
+	}
+	requireNotice("alice", 8, &noticed)
+
+	register("bob")
+	requireNotice("bob", 0, nil)
+}
+
+func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	pushSQL(t, database, `create function refuse_push_registration() returns trigger language plpgsql as $$
+		begin raise exception 'device fields: % % %', new.endpoint, new.p256dh, new.auth; end
+	$$`)
+	pushSQL(t, database, `create trigger refuse_registration before insert on push_subscriptions
+		for each row execute function refuse_push_registration()`)
+	subscription := pushstore.Subscription{
+		Endpoint: "https://fcm.googleapis.com/push/error-test", Login: "alice",
+		P256dh: "test-public-key", Auth: "test-auth-secret", Origin: testServerURL,
+	}
+	err := pushstore.Put(t.Context(), database.Pool, subscription, testServerURL, nil)
+	if err == nil || !store.ReadSQLState(err).Is("P0001") {
+		t.Fatal("expected the test trigger's error with SQLSTATE P0001")
+	}
+	for _, value := range []string{subscription.Endpoint, subscription.P256dh, subscription.Auth} {
+		if strings.Contains(err.Error(), value) {
+			t.Fatal("the returned storage error disclosed a device credential")
+		}
+	}
+}
+
 func TestPushSubscriptionCannotInheritTheGenerationThatRevokedItsCookie(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -266,8 +343,31 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 					continue
 				}
 				requirePushAnswer(t, pushTestRequest(t, handler, http.MethodPost, path, "alice", "", good), 403, "ORIGIN_REFUSED")
-				long := pushTestBody(pushTestEndpoint, strings.Repeat("é", 65))
-				requirePushAnswer(t, pushTestRequest(t, handler, http.MethodPost, path, "alice", testServerURL, long), 400, "INVALID_QUERY")
+				shortPublicKey := pushTestBody(pushTestEndpoint, "Phone")
+				shortPublicKey["keys"].(map[string]string)["p256dh"] = "AA"
+				shortAuth := pushTestBody(pushTestEndpoint, "Phone")
+				shortAuth["keys"].(map[string]string)["auth"] = "AA"
+				malformedAuth := pushTestBody(pushTestEndpoint, "Phone")
+				malformedAuth["keys"].(map[string]string)["auth"] = strings.Repeat("+", 22)
+				missingEndpoint := pushTestBody(pushTestEndpoint, "Phone")
+				delete(missingEndpoint, "endpoint")
+				missingKeys := pushTestBody(pushTestEndpoint, "Phone")
+				delete(missingKeys, "keys")
+				for _, row := range []struct {
+					name string
+					body any
+				}{
+					{"long label", pushTestBody(pushTestEndpoint, strings.Repeat("é", 65))},
+					{"short public key", shortPublicKey},
+					{"short auth key", shortAuth},
+					{"malformed auth encoding", malformedAuth},
+					{"missing endpoint", missingEndpoint},
+					{"missing keys", missingKeys},
+				} {
+					t.Run(version+" "+row.name, func(t *testing.T) {
+						requirePushAnswer(t, pushTestRequest(t, handler, http.MethodPost, path, "alice", testServerURL, row.body), 400, "INVALID_BODY")
+					})
+				}
 			}
 			if got := pushEndpoints(t, database, "alice"); len(got) != 0 {
 				t.Errorf("refused registration stored endpoints: %v", got)

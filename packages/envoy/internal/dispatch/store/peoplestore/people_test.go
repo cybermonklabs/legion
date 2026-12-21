@@ -26,8 +26,9 @@ func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
 	const login = "request-activity@example.test"
 	for _, age := range []time.Duration{0, 15 * time.Minute, 2 * time.Hour} {
 		var old time.Time
+		var oldLock string
 		if age != 0 {
-			if err := database.Pool.QueryRow(ctx, `update people set last_request_at = now() - $2::bigint * interval '1 second' where email = $1 returning last_request_at`, login, int64(age/time.Second)).Scan(&old); err != nil {
+			if err := database.Pool.QueryRow(ctx, `update people set last_request_at = now() - $2::bigint * interval '1 second' where email = $1 returning last_request_at, xmax::text`, login, int64(age/time.Second)).Scan(&old, &oldLock); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -35,11 +36,15 @@ func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got *time.Time
-		if err := database.Pool.QueryRow(ctx, `select last_request_at from people where email = $1`, login).Scan(&got); err != nil {
+		var lock string
+		if err := database.Pool.QueryRow(ctx, `select last_request_at, xmax::text from people where email = $1`, login).Scan(&got, &lock); err != nil {
 			t.Fatal(err)
 		}
 		if got == nil || (age == 15*time.Minute && !got.Equal(old)) || (age == 2*time.Hour && !got.After(old.Add(time.Hour))) {
 			t.Errorf("last_request_at after a request, prior age %s: got %v, previous %v", age, got, old)
+		}
+		if age == 15*time.Minute && lock != oldLock {
+			t.Errorf("a fresh row took a tuple lock: xmax changed from %s to %s", oldLock, lock)
 		}
 	}
 }

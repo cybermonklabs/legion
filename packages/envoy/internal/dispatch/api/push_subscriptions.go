@@ -22,7 +22,7 @@ func (s *server) gateBrowserSignIn(handler http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if !human {
-			writeError(w, r, apicode.BrowserSignInRequired, "sign in to Dispatch in a browser to manage push notifications")
+			writeError(w, r, apicode.BrowserSignInRequired, "sign in to Dispatch in a browser to use this route")
 			return
 		}
 		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: true})
@@ -43,13 +43,13 @@ func (s *server) getPush(w http.ResponseWriter, _ *http.Request) {
 }
 
 type pushSubscriptionKeys struct {
-	P256dh string `json:"p256dh"`
-	Auth   string `json:"auth"`
+	P256dh string `json:"p256dh" required:"true"`
+	Auth   string `json:"auth" required:"true"`
 }
 
 type postPushSubscriptionBody struct {
-	Endpoint    string               `json:"endpoint"`
-	Keys        pushSubscriptionKeys `json:"keys"`
+	Endpoint    string               `json:"endpoint" required:"true"`
+	Keys        pushSubscriptionKeys `json:"keys" required:"true"`
 	DeviceLabel string               `json:"device_label"`
 }
 
@@ -57,7 +57,15 @@ type pushSubscriptionRegistration struct {
 	ID string `json:"id"`
 }
 
-var pushIDEncoding = base64.RawURLEncoding.Strict()
+var pushBase64 = base64.RawURLEncoding.Strict()
+
+func decodePushValue(value string, into []byte) bool {
+	if len(value) != pushBase64.EncodedLen(len(into)) {
+		return false
+	}
+	n, err := pushBase64.Decode(into, []byte(value))
+	return err == nil && n == len(into)
+}
 
 func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 	if s.deps.PushPublicKey == "" {
@@ -70,12 +78,26 @@ func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[postPushSubscriptionBody](r)
+	if body.Endpoint == "" {
+		writeError(w, r, apicode.InvalidBody, "endpoint is required")
+		return
+	}
 	if err := pushstore.AllowedEndpoint(body.Endpoint, s.deps.PushEndpointOrigins); err != nil {
 		writeError(w, r, apicode.PushEndpointRefused, err.Error())
 		return
 	}
 	if utf8.RuneCountInString(body.DeviceLabel) > contracts.PushDeviceLabelMaxRunes {
-		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("device_label may contain at most %d characters", contracts.PushDeviceLabelMaxRunes))
+		writeError(w, r, apicode.InvalidBody, fmt.Sprintf("device_label may contain at most %d characters", contracts.PushDeviceLabelMaxRunes))
+		return
+	}
+	var p256dh [65]byte
+	if !decodePushValue(body.Keys.P256dh, p256dh[:]) {
+		writeError(w, r, apicode.InvalidBody, "keys.p256dh must encode 65 bytes in base64url without padding")
+		return
+	}
+	var auth [16]byte
+	if !decodePushValue(body.Keys.Auth, auth[:]) {
+		writeError(w, r, apicode.InvalidBody, "keys.auth must encode 16 bytes in base64url without padding")
 		return
 	}
 	pool, err := s.readyPool()
@@ -105,18 +127,14 @@ func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := sha256.Sum256([]byte(body.Endpoint))
-	WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushIDEncoding.EncodeToString(digest[:])})
+	WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
 }
 
 func (s *server) deletePushSubscription(w http.ResponseWriter, r *http.Request) {
 	actor, _, _ := s.optionalActor(r)
 	id := r.PathValue("id")
 	var digest [sha256.Size]byte
-	if len(id) != pushIDEncoding.EncodedLen(len(digest)) {
-		writeError(w, r, apicode.PushSubscriptionNotFound, "no push subscription with this id")
-		return
-	}
-	if n, err := pushIDEncoding.Decode(digest[:], []byte(id)); err != nil || n != len(digest) {
+	if !decodePushValue(id, digest[:]) {
 		writeError(w, r, apicode.PushSubscriptionNotFound, "no push subscription with this id")
 		return
 	}

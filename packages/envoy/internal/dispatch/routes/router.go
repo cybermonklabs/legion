@@ -864,13 +864,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
 		if former && errors.Is(err, identity.ErrNoIdentity) {
-			code, message := identity.Refusal(err)
-			api.WriteJSON(w, code.V1Status(), struct {
-				Code    string   `json:"code"`
-				Error   string   `json:"error"`
-				Former  bool     `json:"former"`
-				Origins []string `json:"origins"`
-			}{code.V1Name(), message, true, r.ctx.hosts.origins})
+			identity.WriteErrorWithFields(w, err, map[string]any{"former": true, "origins": r.ctx.hosts.origins})
 			return
 		}
 		identity.WriteError(w, err)

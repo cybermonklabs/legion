@@ -155,8 +155,19 @@ func Refusal(err error) (apicode.Code, string) {
 // code and message of Refusal, under the name and status /api/v1 answers that code with, which
 // are the /auth routes' and a document socket's too.
 func WriteError(w http.ResponseWriter, err error) {
+	WriteErrorWithFields(w, err, nil)
+}
+
+// WriteErrorWithFields includes route-specific fields in the identity error response.
+// It takes ownership of fields so the refusal can reuse the same JSON object.
+func WriteErrorWithFields(w http.ResponseWriter, err error, fields map[string]any) {
+	if fields == nil {
+		fields = make(map[string]any, 2)
+	}
 	code, message := Refusal(err)
+	fields["code"] = code.V1Name()
+	fields["error"] = message
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code.V1Status())
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
+	_ = json.NewEncoder(w).Encode(fields)
 }

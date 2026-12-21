@@ -10,5 +10,9 @@
       "$ref": "#/components/schemas/PushSubscriptionKeys"
     }
   },
+  "required": [
+    "endpoint",
+    "keys"
+  ],
   "type": "object"
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,31 +26,42 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 	if !ok {
 		return errors.New("storing a push subscription requires a transaction")
 	}
-	return pgx.BeginFunc(ctx, beginner, func(tx pgx.Tx) error {
-		// Concurrent devices for the same person must each trim the set left by the last PUT.
+	err := pgx.BeginFunc(ctx, beginner, func(tx pgx.Tx) error {
+		// Concurrent devices for the same person must each trim the set left by the last registration.
 		if _, err := tx.Exec(ctx, `select 1 from people where email = $1 for no key update`, s.Login); err != nil {
-			return fmt.Errorf("lock the push subscriber: %w", err)
+			return err
 		}
-		if _, err := tx.Exec(ctx, `
+		// A page reload re-stores the endpoint. That does not make the device new to the sender.
+		changed, err := tx.Exec(ctx, `
 			insert into push_subscriptions (endpoint, login, p256dh, auth, origin, session_generation, device_label)
 			values ($1, $2, $3, $4, $5, $6, $7)
 			on conflict (endpoint) do update set
 				login = excluded.login, p256dh = excluded.p256dh, auth = excluded.auth,
 				origin = excluded.origin, session_generation = excluded.session_generation,
-				device_label = excluded.device_label, noticed_at = null,
+				device_label = excluded.device_label,
+				noticed_at = case when push_subscriptions.login = excluded.login
+					and push_subscriptions.session_generation = excluded.session_generation
+					then push_subscriptions.noticed_at end,
 				last_success_at = case when push_subscriptions.login = excluded.login then push_subscriptions.last_success_at end,
 				last_failure_at = case when push_subscriptions.login = excluded.login then push_subscriptions.last_failure_at end
-		`, s.Endpoint, s.Login, s.P256dh, s.Auth, s.Origin, s.SessionGeneration, s.DeviceLabel); err != nil {
-			return fmt.Errorf("store the push subscription: %w", err)
+			where push_subscriptions.login <> excluded.login
+				or push_subscriptions.session_generation <= excluded.session_generation
+		`, s.Endpoint, s.Login, s.P256dh, s.Auth, s.Origin, s.SessionGeneration, s.DeviceLabel)
+		if err != nil {
+			return err
+		}
+		// An in-flight request from a revoked session cannot overwrite the newer registration.
+		if changed.RowsAffected() == 0 {
+			return nil
 		}
 		if _, err := tx.Exec(ctx, `delete from push_deliveries where endpoint = $1 and login <> $2`, s.Endpoint, s.Login); err != nil {
-			return fmt.Errorf("remove the previous subscriber's push deliveries: %w", err)
+			return err
 		}
 		if s.Origin == canonicalOrigin && len(formerOrigins) != 0 {
 			if _, err := tx.Exec(ctx, `
 				delete from push_subscriptions where login = $1 and device_label = $2 and origin = any($3::text[])
 			`, s.Login, s.DeviceLabel, formerOrigins); err != nil {
-				return fmt.Errorf("remove the former-address push subscription: %w", err)
+				return err
 			}
 		}
 		if _, err := tx.Exec(ctx, `
@@ -58,10 +70,11 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 				order by last_success_at desc nulls last, created_at desc, endpoint offset $3
 			)
 		`, s.Login, s.Endpoint, subscriptionLimit-1); err != nil {
-			return fmt.Errorf("trim the subscriber's devices: %w", err)
+			return err
 		}
 		return nil
 	})
+	return subscriptionDBError("store the push subscription", err)
 }
 
 func Delete(ctx context.Context, q store.Queryer, login, endpoint string) (bool, error) {
@@ -87,7 +100,7 @@ func scanDeleted(removed bool, err error) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("remove the caller's push subscription: %w", err)
+		return false, subscriptionDBError("remove the caller's push subscription", err)
 	}
 	return removed, nil
 }
@@ -101,7 +114,7 @@ func ForLogins(ctx context.Context, q store.Queryer, logins []string) ([]Subscri
 		from push_subscriptions where login = any($1::text[]) order by login, endpoint
 	`, logins)
 	if err != nil {
-		return nil, fmt.Errorf("read push subscriptions: %w", err)
+		return nil, subscriptionDBError("read push subscriptions", err)
 	}
 	rowsOfPeople, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Subscription, error) {
 		var s Subscription
@@ -109,7 +122,7 @@ func ForLogins(ctx context.Context, q store.Queryer, logins []string) ([]Subscri
 		return s, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read push subscriptions: %w", err)
+		return nil, subscriptionDBError("read push subscriptions", err)
 	}
 	return rowsOfPeople, nil
 }
@@ -117,31 +130,37 @@ func ForLogins(ctx context.Context, q store.Queryer, logins []string) ([]Subscri
 func Logins(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct login from push_subscriptions order by login`)
 	if err != nil {
-		return nil, fmt.Errorf("read push subscribers: %w", err)
+		return nil, subscriptionDBError("read push subscribers", err)
 	}
 	logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read push subscribers: %w", err)
+		return nil, subscriptionDBError("read push subscribers", err)
 	}
 	return logins, nil
 }
 
 func DeleteForLogin(ctx context.Context, q store.Queryer, login string) error {
-	return deleteSubscriptions(ctx, q, `delete from push_subscriptions where login = $1`, login)
-}
-
-func DeleteEndpoint(ctx context.Context, q store.Queryer, endpoint string) error {
-	return deleteSubscriptions(ctx, q, `delete from push_subscriptions where endpoint = $1`, endpoint)
-}
-
-func deleteSubscriptions(ctx context.Context, q store.Queryer, sql, arg string) error {
-	rows, err := q.Query(ctx, sql, arg)
+	rows, err := q.Query(ctx, `delete from push_subscriptions where login = $1`, login)
 	if err == nil {
 		rows.Close()
 		err = rows.Err()
 	}
-	if err != nil {
-		return fmt.Errorf("remove push subscriptions: %w", err)
+	return subscriptionDBError("remove push subscriptions", err)
+}
+
+// A driver error can contain a subscription's endpoint or device keys. Keep only the
+// operation, the database error code, and cancellation sentinels, never the driver message.
+func subscriptionDBError(operation string, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%s: %w", operation, context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)
 	}
-	return nil
+	if pg := store.ReadSQLState(err).PgError(); pg != nil {
+		return &pgconn.PgError{Code: pg.Code, Message: operation}
+	}
+	return errors.New(operation)
 }

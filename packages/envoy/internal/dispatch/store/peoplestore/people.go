@@ -43,15 +43,22 @@ func NewPgPeopleStore(pool *store.Pool, keys auth.SigningKeys, revoker RefreshTo
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
+const lastRequestIsStale = `(last_request_at is null or last_request_at < now() - interval '1 hour')`
+
 // Record notes that email has signed in, keeping any membership it already holds. Its error does
 // not name email: a header identity (identity.HeaderIdentity) passes the request's own header
 // value here, and the error reaches the operator's log through writeHandlerError, which writes no
 // value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
+	// ON CONFLICT DO UPDATE would lock a fresh row on every authenticated request.
 	if _, err := s.pool.Exec(ctx, `
-		insert into people (email, last_request_at) values ($1, now())
-		on conflict (email) do update set last_request_at = excluded.last_request_at
-		where people.last_request_at is null or people.last_request_at < now() - interval '1 hour'
+		with stale as (
+			update people set last_request_at = now() where email = $1 and `+lastRequestIsStale+`
+			returning 1
+		)
+		insert into people (email, last_request_at)
+		select $1, now() where not exists (select 1 from stale)
+		on conflict (email) do nothing
 	`, email); err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
 	}
@@ -61,9 +68,7 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 // RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
 func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
 	if _, err := s.pool.Exec(ctx, `
-		update people set last_request_at = now() where email = $1
-		and (last_request_at is null or last_request_at < now() - interval '1 hour')
-	`, email); err != nil {
+		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email); err != nil {
 		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil
