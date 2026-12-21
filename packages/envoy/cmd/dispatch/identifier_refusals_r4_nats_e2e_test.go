@@ -35,8 +35,12 @@ type identifierNATSProxy struct {
 	closed     bool
 	cut        bool
 	rule       *r4NativeNATSCutRule
-	landing    *r4NativeNATSCutLanding
-	replied    []string
+	// cutting is the fired rule's channel, closed once the relay that fired it has closed every
+	// connection (relay); Restore waits for it, so a cut that fired never closes the proxy again
+	// after a restore.
+	cutting <-chan struct{}
+	landing *r4NativeNATSCutLanding
+	replied []string
 	// wakes is each wake report publish a client sent through the proxy, in order, with the reply
 	// that answered it once one came (identifierWakePublish); wakeChange is closed and replaced at
 	// each change, so a wait for one wakes on the change itself.
@@ -216,12 +220,19 @@ func identifierNATSHeaderValue(block []byte, name string) string {
 	return ""
 }
 
-// Restore lets clients connect again, and answers how many client connections a cut closed since
-// the last Restore: each is a client that reconnects now.
+// Restore lets clients connect again, once a cut that fired has closed every connection (cutting),
+// and answers how many client connections a cut closed since the last Restore: each is a client
+// that reconnects now.
 func (p *identifierNATSProxy) Restore() int {
 	p.mu.Lock()
+	cutting := p.cutting
+	p.mu.Unlock()
+	if cutting != nil {
+		<-cutting
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.cut, p.rule = false, nil
+	p.cut, p.rule, p.cutting = false, nil, nil
 	closed := len(p.cutClients)
 	clear(p.cutClients)
 	return closed
@@ -396,6 +407,7 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 						p.cut = true
 						p.rule = nil
 						cutRule = rule
+						p.cutting = rule.fired
 						p.landing.Fired = true
 						// Recorded before the close below, whose read error lets the other relay
 						// drop its client from clients before cutLocked runs.
@@ -588,5 +600,46 @@ func TestR4NativeNATSProxy(t *testing.T) {
 	}
 	if closed := p.Restore(); closed != 0 {
 		t.Fatalf("a second Restore answered %d client connections closed, want 0", closed)
+	}
+}
+
+// TestR4NativeNATSProxyRestoreWaitsForAFiredCut holds Restore to a cut whose relay is still
+// closing connections: it returns only once that relay has closed them, so a restore made as soon
+// as the listener answered is never undone by the cut it follows. Before, B's listener in
+// reply-role-holder/lf of run 20261221T134838Z-5aa6d6b2ba06-7a3d answered its lapsed holder at once,
+// the case restored the proxy, the relay's close then cut it again, and no client reconnected.
+func TestR4NativeNATSProxyRestoreWaitsForAFiredCut(t *testing.T) {
+	t.Parallel()
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = upstream.Close() })
+	p := newIdentifierNATSProxy(t, "nats://"+upstream.Addr().String())
+	cutting := make(chan struct{})
+	p.mu.Lock()
+	p.cut, p.cutting = true, cutting
+	p.mu.Unlock()
+	restored := make(chan int, 1)
+	go func() { restored <- p.Restore() }()
+	select {
+	case <-restored:
+		t.Fatal("Restore returned while the fired cut's relay was still closing connections")
+	case <-time.After(200 * time.Millisecond):
+	}
+	p.mu.Lock()
+	p.cutLocked()
+	p.mu.Unlock()
+	close(cutting)
+	select {
+	case <-restored:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Restore did not return once the fired cut had closed its connections")
+	}
+	p.mu.Lock()
+	cut := p.cut
+	p.mu.Unlock()
+	if cut {
+		t.Fatal("the proxy stayed cut after a restore that followed the fired cut's close")
 	}
 }

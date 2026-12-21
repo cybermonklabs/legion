@@ -236,7 +236,7 @@ The controls of `target-read/moved-role-send`'s tries: its cut check, its backgr
 ```sh
 bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --go packages/envoy ./cmd/dispatch --tags e2e \
-  --run '^(TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads|TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads|TestR4NativeMovedRoleMissNamesEachMissByItsText|TestR4NativeMovedRoleHitIsTheReconnectWaitByItsText|TestR4NativeMovedRoleMeasureCountsEachTryByItsClass|TestR4NativeListenerReconnectsNamesEachClientStillDown|TestR4NativeNATSProxy)$' \
+  --run '^(TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads|TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads|TestR4NativeMovedRoleMissNamesEachMissByItsText|TestR4NativeMovedRoleHitIsTheReconnectWaitByItsText|TestR4NativeMovedRoleMeasureCountsEachTryByItsClass|TestR4NativeListenerReconnectsNamesEachClientStillDown|TestR4NativeNATSProxy|TestR4NativeNATSProxyRestoreWaitsForAFiredCut)$' \
   --count 1 -v --out "$TMPDIR/process/moved-role-controls.log"
 ```
 
@@ -970,6 +970,8 @@ It also sets aside, wherever answered, a read of a stream's state with no body o
 One record the check fails is a miss instead, `background-stream-info` (`r4NativeMovedRoleBackgroundStreamInfo`): the cut just after those two answers with one such read alone in flight.
 Such a try takes another try within the budget whatever the listener answered, and no judgment rests on it; a read of any other stream's state, one with a body, or a second request in flight still fails the check by name.
 Before each try after the first, the probe restores the listener's bus and waits until each client the cut closed has logged its disconnect and its reconnect (`envoy nats disconnected`, `envoy nats reconnected`) since a mark taken while every client was connected, then reads the role once, which must answer from the bus, the lapsed or absent holder's 404 or a live holder's 200 (`r4NativeRestoreListenerBus`).
+The proxy's restore first waits for a cut that fired to finish closing its connections, so a restore made as soon as the listener answers, as a lapsed holder's 404 is, is never undone by the cut it follows.
+The bus writes its clients' lines through Go's default logger (`<date> <time> INFO envoy nats disconnected name=<client> ...`), apart from the listener's own JSON lines, and the wait reads them so.
 The wait is bounded by `r4NativeListenerReconnectBound`, a connection's reconnect wait, nats.go's jitter and its connect timeout; at that bound it fails naming each client with no reconnect, and any other answer to the role read fails at once with its status and text.
 Each restore is logged as `r4-listener-reconnect:` with the connections the cut closed, the disconnects logged, the clients back, the time it took and the role read's status.
 A try wins where the listener's own answer to the send is the reconnect wait by its whole text, with the holder as the build shows it or as it is (`r4NativeMovedRoleHit`), so a holder that leaked reaches the case's scans and comparisons; in the Dispatch drive that answer decides, not the error Dispatch stores in its own words.
