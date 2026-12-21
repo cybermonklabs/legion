@@ -97,18 +97,28 @@ const (
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
+	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
+	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
+	// so two listeners that each find the consumer past the end do not both delete it. It is
+	// created only, never updated, with a fixed age of one hour, one value per key and the
+	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
+	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
+	// narrower than KVWrite (natsgrant.ConsumerRepairs).
+	ConsumerRepairsBucket = "envoy_consumer_repairs"
 	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
 	// present exactly while Dispatch's database holds the project private and deleted once it is
-	// public or gone. Each value is the bytes "private", which no reader reads: a listener reads
-	// the keys alone, to hold each session to the projects its token names. Dispatch alone writes
-	// it and creates it (EnsureKeyValue), on file storage, at ENVOY_NATS_REPLICAS copies, keeping
-	// one revision of each key and no TTL; no listener creates it, and it is no copied bucket
+	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
+	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
+	// alone, to hold each session to the projects its token names. Dispatch alone writes it and
+	// creates it (EnsureKeyValue), on file storage, at ENVOY_NATS_REPLICAS copies, keeping one
+	// revision of each key and no TTL; no listener creates it, and it is no copied bucket
 	// (CopiedBuckets). It is in no list of the buckets a static grant reaches (ListenerBuckets):
 	// only the auth service grants its calls (natsgrant.PrivateProjectsWrite to Dispatch,
 	// natsgrant.PrivateProjectsRead to the listeners), so a hub whose clients connect as static
-	// users refuses both Dispatch's write and a listener's read. A listener reads that refusal,
-	// and a bucket that is missing, as no project being private; Dispatch logs the refusal and
-	// asks again.
+	// users refuses both Dispatch's write and a listener's read. A listener reads that refusal, a
+	// bucket that is missing and one with no completion marker as a failed read: until a read lists
+	// the bucket it acts for no project a token does not name, and after one it keeps its last list
+	// for a bounded time. Dispatch logs the refusal and asks again.
 	PrivateProjectsBucket = "envoy_private_projects"
 )
 

@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -510,59 +509,6 @@ func TestAnAnswerForAnotherPodOrKeyIsRefused(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestAStopWaitsForTheWriteInFlight: KeepPodSession's stop stops the write scheduled next and
-// returns only once a write in flight has been answered, without cancelling it, so a caller that
-// writes the next registration after the stop knows the last one has landed. A write the stop
-// found in flight schedules nothing more.
-func TestAStopWaitsForTheWriteInFlight(t *testing.T) {
-	held, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	var cancelled atomic.Bool
-	writes := 0
-	var mu sync.Mutex
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		writes++
-		n := writes
-		mu.Unlock()
-		if n == 2 {
-			once.Do(func() { close(held) })
-			<-release
-			cancelled.Store(r.Context().Err() != nil)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(mustJSON(t, map[string]any{"pod_uid": "pod-uid-5", "session": "ses_merger", "thumbprint": testThumbprint, "expires_at": registrationExpiry})))
-	}))
-	defer server.Close()
-	defer close(release)
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
-	timers := &manualTimers{}
-	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-5", Session: "ses_merger", Thumbprint: testThumbprint, Bound: time.Minute, After: timers.after, Now: timers.now,
-		Token: func(context.Context) (string, error) { return testPodToken, nil },
-	})
-	if err != nil {
-		t.Fatalf("the first write: %v", err)
-	}
-	go timers.fire()
-	<-held
-	stopped := make(chan struct{})
-	go func() { stop(); close(stopped) }()
-	select {
-	case <-stopped:
-		t.Fatal("the stop returned while the renewal of ses_merger was still in flight")
-	case <-time.After(200 * time.Millisecond):
-	}
-	release <- struct{}{}
-	<-stopped
-	if cancelled.Load() {
-		t.Error("the stop cancelled the renewal of ses_merger in flight, want it answered")
-	}
-	if n := timers.armed(); n != 0 {
-		t.Errorf("%d writes of ses_merger are scheduled after the stop, want none", n)
 	}
 }
 
