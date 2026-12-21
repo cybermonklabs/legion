@@ -28,8 +28,47 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// r4NativeAttemptSet is what a case observed of one write's attempts, and plans, by answer name,
+// the attempts the case's own inputs make B record for that answer's write (WB-1's
+// identifierWToBFixture.AttemptPlans).
 type r4NativeAttemptSet struct {
-	obs r4Observation
+	obs   r4Observation
+	plans map[string][]identifierWToBPlannedAttempt
+}
+
+// r4NativeListenerAttempt is attempt number attempt of a send in mode delivery to a session the
+// case registered with capabilities and started no consumer for: the listener keeps the copy,
+// queued, where the session advertises the mode, and B refuses the send, failed, where it does not
+// (api.resolveDeliveryTarget's does-not-advertise branch).
+func r4NativeListenerAttempt(attempt int64, delivery string, capabilities []string) identifierWToBPlannedAttempt {
+	if slices.Contains(capabilities, delivery) {
+		return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "queued", Kept: true}
+	}
+	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "failed"}
+}
+
+// r4NativeCommentAttempt is attempt number attempt of a comment's mention delivered in mode
+// delivery to a session the case registered with capabilities: a mode the session does not
+// advertise leaves the attempt pending with its resolve error (comment_deliveries.resolve_error),
+// and one it advertises is the listener's (r4NativeListenerAttempt).
+func r4NativeCommentAttempt(attempt int64, delivery string, capabilities []string) identifierWToBPlannedAttempt {
+	if slices.Contains(capabilities, delivery) {
+		return r4NativeListenerAttempt(attempt, delivery, capabilities)
+	}
+	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "pending"}
+}
+
+// r4NativeSupersededAttempt is a pending attempt the case staged in mode delivery, which a retry
+// in another mode supersedes as failed (recordPendingMessageDelivery).
+func r4NativeSupersededAttempt(attempt int64, delivery string) identifierWToBPlannedAttempt {
+	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "failed"}
+}
+
+// r4NativeAnsweredAttempt is a send in mode delivery that the case holds at the listener until
+// the session has replied: the reply settles the message, and the send's answer records it sent,
+// not kept.
+func r4NativeAnsweredAttempt(attempt int64, delivery string) identifierWToBPlannedAttempt {
+	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "sent"}
 }
 
 func r4NativeCaptureAttemptSet(t *testing.T, s *identifierRoleStack, commentID, messageID string, start time.Time, sendsBefore int64) r4NativeAttemptSet {
@@ -436,9 +475,20 @@ func r4NativeCompareAttemptSets(t *testing.T, raw bool, caseID string, w, b *r4N
 	var wb r4ComparisonConfig
 	if w != nil {
 		wo = &w.obs
-		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
+		wb = r4NativeAttemptWToB(t, *w, *b)
 	}
 	r4NativeAssertHead(t, raw, caseID, wo, &b.obs, head.obs, wb, r4NativeAttemptComparison(t, *b, head, ruleID, slot, kind))
+}
+
+// r4NativeAttemptWToB is the W-to-B comparison of w's attempt set with b's: no conversion
+// permitted, and WB-1's planned attempts those b's case inputs plan.
+func r4NativeAttemptWToB(t *testing.T, w, b r4NativeAttemptSet) r4ComparisonConfig {
+	t.Helper()
+	cfg := r4NativeAttemptComparison(t, w, b, "", "", "")
+	if b.plans == nil {
+		return cfg
+	}
+	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) { c.Fixture.AttemptPlans = b.plans })
 }
 
 func r4NativeAttemptObs(s *r4NativeAttemptSet) *r4Observation {
