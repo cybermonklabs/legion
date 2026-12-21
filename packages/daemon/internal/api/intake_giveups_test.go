@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // giveUpsNow is the clock of the give-up route tests: every give-up is recorded before it, and
@@ -63,7 +65,7 @@ func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, calls *
 	t.Helper()
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
 	calls = &giveUpCalls{}
 	prepare := func(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 		calls.prepared.Add(1)
@@ -105,7 +107,7 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 		return json.RawMessage(envelope.Payload), true, nil
 	}
 	spec := intake.ConsumerSpec{Project: testDispatchProject, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now: func() time.Time { return giveUpsNow }, PrepareRepository: prepare, ReadDispatchEvent: readBack,
+		Clock: clocktest.New(giveUpsNow), PrepareRepository: prepare, ReadDispatchEvent: readBack,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up route's spec")}
 	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
 		handlers...)
