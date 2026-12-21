@@ -112,7 +112,7 @@ for (const surface of [
     await expectLoadSettled(traffic);
     const control = askHostReads(traffic, ids, listPath);
     expect(control.individual, "the companion margin batches its ask reads").toEqual([]);
-    expect(control.batched.toSorted(), "the open margin must exercise both asks").toEqual(
+    expect([...control.batched].sort(), "the open margin must exercise both asks").toEqual(
       [...ids].sort()
     );
     expect(control.lists).not.toContain("1");
