@@ -412,7 +412,7 @@ theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' rf_step
 
 theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n) := by
+    {kids : List OpenChild} (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' rf_step
 
