@@ -42,6 +42,8 @@ Merge-group runs, scheduled runs and staging pushes under `refs/heads/automation
 Only ci.yaml's `selection-report` job can relay a snapshot, and the snapshot must name the `targets` job of that same run and attempt at the same head.
 A write returns `201` with the report ID.
 A report that would go past the storage bound returns `400 CAP_EXCEEDED` and stores an overflow mark instead.
+If GitHub's run or job identity conflicts with the report, Dispatch refuses the write without asking the caller to retry.
+`503 CHECK_RUN_UNREADABLE` means Dispatch could not read the identity from GitHub.
 
 `dispatch ci-targets --project ACME --commit 4086481cc79380029ef5fc9c399356917316a22e --target //example:checks_test` lists the stored reports as JSON without needing an existing check.
 It calls `GET /api/v2/projects/{key}/ci-targets?commit=<commit>&target=<label>` with the caller's normal project read credential.

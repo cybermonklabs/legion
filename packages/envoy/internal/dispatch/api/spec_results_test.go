@@ -262,6 +262,10 @@ type specGitHub struct {
 	reportAttemptHead      string
 	reportAttemptStatus    int
 	reportJobStatus        int
+	reportAttemptEvent     string
+	reportAttemptWorkflow  string
+	reportAttemptID        int64
+	reportJobID            int64
 	files                  map[string]map[string]string
 	workflows              map[string]map[string]string
 	repositoryStatus       int
@@ -342,6 +346,9 @@ func (g *specGitHub) serve(t *testing.T) string {
 			http.NotFound(w, r)
 			return
 		}
+		if g.reportJobID != 0 {
+			id = g.reportJobID
+		}
 		fmt.Fprintf(w, `{"id":%d,"run_id":%d,"run_attempt":%d,"name":%q,"head_sha":%q,"check_run_url":%q}`,
 			id, job.runID, job.attempt, job.name, job.head, fmt.Sprintf("https://api.github.com/repos/example-org/example-repo/check-runs/%d", job.checkRun))
 	})
@@ -365,8 +372,18 @@ func (g *specGitHub) serve(t *testing.T) string {
 		if head == "" {
 			head = actionsPullHead
 		}
-		fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"event":"pull_request","path":".github/workflows/ci.yaml","head_sha":%q,"head_repository":{"id":%d}}`,
-			id, attempt, head, headRepositoryID)
+		event, workflow := g.reportAttemptEvent, g.reportAttemptWorkflow
+		if event == "" {
+			event = "pull_request"
+		}
+		if workflow == "" {
+			workflow = actionsCIWorkflowPath
+		}
+		if g.reportAttemptID != 0 {
+			id = g.reportAttemptID
+		}
+		fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"event":%q,"path":%q,"head_sha":%q,"head_repository":{"id":%d}}`,
+			id, attempt, event, workflow, head, headRepositoryID)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

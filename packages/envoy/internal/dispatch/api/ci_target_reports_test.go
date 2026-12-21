@@ -398,3 +398,32 @@ func TestTargetReportReadKeepsProjectsSeparate(t *testing.T) {
 		t.Fatalf("OTHER read %v, want [other-checks]", other)
 	}
 }
+
+func TestCIReportRefusesContradictoryGitHubIdentityPermanently(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, code string
+		status     int
+		change     func(*specGitHub)
+	}{
+		{"wrong_event", "RUN_EVENT_REFUSED", 403, func(g *specGitHub) { g.reportAttemptEvent = "push" }},
+		{"wrong_workflow", "WORKFLOW_NOT_CI", 403, func(g *specGitHub) { g.reportAttemptWorkflow = ".github/workflows/other.yaml" }},
+		{"invalid_head_repository", "REPOSITORY_NOT_THE_PROJECTS", 403, func(g *specGitHub) { g.reportHeadRepositoryID = -1 }},
+		{"wrong_run_id", "CHECK_RUN_NOT_THE_RUNS", 403, func(g *specGitHub) { g.reportAttemptID = reportProbeRunID + 1 }},
+		{"invalid_head_commit", "CHECK_RUN_NOT_THE_RUNS", 403, func(g *specGitHub) { g.reportAttemptHead = "deadbeef" }},
+		{"wrong_job_id", "CHECK_RUN_NOT_THE_RUNS", 403, func(g *specGitHub) { g.reportJobID = reportTargetsCheckRun + 1 }},
+		{"github_did_not_answer", "CHECK_RUN_UNREADABLE", 503, func(g *specGitHub) { g.reportAttemptStatus = 503 }},
+		{"github_cannot_show_attempt", "CHECK_RUN_NOT_SHOWN", 403, func(g *specGitHub) { g.reportAttemptStatus = 404 }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newActionsResultsRig(t)
+			token := relayToken(t, rig, "selection-report")
+			row.change(rig.github)
+			body := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+			assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), row.status, row.code)
+			if n := countRows(t, rig.database, `select count(*) from ci_selection_reports`); n != 0 {
+				t.Fatalf("stored %d snapshots with an unverified identity", n)
+			}
+		})
+	}
+}

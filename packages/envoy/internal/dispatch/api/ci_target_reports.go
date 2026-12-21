@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
 
-const actionsReportDescription = "Only a verified GitHub Actions job writes a report. Dispatch obtains its repository, commit, run, attempt and job from the token and GitHub, not the body. A pull request into the default branch must have its head in the same repository. The repository's own ci.yaml may report on pull_request, merge_group, schedule or a push to refs/heads/automation/merge-bot/. "
+const actionsReportDescription = "Only a verified GitHub Actions job writes a report. Dispatch obtains its repository, commit, run, attempt and job from the token and GitHub, not the body. A pull request into the default branch must have its head in the same repository. The repository's own ci.yaml may report on pull_request, merge_group, schedule or a push to refs/heads/automation/merge-bot/. A conflicting GitHub identity is refused permanently; 503 CHECK_RUN_UNREADABLE means Dispatch could not read the identity. "
 
 func ciReportRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,

@@ -91,9 +91,7 @@ func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Head
 	if token.EventName == "pull_request" {
 		head, err := s.specReads.ActionsPullRequestHead(ctx, v.reader, v.repositoryID, actionsResultWorkflow, token.ID, token.Attempt)
 		if err != nil {
-			return citarget.Header{}, verifiedRun{}, githubReadRefusal(err,
-				"the verified workflow attempt", "which identifies the pull request's head repository",
-				apicode.CheckRunNotShown, apicode.CheckRunUnreadable)
+			return citarget.Header{}, verifiedRun{}, actionsAttemptRefusal(err)
 		}
 		if head.Commit != v.checkRun.HeadSHA {
 			return citarget.Header{}, verifiedRun{}, errorf(apicode.CheckRunNotTheRuns,
@@ -111,6 +109,23 @@ func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Head
 	return v.header(job), v, nil
 }
 
+func actionsAttemptRefusal(err error) *apiError {
+	switch {
+	case errors.Is(err, githubapp.ErrActionsEventMismatch):
+		return errorf(apicode.RunEventRefused, "%v; nothing was stored", err)
+	case errors.Is(err, githubapp.ErrActionsWorkflowMismatch):
+		return errorf(apicode.WorkflowNotCI, "%v; nothing was stored", err)
+	case errors.Is(err, githubapp.ErrActionsHeadRepositoryMissing):
+		return errorf(apicode.RepositoryNotTheProjects, "%v; nothing was stored", err)
+	case errors.Is(err, githubapp.ErrActionsIdentityMismatch):
+		return errorf(apicode.CheckRunNotTheRuns, "%v; nothing was stored", err)
+	default:
+		return githubReadRefusal(err, "the verified workflow attempt",
+			"which identifies the pull request's head repository",
+			apicode.CheckRunNotShown, apicode.CheckRunUnreadable)
+	}
+}
+
 func (s *server) verifyCISelectionProducer(ctx context.Context, v verifiedRun, sender string, id int64) error {
 	run := v.run
 	if run.Workflow != actionsResultWorkflow || sender != selectionRelayJob {
@@ -121,8 +136,8 @@ func (s *server) verifyCISelectionProducer(ctx context.Context, v verifiedRun, s
 	job, err := s.specReads.ActionsJob(ctx, v.reader, v.repositoryID, id)
 	var other *githubapp.CheckRunNotTheJobsError
 	switch {
-	case errors.As(err, &other):
-		return errorf(apicode.CheckRunNotTheRuns, "%v; nothing was stored", other)
+	case errors.As(err, &other) || errors.Is(err, githubapp.ErrActionsIdentityMismatch):
+		return errorf(apicode.CheckRunNotTheRuns, "%v; nothing was stored", err)
 	case err != nil:
 		return githubReadRefusal(err, fmt.Sprintf("the job of check run %d of %s, the selection snapshot's producer", id, run.Repository),
 			"which says the job, the run and the attempt that wrote the snapshot", apicode.CheckRunNotShown, apicode.CheckRunUnreadable)

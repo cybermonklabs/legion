@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -29,6 +30,15 @@ func (e *CheckRunNotTheJobsError) Error() string {
 	return fmt.Sprintf("GitHub's job %d names the check run %q in its check_run_url, not check run %d: a job's id is not that check run's id here, so the job read is not the check run's",
 		e.CheckRun, e.URL, e.CheckRun)
 }
+
+// These errors describe decoded GitHub answers that cannot identify the job or attempt.
+// Transport and decoding errors do not carry these markers.
+var (
+	ErrActionsIdentityMismatch      = errors.New("GitHub returned a different or incomplete Actions identity")
+	ErrActionsEventMismatch         = errors.New("GitHub returned a different Actions event")
+	ErrActionsWorkflowMismatch      = errors.New("GitHub returned a different Actions workflow")
+	ErrActionsHeadRepositoryMissing = errors.New("GitHub returned no Actions head repository identity")
+)
 
 // ActionsJobOfCheckRun reads the job of owner/repo whose check run is checkRun
 // (`GET /repos/{owner}/{repo}/actions/jobs/{job_id}`, with an installation token that reads
@@ -66,8 +76,8 @@ func (c *Client) ActionsJobOfCheckRun(ctx context.Context, token, owner, repo st
 		return ActionsJob{}, &CheckRunNotTheJobsError{CheckRun: checkRun, URL: answer.CheckRunURL}
 	}
 	if answer.ID != checkRun || answer.RunID <= 0 || answer.RunAttempt <= 0 || answer.Name == "" || !commitSHA.MatchString(answer.HeadSHA) {
-		return ActionsJob{}, fmt.Errorf("the job of check run %d of %s: GitHub answered the job %d of run %d attempt %d named %q at %q, not the job asked for with its run, attempt, name and whole commit",
-			checkRun, repoFull, answer.ID, answer.RunID, answer.RunAttempt, answer.Name, answer.HeadSHA)
+		return ActionsJob{}, fmt.Errorf("%w: the job of check run %d of %s was job %d of run %d attempt %d named %q at %q",
+			ErrActionsIdentityMismatch, checkRun, repoFull, answer.ID, answer.RunID, answer.RunAttempt, answer.Name, answer.HeadSHA)
 	}
 	return ActionsJob{RunID: answer.RunID, RunAttempt: answer.RunAttempt, Name: answer.Name, HeadSHA: answer.HeadSHA}, nil
 }
@@ -108,9 +118,22 @@ func (c *Client) ActionsRunPullRequestHead(ctx context.Context, token, owner, re
 		return ActionsPullRequestHead{}, fmt.Errorf("decode Actions run %d attempt %d: %w", run, attempt, err)
 	}
 	workflow, _, _ := strings.Cut(answer.Path, "@")
-	if answer.ID != run || answer.RunAttempt != attempt || answer.Event != "pull_request" ||
-		workflow != expectedWorkflow || !commitSHA.MatchString(answer.HeadSHA) || answer.HeadRepo.ID <= 0 {
-		return ActionsPullRequestHead{}, fmt.Errorf("GitHub did not confirm the head of CI pull request run %d attempt %d", run, attempt)
+	switch {
+	case answer.ID != run || answer.RunAttempt != attempt:
+		return ActionsPullRequestHead{}, fmt.Errorf("%w: asked for run %d attempt %d, received run %d attempt %d",
+			ErrActionsIdentityMismatch, run, attempt, answer.ID, answer.RunAttempt)
+	case answer.Event != "pull_request":
+		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has event %q, want pull_request",
+			ErrActionsEventMismatch, run, attempt, answer.Event)
+	case workflow != expectedWorkflow:
+		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has workflow %q, want %q",
+			ErrActionsWorkflowMismatch, run, attempt, workflow, expectedWorkflow)
+	case !commitSHA.MatchString(answer.HeadSHA):
+		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has invalid head %q",
+			ErrActionsIdentityMismatch, run, attempt, answer.HeadSHA)
+	case answer.HeadRepo.ID <= 0:
+		return ActionsPullRequestHead{}, fmt.Errorf("%w: run %d attempt %d has repository id %d",
+			ErrActionsHeadRepositoryMissing, run, attempt, answer.HeadRepo.ID)
 	}
 	return ActionsPullRequestHead{Commit: answer.HeadSHA, RepositoryID: answer.HeadRepo.ID}, nil
 }
