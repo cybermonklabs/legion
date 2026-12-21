@@ -46,11 +46,13 @@ body: |-
   reads without waiting for the column to settle on the document.
   The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
   selected thread's completed result: the latest in-view paint of the elements in view at
-  completion that carry the open's identifier (bodies, bylines, option rows, a decision record's
-  state and reason, the composer, an approval's controls), with no part still attaching. An
-  element Chromium painted out of view that the page's own layout then moved into view ends at the
-  paint of the frame that moved it, and the mark names it in `moved_into_view` (with
-  `moved_into_view_more`);
+  completion that carry the open's identifier, with no part still attaching. Every part of the
+  result the open waits on carries it: bodies, bylines, option rows, an ask's or a decision's state
+  label and reason, a malformed decision's reason, the composer's words, an approval request's
+  Approve, documents' states, chip and earlier approval, an ended Agent session's line, a reference
+  card's title and every Markdown preview. An element Chromium painted out of view that the page's
+  own layout then moved into view ends at the paint of the frame that moved it, and the mark names
+  it in `moved_into_view` (with `moved_into_view_more`);
   a move a reader's scroll or resize could have made is never credited. The mark carries
   `element_timing` (`supported`, `unsupported` or `unknown`), the answering read's
   `request_start_ms`, and, where a frame estimate came first, that estimate as `estimate_ms`.
