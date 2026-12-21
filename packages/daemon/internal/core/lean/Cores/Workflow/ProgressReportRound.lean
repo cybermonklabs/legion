@@ -245,11 +245,12 @@ theorem keeps_rerunReturn {P : List (String × Int64)} {st : Stepping} (h : Prog
 /-! ## The pass of a rerun -/
 
 /-- The pass of a stale step drops it from its task's reruns once the task's running agent is forgotten (the first
-writes of `rerunPassed`, the forget read first, `forget_withTasks`): the task, idle, keeps its held starts (none) and its
-places, and is exempt at its place until what follows owes its next rerun or takes its merge. -/
+writes of `rerunPassed`, the forget read first, `forget_withTasks`): the task keeps its state, wait and places, and is
+exempt at its place until what follows owes its next rerun or takes its merge. The task may wait at its merge (for its
+attestation, or a sink's join: LEGION's A2), but not for its agent there. -/
 theorem dropRerun_keepsEx {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
-    (hw : (st.s.tasks.getD ti default).wait = "") :
+    (hw : (st.s.tasks.getD ti default).wait ≠ WaitAgent) :
     ProgressEntry.Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P)
       { forgetRunningAgent st (st.s.tasks.getD ti default).id with
         s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with
@@ -268,7 +269,7 @@ theorem dropRerun_keepsEx {P : List (String × Int64)} {st : Stepping} (h : Prog
     { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 } rfl rfl rfl
     (fun _ => hc.noHolds.2.2.2.2.1 (st.s.tasks.getD ti default) hT) (fun hp => absurd (hrun.symm.trans hp) (by decide))
     (fun _ o ho he => absurd he (hgone o ho)) (fun x hx _ => hx)
-    (Or.inl ⟨List.mem_cons_self, fun he => absurd (hw.symm.trans he) (by decide)⟩)
+    (Or.inl ⟨List.mem_cons_self, hw⟩)
     (Or.inr fun p hp => by
       rw [stepAt_reruns]; exact hc.contract.rerunPlaces _ hT p (List.mem_of_mem_drop hp))
 
