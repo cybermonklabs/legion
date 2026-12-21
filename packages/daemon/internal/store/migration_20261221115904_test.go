@@ -34,6 +34,9 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 			t.Fatalf("before the migration phases holds %s: %s", column, got)
 		}
 	}
+	if got := columnShape(t, before, "task_attestations", "returned_for"); got != "" {
+		t.Fatalf("before the migration task_attestations holds returned_for: %s", got)
+	}
 	beforeShape := schemaShape(t, before)
 
 	st := emptyStore(t)
@@ -50,6 +53,9 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 	}
 	if got := columnShape(t, st, "phases", "failed_tasks_report"); got != "text nullable=YES default=" {
 		t.Fatalf("after the migration phases.failed_tasks_report is %q, want nullable text with no default", got)
+	}
+	if got := columnShape(t, st, "task_attestations", "returned_for"); got != "text nullable=YES default=" {
+		t.Fatalf("after the migration task_attestations.returned_for is %q, want nullable text with no default", got)
 	}
 	// Rows with no key are left out of the index: a second one on the issue is taken, and so is one
 	// key on two issues.
@@ -75,6 +81,9 @@ func TestDefectFailureKeyMigrationAndWayBack(t *testing.T) {
 		if got := columnShape(t, st, "phases", column); got != "" {
 			t.Fatalf("after the way back phases holds %s: %s", column, got)
 		}
+	}
+	if got := columnShape(t, st, "task_attestations", "returned_for"); got != "" {
+		t.Fatalf("after the way back task_attestations holds returned_for: %s", got)
 	}
 	migrateThrough(t, st, version)
 	if got := schemaShape(t, st); !reflect.DeepEqual(got, afterShape) {
@@ -132,6 +141,49 @@ func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) 
 		from phases where issue = 'LEGION-208' order by role`); !reflect.DeepEqual(got,
 		[]string{"implementer=null@null", "reviewer={a}@rec|1|h1", "tester={}@rec|1|h1"}) {
 		t.Fatalf("the failed tasks = %q, want null for the release before's row and this release's lists and stamps as they stand", got)
+	}
+}
+
+// A daemon of the release before 20261221115904 names no returned_for on task_attestations: its
+// insert of an attestation leaves it null, a row that keeps no record of a return, which this
+// release reads by the rule of that release; and its upsert of a row this release wrote keeps the
+// receipt while it writes its own entry, attempt and report over the row, so the receipt then names
+// the fail it was of and not the row's. A reader of this release counts a receipt only where it
+// names the row's entry and attempt as they stand (core/workflow's returnedFailure).
+func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, 20261221115904)
+	const columns = `(issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report`
+	const target = ` on conflict (issue, generation, task, attester, position) do update set entry = excluded.entry,
+		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
+		verdict = excluded.verdict, report = excluded.report`
+	execAll(t, st, doneByChecksIssue("LEGION-208", "LEGION-208", "reviewing", "in_progress", 7, 7),
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		 values ('LEGION-208', 7, 1, 'owner', 'artifact-208', 'legion-legion-legion-208-architect', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position) values
+		 ('LEGION-208', 7, 'a', 1, 'Build the widget.', 'running', 'step', 1),
+		 ('LEGION-208', 7, 'b', 1, 'Build the gadget.', 'running', 'step', 1),
+		 ('LEGION-208', 7, 'c', 1, 'Review them.', 'running', 'step', 1),
+		 ('LEGION-208', 7, 'd', 1, 'Build the lever.', 'running', 'step', 1)`,
+		`insert into task_attestations `+columns+`, returned_for)
+		 values ('LEGION-208', 7, 'a', 'c', 1, 1, 1, 'a1', 'c1', 'fail', 'rec', '1:1'),
+		        ('LEGION-208', 7, 'b', 'c', 1, 1, 1, 'b1', 'c1', 'fail', 'rec', '')`,
+		// The rollback: the release before writes the next round's fail over a's row and keeps the
+		// receipt of the return of the round before.
+		`insert into task_attestations `+columns+`)
+		 values ('LEGION-208', 7, 'a', 'c', 1, 2, 1, 'a2', 'c2', 'fail', 'rec-2')`+target,
+		// And it writes a row of its own, which keeps no record of a return.
+		`insert into task_attestations `+columns+`)
+		 values ('LEGION-208', 7, 'd', 'c', 1, 1, 1, 'd1', 'c1', 'fail', 'rec')`+target)
+	if got := rowsAsText(t, st, `select concat_ws('|', task, entry::text, attempt::text, report) from task_attestations where issue = 'LEGION-208' order by task`); !reflect.DeepEqual(got,
+		[]string{"a|2|1|rec-2", "b|1|1|rec", "d|1|1|rec"}) {
+		t.Fatalf("the release before read and wrote the rows %q, want its own and its write over this release's", got)
+	}
+	if got := rowsAsText(t, st, `select task || '=' || coalesce(returned_for, 'null') || '@' || entry::text || ':' || attempt::text
+		from task_attestations where issue = 'LEGION-208' order by task`); !reflect.DeepEqual(got,
+		[]string{"a=1:1@2:1", "b=@1:1", "d=null@1:1"}) {
+		t.Fatalf("the receipts = %q; want a's naming the fail it was of beside the row's new entry, b's empty, and d's null, no record", got)
 	}
 }
 

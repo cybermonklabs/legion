@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,9 @@ type attesterReport struct {
 	downstream   bool
 	keeps        bool
 	named        []string
+	// atWork is each input standing at work rather than passed, as another attester's return of it
+	// left it (record.TaskRunning at its implementation step).
+	atWork []string
 }
 
 // attesterReported is a plan that attests: each of inputs (a, b, ...) implements and passed at
@@ -45,8 +49,12 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 	t.Helper()
 	tasks := make([]planTask, 0, len(inputs)+1)
 	for _, id := range inputs {
+		state := record.TaskPassed
+		if slices.Contains(r.atWork, id) {
+			state = record.TaskRunning
+		}
 		tasks = append(tasks, planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("impl-" + id)},
-			state: record.TaskPassed, place: stepPlace(1)})
+			state: state, place: stepPlace(1)})
 	}
 	steps := r.steps
 	if len(steps) == 0 {

@@ -322,21 +322,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 	}
 	for _, id := range returnable {
-		// The fail keeps the receipt of the return it makes (record.Attestation.Returned), as the
-		// workflow core's returnAttested keeps it, so a later settle tells this rejection from fail
-		// evidence a request for changes on GitHub wrote beside a report that returned nothing
-		// (core/workflow's returnedFailure). The evidence of an input the report named with none of
-		// its own carries no step of this attester and is no row to mark.
-		a := failed[id].evidence
-		if a.Task == "" || a.Returned {
-			continue
-		}
-		a.Returned = true
-		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
-			return err
-		}
-	}
-	for _, id := range returnable {
 		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
 		if err != nil {
@@ -354,6 +339,19 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
 		if !ok {
 			return fmt.Errorf("return attested task %s: its recorded steps have no implementation", id)
+		}
+		// This return sends the input back, so its fail keeps the receipt of the return made for it
+		// (record.Attestation.ReturnedFor, the row's entry and join attempt), as the workflow core's
+		// returnAttested keeps it: a later settle tells this rejection from fail evidence a request
+		// for changes on GitHub wrote beside a report that returned nothing (core/workflow's
+		// returnedFailure). An input the report named with evidence of no step of this attester is no
+		// row to mark. A return another attester made already holds its own receipt, and this loop
+		// passed over the input above.
+		if a := failed[id].evidence; a.Task != "" {
+			a.ReturnedFor = record.ReturnKey(a.Entry, a.Attempt)
+			if err := e.store.PutAttestation(ctx, tx, a); err != nil {
+				return err
+			}
 		}
 		back, _ := scopeOn(*current, stored, id)
 		pr, err := e.scopePullRequestRow(ctx, tx, back)

@@ -2,7 +2,10 @@ package workflow
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,6 +67,49 @@ func TestAMixedFailReturnsOnlyTheInputsOffMain(t *testing.T) {
 			wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: headOne,
 				text: fmt.Sprintf("Step 1 (reviewer) of task c of %s failed task a, whose work is already on main, so no return can take it back. Its report (%s): a breaks",
 					f.issue.Key, source)})
+			// The return keeps its receipt on the fail of the input it sends back and on no other: A's
+			// work is on main, which no return takes back (record.Attestation.ReturnedFor).
+			if got := receiptsOf(t, f, "c"); !reflect.DeepEqual(got, map[string]string{"a": "", "b": returnKeyOf(t, f, "b", "c")}) {
+				t.Fatalf("the receipts C's fails keep = %v; want one on B, naming its fail, and none on A", got)
+			}
 		})
 	}
+}
+
+// receiptsOf is the receipt each fail of attester on f's issue keeps
+// (record.Attestation.ReturnedFor), by the input it fails.
+func receiptsOf(t *testing.T, f *attestationFixture, attester string) map[string]string {
+	t.Helper()
+	receipts := map[string]string{}
+	for _, a := range evidenceOn(t, f) {
+		if a.Attester == attester && a.Verdict == "fail" {
+			receipts[a.Task] = a.ReturnedFor
+		}
+	}
+	return receipts
+}
+
+// returnKeyOf is the receipt a return of the fail of input by attester keeps: that fail's entry and
+// join attempt as the record holds them (record.ReturnKey).
+func returnKeyOf(t *testing.T, f *attestationFixture, input, attester string) string {
+	t.Helper()
+	for _, a := range evidenceOn(t, f) {
+		if a.Task == input && a.Attester == attester {
+			return record.ReturnKey(a.Entry, a.Attempt)
+		}
+	}
+	t.Fatalf("%s holds no evidence of %s by %s", f.issue.Key, input, attester)
+	return ""
+}
+
+// evidenceOn is every attestation of f's issue.
+func evidenceOn(t *testing.T, f *attestationFixture) []record.Attestation {
+	t.Helper()
+	var evidence []record.Attestation
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		var err error
+		evidence, err = f.engine.store.Attestations(t.Context(), tx, f.issue.Key, f.issue.Generation)
+		return err
+	})
+	return evidence
 }

@@ -203,13 +203,22 @@ type Attestation struct {
 	ReadHead   string
 	Verdict    string
 	Report     string
-	// Returned says whether the work this fail names went back for it: the receipt a return writes
-	// with the return it makes (workflow's returnAttested, the workflow core's returnAttested), which
-	// tells a rejection that sent an input back from fail evidence a request for changes on GitHub
-	// wrote beside a report that returned nothing (core/workflow's returnedFailure). False on a pass
-	// or a read, on a fail that returned nothing, and on every row a release before 20261221115904
-	// wrote.
-	Returned bool
+	// ReturnedFor names the fail the return this receipt is of was made for: the evidence row's
+	// entry and join attempt as they stood then (ReturnKey), written with the return (workflow's
+	// returnAttested, the workflow core's returnAttested); empty on a pass, a read and a fail that
+	// returned nothing. ReturnedKnown is false where the row keeps no record of a return, a row a
+	// release before 20261221115904 wrote, which reads by the rule of that release. A daemon of the
+	// release before writes another entry, attempt and report over a row and keeps the receipt, so a
+	// reader counts it only where it names the row's entry and attempt as they stand
+	// (core/workflow's returnedFailure).
+	ReturnedFor   string
+	ReturnedKnown bool
+}
+
+// ReturnKey names a fail of an attestation by the entry and join attempt it was of, the receipt a
+// return of that fail keeps (Attestation.ReturnedFor).
+func ReturnKey(entry int64, attempt int) string {
+	return fmt.Sprintf("%d:%d", entry, attempt)
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
@@ -351,13 +360,13 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
 	}
-	_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned)
+	_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned_for)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 		on conflict (issue, generation, task, attester, position) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
-		verdict = excluded.verdict, report = excluded.report, returned = excluded.returned
+		verdict = excluded.verdict, report = excluded.report, returned_for = excluded.returned_for
 		where (excluded.attempt, excluded.entry) >= (task_attestations.attempt, task_attestations.entry)`,
-		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, a.Returned)
+		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, a.ReturnedFor)
 	if err != nil {
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}
@@ -366,14 +375,16 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 }
 
 func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error) {
-	rows, err := tx.Query(ctx, `select task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned
+	rows, err := tx.Query(ctx, `select task, attester, position, entry, attempt, source_head, read_head, verdict, report,
+		returned_for is not null, coalesce(returned_for, '')
 		from task_attestations where issue = $1 and generation = $2 order by task, attester, position`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("read attestations of %s run %d: %w", issue, generation, err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Attestation, error) {
 		a := Attestation{Issue: issue, Generation: generation}
-		err := row.Scan(&a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report, &a.Returned)
+		err := row.Scan(&a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report,
+			&a.ReturnedKnown, &a.ReturnedFor)
 		return a, err
 	})
 }
