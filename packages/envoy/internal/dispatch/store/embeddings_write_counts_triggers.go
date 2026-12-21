@@ -22,7 +22,7 @@ import (
 // only after deadlock_timeout (1 s by default), and an attempt gives up before then. While the
 // triggers are not installed, each attempt that waits holds the writes of embeddings queued behind
 // its request for up to its lock timeout, once a minute. Migration
-// 20261220184213_embeddings_write_counts creates the table and the function the triggers call.
+// 20261221052946_embeddings_write_counts creates the table and the function the triggers call.
 //
 // The triggers are the table's, so every session's writes count from the install's commit on,
 // whatever build wrote them: during a roll, the release before's writes count as this release's

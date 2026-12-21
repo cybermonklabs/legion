@@ -2,7 +2,7 @@
 
 - `write-counts.sh --output <empty absolute directory>`
 
-  The check `cf-write-counts` of the write counts of `embeddings` (`embeddings_write_counts`, migration `20261220184213_embeddings_write_counts`, and the triggers the maintenance sweep installs), against real `envoy-dispatch` processes built from the checkout and against thirteen compiled wrong builds.
+  The check `cf-write-counts` of the write counts of `embeddings` (`embeddings_write_counts`, migration `20261221052946_embeddings_write_counts`, and the triggers the maintenance sweep installs), against real `envoy-dispatch` processes built from the checkout and against thirteen compiled wrong builds.
 
 It builds the server and `cmd/dispatch-write-counts-test`, writes each wrong build's changed sources and `go build -overlay` file with the driver's `--mode mutants`, and builds a server and a driver from each, so a wrong build's driver runs that build's own install code.
 The driver's `--mode cases` makes a scratch database for each case on `DATABASE_URL`'s server, starts the server under test on it, which migrates it, and drives the case through SQL, reading every row each statement adds to the table.

@@ -20,7 +20,7 @@ import (
 
 // removalScript is the migration's by-hand removal script, which case i runs to put the database
 // one migration behind, as a database the build before served is.
-const removalScript = "packages/envoy/internal/dispatch/store/migrations/20261220184213_embeddings_write_counts.down.sql"
+const removalScript = "packages/envoy/internal/dispatch/store/migrations/20261221052946_embeddings_write_counts.down.sql"
 
 // refuseTheUpdateTrigger makes the database refuse, at the end of its CREATE TRIGGER, the creation
 // of the write counts' UPDATE trigger, by an event trigger, so an install attempt fails after it

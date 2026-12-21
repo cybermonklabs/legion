@@ -178,7 +178,7 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // The write counts of embeddings (migration 20261220184213_embeddings_write_counts), which no
+  // The write counts of embeddings (migration 20261221052946_embeddings_write_counts), which no
   // foreign key reaches. embeddings' triggers append a row here for each write statement, the
   // reset's own delete of embeddings included, after that delete's pass; embeddings carries a
   // delete trigger, so the loop below runs another pass, which empties what it appended.

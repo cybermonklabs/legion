@@ -2,7 +2,7 @@ kind: Added
 body: |-
   Dispatch counts each committed write to `embeddings`, by class and by the hour its transaction
   started, in the new table `embeddings_write_counts` (migration
-  `20261220184213_embeddings_write_counts`). Three statement-level triggers on `embeddings` append
+  `20261221052946_embeddings_write_counts`). Three statement-level triggers on `embeddings` append
   one row for each class a write statement wrote, at most five: `insert`, `delete`, `update_embed`
   (an update that gives a row its first vector), `update_vector` (one that replaces or removes a
   vector) and `update_keep` (one that leaves it), with the count and the writing transaction's

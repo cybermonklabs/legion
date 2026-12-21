@@ -13,17 +13,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The write counts of embeddings (migration 20261220184213_embeddings_write_counts, with the
+// The write counts of embeddings (migration 20261221052946_embeddings_write_counts, with the
 // triggers the server installs, InstallEmbeddingsWriteCountsTriggers): three statement-level AFTER
 // triggers append to embeddings_write_counts one row for each class a write statement wrote,
 // stamped with the writing transaction's now(), inside that transaction.
 
-const embeddingsWriteCountsVersion = 20261220184213
+const embeddingsWriteCountsVersion = 20261221052946
 
 // embeddingsWriteCountsMigrationFiles is the migration of the write counts: it creates its table,
 // its index and its function, and takes no lock on an existing table.
 var embeddingsWriteCountsMigrationFiles = []migrationLockSpec{
-	{"20261220184213_embeddings_write_counts.up.sql", map[string][]string{}, []string{"embeddings_write_counts"}},
+	{"20261221052946_embeddings_write_counts.up.sql", map[string][]string{}, []string{"embeddings_write_counts"}},
 }
 
 // keptByToastValue is the test of the trigger function that takes an updated row's vector as
@@ -238,7 +238,7 @@ func TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt(t *tes
 	t.Parallel()
 	ctx := context.Background()
 	database := openWriteCountsStore(t)
-	script, err := migrationFiles.ReadFile("migrations/20261220184213_embeddings_write_counts.down.sql")
+	script, err := migrationFiles.ReadFile("migrations/20261221052946_embeddings_write_counts.down.sql")
 	if err != nil {
 		t.Fatalf("read the removal script: %v", err)
 	}
