@@ -96,7 +96,7 @@ import {
   createProjectDocument,
   listMyReplies,
 } from "./api";
-import { LAYOUTS } from "./inbox-open-press-record";
+import { LAYOUTS, MARK_PRESSED_SINCE_SCRIPT } from "./inbox-open-press-record";
 import { readerMarks, restoreReaderMarks } from "./inbox-open-press-seed";
 import {
   asSession,
@@ -948,8 +948,8 @@ async function quiet(page: Page): Promise<void> {
   );
 }
 
-/** The first mark from `from` on of an open of `item` that started at or after the last input,
- *  or null once the press limit and its grace have passed without one. */
+/** The first mark from `from` on of an open of `item` that started at or after the last input
+ *  (`markPressedSince`), or null once the press limit and its grace have passed without one. */
 async function markOf(page: Page, from: number, item: string): Promise<SeenMark | null> {
   return page
     .waitForFunction(
@@ -958,14 +958,12 @@ async function markOf(page: Page, from: number, item: string): Promise<SeenMark 
         const last = inputs.at(-1);
         if (last === undefined) return null;
         return (
-          marks.slice(from).find((mark) => {
-            const pressToMark = mark.context.press_to_mark_ms;
-            return (
-              mark.item === item &&
-              typeof pressToMark === "number" &&
-              mark.at - pressToMark >= last.at - 2
-            );
-          }) ?? null
+          marks
+            .slice(from)
+            .find(
+              (mark) =>
+                mark.item === item && window.__markPressedSince(mark.at, mark.context, last.at)
+            ) ?? null
         );
       },
       { from, item },
@@ -1331,6 +1329,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
             await context.route(NEVER_PICTURE_URL, () => new Promise<void>(() => {}));
           }
           await signIn(context, "alice");
+          await context.addInitScript({ content: MARK_PRESSED_SINCE_SCRIPT });
           await context.addInitScript(instrument, {
             bMarker: B_MARKER,
             inViewSource: inboxOpenInView.toString(),
