@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,7 +69,7 @@ func newAzureStandIn(t *testing.T) *azureStandIn {
 		w.Header().Set("x-ms-region", "East US 2")
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
-	t.Cleanup(standIn.server.Close)
+	testcleanup.Add(t, standIn.server.Close)
 	return standIn
 }
 
