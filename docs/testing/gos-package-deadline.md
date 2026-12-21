@@ -101,7 +101,8 @@ Each target runs a different group under the race detector and starts its own Po
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
-Set `project` to your Dispatch project key and `sha` to the full commit ID on the remote repository.
+Use `legion/remote-test/legion-remote-test.sh` from the deployment repository.
+Set `project` to the lowercase form of your Dispatch project key, such as `infra`, and `sha` to the full commit ID on the remote repository.
 
 ```sh
 legion-remote-test.sh --project "$project" --ref "$sha" --arch arm64 \

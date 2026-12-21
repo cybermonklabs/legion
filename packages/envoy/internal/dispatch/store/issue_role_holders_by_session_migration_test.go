@@ -207,7 +207,9 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
 		t.Fatalf("after the way back the release before's insert answered %v, want it taken", err)
 	}
-	migrateAbove(t, store, roleHoldersBySessionVersion-1, roleHoldersBySessionVersion)
+	if err := store.MigrateThrough(ctx, roleHoldersBySessionVersion); err != nil {
+		t.Fatalf("roll forward through %d: %v", roleHoldersBySessionVersion, err)
+	}
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"reviewer"}, []string{"ses-r"}); err != nil {
 		t.Fatalf("after the roll forward the release before's insert answered %v, want it taken", err)
 	}
