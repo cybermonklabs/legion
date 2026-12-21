@@ -71,6 +71,12 @@ interface FakeIssue {
     readonly created_at: string;
     readonly body: string;
     readonly suggestion?: { readonly replace_with: string; readonly accepted: boolean | null };
+    /** Where Dispatch's comment list places the comment: the comment whose thread it replies in,
+     *  its anchor in a document, the ask whose thread holds it, or the document it is on. */
+    readonly reply_to?: string;
+    readonly anchor?: { readonly quote: string };
+    readonly ask_id?: string;
+    readonly artifact_id?: string;
   }[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
   readonly events: FakeEvent[];
@@ -182,6 +188,10 @@ function fakeDispatch(issues: FakeIssue[]) {
           payload: found.comments.map((comment, index) => ({
             id: `c-${index}`,
             deleted_at: null,
+            reply_to: null,
+            anchor: null,
+            ask_id: null,
+            artifact_id: null,
             ...comment,
           })),
         };
@@ -431,7 +441,35 @@ describe("a read of the open records", () => {
         suggestion: { replace_with: "--cache-dir", accepted: null },
       }
     );
-    const dispatch = fakeDispatch([commented, messaged, suggested]);
+    // The last post before this close is a reply in the thread of the daemon's comment: a reply
+    // counts, and its words are the outcome.
+    const replied = issue("ACME-11", "Retire the old runner", "ses_old");
+    replied.status = "done";
+    replied.closed_at = closedAt;
+    replied.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the old runner is retired." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "done: and its last job moved to the new one.",
+        reply_to: "c-0",
+      }
+    );
+    // After the daemon's comment come an anchored comment, an ask-thread comment and a document
+    // comment, none of which is a close's reason: the daemon's comment stays the outcome.
+    const placed = issue("ACME-12", "Share the cache", "ses_old");
+    placed.status = "done";
+    placed.closed_at = closedAt;
+    placed.comments.push(
+      { created_at: iso(START - 15 * 60 * 1_000), body: "done: the cache is shared." },
+      {
+        created_at: iso(START - 14 * 60 * 1_000),
+        body: "This line reads oddly.",
+        anchor: { quote: "the cache" },
+      },
+      { created_at: iso(START - 13 * 60 * 1_000), body: "Approved.", ask_id: "ask-12" },
+      { created_at: iso(START - 12 * 60 * 1_000), body: "See the notes.", artifact_id: "doc-12" }
+    );
+    const dispatch = fakeDispatch([commented, messaged, suggested, replied, placed]);
     const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
       now: () => START,
     });
@@ -443,6 +481,8 @@ describe("a read of the open records", () => {
       "ACME-1": "done: ACME-7 is P1.",
       "ACME-4": "done: the flag is gone.",
       "ACME-9": "done: the flag is renamed.",
+      "ACME-11": "done: and its last job moved to the new one.",
+      "ACME-12": "done: the cache is shared.",
     });
   });
 

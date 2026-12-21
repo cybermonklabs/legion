@@ -1854,9 +1854,10 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 
 // A post its author deleted keeps its created event, and every read of that event gives no part
 // of its body: the payload carries deleted_at and deleted_by in place of body. A suggestion on a
-// document of the issue is a comment.created that may carry no body. Neither is a notice the outbox
-// already posted, so the read passes over each and goes on; it must not refuse the whole read,
-// which would leave the outbox row retrying for as long as the post stands inside its window.
+// document of the issue is a comment.created that may carry no body, or words that quote a notice
+// down to its marker. Neither is a notice the outbox already posted, so the read passes over each
+// and goes on: it must not refuse the whole read, which would leave the outbox row retrying for as
+// long as the post stands inside its window, and a quoted marker must not settle the row.
 func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	deleted := map[string]any{"deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}
@@ -1866,6 +1867,8 @@ func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 			t.Fatalf("request = %s %s, want the issue's events", r.Method, r.URL.Path)
 		}
 		writeJSON(t, w, []map[string]any{
+			{"seq": 12, "type": "comment.created", "created_at": "2026-09-23T01:05:00Z",
+				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000005", "body": "A notice quoted.\n\n<!-- legion-outbox:7 -->", "suggestion": map[string]string{"replace_with": "widgets"}}},
 			{"seq": 11, "type": "comment.created", "created_at": "2026-09-23T01:04:00Z",
 				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000004", "body": "", "suggestion": map[string]string{"replace_with": "widgets"}}},
 			{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:30Z",
