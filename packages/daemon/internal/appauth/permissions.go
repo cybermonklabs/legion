@@ -259,9 +259,9 @@ func (m *Manager) exchangeGranted(ctx context.Context, jwt, installation string,
 	m.sayShortfalls(request.role, request.owner, short)
 	if len(permissions) == 0 {
 		return Lease{}, fmt.Errorf("the %s App's installation on %s is granted none of the permissions its token asks for (%s), and a token request naming no permission holds every permission the installation has: %w",
-			request.role, request.owner, askedFor(request.permissions, request.repositories), errGrantedNone)
+			request.role, request.owner, askedFor(request.permissions), errGrantedNone)
 	}
-	return m.exchange(ctx, jwt, installation, permissions, request.repositories)
+	return m.exchange(ctx, jwt, installation, permissions)
 }
 
 // errGrantedNone is the refusal exchangeGranted makes of an installation granted none of what the
