@@ -563,7 +563,7 @@ theorem rf_testingKeeps (st : Stepping) (ti : Nat) : TestingFrame.Keeps (Rf X G)
     exact h
   movedAt := fun _ _ h => h
   moveOn := fun _ _ _ _ _ _ _ h => Rf.moveOn h
-  returnWork := fun _ _ _ _ _ _ _ _ _ _ h => Rf.returnWork h
+  returnWork := fun _ _ _ _ _ _ _ _ _ _ _ h => Rf.returnWork h
 
 theorem Rf.decideTesting {st : Stepping} {ti : Nat} {cause : String} (h : Rf X G st) :
     Rf X G (decideTesting st ti cause).2 :=

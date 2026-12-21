@@ -86,7 +86,7 @@ theorem testingKeeps (st : Stepping) (ti : Nat) : TestingFrame.Keeps (fun q : St
   movedAt := fun _ _ h => Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) h
   moveOn := fun q c n w hq hS _ h =>
     moveOn_keeps q ti c n w (by rw [hq]; exact TestingFrame.standing_lt hS) h
-  returnWork := fun q rt c reason n w hq hS _ _ h =>
+  returnWork := fun q rt c reason n w hq hS _ _ _ h =>
     returnWork_keeps q ti rt c reason n w (by rw [hq]; exact TestingFrame.standing_lt hS) h
 
 /-- Every stepping a taken report reaches before the attestations settle keeps the invariant. -/
