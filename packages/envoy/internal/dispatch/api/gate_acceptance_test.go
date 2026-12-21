@@ -111,6 +111,7 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 		name         string
 		number       int
 		movement     string
+		branch       string
 		legion, pass bool
 	}{
 		{name: "at the head of a non-Legion pull request", number: 70, pass: true},
@@ -118,6 +119,9 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 		{name: "before an ordinary commit", number: 70, movement: "ordinary commit"},
 		{name: "of another pull request at the same head", number: 71},
 		{name: "on a Legion pull request without daemon acceptance", number: 70, legion: true},
+		{name: "on the issue's Legion branch before any daemon step", number: 70, branch: "legion/GATE-1"},
+		{name: "on a suffixed Legion branch before any daemon step", number: 70, branch: "legion/GATE-1.fix"},
+		{name: "on another issue's Legion branch", number: 70, branch: "legion/GATE-10", pass: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -131,7 +135,9 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 			case "ordinary commit":
 				head = h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
 			}
-			if head != h.Origin.SHA("p11") {
+			if branch := row.branch; branch != "" {
+				r.head(t, 70, branch, head, nil)
+			} else if head != h.Origin.SHA("p11") {
 				r.head(t, 70, "b70", head, nil)
 			}
 			if row.number != 70 {
