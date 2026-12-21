@@ -228,8 +228,12 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    # The server's default-shell is SHELL, else the passwd shell of the uid the test runs as, and
+    # a Bazel test is given no SHELL: that is bash on GitHub's runners and /bin/sh, dash, on a
+    # Debian build pod, where `sleep 30` left the pane naming sh. So the server gets /bin/sh, and
+    # the command execs sleep itself, which every POSIX shell does.
+    SHELL=/bin/sh tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'exec sleep 30' || fail "tmux could not start a detached session"
+    # For a moment the pane may still name the shell, before it execs sleep.
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break
