@@ -589,17 +589,24 @@ export function publishResultDetails(
 
 /**
  * The sessions an `envoy_sessions` call's `machine` argument names, which both hosts filter for
- * themselves: the listener's `/v1/sessions` takes no machine. A session answers for two machines:
- * `host`, where its process runs, and `machine_id`, the listener it registered through. A filter
- * naming either one is that machine's filter, so a hub's id (`envoy-hub`, `gke`) lists the
- * sessions registered through it. No filter — the argument absent or empty — lists them all.
+ * themselves: the listener's `/v1/sessions` takes no machine. A session answers for three
+ * machines: `host`, where its process runs, `machine_id`, the listener it registered through, and
+ * `machine_label`, the machine its launch named for people to find it under, where it named one.
+ * A filter naming any one of them is that machine's filter, so a hub's id (`envoy-hub`, `gke`)
+ * lists the sessions registered through it, and one owner's pod label lists that owner's pods. No
+ * filter — the argument absent or empty — lists them all.
  */
 export function sessionsOnMachine(
   sessions: readonly SessionInfo[],
   machine: string | undefined
 ): readonly SessionInfo[] {
   if (machine === undefined || machine === "") return sessions;
-  return sessions.filter((session) => session.host === machine || session.machine_id === machine);
+  return sessions.filter(
+    (session) =>
+      session.host === machine ||
+      session.machine_id === machine ||
+      session.machine_label === machine
+  );
 }
 
 // The specs are frozen module constants, so each operation's schema is built once and shared;
