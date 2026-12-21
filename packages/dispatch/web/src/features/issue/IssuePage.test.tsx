@@ -628,6 +628,35 @@ test("IssuePage Escape closes the title editor without also closing Agents follo
   }
 });
 
+test.each(["Parent", "Message route"] as const)(
+  "IssuePage Escape closes the %s editor without also closing Agents following",
+  async (box) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner")]);
+    const view = renderIssuePage();
+    try {
+      const subscribers = await openSubscribedAgents(1);
+      if (box === "Parent") {
+        await user.click(screen.getByRole("button", { name: "More" }));
+        await user.click(await screen.findByRole("button", { name: "Set the parent" }));
+      } else {
+        const sidebar = await openIssueDetails(user);
+        await user.click(
+          within(sidebar).getByRole("button", { name: "Messages default to no route" })
+        );
+      }
+      expect(await screen.findByRole("textbox", { name: box })).toHaveFocus();
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("textbox", { name: box })).not.toBeInTheDocument();
+      expect(subscribers).toBeVisible();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);
+
 test("IssuePage waits for the projects read before naming the inherited repository source", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, parent: "CORE-2", resolved_repo: "acme/widgets" });

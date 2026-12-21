@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 
 import { dsGhostControl, dsGhostControlStart } from "../../components/design-controls";
 import { TruncatedText } from "../../components/TruncatedText";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import {
@@ -23,6 +22,7 @@ import {
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
+import { closesOnEscape } from "./closes-on-escape";
 import type { IssueDrafts } from "./useIssueDrafts";
 
 /** What the issue's message route is, said under its value in Details, with the id
@@ -117,7 +117,12 @@ export function IssueRouteForm({
     if (drafts.requestRouteSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onKeyDown={closesOnEscape(onCancel)}
+      onSubmit={save}
+      ref={ref}
+    >
       <input
         aria-label="Message route"
         aria-describedby={`${routeHintId} issue-route-help`}
@@ -125,13 +130,6 @@ export function IssueRouteForm({
         disabled={isClosed}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's: it
-          // gives up the composition, not the edit. Safari sends it after its compositionend, with
-          // `isComposing` false and keyCode 229 (`inputMethodKey`).
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
         placeholder="role:legion-controller-core"
         ref={input}
         value={drafts.route}
@@ -178,7 +176,12 @@ export function IssueParentForm({
     if (drafts.requestParentSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onKeyDown={closesOnEscape(onCancel)}
+      onSubmit={save}
+      ref={ref}
+    >
       <label className="sr-only" htmlFor="issue-parent">
         Parent
       </label>
@@ -188,11 +191,6 @@ export function IssueParentForm({
         disabled={isClosed}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's.
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
         placeholder={`${project}-12`}
         ref={input}
         value={drafts.parent}
