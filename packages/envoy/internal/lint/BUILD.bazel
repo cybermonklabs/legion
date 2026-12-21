@@ -1,6 +1,10 @@
 # Each test of an analyzer runs analysistest, which lists its testdata with the declared go: Gazelle
 # writes it as go_analysis_test (bazel/go/defs.bzl), here and in every package below.
 # gazelle:map_kind go_test go_analysis_test //bazel/go:defs.bzl
+#
+# //bazel/go:vet, the nogo that runs each analyzer here on every compile of the module
+# (analyzers.bzl), depends on each analyzer's package.
+# gazelle:go_visibility //bazel/go:__pkg__
 
 load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
@@ -66,8 +70,10 @@ go_library(
     ],
 )
 
+# lint_test.go reads analyzers.bzl, the list //bazel/go:vet runs, to hold it to lint.Analyzers.
 go_analysis_test(
     name = "lint_test",
     srcs = ["lint_test.go"],
+    data = ["analyzers.bzl"],
     deps = [":lint"],
 )

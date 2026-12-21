@@ -1,6 +1,10 @@
 package lint_test
 
 import (
+	"os"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint"
@@ -115,5 +119,35 @@ func TestEachDeletedTestHasItsAnalyzer(t *testing.T) {
 		if !analyzers[row.analyzer] {
 			t.Errorf("%s %s: its rule's analyzer %s is not in lint.Analyzers", row.file, row.test, row.analyzer)
 		}
+	}
+}
+
+// TestNogoRunsEveryAnalyzer holds analyzers.bzl's CODE_RULES, the code rules //bazel/go:vet runs
+// as nogo, to lint.Analyzers: the same names in the same order. An analyzer that Analyzers lists and CODE_RULES does not would judge nothing in CI.
+func TestNogoRunsEveryAnalyzer(t *testing.T) {
+	t.Parallel()
+	text, err := os.ReadFile("analyzers.bzl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)\nCODE_RULES = \[\n(.*?)\n\]\n`).FindSubmatch(text)
+	if block == nil {
+		t.Fatal("analyzers.bzl holds no CODE_RULES = [...] list, one name a line")
+	}
+	var listed []string
+	for line := range strings.SplitSeq(string(block[1]), "\n") {
+		name, ok := strings.CutSuffix(strings.TrimSpace(line), `",`)
+		name, quoted := strings.CutPrefix(name, `"`)
+		if !ok || !quoted {
+			t.Fatalf("analyzers.bzl: CODE_RULES line %q is no `\"<name>\",`", line)
+		}
+		listed = append(listed, name)
+	}
+	names := make([]string, 0, len(lint.Analyzers))
+	for _, analyzer := range lint.Analyzers {
+		names = append(names, analyzer.Name)
+	}
+	if !slices.Equal(listed, names) {
+		t.Errorf("analyzers.bzl's CODE_RULES is\n  %s\nand lint.Analyzers names\n  %s", strings.Join(listed, " "), strings.Join(names, " "))
 	}
 }

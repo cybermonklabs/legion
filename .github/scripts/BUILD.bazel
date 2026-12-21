@@ -111,7 +111,6 @@ exports_files(
         "gh-read.sh",
         # ci-leg.sh prepare runs its real Runner.Worker case on a test leg's shell.
         "gh-read.test.sh",
-        "go-vet-tool.sh",
         "go_build_tags.py",
         "gofmt-check.sh",
         "leg_selection.py",

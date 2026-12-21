@@ -22,6 +22,8 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # the compiled files: the declared sources the build constraints exclude, whose build tags and
 # directives the buildtag and directive analyzers check (a file of another platform, such as a
 # _windows.go, that no vet variant compiles), and the non-Go sources (rules_go 0.66.0's part of it).
+# The sixth gives the analyzers Pass.ReadFile, a read of a file of the pass, as go vet's
+# unitchecker does: packages/envoy's code rules read the text of files the build leaves out.
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
@@ -31,6 +33,7 @@ single_version_override(
         "//patches:rules_go-nogo-facts-decoder.patch",
         "//patches:rules_go-nogo-no-nolint.patch",
         "//patches:rules_go-nogo-vet-files.patch",
+        "//patches:rules_go-nogo-read-file.patch",
     ],
     version = "0.65.0",
 )
