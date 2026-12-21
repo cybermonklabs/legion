@@ -8,4 +8,4 @@ body: |-
   The help of `dispatch read` lists `workspace` among a `plan_task`'s attributes.
 time: 2026-12-21T18:01:03Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr11713

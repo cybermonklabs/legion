@@ -117,7 +117,10 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 // creates nothing, so it is written.
 func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.T) {
 	const markdown = ":::future{#future-1}\nBody.\n:::\n"
-	const instruction = "Remove it from your markdown, or write it again after the next release"
+	shipped := SchemaVersion()
+	// The build that stages future without creating it reads it from the version above the shipped
+	// manifest and creates it from the one after that (UseStagedBlockForTest), which the refusal names.
+	instruction := fmt.Sprintf("Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", shipped+2)
 	refusesFuture := func(t *testing.T, what string, err error) {
 		t.Helper()
 		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `typed block "future"`) || !strings.Contains(err.Error(), instruction) {
@@ -125,7 +128,6 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 		}
 	}
 
-	shipped := SchemaVersion()
 	// The build that stages future reads one version above the shipped manifest, so it also creates
 	// each element the shipped manifest reads and creates only from that version. Its R where future
 	// is not creatable is so the R of the shipped manifest with its version raised by one, which

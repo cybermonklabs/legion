@@ -43,7 +43,7 @@ A daemon package without it would fail the driver at its first daemon read of a 
 
 Build outside the shared issue pod.
 Keep the source manifest unchanged.
-Use a Go overlay for each build to select its schema version and omit types and attributes it cannot read:
+Use a Go overlay for each build to select its schema version and omit each node, mark, type, attribute and enum choice it cannot read, as `pmdoc.ManifestAsOfForTest` does:
 a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`).
 Both builds use the checkout's migrations.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
@@ -60,9 +60,16 @@ manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 for version in 18 19; do
   jq --argjson version "$version" '
     .version = $version
+    | .nodes |= map(select((.since // 1) <= $version))
+    | .marks |= map(select((.since // 1) <= $version))
     | .types |= map(
         select((.since // 1) <= $version)
-        | .attributes |= with_entries(select((.value.since // 1) <= $version)))
+        | .attributes |= with_entries(
+            select((.value.since // 1) <= $version)
+            | .value.choice_versions as $versions
+            | if .value.choices then
+                .value.choices |= map(select((($versions // {})[.].since // 1) <= $version))
+              else . end))
   ' "$manifest" > "$scratch/blocks-$version.json"
   jq -n --arg source "$manifest" --arg replacement "$scratch/blocks-$version.json" \
     '{Replace: {($source): $replacement}}' > "$scratch/overlay-$version.json"

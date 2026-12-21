@@ -31,6 +31,9 @@ func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
 	if _, err := ParseForWrite(workspaceTask, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("this build writing a task whose workspace is \"worktree\" into no document = %v, want ErrSchema saying %q", err, refusal)
 	}
+	if _, err := ParseForWrite(workspaceTask, nil); !strings.Contains(err.Error(), "once Dispatch serves block schema version 22") {
+		t.Errorf("the refusal of a task's workspace = %v, want it to name block schema version 22, the version that creates it", err)
+	}
 	attribute, declared := embedded.types["plan_task"].Attributes.Lookup("workspace")
 	if !declared || attribute.Kind != BlockAttributeEnum || !slices.Equal(attribute.Choices, []string{"issue", "worktree", "pod"}) || attribute.Default != nil {
 		t.Fatalf("attribute workspace of plan_task = %+v, %t; want an enum of issue, worktree and pod with no default", attribute, declared)

@@ -12,6 +12,10 @@ body: |-
   Dispatch places a task by `workspace`: an older daemon ignores the attribute.
   A test process started with `DISPATCH_TEST_CREATE_STAGED=1` beside `DISPATCH_TEST_HOOKS=1`
   creates it.
+  Every refusal of an element a build reads but cannot create yet now ends by naming the block
+  schema version that creates it (`... or write it again once Dispatch serves block schema version
+  22, the version that creates it`), in place of `write it again after the next release`, which
+  an element staged for more than one release away made false.
 
   Migration `20261221174949_graph_supertags_plan_task_workspace` requires
   `20261220103500_graph_supertags_version_19` to be applied first.
@@ -21,6 +25,9 @@ body: |-
   Its writes are literal and bounded: one attribute node, its tuples, an update of each of the
   eight type nodes by its primary key and their eight `version` tuples. It reads and rewrites no
   application row.
+  Its attribute node and `attribute_of` tuple mark every ask's kept backlink count stale (the
+  triggers of `20261221015408` and `20261221015409`), so each ask read counts its backlinks live
+  until the kept-counts worker recounts it.
   The roll from 19 to 20 makes no page read-only: a process of 20 registers 20/18 and a process of
   19 registers 19/18.
   Roll back the image alone, leaving the schema nodes, tuples and migration record intact: a build
@@ -29,4 +36,4 @@ body: |-
   build before 22 writes outside a test process.
 time: 2026-12-21T18:01:03Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr11713

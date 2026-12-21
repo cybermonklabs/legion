@@ -26,7 +26,9 @@
 -- Roll back the image alone, leaving these additive rows and the migration record; a return to
 -- this image applies nothing. One transaction publishes the new schema at commit. All tuples
 -- retain history, use sentinel source_event 0 and this migration's writer; now() orders them
--- after earlier migrations.
+-- after earlier migrations. Its attribute node and attribute_of tuple mark every ask's kept
+-- backlink count stale (the triggers of 20261221015408 and 20261221015409), so each ask read
+-- counts its backlinks live until the kept-counts worker recounts it.
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/workspace', 'attribute', 'project', 'live',
