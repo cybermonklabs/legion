@@ -177,7 +177,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	ctx := r.Context()
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // Commit owns the success path.
+	rows, err := tx.Query(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
@@ -248,7 +255,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
 	gates := queueApprovalGates(r.Context(), batch, issueKeys)
 	if batch.Len() != 0 {
-		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -261,11 +268,16 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// registers its texts with this reader, and one query answers the page.
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
+	threads, err := s.readAskThreads(ctx, tx, caller, askIDs, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	resolveRoute := s.askRouteReachReader(ctx)
 	gated := 0
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
@@ -275,6 +287,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			gated++
 		}
 		asks[index].Thread = threads[asks[index].ID]
+		resolveRoute(&asks[index].Thread.askReach)
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
 		// the part ids of its options and of its answer into the row these fields stand in
 		// front of.
