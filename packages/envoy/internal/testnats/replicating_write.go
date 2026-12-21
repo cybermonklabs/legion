@@ -95,6 +95,23 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 // probe from being answered.
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
 	t.Helper()
+	return c.holdReplicatingWrite(t, stream, subject).release
+}
+
+// replicatingHold is a hold HoldReplicatingWrite made: its release, and what a probe of it needs,
+// the connection to the leader's member made before the routes froze and the subject's last message,
+// which the held write rewrites.
+type replicatingHold struct {
+	release func()
+	conn    *natsgo.Conn
+	js      natsgo.JetStreamContext
+	subject string
+	last    *natsgo.RawStreamMsg
+}
+
+// holdReplicatingWrite is HoldReplicatingWrite, returning the hold.
+func (c *Cluster) holdReplicatingWrite(t testing.TB, stream, subject string) *replicatingHold {
+	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
 	if info.Config.Replicas < 2 {
 		t.Fatalf("stream %s has %d copy, want more than one: only a replicated stream holds a write in process", stream, info.Config.Replicas)
@@ -212,19 +229,87 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	}
 	t.Cleanup(release)
 
-	// A probe names a sequence the subject does not hold, so the leader never proposes it: it is
-	// answered 10071 until the held write is in process, and 10164 from then on. Each probe waits
-	// readWait for its answer, so one that draws none is sent again, until the end of a wait on a
-	// server's own fact (until, testDeadline). A hold whose wait reaches that end is released by the
-	// cleanup registered above.
+	// Each probe waits readWait for its answer, so one that draws none is sent again, until the end
+	// of a wait on a server's own fact (until, testDeadline). A hold whose wait reaches that end is
+	// released by the cleanup registered above.
+	hold := &replicatingHold{release: release, conn: conn, js: js, subject: subject, last: last}
 	until(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
 		if !leads() {
 			t.Fatalf("%s", moved(fmt.Sprintf("member %s stopped leading it before it held the write in process (%s)", info.Cluster.Leader, c.leaderChange(group, term))))
 		}
-		_, err := js.Publish(subject, last.Data, natsgo.ExpectLastSequencePerSubject(last.Sequence+1), natsgo.AckWait(readWait))
+		err := hold.probe()
 		return err, errors.Is(err, wrongLastSequenceReplicated)
 	})
-	return release
+	return hold
+}
+
+// probe sends a write of the hold's subject that names a sequence the subject does not hold, so the
+// leader never proposes it: it is answered 10071 until the held write is in process, and 10164 from
+// then on until the release. It waits readWait for the answer.
+func (h *replicatingHold) probe() error {
+	_, err := h.js.Publish(h.subject, h.last.Data, natsgo.ExpectLastSequencePerSubject(h.last.Sequence+1), natsgo.AckWait(readWait))
+	return err
+}
+
+// HeldRace is a hold of a write in process (HoldReplicatingWrite) whose release waits for the
+// stream's leader to answer the writes that race it (Lose), not for those answers to reach their
+// client.
+type HeldRace struct {
+	hold *replicatingHold
+	// sent receives each write of the subject that reaches the leader's member once the hold stands.
+	sent *natsgo.Subscription
+}
+
+// HoldRace holds a write of subject in stream in process, as HoldReplicatingWrite does, and from
+// then on watches the leader's member for the writes of subject that race it (Lose).
+func (c *Cluster) HoldRace(t testing.TB, stream, subject string) *HeldRace {
+	t.Helper()
+	hold := c.holdReplicatingWrite(t, stream, subject)
+	sent, err := hold.conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("watch the leader of %s for the writes of %s: %v", stream, subject, err)
+	}
+	if err := hold.conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the watch of %s's leader for the writes of %s: %v", stream, subject, err)
+	}
+	return &HeldRace{hold: hold, sent: sent}
+}
+
+// Lose runs write on a goroutine of its own and returns its answer. write sends writes writes of the
+// subject, each to the stream's leader without a route, that lose to the held write. Lose lets the
+// held write land once the leader has answered the last of them, not once write has returned: a
+// follower that hears no heartbeat for the election timeout (4 s at least, minElectionTimeoutDefault
+// in nats-server v2.15.4 raft.go:328) campaigns while the routes are frozen, and at the thaw the
+// hold's leader steps down and the held write may be lost, which fails the release by name. So an
+// answer that reaches its client late keeps the routes frozen no longer.
+//
+// Once the watch has received a write, the leader's member has handed it to the stream's own
+// subscription too, and the stream answers what it is handed in order (stream.go:6590 and
+// :8754-8767 in nats-server v2.15.4). So a probe sent once the watch has received the last of the
+// writes is answered only once those writes have been.
+func (r *HeldRace) Lose(t testing.TB, writes int, write func() error) error {
+	t.Helper()
+	answered := make(chan error, 1)
+	go func() { answered <- write() }()
+	end := boundOf(t)
+	ctx := Context(t)
+	subject := r.hold.subject
+	for range writes {
+		if _, err := r.sent.NextMsgWithContext(ctx); err != nil {
+			t.Fatalf("wait for a raced write of %s to reach the stream's leader: %v", subject, err)
+		}
+	}
+	until(t, end, fmt.Sprintf("the leader to answer a probe of %s sent after the raced writes", subject), func() (error, bool) {
+		err := r.hold.probe()
+		if err == nil {
+			t.Fatalf("the leader stored a probe of %s: the held write was no longer in process", subject)
+		}
+		var refused *natsgo.APIError
+		return err, errors.As(err, &refused)
+	})
+	r.hold.release()
+	_ = r.sent.Unsubscribe()
+	return receive(t, end, fmt.Sprintf("the answer of the raced write of %s", subject), answered)
 }
 
 // heldRecordHeaders are the headers of a stored KV record that make it the record it is, which
@@ -342,14 +427,20 @@ type RacedKeyValue struct {
 
 // RaceKeyValue wraps kv, a handle of a bucket of more than one copy on the cluster, so that each of
 // its next losses writes that name a revision - a Create, an Update, and a Delete or Purge with
-// nats.LastRevision - is sent while HoldReplicatingWrite holds a rewrite of the key's record in
-// process at the bucket's leader, and that rewrite lands once the write has its answer: the write
-// loses to a writer whose write was still being replicated, and the leader answers it 10164, as a
-// replicated bucket answers the loser of such a race. A raced write answered anything else fails
-// the test, so a race that did not happen is never read as one that was answered as wanted, and
-// Lost counts the writes that lost. Every later write, and every other call, reaches the bucket as
-// it is, and so does every write once t has ended: a race a failed test left armed does not reach
-// into the next test that writes through the same handle.
+// nats.LastRevision - is sent while HoldRace holds a rewrite of the key's record in process at the
+// bucket's leader, and that rewrite lands once the leader has answered the write (HeldRace.Lose):
+// the write loses to a writer whose write was still being replicated, and the leader answers it
+// 10164, as a replicated bucket answers the loser of such a race. A raced write answered anything
+// else fails the test, so a race that did not happen is never read as one that was answered as
+// wanted, and Lost counts the writes that lost. Every later write, and every other call, reaches the
+// bucket as it is, and so does every write once t has ended: a race a failed test left armed does
+// not reach into the next test that writes through the same handle.
+//
+// A Create of a key whose record is a delete or purge marker sends two writes: nats.go sends it at
+// revision 0, reads the key back on that write's refusal, and sends it again at the marker's
+// revision (kv.go:739-749, and jetstream/kv.go:1106-1112, in the nats.go the module links). The
+// hold then stands until the leader has answered the second, so the routes stay frozen while the
+// first answer reaches the client.
 //
 // What HoldReplicatingWrite requires holds for each raced write: kv's connection reaches the
 // bucket's leader without a route (MoveStreamLeader), the key holds a record (a Create of a key
@@ -373,8 +464,9 @@ func (kv *RacedKeyValue) Lost() int {
 	return kv.lost
 }
 
-// race sends write, which writes key, losing it a race while races are left.
-func (kv *RacedKeyValue) race(key string, write func() error) error {
+// race sends write, which writes key, losing it a race while races are left. create says write is a
+// Create, which sends a second write over a marker.
+func (kv *RacedKeyValue) race(key string, create bool, write func() error) error {
 	kv.mu.Lock()
 	racing := kv.losses > 0
 	if racing {
@@ -386,9 +478,12 @@ func (kv *RacedKeyValue) race(key string, write func() error) error {
 	}
 	kv.t.Helper()
 	bucket := kv.Bucket()
-	release := kv.cluster.HoldReplicatingWrite(kv.t, "KV_"+bucket, "$KV."+bucket+"."+key)
-	err := write()
-	release()
+	held := kv.cluster.HoldRace(kv.t, "KV_"+bucket, "$KV."+bucket+"."+key)
+	writes := 1
+	if operation := held.hold.last.Header.Get("KV-Operation"); create && (operation == "DEL" || operation == "PURGE") {
+		writes = 2
+	}
+	err := held.Lose(kv.t, writes, write)
 	if !replicatedWrongLastSequence(err) {
 		kv.t.Errorf("the write of %s raced against a write still being replicated was answered %v, want the replicated stream's wrong last sequence, 10164", key, err)
 	}
@@ -400,22 +495,22 @@ func (kv *RacedKeyValue) race(key string, write func() error) error {
 
 func (kv *RacedKeyValue) Create(key string, value []byte) (uint64, error) {
 	var revision uint64
-	err := kv.race(key, func() (err error) { revision, err = kv.KeyValue.Create(key, value); return err })
+	err := kv.race(key, true, func() (err error) { revision, err = kv.KeyValue.Create(key, value); return err })
 	return revision, err
 }
 
 func (kv *RacedKeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
 	var revision uint64
-	err := kv.race(key, func() (err error) { revision, err = kv.KeyValue.Update(key, value, last); return err })
+	err := kv.race(key, false, func() (err error) { revision, err = kv.KeyValue.Update(key, value, last); return err })
 	return revision, err
 }
 
 func (kv *RacedKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error {
-	return kv.race(key, func() error { return kv.KeyValue.Delete(key, opts...) })
+	return kv.race(key, false, func() error { return kv.KeyValue.Delete(key, opts...) })
 }
 
 func (kv *RacedKeyValue) Purge(key string, opts ...natsgo.DeleteOpt) error {
-	return kv.race(key, func() error { return kv.KeyValue.Purge(key, opts...) })
+	return kv.race(key, false, func() error { return kv.KeyValue.Purge(key, opts...) })
 }
 
 // replicatedWrongLastSequence reports whether err is the replicated stream's wrong last sequence,
@@ -443,20 +538,20 @@ type racedJetStream struct {
 
 func (j *racedJetStream) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
 	var revision uint64
-	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Create(ctx, key, value, opts...); return err })
+	err := j.raced.race(key, true, func() (err error) { revision, err = j.KeyValue.Create(ctx, key, value, opts...); return err })
 	return revision, err
 }
 
 func (j *racedJetStream) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	var revision uint64
-	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Update(ctx, key, value, last); return err })
+	err := j.raced.race(key, false, func() (err error) { revision, err = j.KeyValue.Update(ctx, key, value, last); return err })
 	return revision, err
 }
 
 func (j *racedJetStream) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	return j.raced.race(key, func() error { return j.KeyValue.Delete(ctx, key, opts...) })
+	return j.raced.race(key, false, func() error { return j.KeyValue.Delete(ctx, key, opts...) })
 }
 
 func (j *racedJetStream) Purge(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	return j.raced.race(key, func() error { return j.KeyValue.Purge(ctx, key, opts...) })
+	return j.raced.race(key, false, func() error { return j.KeyValue.Purge(ctx, key, opts...) })
 }

@@ -14,7 +14,7 @@ import (
 )
 
 // replicatedConflict is the code a write that loses to a write of its key still being replicated
-// carries on a stream of more than one copy (testnats.Cluster.HoldReplicatingWrite). The rows below
+// carries on a stream of more than one copy (testnats.Cluster.HoldRace). The rows below
 // check it first: a write that met the 10071 a stream of one copy answers, which nats.ErrKeyExists
 // matches by code, proves nothing about a replicated bucket.
 var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
@@ -35,16 +35,16 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// A Create that lost reads the key back to tell a deleted key from one that is there, and
-	// under the hold that read can reach a copy only over a frozen route: a short wait ends it,
-	// and the Create answers its conflict all the same.
-	shortJS, err := conn.JetStream(nats.MaxWait(500 * time.Millisecond))
+	// A Create that lost reads the key back to tell a deleted key from one that is there, and that
+	// read can go to a copy behind a route. The race thaws the routes once the leader has answered
+	// the write (testnats.HeldRace.Lose), so the read is answered then and waits as any read does.
+	rowJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
-		t.Fatalf("open JetStream with a short wait: %v", err)
+		t.Fatalf("open JetStream: %v", err)
 	}
-	legacy, err := shortJS.KeyValue(bucket)
+	legacy, err := rowJS.KeyValue(bucket)
 	if err != nil {
-		t.Fatalf("open the bucket with a short wait: %v", err)
+		t.Fatalf("open the bucket: %v", err)
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	for _, row := range []struct {
@@ -71,13 +71,12 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// The fixture put goes through the bucket's own jetstream handle, sent until a stream
-			// takes it (testnats.PutFixture), and not through kv, whose half-second wait is for the
-			// raced write's read-back alone: sent once with that wait just after the move of the
-			// leader, the put fails on an answer later than half a second, and on none.
+			// takes it (testnats.PutFixture), and not through kv: sent once just after the move of the
+			// leader, a put can draw no answer at all.
 			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
-			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
-			err := row.write(row.key, revision)
-			release()
+			err := cluster.HoldRace(t, "KV_"+bucket, "$KV."+bucket+"."+row.key).Lose(t, 1, func() error {
+				return row.write(row.key, revision)
+			})
 			if !errors.Is(err, replicatedConflict) {
 				t.Fatalf("the write = %v, want the replicated stream's wrong last sequence, 10164", err)
 			}
@@ -102,12 +101,11 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 // nats.go names that Update's lost race nats.ErrKeyRevisionMismatch, which IsCASConflict matches by
 // class.
 //
-// The read must be answered while the routes are frozen. A direct get, which every bucket of this
-// build reads by, goes to whichever copy's queue subscriber the server picks, a remote one as
-// readily as its own (client.go:5639-5697 in nats-server v2.15.1), and a remote one cannot answer
-// under the hold. So this bucket's stream is set to take no direct gets: the read is then the
-// stream leader's message get, answered by member 0, and the write path, which is all this row
-// is about, is the same.
+// Only the write at the marker's revision must lose the race, so the hold stands for it alone: the
+// Create goes through a proxy to member 0 that keeps that write back (testnats.Proxy.Withhold)
+// until the hold stands. The hold keeps the cluster's routes frozen until the leader has answered
+// the write it races (testnats.HeldRace.Lose), and they must not stay frozen while the first
+// write's answer and the read reach the client.
 func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -117,22 +115,18 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	info, err := js.StreamInfo("KV_" + bucket)
-	if err != nil {
-		t.Fatalf("read the bucket's stream: %v", err)
-	}
-	undirected := info.Config
-	undirected.AllowDirect = false
-	testnats.UpdateStream(t, js, undirected)
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
+	proxy := testnats.StartProxy(t, cluster.Servers[0].URL())
+	proxied := testnats.Connect(t, proxy.URL())
+	t.Cleanup(proxied.Close)
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	bucketJS, err := proxied.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the bucket: %v", err)
 	}
 	legacy, err := bucketJS.KeyValue(bucket)
 	if err != nil {
-		t.Fatalf("open the bucket with no direct gets: %v", err)
+		t.Fatalf("open the bucket through the proxy: %v", err)
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	// The key's record and its delete marker are fixture writes, each sent until a stream takes it
@@ -147,9 +141,22 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	}
 	cluster.AwaitReplicated(t, "KV_"+bucket)
 
-	release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+".marked")
-	_, err = kv.Create("marked", []byte("x"))
-	release()
+	subject := "$KV." + bucket + ".marked"
+	marker, err := bucketJS.GetLastMsg("KV_"+bucket, subject)
+	if err != nil {
+		t.Fatalf("read the key's delete marker: %v", err)
+	}
+	again := proxy.Withhold(subject, fmt.Sprintf("%s: %d\r\n", nats.ExpectedLastSubjSeqHdr, marker.Sequence))
+	created := make(chan error, 1)
+	go func() {
+		_, err := kv.Create("marked", []byte("x"))
+		created <- err
+	}()
+	testwait.Receive(t, "the Create's write at the delete marker's revision to reach the proxy", again.Held())
+	err = cluster.HoldRace(t, "KV_"+bucket, subject).Lose(t, 1, func() error {
+		again.Release()
+		return <-created
+	})
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the create = %v, want the replicated stream's wrong last sequence, 10164", err)
 	}
@@ -208,9 +215,10 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 		return client.PublishCursorAt(ctx, subject, data, 0)
 	}, ErrCursorMoved)
 
-	release := cluster.HoldReplicatingWrite(t, Stream, subject)
-	_, err = client.PublishCursorAt(ctx, subject, []byte(`{"kept":2}`), first)
-	release()
+	err = cluster.HoldRace(t, Stream, subject).Lose(t, 1, func() error {
+		_, err := client.PublishCursorAt(ctx, subject, []byte(`{"kept":2}`), first)
+		return err
+	})
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the cursor write = %v, want the replicated stream's wrong last sequence, 10164", err)
 	}
@@ -244,9 +252,10 @@ func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 
 	read := StoredTakeoverRecord{Subject: subject, Sequence: first, Record: record}
 	record.Next = 2
-	release := cluster.HoldReplicatingWrite(t, Stream, subject)
-	_, err = client.WriteTakeoverRecordAt(ctx, read, record)
-	release()
+	err = cluster.HoldRace(t, Stream, subject).Lose(t, 1, func() error {
+		_, err := client.WriteTakeoverRecordAt(ctx, read, record)
+		return err
+	})
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the takeover record write = %v, want the replicated stream's wrong last sequence, 10164", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -30,7 +31,13 @@ import (
 func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	adminSeed, adminKey := testnats.User(t)
 	operatorSeed, operatorKey := testnats.User(t)
-	config := "jetstream {}\nauthorization {\n  users = [\n    " +
+	// The operator connects through the proxy, which can be kept from answering its handshake:
+	// nats-server closes a connection that must authenticate when its CONNECT has not come within the
+	// auth timeout, 2 s by default (AUTH_TIMEOUT, server/const.go:122 in v2.15.4), armed once it has
+	// sent the connection its INFO (server.go:4384-4386), and that one expiry ends a connect that
+	// makes one pass (testnats.ConnectSeed), whatever the client's own timeout. So the auth timeout,
+	// as the operator's connect timeout, is what is left until the give-up.
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  timeout: %q\n  users = [\n    ", testwait.UntilGiveUp(t).String()) +
 		userEntry(adminKey, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}) + "\n    " +
 		userEntry(operatorKey, natsgrant.Operator(natsgrant.OperatorPhaseReleased)) + "\n  ]\n}\n"
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
@@ -50,7 +57,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		options.AllowReconnect, options.MaxReconnect = true, -1
 		return nil
 	}
-	operator, err := testnats.ConnectSeed(t, proxy.URL(), operatorSeed, nats.CustomInboxPrefix(natsgrant.OperatorInbox), reconnects)
+	operator, err := testnats.ConnectSeed(t, proxy.URL(), operatorSeed, nats.CustomInboxPrefix(natsgrant.OperatorInbox), reconnects, nats.Timeout(testwait.UntilGiveUp(t)))
 	require.NoError(t, err)
 	t.Cleanup(operator.Close)
 

@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -300,15 +298,11 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	requireStored(t, js, stored)
 }
 
-// twoStartsBound is how long each of two concurrent starts of one build may take. A start alone
-// takes about 2 s on a loaded test node; a start that waits for a reply the server never sends
-// waits for its start guard, minutes.
-const twoStartsBound = 15 * time.Second
-
-// Two starts of one build that create the durable together both succeed within twoStartsBound,
-// and neither takes the other's durable for one of another configuration. The clients log to the
-// test's output as well as to the capture, and a start still running at the bound has every
-// goroutine's stack written to the output, so a failure shows where it waits.
+// Two starts of one build that create the durable together both succeed, and neither takes the
+// other's durable for one of another configuration. A start that waits for a reply the server
+// never sends waits past the test's give-up (answered), so the wait for both starts fails there
+// and writes every goroutine's stack to the output, which shows where it waits. The clients log
+// to the test's output as well as to the capture.
 func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -324,18 +318,10 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	gate := make(chan struct{})
 	clients := make(chan *Client, 2)
 	failures := make(chan error, 2)
-	took := make(chan time.Duration, 2)
-	watchdog := time.AfterFunc(twoStartsBound, func() {
-		fmt.Fprintf(os.Stderr, "%s: a start is still running after %s; every goroutine:\n", t.Name(), twoStartsBound)
-		_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
-	})
-	defer watchdog.Stop()
 	for range 2 {
 		wg.Go(func() {
 			<-gate
-			began := time.Now()
 			client, err := ConnectOwningStream(cluster.URLs(), answered(t, withRetentionDurable(), WithLogger(logger))...)
-			took <- time.Since(began)
 			if err != nil {
 				failures <- err
 				return
@@ -344,20 +330,14 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		})
 	}
 	close(gate)
-	wg.Wait()
+	testwait.Returns(t, "both starts to return", wg.Wait)
 	close(clients)
 	close(failures)
-	close(took)
 	for client := range clients {
 		t.Cleanup(client.Close)
 	}
 	for err := range failures {
 		t.Errorf("start: %v", err)
-	}
-	for d := range took {
-		if d > twoStartsBound {
-			t.Errorf("a start took %s; want each within %s", d, twoStartsBound)
-		}
 	}
 	if t.Failed() {
 		return
