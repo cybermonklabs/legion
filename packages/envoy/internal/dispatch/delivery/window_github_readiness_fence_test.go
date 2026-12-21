@@ -443,6 +443,36 @@ func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *test
 	}
 }
 
+func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for _, e := range []*contracts.Envelope{
+		readinessQueuedRun(t, 31, "optional", 15368),
+		readinessQueuedRun(t, 32, "pr-title", 12345),
+		readinessQueuedRun(t, 33, "pr-title", 15368),
+	} {
+		if _, err := in.route(ctx, nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var observed bool
+	var statuses []windowReadinessStatus
+	if err := r.pool.QueryRow(ctx, `select github_readiness is not null, github_readiness_fence->'statuses'
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&observed, &statuses); err != nil {
+		t.Fatal(err)
+	}
+	if observed || len(statuses) != 1 || statuses[0].Run != 33 {
+		t.Fatalf("bootstrap evidence: observed=%t statuses=%+v; want only the pinned required run before the first observation", observed, statuses)
+	}
+}
+
 func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
 	t.Parallel()
 	e := readinessQueuedRun(t, 31, "pr-title", 15368)

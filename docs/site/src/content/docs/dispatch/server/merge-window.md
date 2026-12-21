@@ -264,7 +264,9 @@ A ruleset event leaves the rules unread until the default branch's rules reflect
 A status or check-run event can leave a required check unread before the combined check result settles.
 That invalidation applies to the observed head or validated test merge, and a check run from an App other than the one required by the rule does not replace its result.
 Check events on a pull request already known not to be a candidate do not start a repair.
-When a possible candidate's effective rules are unread, the window filters check events using the repository's last recorded default-branch rules.
+Before the first observation, the last recorded default-branch rules can filter check events for a pull request targeting that branch, if no ruleset event has arrived.
+When an observed candidate's rules become unread, the window keeps check events without starting another repair.
+It discards events for checks not required by the new rules only after those rules are verified.
 Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
