@@ -139,10 +139,11 @@ func differingBlocks(t *testing.T, stored string, written *pmdoc.Node) []string 
 }
 
 // heldWrite is a write slowed past the real H, its room's settlement or an upload: it holds that
-// it is stored within the hold path's bound after H, never refused, its hold counted once. before
-// is what the write does before it takes its place, which H does not count: an upload's parse of
-// its body (parseTime).
-func heldWrite(t *testing.T, before time.Duration, write func() time.Duration, registry *metrics.Registry) time.Duration {
+// it is stored within the hold path's bound after H, never refused, its hold counted once with no
+// retry and no deferral, and answers how long it took and the series' counts. before is what the
+// write does before it takes its place, which H does not count: an upload's parse of its body
+// (parseTime).
+func heldWrite(t *testing.T, before time.Duration, write func() time.Duration, registry *metrics.Registry) (time.Duration, map[string]int) {
 	t.Helper()
 	restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(holdBound + 2*time.Second))
 	defer restore()
@@ -151,10 +152,11 @@ func heldWrite(t *testing.T, before time.Duration, write func() time.Duration, r
 	if took < holdBound || took > before+holdBound+holdPathBound {
 		t.Fatalf("the write took %s, %s of it before its place, want it stored within %s after H (%s)", took, before, holdPathBound, holdBound)
 	}
-	if counts := spellingEventCounts(t, registry); counts[spellingEventHoldBound] != 1 {
-		t.Fatalf("the series counts %v, want one stop at the hold bound", counts)
+	counts := spellingEventCounts(t, registry)
+	if counts[spellingEventHoldBound] != 1 || counts[spellingEventRetry] != 0 || counts[spellingEventDeferral] != 0 {
+		t.Fatalf("the series counts %v, want one stop at the hold bound, no retry and no deferral", counts)
 	}
-	return took
+	return took, counts
 }
 
 // parseTime is how long the write's parse of markdown takes, which an upload makes before it takes
@@ -181,7 +183,7 @@ func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
 		doc := heldDocument()
 		seedRoom(t, service, artifactID, "Start.\n", doc)
 		record.take()
-		took := heldWrite(t, 0, func() time.Duration {
+		took, counts := heldWrite(t, 0, func() time.Duration {
 			started := time.Now()
 			settleBrowserWrite(t, service, artifactID)
 			return time.Since(started)
@@ -202,7 +204,7 @@ func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
 			t.Fatalf("the document owes a settlement: %t (%v), want none", owed, err)
 		}
 		printRow("hold-path/first-choice", jobWrite{path: "room", took: took, holds: holds, spellings: spellings},
-			fmt.Sprintf("after_h_ms=%d passes=%s held_blocks=%d", (took-holdBound).Milliseconds(), passes, len(blocks)))
+			fmt.Sprintf("after_h_ms=%d passes=%s held_blocks=%d", (took-holdBound).Milliseconds(), passes, len(blocks)), countsField(counts))
 	})
 	t.Run("upload", func(t *testing.T) {
 		service, artifactID, logs, registry := craftedService(t)
@@ -214,7 +216,7 @@ func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
 		seedRoom(t, service, artifactID, "Start.\n", nil)
 		record.take()
 		var answer string
-		took := heldWrite(t, parseTime(t, markdown), func() time.Duration {
+		took, counts := heldWrite(t, parseTime(t, markdown), func() time.Duration {
 			started := time.Now()
 			answer = uploadRequest(t, service, artifactID, markdown)
 			return time.Since(started)
@@ -235,7 +237,7 @@ func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
 			t.Fatalf("the hold-bound line names %v, want each block whose stored parse differs, %v", blocks, want)
 		}
 		printRow("hold-path/first-choice", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings},
-			fmt.Sprintf("after_h_ms=%d passes=%s held_blocks=%d", (took-holdBound).Milliseconds(), passes, len(blocks)))
+			fmt.Sprintf("after_h_ms=%d passes=%s held_blocks=%d", (took-holdBound).Milliseconds(), passes, len(blocks)), countsField(counts))
 	})
 }
 
@@ -251,7 +253,7 @@ func TestJobRowTheHoldPathTakesARefusedBlockToItsLastRungs(t *testing.T) {
 	}
 	seedRoom(t, service, artifactID, "Start.\n", doc)
 	record.take()
-	took := heldWrite(t, 0, func() time.Duration {
+	took, counts := heldWrite(t, 0, func() time.Duration {
 		started := time.Now()
 		settleBrowserWrite(t, service, artifactID)
 		return time.Since(started)
@@ -265,7 +267,7 @@ func TestJobRowTheHoldPathTakesARefusedBlockToItsLastRungs(t *testing.T) {
 		t.Fatalf("the hold-bound line names %v after %s passes, want the crafted paragraph after a pass", blocks, passes)
 	}
 	printRow("hold-path/refused-first-choice", jobWrite{path: "room", took: took, holds: holds, spellings: spellings},
-		fmt.Sprintf("after_h_ms=%d passes=%s held_blocks=%d", (took-holdBound).Milliseconds(), passes, len(blocks)))
+		fmt.Sprintf("after_h_ms=%d passes=%s held_blocks=%d", (took-holdBound).Milliseconds(), passes, len(blocks)), countsField(counts))
 }
 
 // plantZeroSizedTask appends to artifactID's room a plan task whose size is 0 minutes, written into
@@ -350,7 +352,7 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 					plantZeroSizedTask(t, service, artifactID)
 				}
 				record.take()
-				took := heldWrite(t, 0, func() time.Duration {
+				took, counts := heldWrite(t, 0, func() time.Duration {
 					started := time.Now()
 					settleBrowserWrite(t, service, artifactID)
 					return time.Since(started)
@@ -358,7 +360,7 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 				holds, spellings := record.take()
 				_, passes := heldLine(t, logs, artifactID)
 				printRow("hold-path/near-bound", jobWrite{path: "room", took: took, holds: holds, spellings: spellings},
-					name, fmt.Sprintf("after_h_ms=%d passes=%s", (took-holdBound).Milliseconds(), passes))
+					name, fmt.Sprintf("after_h_ms=%d passes=%s", (took-holdBound).Milliseconds(), passes), countsField(counts))
 			})
 			if forced {
 				continue
@@ -368,7 +370,7 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 				markdown := seedlessUpload(t, doc)
 				seedRoom(t, service, artifactID, "Start.\n", nil)
 				record.take()
-				took := heldWrite(t, parseTime(t, markdown), func() time.Duration {
+				took, counts := heldWrite(t, parseTime(t, markdown), func() time.Duration {
 					started := time.Now()
 					uploadRequest(t, service, artifactID, markdown)
 					return time.Since(started)
@@ -376,7 +378,7 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 				holds, spellings := record.take()
 				_, passes := heldLine(t, logs, artifactID)
 				printRow("hold-path/near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings},
-					name, fmt.Sprintf("after_h_ms=%d passes=%s", (took-holdBound).Milliseconds(), passes))
+					name, fmt.Sprintf("after_h_ms=%d passes=%s", (took-holdBound).Milliseconds(), passes), countsField(counts))
 			})
 		}
 	}

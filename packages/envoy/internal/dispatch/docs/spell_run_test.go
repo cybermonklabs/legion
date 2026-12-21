@@ -605,43 +605,60 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 	})
 
 	// A room holding a block no rendering of the hold path lets the reader take, a plan task of
-	// size zero, which the release before stores as it writes it: the settlement versions those
-	// bytes (pmdoc.BaseOutcome), counts its stop at the hold bound and owes nothing after.
-	t.Run("a settlement whose hold path finds no readable rendering", func(t *testing.T) {
-		service, artifactID, logs, registry := pastHold(t)
-		doc := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{
-			{Type: "text", Text: "see "},
-			{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some("a\nb")}}}}},
-		}}}}
-		pmdoc.EnsureBlockIDs(doc)
-		seedRoom(t, service, artifactID, "Start.\n", doc)
-		if err := service.srv.Apply(context.Background(), artifactID, func(live *crdt.Doc, transact func(func(*crdt.Transaction))) {
-			fragment := live.GetXmlFragment(fragmentName)
-			transact(func(tx *crdt.Transaction) { writeSizedTask(tx, fragment, fragment.Len(), "zero-sized", 0) })
-		}); err != nil {
-			t.Fatalf("plant the zero-sized task: %v", err)
-		}
-		waitForLandedAppends(t, service, artifactID)
-		written := liveTree(t, service, artifactID)
-		base, err := pmdoc.BaseOutcome(written)
-		if err != nil {
-			t.Fatalf("the release before refuses the room's tree: %v", err)
-		}
-		restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
-		t.Cleanup(restore)
+	// size zero: the settlement versions what the release before versions for the room, its bytes
+	// with no read-back (pmdoc.BaseBytes), counts its stop at the hold bound once, retries and
+	// defers nothing, and owes nothing after. A title whose second line opens a heading is one
+	// that release's bytes read back otherwise, which its upload refused (pmdoc.BaseOutcome) and
+	// its settlement versioned all the same.
+	for _, row := range []struct {
+		name, title string
+		misread     bool
+	}{
+		{name: "a settlement whose hold path finds no readable rendering", title: "a\nb"},
+		{name: "a settlement whose hold path finds no readable rendering and whose base bytes misread", title: "a\n# b", misread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID, logs, registry := pastHold(t)
+			doc := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{
+				{Type: "text", Text: "see "},
+				{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some(row.title)}}}}},
+			}}}}
+			pmdoc.EnsureBlockIDs(doc)
+			seedRoom(t, service, artifactID, "Start.\n", doc)
+			if err := service.srv.Apply(context.Background(), artifactID, func(live *crdt.Doc, transact func(func(*crdt.Transaction))) {
+				fragment := live.GetXmlFragment(fragmentName)
+				transact(func(tx *crdt.Transaction) { writeSizedTask(tx, fragment, fragment.Len(), "zero-sized", 0) })
+			}); err != nil {
+				t.Fatalf("plant the zero-sized task: %v", err)
+			}
+			waitForLandedAppends(t, service, artifactID)
+			written := liveTree(t, service, artifactID)
+			if _, err := pmdoc.BaseOutcome(written); (err != nil) != row.misread {
+				t.Fatalf("the release before's read-back of the room's tree answers %v, want a refusal: %t", err, row.misread)
+			}
+			base, err := pmdoc.BaseBytes(written)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
+			t.Cleanup(restore)
 
-		settleBrowserWrite(t, service, artifactID)
-		restore()
+			settleBrowserWrite(t, service, artifactID)
+			restore()
 
-		requireOneHoldStop(t, logs, registry, pathSettlement)
-		if counts := spellingEventCounts(t, registry); counts[spellingEventDeferral] != 0 {
-			t.Fatalf("the series counts %v, want no deferral", counts)
-		}
-		if stored := latestVersionMarkdown(t, service, artifactID); stored != base {
-			t.Fatalf("the settlement versioned %q, want the release before's bytes %q", stored, base)
-		}
-		requireOwesNothing(t, service, artifactID)
-	})
+			requireOneHoldStop(t, logs, registry, pathSettlement)
+			if counts := spellingEventCounts(t, registry); counts[spellingEventRetry] != 0 || counts[spellingEventDeferral] != 0 {
+				t.Fatalf("the series counts %v, want no retry and no deferral", counts)
+			}
+			if stored := latestVersionMarkdown(t, service, artifactID); stored != base {
+				t.Fatalf("the settlement versioned %q, want the release before's bytes %q", stored, base)
+			}
+			if room := liveTree(t, service, artifactID); !room.Equal(written) {
+				t.Fatal("the settlement changed the room's tree, want it kept as written")
+			}
+			requireOwesNothing(t, service, artifactID)
+		})
+	}
 }
 
 // withoutBlockIDs is tree with every block id cleared, as a browser's editor that writes blocks

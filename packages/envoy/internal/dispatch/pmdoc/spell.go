@@ -102,7 +102,7 @@ func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 // document's whole reading (documentSpeller.spelling).
 func spellWithBudget(tree *Node, room int, budget *spellBudget) (spelling DocumentSpelling, s *documentSpeller, missed []int, err error) {
 	defer recoverPanic(&spelling, &err, "spelling a document")
-	budget.waitIfSlowed()
+	budget.slowPending = true
 	if budget.bound == 0 {
 		budget.boundFrom(tree)
 	}

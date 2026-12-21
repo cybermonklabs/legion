@@ -173,20 +173,20 @@ func (s *Service) spellInRun(ctx context.Context, artifactID, path string, form 
 		return pmdoc.DocumentSpelling{}, err
 	}
 	defer place.release()
-	spelling, err := s.spellWithin(place, form, tree)
+	spelling, err := s.spellWithin(place, path, form, tree)
 	if err == nil {
 		s.logBounds(issueOf(ctx, artifactID), artifactID, path, spelling)
 	}
 	return spelling, err
 }
 
-// spellWithin is form's spelling of tree within place. Where the hold path finds no rendering the
-// reader takes (pmdoc.ErrHoldUnreadable), the write takes what the release before stores for it,
-// its bytes or its refusal (pmdoc.BaseOutcome), as a spelling the hold path held.
-func (s *Service) spellWithin(place *spellPlace, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+// spellWithin is form's spelling of tree, written on path, within place. Where the hold path finds
+// no rendering the reader takes (pmdoc.ErrHoldUnreadable), the write takes what the release before
+// stores for it (baseOutcomeSpelling), as a spelling the hold path held.
+func (s *Service) spellWithin(place *spellPlace, path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	spelling, err := form.In(place).Spell(tree)
 	if errors.Is(err, pmdoc.ErrHoldUnreadable) {
-		return baseOutcomeSpelling(tree)
+		return baseOutcomeSpelling(path, tree)
 	}
 	if err == nil && spelling.Rendered {
 		countDocumentSpelling(spelling.Markdown)
@@ -194,19 +194,27 @@ func (s *Service) spellWithin(place *spellPlace, form pmdoc.Form, tree *pmdoc.No
 	return spelling, err
 }
 
-// baseOutcomeSpelling is the spelling a write takes where the hold path found no rendering the
-// reader takes: the release before's bytes for tree, which it stores, or its refusal. Its tree is
-// the tree as written, which that release keeps, and every top-level block is named held, since
-// past H no reading tells which of them reads otherwise.
-func baseOutcomeSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
-	markdown, err := pmdoc.BaseOutcome(tree)
+// baseOutcomeSpelling is the spelling a write on path takes where the hold path found no rendering
+// the reader takes: what the release before stores for tree. That release versioned a settlement's
+// room in its bytes, reading nothing back (pmdoc.BaseBytesWithOffsets), so a settlement is never
+// refused for them and reads nothing more past H; it stored another write's bytes or refused them
+// (pmdoc.BaseOutcome). Its tree is the tree as written, which that release keeps, and every
+// top-level block is named held, since past H no reading tells which of them reads otherwise.
+func baseOutcomeSpelling(path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	var markdown string
+	var offsets []pmdoc.BlockOffset
+	var err error
+	if path == pathSettlement {
+		markdown, offsets, err = pmdoc.BaseBytesWithOffsets(tree)
+	} else if markdown, err = pmdoc.BaseOutcome(tree); err == nil {
+		if rendered, unsearched, renderErr := pmdoc.RenderUnsearched(tree); renderErr == nil && rendered == markdown {
+			offsets = unsearched
+		}
+	}
 	if err != nil {
 		return pmdoc.DocumentSpelling{}, err
 	}
-	spelling := pmdoc.DocumentSpelling{Tree: tree, Markdown: markdown, Rendered: true, Fits: true, Held: &pmdoc.HeldSpelling{}}
-	if rendered, offsets, err := pmdoc.RenderUnsearched(tree); err == nil && rendered == markdown {
-		spelling.Offsets = offsets
-	}
+	spelling := pmdoc.DocumentSpelling{Tree: tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true, Held: &pmdoc.HeldSpelling{}}
 	for index, block := range tree.Children {
 		id := block.ID()
 		if id == "" {
@@ -305,7 +313,7 @@ func (r *spellRun) spellLocked(ctx context.Context, artifactID, path string, for
 	spelled := runSpelling{artifactID: artifactID, path: path, form: form.In(nil), tree: tree}
 	var err error
 	if spelled.spelling, err = spelled.memo.Spell(form.In(r.place), tree); errors.Is(err, pmdoc.ErrHoldUnreadable) {
-		if spelled.spelling, err = baseOutcomeSpelling(tree); err != nil {
+		if spelled.spelling, err = baseOutcomeSpelling(path, tree); err != nil {
 			return pmdoc.DocumentSpelling{}, 0, err
 		}
 		spelled.memo, spelled.base = pmdoc.Spellings{}, true

@@ -417,7 +417,7 @@ var rendererCallerTable = map[string]rendererCallerRow{
 	"internal/dispatch/docs.spellRun.spellLocked": {rulePlace,
 		"the request's or settlement's run spells within its place, before the lock, or once under a request's lock after its tries"},
 	"internal/dispatch/docs.baseOutcomeSpelling": {ruleUnsearched,
-		"where the hold path finds no rendering the reader takes, the write takes the release before's bytes; its offsets come from one render with no search"},
+		"where the hold path finds no rendering the reader takes, the write takes the release before's bytes; a request's offsets come from one render with no search"},
 	"internal/dispatch/docs.renderUnsearched": {ruleUnsearched,
 		"the comparisons and weighings of ask blocks, roll windows and option lists, which are no write's stored spelling"},
 	"internal/dispatch/docs.renderBlock": {ruleUnsearched,

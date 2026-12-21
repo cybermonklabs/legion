@@ -108,10 +108,13 @@ func BaseOutcome(tree *Node) (string, error) {
 	return markdown, nil
 }
 
-// SlowSpellingsForTest makes each spelling within a place (Form.In) wait d before its first search,
-// so a test can bring it past its place's deadline or hold a lock for longer; restore puts the
-// spellings back to the wait they had. The wait ends at the place's deadline. A spelling with no
-// place does not wait. It is a test switch: no server path calls it.
+// SlowSpellingsForTest makes each spelling within a place (Form.In) wait d at its first reading,
+// once its first pass has written the document, so a test can bring it past its place's deadline
+// or hold a lock for longer; restore puts the spellings back to the wait they had. A real slow
+// spelling spends its time in its readings and searches, which check the deadline: a wait before
+// the first pass would leave that whole pass, a write of every block, to run past the deadline,
+// which no real spelling does. The wait ends at the place's deadline. A spelling with no place
+// does not wait. It is a test switch: no server path calls it.
 func SlowSpellingsForTest(d time.Duration) (restore func()) {
 	previous := slowSpellings.Swap(int64(d))
 	return func() { slowSpellings.Store(previous) }
@@ -176,6 +179,9 @@ type spellBudget struct {
 	inexact, firstPassDone bool
 	measured               bool
 	err                    error
+	// slowPending says the spelling's wait (SlowSpellingsForTest) is still to come, at its first
+	// reading (waitIfSlowed).
+	slowPending bool
 }
 
 // boundFrom is u measuring its work bound on tree's first choice (WorkBound) once a check needs it
@@ -374,6 +380,7 @@ func (u *spellBudget) firstReading() error {
 	if u == nil {
 		return nil
 	}
+	u.waitIfSlowed()
 	if err := u.atDeadline(); err != nil {
 		return err
 	}
@@ -387,6 +394,7 @@ func (u *spellBudget) searching() error {
 	if u == nil {
 		return nil
 	}
+	u.waitIfSlowed()
 	if err := u.atDeadline(); err != nil {
 		return err
 	}
@@ -404,8 +412,12 @@ func (u *spellBudget) searching() error {
 }
 
 // waitIfSlowed is the wait SlowSpellingsForTest set, of a spelling within a place, ended at its
-// deadline.
+// deadline: once, at the spelling's first reading or search (slowPending).
 func (u *spellBudget) waitIfSlowed() {
+	if !u.slowPending {
+		return
+	}
+	u.slowPending = false
 	wait := time.Duration(slowSpellings.Load())
 	if wait <= 0 || u.place == nil {
 		return
