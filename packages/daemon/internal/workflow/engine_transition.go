@@ -245,7 +245,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended, reports,
 			withChangeReasons(withCarried("", carried), changing))
 	}
-	if row.To == w.afterSteps() && terminalChildStart(row.To) {
+	if row.To == w.afterSteps() && record.TerminalChildStart(row.To) {
 		steps := w.steps()
 		if len(steps) > 0 && steps[len(steps)-1] != phase.Accepting {
 			children, err := e.terminalChildren(ctx, tx, s, pr)
