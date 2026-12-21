@@ -214,26 +214,28 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
-			Setup: func(*testing.T, *routeTour) tourRequest {
-				return tourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: alice}
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: tourBearer(tour.personToken)}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/going-runs/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"id": startCommandBarRun(t, tour.handler, "alice")}, As: alice}
+				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				id := startCommandBarRun(t, tour.handler, "alice")
-				stop := dispatchRequest(t, tour.handler, http.MethodPut, commandBarRuns+"/"+id+"/state", map[string]string{"state": "stopped"}, "alice")
+				request := tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+				request.Body = map[string]string{"state": "stopped"}
+				stop := tour.send(t, tour.requireMounted(t, http.MethodPut, "/going-runs/{id}/state"), request, "")
 				if stop.Code != http.StatusOK {
 					t.Fatalf("end tour run: status=%d body=%s", stop.Code, stop.Body)
 				}
-				return tourRequest{Path: map[string]string{"id": id}, As: alice}
+				request.Body = nil
+				return request
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
@@ -241,9 +243,9 @@ func miscTourSteps() []tourStep {
 			Method: http.MethodPut, Pattern: "/going-runs/{id}/state", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
-					Path: map[string]string{"id": startCommandBarRun(t, tour.handler, "alice")},
+					Path: map[string]string{"id": tour.goingRun(t)},
 					Body: map[string]string{"state": "stopped"},
-					As:   alice,
+					As:   tourBearer(tour.personToken),
 				}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
@@ -386,6 +388,19 @@ func (tour *routeTour) goingRequest(t *testing.T) string {
 	}
 	awaitBackgroundWrites(t, tour.served)
 	return decodeBody[goingRequest](t, created).ID
+}
+
+// The tour wraps its header identity. Use its actual personal token for the run grant.
+func (tour *routeTour) goingRun(t *testing.T) string {
+	t.Helper()
+	created := tour.send(t, tour.requireMounted(t, http.MethodPost, "/going-runs"), tourRequest{
+		Body: map[string]string{"words": "Where does the tour end?"},
+		As:   tourBearer(tour.personToken),
+	}, "")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create tour run: %d %s", created.Code, created.Body.String())
+	}
+	return decodeBody[struct{ ID string }](t, created).ID
 }
 
 // sessionGroup makes a Delivery session group of one session of its own, answering its id.
