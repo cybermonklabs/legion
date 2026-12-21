@@ -603,12 +603,19 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 				}
 			})
 		}
-		for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout} {
-			t.Run(fmt.Sprintf("%s/no-replay-%d", row.route, status), func(t *testing.T) {
+		for _, tc := range []struct {
+			status, calls, exit int
+		}{
+			{http.StatusTooManyRequests, 2, 0},
+			{http.StatusServiceUnavailable, 2, 0},
+			{http.StatusBadGateway, 1, 1},
+			{http.StatusGatewayTimeout, 1, 1},
+		} {
+			t.Run(fmt.Sprintf("%s/post-%d", row.route, tc.status), func(t *testing.T) {
 				stub := newDispatchStub(t, func(w http.ResponseWriter, r *http.Request, index int) {
 					if index == 0 {
-						// Dispatch might already have committed the report before the proxy answered.
-						http.Error(w, "gateway error", status)
+						w.Header().Set("Retry-After", "0")
+						http.Error(w, http.StatusText(tc.status), tc.status)
 						return
 					}
 					storedAnswer(w, r, index)
@@ -618,8 +625,14 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 				report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_STAGING_MEMBERS", "true")
 				got := runBazel(t, report)
 				requests := stub.requests()
-				if got.code != 1 || len(requests) != 1 || requests[0].path != "/api/v2/projects/ACME/"+row.route {
-					t.Fatalf("after gateway status %d, exit %d and requests %+v; want failure after one request", status, got.code, requests)
+				if got.code != tc.exit || len(requests) != tc.calls {
+					t.Fatalf("after status %d, exit %d and %d requests, want exit %d after %d requests; stderr:\n%s",
+						tc.status, got.code, len(requests), tc.exit, tc.calls, got.stderr)
+				}
+				for _, request := range requests {
+					if request.path != "/api/v2/projects/ACME/"+row.route || !bytes.Equal(request.body, requests[0].body) {
+						t.Fatalf("retry changed the route or report: %+v", request)
+					}
 				}
 			})
 		}
