@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -575,7 +575,7 @@
+ var issuePlainFilterArmsV2 = issueListStatusFilter + `
+ 		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
+ 		  and ` + issueListUpdatedToFilter + `
+-		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
++		  and ($19::jsonb is null or true)` + issueMovedTypeGuard
+ 
+ // issuePlainStoredFilterArmsV2 are issuePlainFilterArmsV2 for a stored text
+ // (issueChainFilterTermsV2Stored), whose priority arm tests the issue's key against
+@@ -600,7 +600,7 @@
+ 		  and ` + issueListClosedFilter + `
+ 		  and ` + issueListAdvancesFilterV2Stored + `
+ 		  and ` + issueListUpdatedToFilter + `
+-		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
++		  and ($19::jsonb is null or true)` + issueMovedTypeGuard
+ }
+ 
+ // issueMovedTypeGuard is an arm over $14 (moved=true, the gate on the move read, issueMovedJoin)

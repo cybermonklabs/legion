@@ -14,3 +14,6 @@ undercut-between-row-and-stater	a build that cuts only between a row and the iss
 stream-clean-close	A build that ends a broken stream with a clean close
 own-true-climb-not-cut	The build at 121f2e14 does not answer the outsider e6 under advances=access-01 with own=true (own=true's climb and the filters' inherited entries take no test of the reader)
 hidden-parent-under-ancestor	A build that keeps a visible issue under a hidden one, naming its hidden parent (the ancestor walk steps through issues the reader may not read, and parent_seen names any parent); the build at 121f2e14 does the same
+access-clause-out-of-plain-list	Take the access clause out of the plain list's statement (the plain and the stored plain texts test no reader's projects)
+descendants-filter-whole-project	A build whose descendants read filters the whole project by a walk's result (the candidates of ancestor= read the issues of the walk's projects and keep those whose key the walk holds)
+walk-past-d4-filter-and-row	a build whose priority walk does not stop at d4, in the priority filter's descent and in a row's priority chain alike
