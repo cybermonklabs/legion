@@ -1229,8 +1229,7 @@ function resultProblem(value: unknown): string | undefined {
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
   "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit.";
 
 /** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
  *  them: one owner, and each form's own arguments alone. */
@@ -1243,17 +1242,14 @@ function resultsProblem(value: unknown): string | undefined {
   if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
-    }
-    if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results it prints.`;
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -3319,38 +3315,26 @@ export const dispatchToolSpecs = [
       "newest first in Dispatch's record order, one " +
       "line each: its record number, the check, the verdict, the job, the leg of the matrix, " +
       "the run and its attempt, and the commit. check limits the read to one check, and json " +
-      "prints the stored results array as JSON. With reads, it prints instead each read that " +
-      "Dispatch recorded of a CI-results run of the project at that commit, newest first, one " +
-      "line each: the run and its attempt, the run's workflow file and event, the outcome, " +
-      "with the code and the reason of a refusal or the count of results a recorded read " +
-      "wrote, and the time of the read; a commit with no recorded read says so, check does not " +
-      "go with reads, and json prints the run_reads array as JSON (or the same one-line " +
-      "notice when Dispatch answered no run_reads). " +
+      "prints the stored results array as JSON. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
         .string()
         .describe(
-          "A project key such as ACME. With commit, the read prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the project's spec files, or with reads the reads Dispatch recorded of the project's CI-results runs."
+          "A project key such as ACME. With commit, the read prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the project's spec files."
         )
         .optional(),
       commit: z
         .string()
         .describe(
-          `With project: the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, the read prints.`
+          `With project: the commit (${COMMIT_ID_RULE_WORDS}) whose results the read prints.`
         )
         .optional(),
       check: z
         .string()
         .describe(
-          "With project: the id of one check of the spec files, whose results alone the read prints. Does not go with reads."
-        )
-        .optional(),
-      reads: z
-        .boolean()
-        .describe(
-          "With project and commit: print each read Dispatch recorded of a CI-results run of the project at that commit in place of the results, newest first. Does not go with check."
+          "With project: the id of one check of the spec files, whose results alone the read prints."
         )
         .optional(),
       at: z
@@ -3373,7 +3357,7 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, this prints the results array where each stored result is an in-toto statement, or with reads the run_reads array (or the one-line notice when Dispatch answered no run_reads).'
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, this prints the results array where each stored result is an in-toto statement.'
         )
         .optional(),
     }),

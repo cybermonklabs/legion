@@ -372,7 +372,6 @@ go_test(
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
-        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",

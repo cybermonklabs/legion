@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -251,6 +250,8 @@ type specGitHub struct {
 	defaultBranch    string
 	repositoryID     int64
 	ownerID          int64
+	pullHeadSHA      string
+	pullHeadRepoID   int64
 	checkRuns        map[int64]specCheckRunAnswer
 	files            map[string]map[string]string
 	workflows        map[string]map[string]string
@@ -301,6 +302,23 @@ func (g *specGitHub) serve(t *testing.T) string {
 		}
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q,"id":%d,"owner":{"id":%d}}`,
 			r.PathValue("owner")+"/"+r.PathValue("repo"), g.defaultBranch, repositoryID, ownerID)
+	})
+	mux.HandleFunc("GET /repos/"+actionsRepository+"/actions/runs/47761148249/attempts/{attempt}", func(w http.ResponseWriter, r *http.Request) {
+		attempt, _ := strconv.Atoi(r.PathValue("attempt"))
+		if attempt != 1 && attempt != 2 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		answer := map[string]any{
+			"id": 47761148249, "run_attempt": attempt, "event": "pull_request",
+			"path": actionsCIWorkflowPath, "head_sha": g.pullHeadSHA,
+		}
+		if g.pullHeadRepoID != 0 {
+			answer["head_repository"] = map[string]int64{"id": g.pullHeadRepoID}
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -628,11 +646,7 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 	}
 }
 
-// TestAResultDispatchsReadWroteIsReadWithItsRecorder: a stored result Dispatch's own read of a run
-// wrote is answered by the read with that read as its recorder: its session, the principal of the
-// run's workflow and the run and attempt read. A token's result beside it keeps its recorder
-// exactly, with no read member, and a reader that knows only the session and the principal reads
-// both of every result.
+// Historical imports retain their recorder when listed beside a token's result.
 func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1528,170 +1542,38 @@ func attempt(rig *specResultsRig, n int) string {
 	return rig.token(func(answer *ciphertoken.Introspection) { answer.CI.RunAttempt = strconv.Itoa(n) })
 }
 
-// runReadMembers are the members of each entry of run_reads that GET
-// /api/v1/projects/{key}/results writes, sorted.
-var runReadMembers = []string{"attempt", "event", "outcome", "read_at", "reason", "reason_code", "repository", "results", "run_id", "workflow_path"}
-
-// wireRunRead is one entry of run_reads as the route writes it, read_at as its text.
-type wireRunRead struct {
-	Repository   string `json:"repository"`
-	RunID        string `json:"run_id"`
-	Attempt      int    `json:"attempt"`
-	WorkflowPath string `json:"workflow_path"`
-	Event        string `json:"event"`
-	Outcome      string `json:"outcome"`
-	ReasonCode   string `json:"reason_code"`
-	Reason       string `json:"reason"`
-	Results      int    `json:"results"`
-	ReadAt       string `json:"read_at"`
-}
-
-// readWhole is GET /api/v1/projects/{key}/results of project at commit, of check when it is not
-// empty, as a person reads it: the answer's members as written, its results and its run_reads,
-// failing the test unless the answer holds results and run_reads alone and each entry of
-// run_reads every member of runReadMembers and no other.
-func (r *specResultsRig) readWhole(t *testing.T, project, commit, check string) (map[string]json.RawMessage, []model.SpecCheckResult, []wireRunRead) {
-	t.Helper()
-	path, response := r.getResults(t, project, commit, check)
-	members := decodeBody[map[string]json.RawMessage](t, response)
-	if names := slices.Sorted(maps.Keys(members)); !slices.Equal(names, []string{"results", "run_reads"}) {
-		t.Fatalf("GET %s answers the members %v, want results and run_reads: %s", path, names, response.Body.String())
-	}
-	var results []model.SpecCheckResult
-	var entries []map[string]json.RawMessage
-	var reads []wireRunRead
-	for _, member := range []struct {
-		raw  json.RawMessage
-		into any
-	}{{members["results"], &results}, {members["run_reads"], &entries}, {members["run_reads"], &reads}} {
-		if err := json.Unmarshal(member.raw, member.into); err != nil {
-			t.Fatalf("GET %s: decode %s: %v", path, member.raw, err)
-		}
-	}
-	for index, entry := range entries {
-		if names := slices.Sorted(maps.Keys(entry)); !slices.Equal(names, runReadMembers) {
-			t.Fatalf("GET %s: run_reads[%d] has the members %v, want %v", path, index, names, runReadMembers)
-		}
-	}
-	return members, results, reads
-}
-
-// TestTheReadAnswersEachRecordedReadOfTheCommit: beside its results, the read answers in
-// run_reads every read spec_check_run_reads holds of a run of the project at the commit: a
-// recorded read with the count of the results it wrote and no reason, and a refused read with its
-// code and its words, each with read_at as the record holds it, in UTC. They come newest first by
-// read_at, then the higher run, then the higher attempt: the three refusals share one later
-// read_at and were written in another order, and the recorded read, of the highest run, has an
-// earlier read_at. A read of the project at another commit and one of another project at the
-// commit are not answered; ?check= narrows the results and never the reads; and a commit with no
-// read answers run_reads []. The read at the other commit, and the other project's read at this
-// one, each answering its own read alone, are the control: the reads are kept apart by project
-// and commit, not left out.
-func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
+func TestTheReadAnswersOnlyStoredResults(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	rig := newSpecResultsRig(t)
-	const pushWorkflow, code = ".github/workflows/ci-results-push.yaml", "CALLER_NOT_THE_SHAPE"
-	words := func(run, attempt int64) string {
-		return fmt.Sprintf("run %d attempt %d: ci-results-push.yaml holds 2 jobs, and the caller holds one job, ci-results", run, attempt)
-	}
-	type runRead struct {
-		project, commit string
-		run, attempt    int64
-	}
-	// storeRead writes read's row of spec_check_run_reads, as Dispatch's read of the run recorded
-	// it, with read_at at.
-	storeRead := func(read runRead, outcome, reasonCode, reason string, results int, at time.Time) {
-		t.Helper()
-		if _, err := rig.database.Pool.Exec(ctx, `
-			insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
-				outcome, reason_code, reason, results, read_at)
-			values ($1, $2, $3, $4, $5, 'push', $6, $7, nullif($8, ''), nullif($9, ''), $10, $11)`,
-			specResultsRepository, read.run, read.attempt, read.project, pushWorkflow, read.commit,
-			outcome, reasonCode, reason, results, at); err != nil {
-			t.Fatalf("store the read of run %d attempt %d: %v", read.run, read.attempt, err)
-		}
-	}
-
-	workflow := ".github/workflows/ci-results.yaml"
-	recorded := runRead{specResultsProject, specResultsCommit, 9, 1}
-	written, created, err := specresults.Insert(ctx, rig.database.Pool, specresults.Row{
-		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, specResultsFiles, probeCheck), Job: "go-checks",
-		Run: oauthwire.Run{
-			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
-			Ref: "refs/heads/main", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push",
-			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 9, Attempt: 1, CheckRun: 99,
-		},
-		Verdict: "pass", Test: model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
-		Recorder: model.SpecCheckRecorder{
-			Session: "dispatch:ci-results-read", Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
-			Read: model.SpecCheckRead{Repository: specResultsRepository, RunID: "9", Attempt: 1},
-		},
-	})
-	if err != nil || !created {
-		t.Fatalf("store the recorded read's result: created %v, %v; want it written", created, err)
-	}
-	refused := []runRead{
-		{specResultsProject, specResultsCommit, 3, 1},
-		{specResultsProject, specResultsCommit, 8, 1},
-		{specResultsProject, specResultsCommit, 8, 2},
-	}
-	elsewhere := runRead{specResultsProject, specResultsOtherCommit, 6, 1}
-	otherProjects := runRead{"OTHER", specResultsCommit, 5, 1}
-	recordedAt := time.Date(2026, 12, 3, 10, 0, 0, 500_000_000, time.UTC)
-	refusedAt := time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC)
-	elsewhereAt := time.Date(2026, 12, 3, 10, 10, 0, 0, time.UTC)
-	otherProjectsAt := time.Date(2026, 12, 3, 10, 15, 0, 0, time.UTC)
-	storeRead(recorded, specresults.ReadRecorded, "", "", 1, recordedAt)
-	for _, read := range refused {
-		storeRead(read, specresults.ReadRefused, code, words(read.run, read.attempt), 0, refusedAt)
-	}
-	storeRead(elsewhere, specresults.ReadRefused, code, words(elsewhere.run, elsewhere.attempt), 0, elsewhereAt)
-	storeRead(otherProjects, specresults.ReadRefused, code, words(otherProjects.run, otherProjects.attempt), 0, otherProjectsAt)
-
-	entry := func(read runRead, outcome, reasonCode, reason string, results int, at time.Time) wireRunRead {
-		return wireRunRead{
-			Repository: specResultsRepository, RunID: strconv.FormatInt(read.run, 10), Attempt: int(read.attempt),
-			WorkflowPath: pushWorkflow, Event: "push", Outcome: outcome, ReasonCode: reasonCode, Reason: reason, Results: results,
-			ReadAt: at.UTC().Format(time.RFC3339Nano),
-		}
-	}
-	refusal := func(read runRead, at time.Time) wireRunRead {
-		return entry(read, specresults.ReadRefused, code, words(read.run, read.attempt), 0, at)
-	}
-	want := []wireRunRead{
-		refusal(refused[2], refusedAt), refusal(refused[1], refusedAt), refusal(refused[0], refusedAt),
-		entry(recorded, specresults.ReadRecorded, "", "", 1, recordedAt),
-	}
-
-	_, results, reads := rig.readWhole(t, specResultsProject, specResultsCommit, "")
-	if !slices.Equal(reads, want) {
-		t.Fatalf("run_reads at the commit is\n%+v\nwant\n%+v", reads, want)
-	}
-	if len(results) != 1 || results[0].ID != written.ID || results[0].Seq != written.Seq ||
-		results[0].Attestation.Predicate.Check != probeCheck {
-		t.Fatalf("results at the commit is %+v, want the recorded read's one result %s", results, written.ID)
-	}
-	for _, check := range []struct {
-		name    string
-		results int
-	}{{probeCheck, 1}, {otherJobsCheck, 0}} {
-		_, narrowed, narrowedReads := rig.readWhole(t, specResultsProject, specResultsCommit, check.name)
-		if len(narrowed) != check.results || !slices.Equal(narrowedReads, want) {
-			t.Fatalf("?check=%s answers %d results and run_reads\n%+v\nwant %d results and every read\n%+v", check.name, len(narrowed), narrowedReads, check.results, want)
-		}
-	}
-
-	if _, _, others := rig.readWhole(t, specResultsProject, specResultsOtherCommit, ""); !slices.Equal(others, []wireRunRead{refusal(elsewhere, elsewhereAt)}) {
-		t.Fatalf("run_reads at the other commit is %+v, want its one read, run %d", others, elsewhere.run)
-	}
-	if _, _, others := rig.readWhole(t, "OTHER", specResultsCommit, ""); !slices.Equal(others, []wireRunRead{refusal(otherProjects, otherProjectsAt)}) {
-		t.Fatalf("run_reads of OTHER at the commit is %+v, want its one read, run %d", others, otherProjects.run)
-	}
-
-	members, none, noReads := rig.readWhole(t, specResultsProject, strings.Repeat("c", 40), "")
-	if string(members["run_reads"]) != "[]" || len(noReads) != 0 || len(none) != 0 {
-		t.Fatalf("a commit with no read answers run_reads %s and %d results, want [] and none", members["run_reads"], len(none))
+	written := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
+	for _, row := range []struct {
+		name, project, commit, check string
+		want                          []string
+	}{
+		{name: "commit", project: specResultsProject, commit: specResultsCommit, want: []string{written.ID}},
+		{name: "matching check", project: specResultsProject, commit: specResultsCommit, check: probeCheck, want: []string{written.ID}},
+		{name: "other check", project: specResultsProject, commit: specResultsCommit, check: otherJobsCheck},
+		{name: "other commit", project: specResultsProject, commit: specResultsOtherCommit},
+		{name: "other project", project: "OTHER", commit: specResultsCommit},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path, response := rig.getResults(t, row.project, row.commit, row.check)
+			members := decodeBody[map[string]json.RawMessage](t, response)
+			if names := slices.Sorted(maps.Keys(members)); !slices.Equal(names, []string{"results"}) {
+				t.Fatalf("GET %s answers members %v, want only results", path, names)
+			}
+			var results []model.SpecCheckResult
+			if err := json.Unmarshal(members["results"], &results); err != nil || results == nil {
+				t.Fatalf("GET %s answers results %s, want an array: %v", path, members["results"], err)
+			}
+			ids := make([]string, 0, len(results))
+			for _, result := range results {
+				ids = append(ids, result.ID)
+			}
+			if !slices.Equal(ids, row.want) {
+				t.Fatalf("GET %s answers result IDs %v, want %v", path, ids, row.want)
+			}
+		})
 	}
 }
 

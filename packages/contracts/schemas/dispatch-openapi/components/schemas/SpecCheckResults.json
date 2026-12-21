@@ -8,17 +8,10 @@
         "array",
         "null"
       ]
-    },
-    "run_reads": {
-      "items": {
-        "$ref": "#/components/schemas/SpecCheckRunRead"
-      },
-      "type": "array"
     }
   },
   "required": [
-    "results",
-    "run_reads"
+    "results"
   ],
   "type": "object"
 }

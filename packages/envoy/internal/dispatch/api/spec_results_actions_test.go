@@ -300,6 +300,7 @@ func newActionsResultsRig(t *testing.T) *actionsResultsRig {
 		t.Fatalf("set %s's default repository to %s: status=%d body=%s", actionsProject, actionsRepository, set.Code, set.Body.String())
 	}
 	github := rig.github
+	github.pullHeadSHA, github.pullHeadRepoID = actionsPullHead, specGitHubRepositoryID
 	for id, run := range map[int64]specCheckRunAnswer{
 		actionsOwnCheckRun:           {name: "go-checks", headSHA: actionsPullHead},
 		actionsCalledCheckRun:        {name: "envoy-go / envoy-go (leg 3)", headSHA: actionsPullHead},
@@ -717,6 +718,17 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			says: "GitHub did not answer the read of the repository " + actionsRepository},
 		{name: "a result for the merge commit the pull request's run tested", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
 			check: actionsGoChecksCheck, commit: actionsMergeCommit, status: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
+		{name: "a pull request from a fork in the project's workflow", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.pullHeadRepoID = specGitHubRepositoryID + 1 },
+			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS",
+			says: "whose head is in a fork"},
+		{name: "a pull request whose head repository GitHub did not identify", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.pullHeadRepoID = 0 },
+			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusServiceUnavailable, code: "CHECK_RUN_UNREADABLE"},
+		{name: "a pull request whose workflow attempt names another head", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.pullHeadSHA = actionsOtherCommit },
+			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS",
+			says: "different pull request heads"},
 		{name: "a merge queue's check run of another commit than the token's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){queueRun, set("check_run_id", strconv.Itoa(actionsQueueStrayCheckRun))},
 			check:   actionsGoChecksCheck, commit: actionsOtherCommit, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS"},

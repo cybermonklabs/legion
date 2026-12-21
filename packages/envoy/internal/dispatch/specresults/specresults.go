@@ -7,11 +7,8 @@
 // whether a run's repository is its project's default repository (IsProjectsDefaultRepository);
 // what a result keeps of what the job observed (CutObserved); the one writer of
 // spec_check_results (Insert), which writes each result with the recorder its row names, and its
-// read (Results); and the read of spec_check_run_reads, the record of the CI-results runs Dispatch
-// read with its own GitHub App, which nothing writes now (ReadsAt, reads.go). The results route,
-// POST /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a CI
-// job's result by it. Each result is a new row of spec_check_results, which nothing updates or
-// deletes.
+// read (Results). The results route (package api's spec_results.go) judges and writes a CI job's
+// result by it. Each result is a new row of spec_check_results, which nothing updates or deletes.
 package specresults
 
 import (
@@ -220,6 +217,16 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 		}
 		return reader.github.CheckRun(ctx, token, reader.owner, reader.name, id)
 	})
+}
+
+// ActionsPullRequestHead reads the head repository of the exact workflow attempt. The token's
+// repository claim names the base repository, even for a pull request from a fork.
+func (c *Reads) ActionsPullRequestHead(ctx context.Context, reader *Repository, workflow string, run, attempt int64) (githubapp.ActionsPullRequestHead, error) {
+	token, err := reader.installationToken(ctx)
+	if err != nil {
+		return githubapp.ActionsPullRequestHead{}, err
+	}
+	return reader.github.ActionsRunPullRequestHead(ctx, token, reader.owner, reader.name, workflow, run, attempt)
 }
 
 // DefaultBranch is the name of the default branch of reader's repository: the process's answer

@@ -3,7 +3,6 @@
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
 ("The `dispatch` command") describes.
-The jobs of `ci.yaml` that run their Go tests natively, `envoy-go` and `envoy-go-race-docs`, report through `.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that names the job ("A job's own GitHub Actions token", below).
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -121,14 +120,7 @@ the `[` of every `##[` as `\x5b`, or as `\u005b` inside JSON, so no such text st
 own or names a workflow command. A refusal that starts with `::` has that first `:` written as
 `\x3a`.
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
-results, one line each, newest first, or the stored results array as JSON with `--json`. With
-`--reads` (and no `--check`) it prints instead each read an earlier Dispatch recorded of a
-CI-results run of the project at that commit, newest first: the run and its attempt, its workflow
-file and event, the outcome, with a refusal's code and reason or a recorded read's count of
-results, and the time of the read, or one line that says no read is recorded; with `--json` it
-prints the `run_reads` array as JSON (or a one-line notice when an older Dispatch build answered no
-`run_reads`, in text and with `--json` alike). Dispatch reads no run itself now, so it records no
-new read.
+results, one line each, newest first, or the stored results array as JSON with `--json`.
 `dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
 `dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
 `\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
@@ -140,20 +132,18 @@ print by the rule in JSON's escapes (`printableJson`).
 
 ## A job's own GitHub Actions token
 
-`.github/actions/dispatch-results`, the last step of a job, asks GitHub for the job's own OIDC
-token, for the audience Dispatch's results route takes
-(Dispatch's resolved canonical URL or a `DISPATCH_SERVED_ORIGINS` entry, never a
-`DISPATCH_FORMER_ORIGINS` entry), and gives it to each
-`dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
-presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
-`merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
-`head_sha` the result's
-commit, and to the checks whose job that check run's name maps to.
-In this repository the legs of `ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64` run it
-as their last step, on the spec reports their evidence step writes
-(`.github/scripts/leg-evidence.sh`), one file for each Bazel label the leg's runs hold.
-A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
-The action's own description says what it reads and when it joins no network and writes nothing.
+The `dispatch-results` action asks GitHub for the job's OpenID Connect (OIDC) token.
+The audience must be Dispatch's canonical URL or an entry in `DISPATCH_SERVED_ORIGINS`.
+For spec checks, `ci-report` passes the token to `dispatch result --project` as `DISPATCH_RESULTS_TOKEN`, and the command presents it as a bearer credential.
+
+The `test-arm64` and `test-x86_64` legs of `ci.yaml` send spec check results to `POST /api/v1/projects/{key}/results`.
+Dispatch accepts `pull_request`, `merge_group`, `schedule` and the merge bot's staging pushes (`refs/heads/automation/merge-bot/*`).
+The token identifies the repository, workflow, run, attempt and check run.
+Dispatch takes the result's commit from the check run and matches its name to the job listed by the spec check.
+For a pull request, the base must be the default branch, and GitHub's record of that run attempt must confirm the same head commit in the project's default repository.
+
+`ci-report` sends the Bazel test legs' target results to `POST /api/v2/projects/{key}/ci-targets` and the pull request's `selection-report` sends its selection snapshot to `POST /api/v2/projects/{key}/ci-selections`.
+These are separate from the spec check results. If a deployment does not serve the corresponding route yet, the reporter records `not_reported`; nothing was stored.
 
 ## The Go producer and the broker's grant
 
@@ -207,9 +197,8 @@ The broker needs its result-workflow entry, the existing airlock proxy and certi
 
 The profile is a name and a proxy block and nothing else: the broker refuses a profiles file whose profile of kind `dpop` sets a `source`, `tier`, `requesters`, `maxGrant`, `github` or `google`.
 The allow list names a `POST` under `/api/v1/projects/` and one under `/api/v1/issues/`, as the local stack's profile (`test/ci-results-stack.ts`) and the broker's tests do.
-Dispatch's results list names one route, `POST /api/v1/projects/{key}/results`, though a proxy prefix also matches other routes such as `POST /api/v1/projects/{key}/artifacts`.
-Dispatch answers a results token `403 RESULTS_ONLY_TOKEN` outside the results list (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`) and the caller-introspection routes, currently `GET /api/v2/openapi`.
-The proxy allow list bounds where the placeholder goes; Dispatch decides which of those requests the token may make.
+Dispatch's results list names `POST /api/v1/projects/{key}/results`, even though the proxy prefix also matches other routes such as `POST /api/v1/projects/{key}/artifacts`.
+Dispatch, not the proxy, decides which requests the token may make.
 
 The proxy block carries the placeholder only in `Authorization`, and the proxy sends only the requests its allow list names. Every broker with a profiles file checks the profile at start, whether or not it has result-workflow entries, since every broker with an airlock port serves every minted grant of its database: its proxy block is of kind `dpop`, and, as every `dpop` block, it binds one exact host (Dispatch's, with no `*.` name, since the run's token and a proof of the pod's key go to every host the block binds) that an entry of `BROKER_PROXY_PRIVATE_UPSTREAM` names, has a non-empty allow list none of whose entries names every path (the path prefix `""` or `/`), has `Authorization` as its one header, and no proxy block of another kind binds that host; each entry of `BROKER_PROXY_PRIVATE_UPSTREAM` names the host of a `dpop` block. A broker with a result-workflow entry and no such profile refuses to start too. `envoy-broker profiles check <file> --private-upstream '<host>=<url> ...' --cluster-ranges <CIDR prefixes>` runs the same check on the file, and the start's check of each destination's address, given the broker's values of `BROKER_PROXY_PRIVATE_UPSTREAM` and `BROKER_AIRLOCK_CLUSTER_RANGES`; a destination whose address the start refuses exits 2, as a value the setting does not take. A deployment's pull-request check of its profiles file passes both values as the deployment renders them for its broker: without `--cluster-ranges`, an address outside the private ranges, which only those ranges can admit, is reported as not judged rather than refused. Each result grant records the profile and the destination it was made under, and a broker of another profile or destination refuses the grant's writes, so the brokers that share one database need the same profile and the same destination. The profile does not grant a project or choose a run: the broker derives those from the verified GitHub identity and its result-workflow entry. A workflow authorized only for ordinary credentials cannot obtain a placeholder through this endpoint. Use HTTPS outside the isolated loopback test environment.
 
@@ -219,10 +208,9 @@ A failure to prove the job, trade its token or obtain the required scope runs no
 
 `stored.attestation` is a bare, unsigned in-toto Statement v1 (`https://in-toto.io/Statement/v1`) with predicate type `https://github.com/cybermonklabs/legion/attestations/spec-check-result/v1` (`specresults.go` in `packages/envoy/internal/dispatch/specresults`). The statement is the immutable result row in a standard envelope, not a claim of cryptographic signing. A later DSSE envelope would have to sign exactly this stored statement.
 
-Dispatch derives the subject SHA, project, workflow, job, check run and run attempt from what GitHub and the broker authenticated. A request cannot substitute another commit or job. The recorder is the authenticated workflow run and session, **not** the person named in the broker's configuration; that person did not run the job and is not attributed as its recorder. A result Dispatch wrote from its own read of a run (above) names that read as its recorder instead: the session `dispatch:ci-results-read`, the principal of the run's workflow, and `recorder.read`, the run's `repository`, its `run_id` and the `attempt` read, which no result of the command carries. Each accepted invocation appends a result. Retries of the same keyed write do not append it twice.
+The verified token identifies the run and its workflow. Dispatch checks the project and obtains the check run and its commit from GitHub, so the request cannot substitute another commit or job. The stored recorder identifies the workflow, not a person. With a broker token, the recorder takes its session and principal from that token; with the job's own GitHub Actions token, both come from the verified repository and job workflow. Historical imported results retain `recorder.read` (the repository, run ID and attempt). Retrying a write under the same idempotency key does not add another result.
 
-A results-only credential can also call caller-introspection routes, but it cannot read stored results.
-A normal session can read the stored results, but cannot write one.
+Neither kind of results credential can read stored results. A normal session can read them but cannot write one. The public OpenAPI document can be read without a credential; it does not authenticate a job's GitHub Actions token.
 
 ## Real local verification
 

@@ -29,9 +29,12 @@ A job with `permissions: id-token: write` asks GitHub for its token under one of
 A JWT-shaped bearer whose `iss`, read before anything is verified, is GitHub Actions' issuer `https://token.actions.githubusercontent.com` is sent to its verifier, before the service-account verifier above sees it, on every request but a `/api/v2` one; every other JWT-shaped bearer, and such a bearer under `/api/v2`, goes to the service-account verifier where one is set, and is read as a personal token where none is.
 The verifier is `internal/oidc`'s (`oidc.GitHubActionsIssuer`, `actionsTokenVerifier`): it reads GitHub's discovery document and keys on the first such token, nothing at boot, and checks the token's signature once against those shared keys, its issuer, one configured audience and its expiry.
 The audience list comes only from the resolved configuration, never from a request's Host or a token.
-A token it takes is a results-only credential that names no person, no session and no project and carries the run its verified claims name (`model.Credential.Actions`): each claim set, `sha` and `job_workflow_sha` 40 lowercase hex digits, and `run_id`, `run_attempt` and `check_run_id` positive decimal numbers, read at any ref, `refs/pull/<n>/merge` as well as a branch.
+A verified token identifies a GitHub Actions run, not a person, session or project (`model.Credential.Actions`).
+The `sha`, `workflow_sha` and `job_workflow_sha` claims must be full Git commit IDs: 40 lowercase hexadecimal digits, or 64 for a SHA-256 repository.
+The `run_id`, `run_attempt`, `check_run_id`, `repository_id` and `repository_owner_id` claims must be positive decimal strings without leading zeros and fit in a signed 64-bit integer.
+Workflow refs can name branches or pull request merge refs such as `refs/pull/<n>/merge`.
 Every other route under `/api/v1`, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN`, and the access log names its caller `actions-token` `ci-run:<repository>#<check run>`.
-Its refusal's message names the results route and, of the caller-introspection routes, only the public ones, which read no credential: under `/api/v2` the token is read as any other JWT-shaped bearer (above), so the service-account verifier answers it `401 OIDC_TOKEN_INVALID`, and unlike a broker's results token ([Results tokens](#results-tokens)) it reaches no caller-introspection route that takes a credential.
+The refusal lists the results route and public caller-introspection routes. Public routes such as `GET /api/v2/openapi` do not authenticate this token. Dispatch does not recognize it as a GitHub Actions credential on `/api/v2`.
 Each refusal of the token is its own code and none repeats it: `401 ACTIONS_TOKEN_AUDIENCE` (minted for another audience), `401 ACTIONS_TOKEN_EXPIRED`, `401 ACTIONS_TOKEN_INVALID` (any other fault, a signature GitHub's keys do not verify named by its class, or a claim of the run not in its form named by the claim) and `503 ACTIONS_ISSUER_UNAVAILABLE` (GitHub's keys could not be read, so the token was never judged).
 With no canonical URL or served origin, Dispatch takes no such token, and the results route takes the secrets broker's results token alone.
 
@@ -317,7 +320,7 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 ## Caller introspection
 
-A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
+A caller-introspection route tells a caller what its credential may do. Its `CallerIntrospection` declaration exempts it from limits that normally restrict a credential to other routes; it does not add support for a credential type.
 `refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a delegated token, a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.

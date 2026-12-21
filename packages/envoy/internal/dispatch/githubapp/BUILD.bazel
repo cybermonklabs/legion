@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubapp",
     srcs = [
+        "actions_job.go",
         "artifact.go",
         "cancel_client.go",
         "check_run.go",

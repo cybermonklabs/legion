@@ -1,14 +1,5 @@
 package api
 
-// actions_token.go is the credential of a CI job's own GitHub Actions OIDC token, the token a job
-// with `permissions: id-token: write` asks GitHub for. Deps.ActionsTokens checks it, GitHub's
-// issuer and keys, Dispatch's audience and the token's expiry, in the one place Dispatch checks an
-// OIDC token (internal/oidc); what is here is the refusal of a token it does not take and the
-// reading of the run the token names. The credential is results-only
-// (model.Credential.ResultsOnly), so the limited-token gate holds it to the routes that state
-// ResultsScope (refuseLimitedToken), and the results route holds a result it writes to the run
-// (recordActionsTokenResult).
-
 import (
 	"errors"
 	"fmt"
@@ -23,13 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// actionsTokenClaims are the claims of a GitHub Actions OIDC token the results route reads, as
-// GitHub names them: workflow_ref is the workflow file the run entered through, at the commit
-// workflow_sha, and job_workflow_ref the file the job is written in, at job_workflow_sha, which
-// differ for a job of a called workflow; base_ref is the base branch of the pull request of a
-// pull_request or pull_request_target run, and empty on a merge_group and a schedule run;
-// repository_id and repository_owner_id are GitHub's ids of the run's repository and of its owner.
-// Every one is a string, the run's five numbers among them, as GitHub writes them.
+// GitHub sends all these claims as strings, including numeric IDs. A reusable workflow's
+// job_workflow_ref and job_workflow_sha can differ from the caller's workflow_ref and workflow_sha.
 type actionsTokenClaims struct {
 	Repository        string `json:"repository"`
 	RepositoryID      string `json:"repository_id"`
@@ -48,23 +34,7 @@ type actionsTokenClaims struct {
 	CheckRunID        string `json:"check_run_id"`
 }
 
-// actionsTokenActor authenticates a JWT-shaped bearer whose iss names GitHub Actions' issuer
-// (credentialOf) as a CI job's own GitHub Actions token: Deps.ActionsTokens verifies it, and
-// actionsRunOf reads the run from the claims it verified. The actor names no person, no session,
-// no service and no project: its credential is results-only and carries the run
-// (model.Credential.Actions), which is all the results route takes a result's writer from. Each
-// refusal is its own code, and none repeats the token or a claim of it:
-//
-//   - 401 ACTIONS_TOKEN_AUDIENCE: GitHub minted the token for another audience than Dispatch's.
-//   - 401 ACTIONS_TOKEN_EXPIRED: the token's exp has passed.
-//   - 401 ACTIONS_TOKEN_INVALID: any other fault the verifier finds, a signature GitHub's keys do
-//     not verify among them, named by its class (oidc.Reason), or a claim of the run that is not
-//     in GitHub's form, named by the claim.
-//   - 503 ACTIONS_ISSUER_UNAVAILABLE: GitHub's discovery document or keys could not be read, so
-//     the token was never judged, for the reason OIDC_ISSUER_UNAVAILABLE is a 503.
-//
-// A token of another issuer, and any token of a /api/v2 request, never reaches here: credentialOf
-// sends it to the service-token verifier, or takes it for a personal token.
+// Do not log the token or the verifier's raw error: either can expose unverified claims.
 func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	var claims actionsTokenClaims
 	_, err := s.deps.ActionsTokens.VerifyClaims(r.Context(), token, &claims)
@@ -94,18 +64,8 @@ func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, 
 	return model.Actor{Credential: &model.Credential{ResultsOnly: true, Actions: &run}}, false, nil
 }
 
-// actionsRunOf reads claims whole as the run a GitHub Actions token names (model.ActionsRun), or
-// refuses them naming the claim that is not in its form, as "<claim> claim is not <form>": the
-// repository, the workflow_ref, the job_workflow_ref, the ref, the event and the runner
-// environment set; each commit a whole Git commit ID; and the run, the attempt, the check run,
-// the repository's id and its owner's id each a positive decimal number a signed 64-bit integer holds,
-// with no sign and no leading zero, as GitHub writes them. These are the forms oauthwire.ParseCIRun
-// holds a broker's run to, but for the job_workflow_ref, which it takes only at a branch
-// (oauthwire.JobWorkflowPath): a pull request's run names refs/pull/<n>/merge, and the results
-// route reads both workflow refs at the run's own ref, whatever kind of ref that is. The base_ref
-// has no form to refuse: GitHub writes it on a pull_request and a pull_request_target run and
-// leaves it empty on a merge_group run and a schedule run, and the results route holds a pull
-// request's base to the repository's default branch, so it is taken as it is, empty included.
+// Unlike the broker's branch-only workflow refs, a job's own token can name refs/pull/<n>/merge.
+// The result route checks base_ref against the default branch only for pull requests.
 func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", claims.Repository}, {"workflow_ref", claims.WorkflowRef}, {"job_workflow_ref", claims.JobWorkflowRef},

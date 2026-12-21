@@ -21,8 +21,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -56,13 +54,9 @@ type specCheckResultsQuery struct {
 	Check string `query:"check"`
 }
 
-// specCheckResults is the body GET /api/v1/projects/{key}/results answers: the results of the
-// project at the commit, and beside them every read Dispatch recorded of a CI-results run of the
-// project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results. Nothing
-// records such a read now; run_reads stays for the clients that read it (specresults' reads.go).
+// specCheckResults is the results GET /api/v1/projects/{key}/results answers.
 type specCheckResults struct {
-	Results  []model.SpecCheckResult  `json:"results"`
-	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
+	Results []model.SpecCheckResult `json:"results"`
 }
 
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. The credential is a results token
@@ -165,21 +159,11 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// actionsResultEvents are the events every run of ci.yaml of which a GitHub Actions token writes
-// the results of: a pull request's, a merge queue's and a scheduled run. A push is not among them:
-// actionsResultRun admits a push only on the merge bot's staging branches, so a reader of the run's
-// event asks actionsResultRun, never this list.
 var actionsResultEvents = []string{"pull_request", "merge_group", "schedule"}
 
-// actionsResultRuns names the runs actionsResultRun admits, as each refusal of another says.
 const actionsResultRuns = "a pull_request, merge_group or schedule run, or a push run of the merge bot's staging branches (refs/heads/" + mergeBotStagingBranches + "*)"
 
-// actionsResultRun reports whether token's run is one whose results a GitHub Actions token
-// writes: a pull_request, merge_group or schedule run, or a push of one of the merge bot's
-// staging branches, automation/merge-bot/<staging>/<n>. ci.yaml runs on a push of those branches
-// alone (its `on: push: branches`), and the bot pushes each staging to test the group it holds, as
-// a merge group's run tests the queue's group; a push of any other ref, main's among them, is no
-// run the route takes.
+// A staging push tests the merge bot's candidate group, just as a merge_group tests the queue's.
 func actionsResultRun(token model.ActionsRun) bool {
 	if token.EventName == "push" {
 		return strings.HasPrefix(token.Ref, "refs/heads/"+mergeBotStagingBranches)
@@ -187,62 +171,10 @@ func actionsResultRun(token model.ActionsRun) bool {
 	return slices.Contains(actionsResultEvents, token.EventName)
 }
 
-// actionsResultWorkflow is the workflow file whose runs a GitHub Actions token writes the results
-// of (actionsResultRun), the token's workflow_ref: the file its run entered through.
 const actionsResultWorkflow = ".github/workflows/ci.yaml"
 
-// recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
-// of run wrote. The checks run in this order, each refusal its own code:
-//
-//   - the run is a pull_request, merge_group or schedule run, or a push run of the merge bot's
-//     staging branches (actionsResultRun; 403 RUN_EVENT_REFUSED, a push of another ref among
-//     them);
-//   - its workflow_ref is the repository's ci.yaml and its job_workflow_ref a workflow file of the
-//     repository, both at the run's own ref (403 WORKFLOW_NOT_CI), so a job of a file ci.yaml
-//     calls at the run's ref is admitted, and the path of the job's file is read here, never
-//     taken as a branch's (oauthwire.WorkflowPath, not JobWorkflowPath);
-//   - the run's repository is the project's default repository (403 REPOSITORY_NOT_THE_PROJECTS),
-//     and the token's repository_id and repository_owner_id are the ids Dispatch recorded of that
-//     repository and its owner (403 REPOSITORY_ID_NOT_THE_PROJECTS naming both ids): recorded when
-//     a person set the default, or, for a project with none, by Dispatch's fill at boot and every
-//     interval after, read through its own GitHub App and checked against the ids Dispatch
-//     recorded for that name before (RunDefaultRepositoryIDsFill). The route never reads GitHub for
-//     them, and a token's claims never supply them. 409 DEFAULT_REPOSITORY_IDS_NOT_RECORDED where
-//     Dispatch has no App, or the fill recorded a refusal (an id that disagrees), naming the set
-//     that records them by hand; 503 REPOSITORY_IDS_UNREADABLE where the fill has not read them
-//     yet, as while GitHub does not answer or refuses the App the repository
-//     (defaultRepositoryIDsRefusal).
-//     So a repository another account registers under a name Dispatch has seen with another id
-//     writes no result, and once recorded the ids are never read again; a name Dispatch never saw
-//     is taken as GitHub names it at the fill (project_default_repository.go);
-//   - on pull_request, the token's base_ref is the repository's default branch, which Dispatch
-//     reads of GitHub (403 PULL_REQUEST_BASE_NOT_DEFAULT, an empty base_ref among them; 403
-//     DEFAULT_BRANCH_NOT_SHOWN or 503 DEFAULT_BRANCH_UNREADABLE where GitHub refuses that read or
-//     does not answer it): a run of a pull request into another branch tests its head merged into
-//     code the default branch does not hold, and its check run's head_sha can be the head of
-//     another pull request, so its result would stand at a commit whose own code it did not test.
-//     This comes before the check run's read, since it needs only the token and the repository;
-//   - GitHub names the token's check run, whose head_sha is the result's commit: the input's
-//     commit is that head_sha (403 COMMIT_NOT_THE_CHECK_RUNS), and on merge_group, schedule and
-//     push that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A pull request's run
-//     tested its merge commit, the token's sha, and GitHub names the pull request's head as the
-//     check run's head_sha. GitHub's answer of a check run always names a whole commit
-//     (githubapp.Client.CheckRun refuses one that does not);
-//   - the graph logic takes the files at that commit, and they hold the check;
-//   - the check run's name maps to a job of the file the job ran, read at the token's
-//     job_workflow_sha (checkrunjob.JobOf, which checkrunjob.LegOf reads the leg from too; 409
-//     WORKFLOW_NOT_SHOWN or 503 WORKFLOW_UNREADABLE for the file's read): 409 CHECK_RUN_TWO_JOBS
-//     where the name reads two ways, two of its candidates giving two outcomes, else the one
-//     outcome that every candidate a job can make gives, by the rule for one candidate: 409
-//     CHECK_RUN_JOB_NAME_SHARED where the job name it would map to is the job name of two jobs of
-//     the file, a matrix job one of them, else 409 CHECK_RUN_TWO_JOBS where two or more jobs of the
-//     file can make it, else 409 CHECK_RUN_NO_JOB, each with the function's reason; and that job
-//     is the check's test.job (409 CHECK_NOT_THIS_JOBS).
-//
-// The row is written as a results token's is: the run, the attempt and the check run from the
-// token, the commit the check run's head_sha, and as recorder the session and the principal a
-// results token of the job's workflow file writes under, ci-results:<repository>/<path> and
-// oauthwire.ResultPrincipal. Its keys are the run's (requestKeyLogin).
+// Pull request jobs test a merge commit, but their results belong to the pull request head.
+// The check run and its exact workflow attempt must agree on that head before we record it.
 func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request, token model.ActionsRun, input specCheckResultInput) {
 	if !actionsResultRun(token) {
 		writeError(w, r, apicode.RunEventRefused, fmt.Sprintf(
@@ -315,6 +247,24 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
 		return
+	}
+	if token.EventName == "pull_request" {
+		head, err := s.specReads.ActionsPullRequestHead(ctx, reader, actionsResultWorkflow, token.ID, token.Attempt)
+		if err != nil {
+			s.writeHandlerError(w, r, githubReadRefusal(err, "the verified workflow attempt",
+				"which identifies the pull request's head repository", apicode.CheckRunNotShown, apicode.CheckRunUnreadable))
+			return
+		}
+		if head.Commit != checkRun.HeadSHA {
+			writeError(w, r, apicode.CheckRunNotTheRuns,
+				"the verified workflow attempt and its check run name different pull request heads")
+			return
+		}
+		if head.RepositoryID != recorded.ID {
+			writeError(w, r, apicode.RepositoryNotTheProjects,
+				"a run of a pull request whose head is in a fork cannot report for the project's repository")
+			return
+		}
 	}
 	// The result's commit is its check run's, which for a pull request's run is the pull request's
 	// head and not the merge commit the run tested (the token's sha).
@@ -518,10 +468,8 @@ func jobRefusal(err error) error {
 }
 
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
-// at ?commit=, of ?check= alone when it is given, newest first by record number, and every read
-// Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says
-// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
-// neither a results write nor a caller-introspection route.
+// at ?commit=, of ?check= alone when it is given, newest first by record number. A results token
+// never reaches this read (refuseLimitedToken): it is neither a write nor a caller-introspection route.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -532,31 +480,10 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
 		return
 	}
-	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
+	results, err := specresults.Results(r.Context(), s.deps.Store.Pool, r.PathValue("key"), commit, check)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
-}
-
-// readSpecCheckResults is the answer of GET /api/v1/projects/{key}/results for project at commit:
-// the stored results (specresults.Results), of check alone when it is not empty, and the recorded
-// reads of the project's runs at commit (specresults.ReadsAt), each newest first, both read in one
-// read-only transaction at one snapshot.
-func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	results, err := specresults.Results(ctx, tx, project, commit, check)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
+	WriteJSON(w, http.StatusOK, specCheckResults{Results: results})
 }

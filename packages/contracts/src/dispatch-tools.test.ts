@@ -894,12 +894,6 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(project).success).toBe(true);
     expect(schema.safeParse({ project: "ACME", commit: project.commit }).success).toBe(true);
-    expect(schema.safeParse({ project: "ACME", commit: project.commit, reads: true }).success).toBe(
-      true
-    );
-    expect(
-      schema.safeParse({ project: "ACME", commit: project.commit, reads: true, json: true }).success
-    ).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
@@ -907,39 +901,32 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
     const owner =
-      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit.";
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
     const missingCommit =
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
+      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results it prints.";
     expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
-    expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
-      "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
+      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
     expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1" })).toEqual([
       "With issue, the read takes at, brief, as_of and json alone, and this call also carries commit, check.",
     ]);
-    const readsWithCheck = refusal({ ...project, reads: true });
-    expect(readsWithCheck).toHaveLength(1);
-    expect(readsWithCheck?.[0]).toContain("--reads");
-    expect(readsWithCheck?.[0]).toContain("--check");
     expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
       false
     );
     expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
-    expect(schema.safeParse({ issue: "DSP-1", reads: true, json: true }).success).toBe(false);
     const issueWithProjectFields = {
       issue: "DSP-1",
       commit: project.commit,
       check: "p-1",
-      reads: true,
     };
     const problems = refusal({ ...issueWithProjectFields, json: true });
     expect(problems).toEqual(refusal(issueWithProjectFields));
-    for (const field of ["at", "brief", "as_of", "json", "commit", "check", "reads"]) {
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
       expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
     }
   });

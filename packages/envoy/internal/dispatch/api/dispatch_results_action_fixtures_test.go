@@ -362,6 +362,7 @@ func (s *resultsActionSuite) newRig(t *testing.T) (*actionsResultsRig, string) {
 	rig := newActionsResultsRig(t)
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
+	rig.github.pullHeadSHA = s.repo.head
 	for id, run := range map[int64]specCheckRunAnswer{
 		resultsActionLegCheckRun:      {name: "envoy-go / envoy-go (leg 3)", headSHA: s.repo.queue},
 		resultsActionAloneCheckRun:    {name: "envoy-go / envoy-go (alone)", headSHA: s.repo.queue},

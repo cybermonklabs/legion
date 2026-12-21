@@ -1864,7 +1864,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       Response.json({ code, error }, { status: code === "COMMIT_NOT_THE_RUNS" ? 403 : 409 });
     /** `dispatch results --project` as a session runs it, once as its lines and once with
      *  --json, with Dispatch answering `answer`: its two outputs as one. */
-    const listing = async (answer: () => Response, extra: readonly string[] = []) => {
+    const listing = async (answer: () => Response) => {
       dispatchAnswer = answer;
       const session = {
         PATH: process.env.PATH,
@@ -1875,7 +1875,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         DISPATCH_SESSION_ID: "ses-results-listing",
         DISPATCH_TOKEN: fixtureSecret("session"),
       };
-      const argv = ["results", "--project", "ACME", "--commit", SPEC_COMMIT, ...extra];
+      const argv = ["results", "--project", "ACME", "--commit", SPEC_COMMIT];
       const text = await runJob(argv, session);
       const json = await runJob([...argv, "--json"], session);
       return {
@@ -2009,33 +2009,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
         "text",
         (value) =>
           listing(() => Response.json({ results: [storedSpecResult(44, "fail", value, 1)] })),
-      ],
-      [
-        // Each field of a read of a run it lists through --reads, a refusal's code and words among them.
-        "a listed read of a run, in the --reads listing and as --json",
-        "text",
-        (value) =>
-          listing(
-            () =>
-              Response.json({
-                results: [],
-                run_reads: [
-                  {
-                    repository: "example-org/example-repo",
-                    run_id: value,
-                    attempt: 1,
-                    workflow_path: value,
-                    event: value,
-                    outcome: "refused",
-                    reason_code: value,
-                    reason: value,
-                    results: 0,
-                    read_at: value,
-                  },
-                ],
-              }),
-            ["--reads"]
-          ),
       ],
     ];
     const defaults = { dispatchAnswer };

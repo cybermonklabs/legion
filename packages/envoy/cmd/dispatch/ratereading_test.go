@@ -1820,7 +1820,7 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/results/commits/") && strings.HasSuffix(r.URL.Path, "/pulls"):
 		_, _ = fmt.Fprint(w, `[]`)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && rest != "" && !strings.Contains(rest, "/"):
-		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": owner + "/" + name, "id": 4242})
+		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": owner + "/" + name, "id": 4242, "owner": map[string]int{"id": 1}})
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 		_, _ = fmt.Fprint(w, `{"data":null,"errors":[{"message":"the stand-in answers no query"}]}`)
 	default:
