@@ -3,7 +3,6 @@ package mergestate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 
@@ -93,7 +92,10 @@ func (b *Bound) Scan(ctx context.Context, filter string, visit func(string, []by
 	return kv.Scan(ctx, filter, visit)
 }
 
-// Open creates the merge-state bucket independently of CI observations' seven-day expiry.
+// Open creates the merge-state bucket independently of CI observations' seven-day expiry: with no
+// age, and a bucket the hub holds with one set back to none (bus.ClearKeyValueMaxAge). A client
+// with bus.StreamsOperatorMadeEnvVar set makes and changes neither: the topology table's row makes
+// the bucket.
 func Open(ctx context.Context, client Connection, replicas int) error {
 	_, err := bus.EnsureKeyValue(ctx, client.Connection(), client.JS(), &nats.KeyValueConfig{
 		Bucket: bus.MergeStateBucket, Replicas: replicas, Storage: nats.FileStorage,
@@ -101,14 +103,5 @@ func Open(ctx context.Context, client Connection, replicas int) error {
 	if err != nil {
 		return err
 	}
-	info, err := client.JS().StreamInfo("KV_"+bus.MergeStateBucket, nats.Context(ctx))
-	if err != nil {
-		return fmt.Errorf("read merge-state retention: %w", err)
-	}
-	if info.Config.MaxAge != 0 {
-		config := info.Config
-		config.MaxAge = 0
-		_, err = client.JS().UpdateStream(&config, nats.Context(ctx))
-	}
-	return err
+	return bus.ClearKeyValueMaxAge(ctx, client.Connection(), client.JS(), bus.MergeStateBucket)
 }

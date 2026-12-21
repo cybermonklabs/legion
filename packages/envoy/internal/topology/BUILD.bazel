@@ -33,6 +33,7 @@ go_test(
         "create_test.go",
         "export_test.go",
         "isolation_test.go",
+        "presence_row_test.go",
         "remake_delete_forced_order_test.go",
         "remake_forced_order_test.go",
         "remake_lagging_forced_order_test.go",

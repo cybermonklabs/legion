@@ -63,6 +63,10 @@ func (r APIRequester) RequestWithContext(ctx context.Context, subject string, da
 	return r.client.requestConfirmed(ctx, subject, data)
 }
 
+// StreamsOperatorMade reports whether c started with StreamsOperatorMadeEnvVar set, a start that
+// makes no store.
+func (c *Client) StreamsOperatorMade() bool { return c.operatorMade }
+
 // StartHangGuard is the start's hang guard of c, the bound of each step of a start that waits on
 // the cluster (WithStartHangGuard): 36 s in every deployed build.
 func (c *Client) StartHangGuard() time.Duration { return c.ownStartGuard() }
