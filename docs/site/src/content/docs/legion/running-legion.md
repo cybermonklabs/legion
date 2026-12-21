@@ -447,7 +447,7 @@ answer with zero use opens no window. The ledger accepts non-idle resets within 
 minutes of the first reset. The accepted reset schedules the next last-minute read.
 The daemon logs other non-idle resets as `github_rate_conflict`. That line includes the
 raw used count, limit and reset for `counter`, along with `program`, `process`, `app_id`,
-`installation_id` and the reason in `conflict`. Include these raw readings when finding
+`owner`, `installation_id` and the reason in `conflict`. Include these raw readings when finding
 an installation's peak use. Keep resets separate and do not add readings across processes.
 A paid core reply with a later reset also supplies the core tuple on the regular
 `github_rate_reading` line. That line omits `core_own`, because those calls belong to
@@ -1865,8 +1865,8 @@ place of the `default` line.
 
 Validate the file first. `legion config check` checks the configuration, environment and files
 without starting anything, running a key command or writing a file. It does not check the
-boot-only alert setting (`LEGION_ALERT_TOPIC`, [Alerts](#alerts)) or bind the optional GitHub
-quota listener:
+boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
+Daemon startup checks those settings and binds the quota port when enabled.
 
 ```sh
 legion config check --config legion.yaml
