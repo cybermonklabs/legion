@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -51,11 +52,11 @@ func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObse
 // fail (endingRecorder), and mountWebhook mounts it over the store itself again.
 func (h *harness) failWebhookWritesOf(check string) {
 	h.t.Helper()
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 func (h *harness) mountWebhook() {
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 // subscribeTo listens for the settlements of pull request number of the harness's repository.
@@ -854,6 +855,11 @@ func (h *harness) verifyRequestWrites(sub *nats.Subscription) int {
 	return writes
 }
 
+// assertRunningSuiteReads counts the requests GitHub received on each route. A head read is a
+// request GitHub answers, a conditional one included: the client sends the ETag of its URL's last
+// answer, and GitHub answers 304 only where that answer still stands (githubapp's
+// ConditionalReads), so the count is the reads the verify loop made. The named pull read, the
+// currentness evidence, sends no ETag at all.
 func (h *harness) assertRunningSuiteReads(whole, pulls int) {
 	h.t.Helper()
 	counts := h.github.byRoute()
@@ -868,10 +874,13 @@ func (h *harness) assertRunningSuiteReads(whole, pulls int) {
 		h.t.Errorf("GitHub received %d total requests, want %d: %v", got, want, counts)
 	}
 	for _, request := range h.github.received() {
-		if request.ifNoneMatch != "" {
-			h.t.Errorf("a running-suite read was conditional: %+v", request)
+		if request.route != pullRoute {
+			continue
 		}
-		if request.route == pullRoute && request.url != namedPullPath {
+		if request.ifNoneMatch != "" {
+			h.t.Errorf("a named pull read was conditional: %+v", request)
+		}
+		if request.url != namedPullPath {
 			h.t.Errorf("the named pull read used %s, want %s", request.url, namedPullPath)
 		}
 	}

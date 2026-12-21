@@ -6,6 +6,8 @@ bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun
 their test in a rules_itest service_test.
 """
 
+load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
+
 # The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
 # password ci, on the port svcinit assigned the service (`$${<label>}`), with no TLS.
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
@@ -90,13 +92,15 @@ SERVICES = {
     ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
     # is set: its endpoint; its master's and its filer's addresses in weed's own form,
-    # <host>:<port>.<gRPC port>, which one-collection.sh takes; its log, in svcinit's socket
-    # directory (bazel/seaweedfs:server writes it there); and the weed whose shell that script runs.
+    # <host>:<port>.<gRPC port>, which one-collection.sh takes; the -filer.collection the server
+    # started with, which that script grows; its log, in svcinit's socket directory
+    # (bazel/seaweedfs:server writes it there); and the weed whose shell that script runs.
     "seaweedfs": struct(
         label = "//bazel/seaweedfs:server",
         env = {
             "TESTS3_ENDPOINT": "http://127.0.0.1:$${@@//bazel/seaweedfs:server.s3}",
             "TESTS3_FILER": "127.0.0.1:$${@@//bazel/seaweedfs:server.filer}.$${@@//bazel/seaweedfs:server.filer_grpc}",
+            "TESTS3_FILER_COLLECTION": FILER_COLLECTION,
             "TESTS3_LOG": "$${SOCKET_DIR}/seaweedfs.log",
             "TESTS3_MASTER": "127.0.0.1:$${@@//bazel/seaweedfs:server.master}.$${@@//bazel/seaweedfs:server.master_grpc}",
             "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
@@ -120,13 +124,15 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs. No configuration passes them to every test: the Go, shell
-# and Bun macros add them to a test's env_inherit, every one for an external test and those of its
-# job_services for a service owner (job_service_urls), so a test whose result may be reused reads
-# no job's server.
+# The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
+# (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
+# together. No configuration passes them to every test: the Go, shell and Bun macros add them to a
+# test's env_inherit, every one for an external test and those of its job_services for a service
+# owner (job_service_urls), so a test whose result may be reused reads no job's server.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
+    "DISPATCH_TEST_SLOTS_DIR",
     "LEGION_E2E_PG_DSN",
     "LEGION_TEST_NATS_MONITOR_URL",
     "LEGION_TEST_NATS_URL",

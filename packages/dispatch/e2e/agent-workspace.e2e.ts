@@ -21,7 +21,14 @@ import {
   seedWorkspaceAgents,
   visitAgents,
 } from "./agent-workspace";
-import { agentRow, pollAgentListEvery, seedUnreadReply, setSessionStopped } from "./agents";
+import {
+  agentRow,
+  listedSession,
+  pollAgentListEvery,
+  seedUnreadReply,
+  setLiveSessions,
+  setSessionStopped,
+} from "./agents";
 import {
   createComment,
   createIssue,
@@ -32,6 +39,7 @@ import {
   putIssueState,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
@@ -1320,6 +1328,143 @@ test("a sidebar shown in another tab that takes away the focused right conversat
 });
 
 // @webkit: the focused-control removal clause of "The Playwright configuration": another tab's
+// sidebar removes the focused right composer while the populated left transcript stays mounted.
+// SLOW(>=2s): seed two isolated streams, wrap a draft in a populated split, then show another tab's sidebar.
+test("a wrapping draft keeps a populated transcript still when another tab removes the focused right pane @webkit", async ({
+  context,
+  page,
+}) => {
+  // Fresh IDs keep another row's replay and responder answers out of both panes.
+  const [first, second] = ["Workspace 1", "Workspace 2"].map((name) => ({
+    id: crypto.randomUUID(),
+    name,
+  }));
+  await setLiveSessions([first, second].map(({ id, name }) => listedSession(id, name)));
+  await putAgentState(first.id, { pinned: true });
+  await seedFocusTranscript(
+    first.id,
+    Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
+  );
+  await seedFocusTranscript(second.id, []);
+  const other = await context.newPage();
+  try {
+    await other.goto("/agents");
+    await page.goto(liveAddress(second));
+    const left = pane(page, "left");
+    const right = pane(page, "right");
+    const column = openColumn(page);
+    await expectPane(left, second);
+    await openAgentFromRail(page, first.id);
+    await expectPane(left, first);
+    await expectOrder(column, [second, first]);
+    await other.getByRole("button", { name: "Hide sidebar" }).click();
+    const showInOther = other.getByRole("button", { name: "Show sidebar" });
+    await expect(showInOther).toBeVisible();
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    await expect(right).toHaveCount(0);
+    const thread = left.getByTestId("agent-thread");
+    const turns = thread.locator("[data-message-id]");
+    await expect(turns).toHaveCount(40);
+    await expect(turns.last()).toContainText("Transcript turn 40.");
+    const input = composer(left);
+    await expect(input).toHaveValue("");
+    const draft = "Please keep this draft here while I finish reviewing the current changes.";
+    const draftFits = () =>
+      input.evaluate((node: HTMLTextAreaElement, text) => {
+        const style = getComputedStyle(node);
+        const measure = document.createElement("canvas").getContext("2d");
+        if (measure === null) throw new Error("no 2d canvas to measure the composer draft with");
+        measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const room =
+          node.clientWidth -
+          Number.parseFloat(style.paddingLeft) -
+          Number.parseFloat(style.paddingRight);
+        return measure.measureText(text).width <= room;
+      }, draft);
+    const retained = await thread.evaluateHandle((node) => node);
+    expect(await retained.evaluate((node) => node.isConnected)).toBe(true);
+
+    // Capture the window and retained scroll boxes, not a right-pane handle that will detach.
+    // Their baseline is read only after the split and its focus have settled.
+    const offsets = await scrollOffsets(page);
+    await openAtSide(column, second).click();
+    await expectPane(left, first);
+    await expectPane(right, second);
+    await expect(right.getByTestId("agent-thread").locator("[data-message-id]")).toHaveCount(0);
+    await expect(right.getByTestId("agent-thread-empty")).toBeVisible();
+    const area = page.getByTestId("agent-pane-area");
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThanOrEqual(804);
+    const widthBefore = await left.evaluate((node) => node.clientWidth);
+    const emptyHeight = await settledValue("the empty split composer's height", () =>
+      input.evaluate((node) => node.getBoundingClientRect().height)
+    );
+    await input.fill(draft);
+    await expect(input).toHaveValue(draft);
+    await expect.poll(draftFits, { message: "the draft must wrap in the split pane" }).toBe(false);
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBeGreaterThan(emptyHeight);
+    const box = composer(right);
+    await expect(box).toHaveValue("");
+    await box.focus();
+    await expect(box).toBeFocused();
+    await nextFrames(page);
+    await expect
+      .poll(() =>
+        thread.evaluate(
+          (node) =>
+            node.scrollHeight > node.clientHeight &&
+            node.scrollHeight - node.scrollTop - node.clientHeight < 8
+        )
+      )
+      .toBe(true);
+    expect(await settledScrollTop(thread)).toBeGreaterThan(0);
+    expect(
+      await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
+    ).toBe(true);
+    const before = await settledValue("the wrapping draft's retained scroll offsets", offsets);
+
+    await showInOther.click();
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    expect(await page.evaluate(() => window.innerWidth)).toBe(1300);
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeLessThan(804);
+    await expect(right).toHaveCount(0);
+    await expectPane(left, first);
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeGreaterThan(widthBefore);
+    await expect(input).toHaveValue(draft);
+    await expect
+      .poll(draftFits, { message: "the draft must fit on one line in the widened pane" })
+      .toBe(true);
+    expect(
+      await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
+    ).toBe(true);
+    await expect(turns).toHaveCount(40);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab removed the focused right pane beside the populated transcript and wrapping draft"
+    );
+
+    await input.fill("Short draft.");
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBe(emptyHeight);
+    await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBeGreaterThan(emptyHeight);
+    await input.fill("");
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBe(emptyHeight);
+  } finally {
+    await other.close();
+  }
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": another tab's
 // sidebar takes the focused right composer away; see the module doc of `components/focus-place.ts`.
 // SLOW(>=2s): seed a populated follower, remove the other pane through a sidebar preference, then resize a multiline draft.
 test("an empty composer keeps a populated transcript still when another tab removes the focused pane @webkit", async ({
@@ -1598,4 +1743,108 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
       `Phone help must omit ${label}`
     ).toHaveCount(0);
   }
+});
+
+// The Open agents sheet below `xl` is a modal dialog, so it stands with its backdrop over every
+// float of the page: with a change Dispatch refused pending, the status corner's Pending changes
+// is not the element drawn at its own centre while the sheet is open, at 1024 px and a phone's.
+// SLOW(>=2s): a change refused on the issues table, then the live view at two sizes.
+test("the Open agents sheet and its backdrop lie over the status corner below xl", async ({
+  page,
+}) => {
+  const refused = await seedRefusedMove();
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await routeFloats(page, refused.key);
+  await openWithFloats(page, refused.key, liveAddress(first));
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const problems: string[] = [];
+  for (const size of [
+    { width: 1024, height: 768 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(size);
+    await trigger.click();
+    await expect(sheet).toBeVisible();
+    const drawn = await settledValue(`what stands over Pending changes at ${size.width}px`, () =>
+      page.evaluate(() => {
+        const corner = document.querySelector('[data-testid="pending-writes"]');
+        if (corner === null) return "no Pending changes drawn";
+        const box = corner.getBoundingClientRect();
+        const top = document.elementFromPoint(
+          (box.left + box.right) / 2,
+          (box.top + box.bottom) / 2
+        );
+        return top !== null && corner.contains(top)
+          ? "Pending changes is drawn over the sheet"
+          : null;
+      })
+    );
+    if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+  }
+  expect(problems).toEqual([]);
+});
+
+// The row in hand while a reader drags one in the Open agents sheet is portalled to `body`, so it
+// must stand above the sheet it is dragged in, or the reader drags a row they cannot see. At
+// 1024 px and on a phone, with two agents open, a pointer lifts the second row by its handle and
+// holds it 40 px up: the row in hand is the element drawn at its own centre. It ignores the
+// pointer, so the row lets it take the hit test for that one read, which changes no painting;
+// the pointer then carries it back to where it was lifted and drops it, so the order stays.
+// SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
+test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const inHand = page.getByTestId("open-agent-drag-overlay");
+  const problems: string[] = [];
+  for (const size of [
+    { width: 1024, height: 768 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(size);
+    await trigger.click();
+    await expect(sheet).toBeVisible();
+    await expectOrder(sheet, [first, second]);
+    const start = await centerOf(rowHandle(sheet, second));
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(start.x, start.y - 40, { steps: 8 });
+      await expect(inHand).toBeVisible();
+      const drawn = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
+        inHand.evaluate((element) => {
+          if (!(element instanceof HTMLElement)) return "the row in hand is no element";
+          const box = element.getBoundingClientRect();
+          element.style.pointerEvents = "auto";
+          const top = document.elementFromPoint(
+            (box.left + box.right) / 2,
+            (box.top + box.bottom) / 2
+          );
+          element.style.pointerEvents = "";
+          return top !== null && element.contains(top)
+            ? null
+            : "the sheet is drawn over the row in hand";
+        })
+      );
+      if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
+      await page.mouse.move(start.x, start.y, { steps: 8 });
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(inHand).toHaveCount(0);
+    await expectOrder(sheet, [first, second]);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+  }
+  expect(problems).toEqual([]);
 });

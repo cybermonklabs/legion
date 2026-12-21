@@ -118,7 +118,7 @@
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
-#             holds LEGION_TEST_OMP (Oh My Pi has a linux-x64 build alone, and no other job
+#             holds LEGION_TEST_OMP (Oh My Pi's only Linux build is linux-x64, and no other job
 #             installed it before), the Oh My Pi build .omp-pin names,
 #             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
 #             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
@@ -136,9 +136,13 @@
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
-#             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
-#             leg, dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only
-#             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             evidence step converts to test2json events; for a part with a Go test, the Go
+#             SDK's test2json that conversion runs, so it runs no go command: built by Bazel as
+#             //bazel/go:test2json, copied to $RUNNER_TEMP/test2json and named in leg/test2json
+#             (a failed build is a warning that leaves no leg/test2json, and the evidence step
+#             then fails by name); and, in a test-x86_64 or test-browser leg,
+#             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
+#             browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
@@ -190,25 +194,27 @@
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
-#             which keeps the run's results, testlogs and its Go tests' test2json events (each
-#             executed result's file listed in the ledger's executed.jsonl), then the rest of the
-#             run's Go ledger, where the run has one: a copy of its BEP as bep.json, and
-#             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
-#             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
-#             service_test does, never a shell service_test. A run that started no bazel test (a
-#             validated empty part) has no ledger, and gets none. It validates no manifest, and
-#             exits with leg-evidence.sh's status.
+#             which keeps the run's results, testlogs, each failed action's stderr and its Go
+#             tests' test2json events (each executed result's file listed in the ledger's
+#             executed.jsonl), then the rest of the run's Go ledger, where the run has one: a copy
+#             of its BEP as bep.json, and go-targets.txt, the labels of leg/go-tests that the BEP
+#             configured, executed or reused: each go_test, and each wrapper whose data holds a
+#             ci-inner go_test, as a Go service_test does, never a shell service_test. A run that
+#             started no bazel test (a validated empty part) has no ledger, and gets none. It
+#             validates no manifest, and exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
-#             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
-#             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
-#             complete true overall and for every label of the part, so a FLAKY summary or any
-#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
-#             Where a daily pair is owed, it also judges the run from nothing the same way, and
-#             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
+#             <part> --action-logs leg/ordinary/action-stderr` over leg/ordinary/bep.json, which
+#             reads each failed build's log line from the stderr the evidence step kept, and reads
+#             its JSON, never its exit status alone (it exits 0 for PASS, FAIL and INCOMPLETE): the
+#             leg passes only on outcome PASS with complete true overall and for every label of the
+#             part, so a FLAKY summary or any failed attempt fails it. A non-empty part whose
+#             ordinary run left no BEP fails by name. Where a daily pair is owed, it also judges the
+#             run from nothing the same way, and requires leg/fresh/cache-hits.txt empty and the
+#             comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
@@ -383,6 +389,13 @@ validate_selection() {
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+  # The external tests that read the job's Postgres inherit this (bazel/go/services.bzl#JOB_URLS).
+  # Those tagged no-sandbox write it from outside the sandbox, so their test binaries share one test
+  # connection budget for that server rather than one each under their own TMPDIR; a sandboxed one
+  # could not, since the sandbox mounts the runner's home, which holds $RUNNER_TEMP, read-only.
+  if [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
+    export DISPATCH_TEST_SLOTS_DIR="$RUNNER_TEMP/dispatch-test-slots"
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -492,7 +505,7 @@ cmd_prepare() {
     build_envoy_stack "$stack"
   fi
   # env_inherit, not an attr query of the part: a timed service test inherits its service's
-  # variables. Oh My Pi has a linux-x64 build alone.
+  # variables. Oh My Pi's only Linux build is linux-x64.
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
@@ -509,12 +522,45 @@ cmd_prepare() {
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
+  # The part's Go tests, whose executed results the evidence step converts to test2json events,
+  # with the Go SDK's test2json this step builds for it.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
+  if [ -s "$legdir/go-tests" ]; then
+    prepare_test2json
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
+}
+
+# prepare_test2json: the Go SDK's test2json, //bazel/go:test2json (bazel/go/sdk_command.bzl), which
+# the remote cache serves, copied out of Bazel's output tree to $RUNNER_TEMP/test2json, and that
+# path recorded in leg/test2json, from which leg-evidence.sh runs it. The runner's
+# `go tool test2json` would build it into the job's Go build cache first: the SDK ships none. The
+# binary is bazel-bin/bazel/go/test2json, the file the rule declares under its own name; no cquery
+# reads it, since cquery takes test:ci's options and its run would discard the build's analysis.
+# A failure here is a warning and leaves no leg/test2json: the tests still run, and the evidence
+# step fails, naming leg/test2json, once it has a Go result to convert, as a failed conversion
+# failed it before. The copy replaces an earlier one (Bazel leaves its outputs read-only), so a
+# second prepare in one RUNNER_TEMP passes.
+prepare_test2json() {
+  local bin why=
+  rm -f -- "$legdir/test2json"
+  if ! bazel build --config=ci //bazel/go:test2json; then
+    why="building //bazel/go:test2json failed"
+  elif ! bin=$(bazel info --config=ci bazel-bin); then
+    why="reading bazel-bin for //bazel/go:test2json failed"
+  elif [ ! -x "$bin/bazel/go/test2json" ]; then
+    why="//bazel/go:test2json built no executable $bin/bazel/go/test2json"
+  elif ! cp -f -- "$bin/bazel/go/test2json" "$RUNNER_TEMP/test2json"; then
+    why="copying //bazel/go:test2json to $RUNNER_TEMP/test2json failed"
+  fi
+  if [ -n "$why" ]; then
+    echo "::warning::ci-leg: $job leg $leg: $why, so the evidence step fails when it has a Go result to convert" >&2
+    return 0
+  fi
+  printf '%s\n' "$RUNNER_TEMP/test2json" > "$legdir/test2json"
 }
 
 # holds <label>: true when the part holds the label.
@@ -1015,7 +1061,9 @@ report_ordinary_work() {
 }
 
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
-# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass.
+# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass. Each
+# failed build's log line comes from leg/<run>/action-stderr, where leg-evidence.sh kept each
+# failed action's stderr before a later Bazel command of the output base emptied it.
 judge() {
   local run=$1 requested=$2
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
@@ -1026,7 +1074,7 @@ judge() {
   fi
   local status=0
   bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
-    --requested "$requested" "$bep" > "$verdict" || status=$?
+    --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi

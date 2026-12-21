@@ -1,19 +1,3 @@
-// Package intake turns durable Envoy notifications and Go API observations into one transactional fact path.
-//
-// Hand-offs. The Envoy listener hands the Legion daemon every message for one of its agents that is
-// not running, in place of refusing or dropping it: a direct send to the agent's session, a publish
-// to its role, and a bus message on its agent topic that no listener delivers. It publishes each
-// one, wrapped as a Handoff, to the retained subject notifications.legion.<P>.agents.<session>
-// (listenerwire.LegionHandoffSubject), P the Legion project token role tokens carry
-// (claim.ProjectToken, not the Dispatch project key) and session the agent session the message is
-// for, with a JetStream message id derived from the envelope's dedupe key, so the copies two
-// listeners publish for one bus message collapse. The notification stream retains
-// notifications.legion.> (packages/envoy/internal/bus/stream.go), and the daemon reads every
-// hand-off of its project through one durable consumer on notifications.legion.<P>.agents.>
-// (OpenHandoffs), which hands each to the answer loop and acknowledges it only once the loop has
-// recorded it; one the loop keeps failing on is delivered again, given up and kept as an intake
-// message is (consumeHandoff). The same shape is the TypeScript contract's LegionAgentHandoffSchema
-// (packages/contracts/src/legion-handoff.ts).
 package intake
 
 import (
@@ -2289,8 +2273,20 @@ type GateRegistered struct {
 	RequestAsk              string
 	RequestWaitsOnAgent     bool
 	ReviewedBy              dispatch.Actor
-	Basis                   *record.GateBasis
-	ViewOf                  string
+	// OlderApproval is the person's approval of a version below the latest that a version-mode
+	// read found as the document's newest review (api's olderReview), or nil. Only a version-mode
+	// registration of a deployment that gates a step carries one, on a basis or with none,
+	// including a basis the workflow drops for a root out of the workflow; a hash-mode read
+	// carries its approval through ApprovedVersion (ReadApproval) instead. It is what the read
+	// found, not what the step keeps, which classify.KeptOlderApproval decides, also before the
+	// approval's live event arrives.
+	OlderApproval *record.PersonApproval
+	// OlderChanges is the mark of a person's changes request on a version below the latest,
+	// found as the newest review by that same read, or nil. A stored approval placed before it
+	// was answered by that request, so the step keeps none of it (classify.KeptOlderApproval).
+	OlderChanges *record.EventMark
+	Basis        *record.GateBasis
+	ViewOf       string
 	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
 	// hash-gate verdict, as DispatchArtifact's fields of the same names say: each nil or zero where
 	// the read found none.
@@ -2315,6 +2311,16 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step takes the newest plan its owner gave, or, where the issue's experiment's
 // group runs the project's default steps, passes it over. GivenBy is the claim of the architect
 // whose grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
+//
+// Adopting is the giver's tree where the record holds the issue in another tree and Dispatch's
+// parent chain of the issue reaches the giver's tree, as the route read it: an issue the giver's
+// release_children would adopt (workflow's AdoptionRefusal), such as a member of a parked tree a
+// person moved under the giver's tree. Its plan is given at generation 0 too, where it waits for
+// the first step of the issue's run in the giver's tree, which the release starts, so the plan is
+// given before that release as it is for an issue the daemon has not recorded. The workflow takes
+// it only while that release would adopt the issue and the plan would wait (workflow's
+// requestRefusal and waitsAtZero), and refuses it ISSUE_OUTSIDE_TREE otherwise. Adopting is ""
+// for every other give.
 //
 // The workflow judges the giver and the generation again in the fact's own transaction, since
 // the route read them before the fact lock: a giver that owns the issue no longer is refused
@@ -2345,14 +2351,15 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
 //
 // No release encodes a PlanGiven or reads one another release made: the route makes it and
-// applies it at once, in its own process (ApplyFact records its id alone), so Held changes
-// no fact a release before reads.
+// applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
+// change no fact a release before reads.
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
 	Held       HeldPlan
+	Adopting   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -2453,7 +2460,9 @@ type TaskJoined struct {
 
 func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
 
-// AttestationRead is a route-time GitHub comparison fenced again under the fact lock.
+// AttestationRead is a route-time GitHub comparison fenced again under the fact lock. Entry is the
+// entry of the completing role's run where its task stands, as the route read it, not the entry the
+// claim serves (HandoffComplete.Entry).
 type AttestationRead struct {
 	Task     string
 	Position int
@@ -2492,20 +2501,24 @@ type EnteredRequest interface {
 
 // Request is one architect's request on one issue as its route read it: Issue the issue the
 // request names, By the claim of the architect that made it, and Generation the issue's
-// generation the route read, 0 where it read no record of the issue, which only register_plan
-// takes (that plan waits at generation 0 for the issue's first step). Owners is the rule of who
-// owns the issue for the request, the one its route judges, and Operation the request's name, which
-// a refusal names.
+// generation the route read. Generation is 0 where the route read no record of the issue, or read
+// it recorded in another tree, which a release by the architect's tree (Adopting) would adopt.
+// Only register_plan takes 0: that plan waits at generation 0 for the issue's first step. Owners is
+// the rule of who owns the issue for the request, the one its route judges. Operation is the
+// request's name, which a refusal names. Adopting is that architect's tree, up to which the route
+// read the issue's Dispatch parent chain (PlanGiven.Adopting), and "" for every other request.
 type Request struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Owners     record.OwnerRule
 	Operation  string
+	Adopting   string
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan"}, true
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+		Adopting: f.Adopting}, true
 }
 
 func (f PlanGiven) StaleGeneration(now uint64) *Refusal {
@@ -2582,22 +2595,52 @@ func (f GateRegistered) StaleGeneration(now uint64) *Refusal {
 	return staleGeneration("GATE_STALE_GENERATION", "the registration", f.Issue, f.Generation, now, "Register the document again for the run that stands. This registration changed nothing.")
 }
 
-// CloseRoot is a tree root's architect ending its tree before the tree's first phase starts, with
-// the reason it gives: a human decided no change at the design gate, or the issue is moot. By and
-// Generation are the architect's claim and the root's generation its route read (api's
-// closeRoot), which the workflow judges again under the fact lock (ArchitectRequest).
+// CloseRoot is a tree root's architect ending its tree before any of its work ran, with the reason
+// it gives: a human decided no change at the design gate, the issue is moot, or a person decided to
+// end a root held before its first worker's turn. By and Generation are the architect's claim and
+// the root's generation its route read (api's closeRoot), which the workflow judges again under the
+// fact lock (ArchitectRequest). Held is what the route read on GitHub of the branches of a root it
+// found held (api's heldRootRead), which the workflow's judgement of a held root reads (workflow's
+// heldCloseRefusal); nil for a root the route did not find held.
 type CloseRoot struct {
 	Issue      string
 	Reason     string
 	By         claim.Token
 	Generation uint64
+	Held       *HeldRead
 }
+
+// HeldRead is GitHub's answer on each branch of a held root (record.IssueBranches), in that order,
+// as the close_root route read it before it wrote anything.
+type HeldRead struct {
+	Branches []BranchRead
+}
+
+// BranchRead is one branch as GitHub showed it: the commits it holds that the issue's default
+// branch lacks (githubrest.Comparison.AheadBy, 0 for a branch GitHub does not hold), and the number
+// of each open pull request on it (githubrest.Client.OpenPullRequestsOn).
+type BranchRead struct {
+	Branch           string
+	Ahead            int
+	OpenPullRequests []int
+}
+
+// CloseBranchesUnread is the code of the close of a held root that no read of its branches
+// decides: the workflow refuses with it a close whose HeldRead is nil or misses a branch, and the
+// route answers it where GitHub does not answer. The route's judgement of a held root before it
+// reads GitHub (api's refusedBeforeRead) passes over it, since that judgement carries no read.
+const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 // Message is what the close posts on the issue: that its architect closed it before its first
-// phase, and the reason it gave.
+// phase, or, for a held root (Held), before its work ran, and the reason it gave. The held words
+// are the shorter of the two, so the route's measure of the post, made before it reads whether the
+// root is held (api's closeRoot), holds for both.
 func (f CloseRoot) Message() string {
+	if f.Held != nil {
+		return "Closed by its architect before its work ran: " + f.Reason
+	}
 	return "Closed by its architect before its first phase: " + f.Reason
 }
 
@@ -3179,17 +3222,18 @@ type WorkerSilent struct {
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
 
 // WorkerBackgroundStalled is one claim the daemon's minute sweep read as a phase worker waiting
-// on background work of its own (Kinds) whose session's report, at ReportedAt, is older than
-// Bound (config.Config.WorkerBackground). The sweep applies it from the live claims, never from
-// an event, and its handler tells the architect and sends nothing (internal/daemon's
-// workerBackgroundEventID says what its id is). Claim is the claim the sweep read, as
-// WorkerSilent's is.
+// on background work of its own (Kinds, as its newest report named them) whose session first
+// reported that work running at Since, in the stretch of reports that have each said it runs
+// since then, more than Bound ago (config.Config.WorkerBackground, supervise.Claim's
+// ActivityBackgroundSince). The sweep applies it from the live claims, never from an event, and
+// its handler tells the architect and sends nothing (internal/daemon's workerBackgroundEventID
+// says what its id is). Claim is the claim the sweep read, as WorkerSilent's is.
 type WorkerBackgroundStalled struct {
 	Issue      string
 	Role       claim.Role
 	Claim      claim.Token
 	Generation uint64
-	ReportedAt time.Time
+	Since      time.Time
 	Kinds      []string
 	Bound      time.Duration
 }
