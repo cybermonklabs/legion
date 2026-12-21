@@ -67,6 +67,7 @@ import {
 } from "@legion/envoy-client/session-settings"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
+  namedShortRegistryRemovals,
   registrationTopics,
   registrySubscriptionTopics,
   rememberedTopics,
@@ -2145,7 +2146,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // Nothing is subscribed per topic: this holds the followed set a registration carries, and
   // the one NATS subscription this process makes is the relay's (`openRelay`).
   const followedTopics: ChannelTopics = createChannelTopics(() => connection)
-  let shortRegistryKeys: ReadonlyMap<string, string> | undefined
+  let shortRegistryKeys: Map<string, string> | undefined
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
     // Dispatch has already removed them from the entry, but a registration in
@@ -2180,11 +2181,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   function dropFromTopicsAndRegistry(
     topics: readonly string[],
     unregistered: readonly string[] = topics,
+    registryOnly?: ReadonlyMap<string, string>,
   ): Promise<void> {
-    followedTopics.unfollow(topics)
+    // An empty list clears all local follows, including the inbox.
+    if (topics.length > 0) followedTopics.unfollow(topics)
     // The relay takes the topics the session follows now, before a registration carries them:
     // the same set the registration will carry (`registrationTopics`).
-    if (relay?.sessionID === identity.id) {
+    if (topics.length > 0 && relay?.sessionID === identity.id) {
       relay.delivery.setFollowed(
         registrationTopics(
           directSubject,
@@ -2193,8 +2196,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         ),
       )
     }
-    if (unregistered.length === 0) return Promise.resolve()
-    return serialized(() => releaseAtListener(unregistered))
+    if (unregistered.length === 0 && registryOnly === undefined) return Promise.resolve()
+    const sessionID = identity.id
+    return serialized(() => {
+      if (registryOnly !== undefined && identity.id !== sessionID) {
+        throw new LoggableError("the session changed before unsubscribing")
+      }
+      return releaseAtListener(unregistered, registryOnly)
+    })
   }
 
   /**
@@ -2203,14 +2212,23 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * this process alone where one of these topics is a role's: a second process that resumed this
    * session id keeps the role it holds.
    */
-  async function releaseAtListener(topics: readonly string[]): Promise<void> {
+  async function releaseAtListener(
+    topics: readonly string[],
+    registryOnly?: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const observed = shortRegistryKeys
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
-      ...(shortRegistryKeys === undefined ? {} : { shortRegistryKeys }),
+      ...(observed === undefined ? {} : { shortRegistryKeys: observed }),
+      ...(registryOnly === undefined ? {} : { exactShortKeys: registryOnly.values() }),
       clientInstanceID: options.clientInstanceID,
     })
-    await ledger.released(topics)
+    if (observed !== undefined) {
+      for (const topic of expandSubscriptionTopics(topics)) observed.delete(topic)
+      for (const topic of registryOnly?.keys() ?? []) observed.delete(topic)
+    }
+    await ledger.released(registryOnly === undefined ? topics : [...topics, ...registryOnly.keys()])
   }
 
   /**
@@ -3208,23 +3226,33 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (shuttingDown) return { removed: [] }
       const requested = topics === undefined ? [...userTopics] : expandSubscriptionTopics(topics)
       const removed = requested.filter((topic) => userTopics.delete(topic))
-      if (removed.length === 0) return { removed }
+      const registryOnly = namedShortRegistryRemovals(
+        topics === undefined ? undefined : requested,
+        removed,
+        shortRegistryKeys,
+      )
+      if (removed.length === 0 && registryOnly === undefined) return { removed }
       // A role's topic leaves the followed set and the record but is never sent to the listener,
       // whose release of it frees this process's role claim: the role claim holds that topic, not
       // this follow, as pi-envoy's `envoy_unsubscribe` has it. A release that fails is answered
       // rather than thrown, as it is there: the topics stay unfollowed, and the heartbeat's
       // interest reconciliation takes them out of the entry.
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
-      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered).then(
+      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, registryOnly).then(
         () => undefined,
         messageFor,
       )
       // Recorded at once, with the person's unfollow of each topic the listener is sent: neither a
       // restart nor the first read of the interests follows one again whose release failed
       // (`releasedOnResume` in `@legion/envoy-client/delivery-ledger`).
-      await ledger.followedChanged(unregistered)
+      await ledger.followedChanged(
+        registryOnly === undefined ? unregistered : [...unregistered, ...registryOnly.keys()],
+      )
       const registrationError = await unsubscribing
-      return registrationError === undefined ? { removed } : { removed, registrationError }
+      if (registrationError !== undefined) return { removed, registrationError }
+      return {
+        removed: registryOnly === undefined ? removed : [...removed, ...registryOnly.keys()],
+      }
     },
     onRoleRegained(hook) {
       regained = hook

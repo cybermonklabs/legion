@@ -671,6 +671,8 @@ export type UnsubscribeInput = {
   readonly topics: readonly string[];
   /** Canonical names and their exact short keys from this session's registry row. */
   readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
+  /** Verbatim registry keys to remove without adding their full names. */
+  readonly exactShortKeys?: Iterable<string> | undefined;
   /**
    * The client instance handing these interests back: the same id its registration carries
    * ({@link SubscribeInput.clientInstanceID}). The listener frees only the role claims that
@@ -1638,13 +1640,15 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     input: UnsubscribeInput
   ): Promise<void> => {
     const topics = expandSubscriptionTopics(input.topics);
-    let shortKeys: string[] | undefined;
+    let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
+    // An empty exact-only removal must not become a deregistration.
+    if (topics.length === 0 && shortKeys?.size === 0) return;
     if (input.shortRegistryKeys !== undefined) {
       for (const topic of topics) {
         const key = input.shortRegistryKeys.get(topic);
         if (key !== undefined) {
-          shortKeys ??= [];
-          shortKeys.push(key);
+          shortKeys ??= new Set();
+          shortKeys.add(key);
         }
       }
     }

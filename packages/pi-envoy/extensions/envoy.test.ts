@@ -7341,15 +7341,24 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  test.each(["succeeds", "fails"])(
-    "a resumed Pi session removes actual short registry keys: first removal %s",
-    async (firstRemoval) => {
+  test.each([
+    ["saved follow", "succeeds"],
+    ["saved follow", "fails"],
+    ["registry only", "succeeds"],
+    ["registry only", "canonical succeeds"],
+    ["registry only", "fails"],
+  ] as const)(
+    "a resumed Pi session removes actual short registry keys (%s, %s)",
+    async (source, firstRemoval) => {
       const sessionID = "ses_short_registry";
       const inbox = `notifications.agent.${sessionID}`;
       const short = "github.acme.widgets.pr.7";
       const full = "notifications.github.acme.widgets.pr.7";
-      const raw = [inbox, short, `${short}.>`];
+      const saved = source === "saved follow";
+      const keptRow = [inbox, `agent.${sessionID}`, "role.release-captain", "team.deploys"];
+      const raw = [...keptRow, short, `${short}.>`];
       const held = new Set(raw);
+      const releases: string[][] = [];
       let refusing = firstRemoval === "fails";
       globalThis.fetch = standInFetch(async (input, init) => {
         const path = new URL(input.toString()).pathname;
@@ -7366,6 +7375,7 @@ describe("envoy OMP extension", () => {
         }
         if (path === "/v1/interests/unsubscribe") {
           const body = JSON.parse(init?.body?.toString() ?? "") as { topics: string[] };
+          releases.push(body.topics);
           if (refusing) {
             return Response.json({ error: "removal failed before writing" }, { status: 400 });
           }
@@ -7374,9 +7384,9 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const entries: unknown[] = [
-        { type: "custom", customType: "envoy-replay-state", data: { topics: [`${short}.>`] } },
-      ];
+      const entries: unknown[] = saved
+        ? [{ type: "custom", customType: "envoy-replay-state", data: { topics: [`${short}.>`] } }]
+        : [];
       const context = sessionContext(sessionID);
       const resumed = {
         ...context,
@@ -7389,7 +7399,7 @@ describe("envoy OMP extension", () => {
       const start = async (process: string) => {
         // Each process needs a fresh module so it cannot reuse the previous process's state.
         const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?short-registry-${firstRemoval}-${process}`
+          `./envoy.ts?short-registry-${saved}-${firstRemoval}-${process}`
         );
         const fixture = createPi();
         await envoyExtension({
@@ -7404,14 +7414,36 @@ describe("envoy OMP extension", () => {
       const first = await start("first");
       try {
         expect([...held]).toEqual(raw);
-        expect(await followedTopics(first.tools, resumed)).toEqual([inbox, full, `${full}.>`]);
+        expect(await followedTopics(first.tools, resumed)).toEqual(
+          saved ? [inbox, full, `${full}.>`] : [inbox]
+        );
         const unsubscribe = first.tools.find((tool) => tool.name === "envoy_unsubscribe");
         if (unsubscribe === undefined) throw new Error("missing unsubscribe tool");
-        const removed = await unsubscribe.execute("", { topics: [`${refusing ? full : short}.>`] });
-        expect(removed.details.removed).toEqual([full, `${full}.>`]);
+        if (!saved) {
+          expect((await unsubscribe.execute("", {})).details.removed).toEqual([]);
+        }
+        expect(
+          (
+            await unsubscribe.execute("", {
+              topics: [`agent.${sessionID}`, "role.release-captain", "github.acme.widgets.pr.8.>"],
+            })
+          ).details.removed
+        ).toEqual([]);
+        expect(releases).toEqual([]);
+        const topics = [`${firstRemoval === "succeeds" ? short : full}.>`];
+        const removed = await unsubscribe.execute("", { topics });
+        expect(releases).toEqual([
+          saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`],
+        ]);
+        expect(removed.details.removed).toEqual(!saved && refusing ? [] : [full, `${full}.>`]);
         expect(await followedTopics(first.tools, resumed)).toEqual([inbox]);
-        expect([...held]).toEqual(refusing ? raw : [inbox]);
-        if (refusing) expect(removed.details.registrationError).toContain("removal failed");
+        expect([...held]).toEqual(refusing ? raw : keptRow);
+        if (refusing) {
+          expect(removed.details.registrationError).toContain("removal failed");
+        } else {
+          expect((await unsubscribe.execute("", { topics })).details.removed).toEqual([]);
+          expect(releases).toHaveLength(1);
+        }
       } finally {
         await first.handlers.get("session_shutdown")?.({}, resumed);
       }
@@ -7420,7 +7452,7 @@ describe("envoy OMP extension", () => {
       const second = await start("resumed");
       try {
         expect(await followedTopics(second.tools, resumed)).toEqual([inbox]);
-        expect([...held]).toEqual([inbox]);
+        expect([...held]).toEqual(keptRow);
       } finally {
         await second.handlers.get("session_shutdown")?.({}, resumed);
       }

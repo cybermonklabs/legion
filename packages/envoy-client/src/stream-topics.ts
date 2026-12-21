@@ -33,7 +33,7 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
 /** Raw keys are not follows, but a named removal must still reach the exact key the row holds. */
 export function registrySubscriptionTopics(registered: readonly string[] | undefined): {
   topics: string[];
-  shortKeys: ReadonlyMap<string, string> | undefined;
+  shortKeys: Map<string, string> | undefined;
 } {
   const topics: string[] = [];
   let shortKeys: Map<string, string> | undefined;
@@ -49,6 +49,30 @@ export function registrySubscriptionTopics(registered: readonly string[] | undef
     }
   }
   return { topics, shortKeys };
+}
+
+/** A named unsubscribe can remove a stored short key without subscribing to its full name. */
+export function namedShortRegistryRemovals(
+  named: readonly string[] | undefined,
+  removed: readonly string[],
+  observed: ReadonlyMap<string, string> | undefined
+): ReadonlyMap<string, string> | undefined {
+  if (named === undefined || observed === undefined) return undefined;
+  let exact: Map<string, string> | undefined;
+  for (const topic of named) {
+    const key = observed.get(topic);
+    if (
+      key === undefined ||
+      topic.startsWith(AGENT_TOPIC_PREFIX) ||
+      topic.startsWith(ROLE_TOPIC_PREFIX) ||
+      removed.includes(topic)
+    ) {
+      continue;
+    }
+    exact ??= new Map();
+    exact.set(topic, key);
+  }
+  return exact;
 }
 
 /**
