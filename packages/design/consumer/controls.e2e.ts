@@ -322,19 +322,110 @@ test("the tooltip has its role and description link on hover and on keyboard foc
   }
 });
 
+/** Measure CSS paint colours in sRGB, compositing transparent layers over the page. */
+function renderedContrast(target: Locator, paint: "text" | "border"): Promise<number> {
+  return target.evaluate((node, kind) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const pixel = canvas.getContext("2d");
+    if (pixel === null) throw new Error("No sRGB canvas for contrast measurement");
+
+    const luminance = (colours: readonly string[]) => {
+      pixel.clearRect(0, 0, 1, 1);
+      for (const colour of colours) {
+        pixel.fillStyle = colour;
+        pixel.fillRect(0, 0, 1, 1);
+      }
+      const [r = 0, g = 0, b = 0, alpha] = pixel.getImageData(0, 0, 1, 1).data;
+      if (alpha !== 255) throw new Error("Contrast measurement needs an opaque backdrop");
+      const linear = (channel: number) => {
+        const srgb = channel / 255;
+        return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    };
+    const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+    const backgrounds: string[] = [];
+    for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
+      backgrounds.push(getComputedStyle(parent).backgroundColor);
+    }
+    backgrounds.reverse();
+    const style = getComputedStyle(node);
+    const fill = [...backgrounds, style.backgroundColor];
+    const inside = luminance(fill);
+    if (kind === "text") return contrast(luminance([...fill, style.color]), inside);
+
+    const outside = luminance(backgrounds);
+    return Math.min(
+      ...(["top", "right", "bottom", "left"] as const).map((side) => {
+        const property = `border-${side}`;
+        if (
+          style.getPropertyValue(`${property}-style`) === "none" ||
+          Number.parseFloat(style.getPropertyValue(`${property}-width`)) === 0
+        ) {
+          return 1;
+        }
+        const border = luminance([...fill, style.getPropertyValue(`${property}-color`)]);
+        return Math.min(contrast(border, inside), contrast(border, outside));
+      })
+    );
+  }, paint);
+}
+
+test("attention Count displays at least two digits", async ({ page }) => {
+  await open(page, 1440);
+  const count = page.locator('[data-row="labels"]').getByText(/^\d+$/).nth(1);
+  await expect(count).toBeVisible();
+  await expect(count).toHaveText(/^\d{2,}$/);
+});
+
+for (const scheme of SCHEMES) {
+  test(`attention Count text contrast in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    const count = page.locator('[data-row="labels"]').getByText(/^\d+$/).nth(1);
+    await expect(count).toBeVisible();
+    expect(
+      await renderedContrast(count, "text"),
+      `attention Count text contrast in ${scheme}`
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  for (const [role, name] of [
+    ["checkbox", "Notify"],
+    ["radio", "High"],
+  ] as const) {
+    test(`unchecked ${role} boundary contrast in ${scheme}`, async ({ page }) => {
+      await open(page, 1440, scheme);
+      const control = page.getByRole(role, { name, exact: true });
+      await expect(control).toBeVisible();
+      await expect(control).toHaveAttribute("aria-checked", "false");
+      expect(
+        await renderedContrast(control, "border"),
+        `unchecked ${role} ${name} boundary contrast in ${scheme}`
+      ).toBeGreaterThanOrEqual(3);
+    });
+  }
+}
+
+const PAST_TOOLTIP_DELAY_MS = 800;
+
 test("inside TooltipsOff no tooltip opens and the trigger keeps its accessible name", async ({
   page,
 }) => {
+  await page.clock.install();
   await open(page, 1440);
   const area = page.locator('[data-row="tooltips-off"]');
   for (const name of ["Assign", "Order by priority"]) {
     const trigger = area.getByRole("button", { name, exact: true });
     await expect(trigger, `a trigger named ${name}`).toHaveCount(1);
     await trigger.hover();
-    await page.waitForTimeout(800);
+    await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
     await expect(page.getByRole("tooltip"), `${name} on hover`).toHaveCount(0);
+    await page.mouse.move(0, 0);
     await focusByKeyboard(page, trigger);
-    await page.waitForTimeout(800);
+    await page.clock.runFor(PAST_TOOLTIP_DELAY_MS);
     await expect(page.getByRole("tooltip"), `${name} on keyboard focus`).toHaveCount(0);
   }
 });
