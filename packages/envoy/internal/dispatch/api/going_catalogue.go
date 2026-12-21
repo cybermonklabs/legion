@@ -263,6 +263,15 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 		},
+		// A direct post to the session the call names, in that session's own conversation. Its
+		// path names that session, not the calling one, so the placeholder binds to the tool's own
+		// argument. A bare reply_to has no row: which route takes it turns on the comment it
+		// names, which the catalogue does not read.
+		{
+			Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/comments",
+			Path:      map[string]string{"session_id": "session"},
+			Relations: []string{"answers", "replies_to"},
+		},
 	},
 	"dispatch_suggest": {
 		{
@@ -514,6 +523,11 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/comments",
+			Path:      map[string]string{"session_id": "session"},
+			Relations: []string{"answers", "replies_to"},
 		},
 	},
 	"dispatch_suggest": {

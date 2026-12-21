@@ -102,8 +102,9 @@ export type WriteEvent =
   /** Dispatch's `401 BROKER_TOKEN_NOT_ACTIVE`, the first of the call, where the credential can be
    *  told its token is not live: it is presented afresh and the write sent again at once. */
   | "dead-token"
-  /** An old build's `404 NOT_FOUND` "no route for …": sent again on the rolling-release schedule
-   *  (`NO_ROUTE_RETRY_DELAYS_MS`). No handler ran. */
+  /** An old build's "no route for …", `404 NOT_FOUND` on an /api/v1 path and `404 NO_ROUTE` on an
+   *  /api/v2 one: sent again on the rolling-release schedule (`NO_ROUTE_RETRY_DELAYS_MS`). No
+   *  handler ran. */
   | "no-route"
   /** The call's deadline ended an attempt in flight, its answer's body included. */
   | "deadline-in-flight"

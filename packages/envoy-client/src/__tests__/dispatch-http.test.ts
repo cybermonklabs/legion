@@ -2970,6 +2970,32 @@ describe("a request a Dispatch process answers with no route", () => {
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
   });
 
+  // An older process answers an /api/v2 path it has no route for with its router's own code,
+  // `404 NO_ROUTE`, where an /api/v1 path gets `404 NOT_FOUND` (`writeNoRoute`): the same answer,
+  // so the read goes again the same way.
+  test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(
+        {
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/projects",
+          hint: "GET /api/v2 lists every route",
+        },
+        404
+      ),
+      jsonResponse([{ key: "CORE", name: "Core" }]),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: noWait }
+    );
+
+    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+    expect(requests).toHaveLength(2);
+  });
+
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
       Array.from({ length: 4 }, () => noRoute("GET", "/api/v1/projects"))

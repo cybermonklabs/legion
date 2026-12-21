@@ -97,7 +97,8 @@ const makeDirectory = temporaryDirectories("dispatch-status-rule");
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 const AT = "2026-01-01T00:00:01Z";
-const MESSAGE_ID = "00000000-0000-4000-8000-0000000000aa";
+/** The comment a close's reason is posted as. */
+const REASON_ID = "00000000-0000-4000-8000-0000000000aa";
 const COMMENT_ID = "00000000-0000-4000-8000-0000000000bb";
 
 /** One issue of project ACME as a read before the call finds it. The keys, titles and statuses
@@ -244,12 +245,12 @@ const server = Bun.serve({
         }
         return answer(body?.dry_run === true ? statusDryRun : statusChange);
       }
-      const messages = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/messages$/);
-      if (messages !== null && request.method === "POST") {
+      const reasons = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/comments$/);
+      if (reasons !== null && request.method === "POST") {
         return Response.json(
           {
-            id: MESSAGE_ID,
-            issue_key: messages[1],
+            id: REASON_ID,
+            issue_key: reasons[1],
             author: body.actor,
             body: body.body,
             to: [],
@@ -412,7 +413,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v1/issues/ACME-4",
       "GET /api/v1/issues",
       "POST /api/v1/issues/ACME-4/status-change",
-      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v1/issues/ACME-4/comments",
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
     const [check, body] = statusChanges("ACME-4");
@@ -423,7 +424,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       [
         "ACME-6: status in_progress -> done",
         "ACME-5: status todo -> done",
-        `ACME-4: reason posted as message ${MESSAGE_ID} (dispatch://ACME-4/message/${MESSAGE_ID}); status in_progress -> done`,
+        `ACME-4: reason posted as comment ${REASON_ID} (dispatch://ACME-4/comment/${REASON_ID}); status in_progress -> done`,
         "Recipients: unknown.",
         "",
       ].join("\n")
@@ -488,10 +489,10 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v1/issues/ACME-4",
       "GET /api/v1/issues",
       "POST /api/v1/issues/ACME-4/status-change",
-      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v1/issues/ACME-4/comments",
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
-    expect(stdout).toContain(`ACME-4: reason posted as message ${MESSAGE_ID}`);
+    expect(stdout).toContain(`ACME-4: reason posted as comment ${REASON_ID}`);
   });
 
   // A status change with no reason posts nothing before it, so it is sent with no dry run.
@@ -880,7 +881,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(patch.code).toBe(1);
     const patchLines = patch.stdout.split("\n");
     expect(patchLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The reason already landed as message ${MESSAGE_ID}`
+      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The reason already landed as comment ${REASON_ID}`
     );
     expect(patchLines.slice(1)).toEqual(["ACME-5 [todo] Child in work", childFlags, ""]);
 
@@ -902,7 +903,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(midway.code).toBe(1);
     const midwayLines = midway.stdout.split("\n");
     expect(midwayLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflictMidway)} The steps before the refusal changed ACME-8 (status todo -> done); the reason already landed as message ${MESSAGE_ID}`
+      `PARENT_STATUS_CONFLICT: ${errorOf(conflictMidway)} The steps before the refusal changed ACME-8 (status todo -> done); the reason already landed as comment ${REASON_ID}`
     );
     expect(midwayLines.slice(1)).toEqual([
       "ACME-10 [triage] Filed between two steps",

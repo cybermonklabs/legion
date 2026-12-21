@@ -344,9 +344,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       : { advances, ...defined("advances_revision", advancesRevision) };
   // The schema admits reason only beside status done. The reason is posted first, so the
   // close carries its note and an issue that cannot take the note stays open. Dispatch takes
-  // messages on a closed issue (though not asks or artifacts) and answers a second close with
+  // comments on a closed issue (though not asks or artifacts) and answers a second close with
   // ISSUE_CLOSED, so an issue already closed gets that refusal here, before its reason could
-  // land as a stray message.
+  // land as a stray comment.
   if (status === "done" && typeof before.closed_at === "string") {
     throw refusalWithCode(
       new DispatchServiceError("ISSUE_CLOSED", 409, "issue is closed"),
@@ -361,16 +361,16 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   let closingNote: ClosingNote | undefined;
   if (reason !== undefined) {
     try {
-      const message = await client.message(issueKey, { body: reason, actor });
+      const comment = await client.comment(issueKey, { body: reason, actor });
       closingNote = {
-        id: message.id,
-        ref: dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id),
-        answer: message,
+        id: comment.id,
+        ref: dispatchChildRef(dispatchIssueRef(issueKey), "comment", comment.id),
+        answer: comment,
       };
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
         throw new Error(
-          `${error.message} That was the closing reason, so the close was not sent: read the issue's messages for it, then close with a reason that points at it, since retrying this call posts its reason again.`,
+          `${error.message} That was the closing reason, so the close was not sent: read the issue's comments for it, then close with a reason that points at it, since retrying this call posts its reason again.`,
           { cause: error }
         );
       }
@@ -378,7 +378,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // could be stored proves it was not posted. An unsettled post is told in these words alone,
       // which say what it was.
       const told = writeMayHaveLanded(error)
-        ? "the reason may or may not have been posted, and the close was not sent: read the issue's messages before retrying, since retrying this call posts its reason again"
+        ? "the reason may or may not have been posted, and the close was not sent: read the issue's comments before retrying, since retrying this call posts its reason again"
         : "the reason was not posted, so the close was not sent";
       if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
       if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
@@ -480,7 +480,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const changes = [
     ...(closingNote === undefined
       ? []
-      : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
+      : [`reason posted as comment ${closingNote.id} (${closingNote.ref})`]),
     ...(status === undefined ? [] : [`status ${before.status} -> ${after.status}`]),
     ...(title === undefined ? [] : [`title "${after.title}"`]),
     ...(labels === undefined && labelsAdd === undefined
@@ -549,7 +549,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       issue: after.key,
       status: after.status,
       external_links: (after.external_links ?? []).map((link) => link.url),
-      ...(closingNote === undefined ? {} : { message: closingNote.id }),
+      ...(closingNote === undefined ? {} : { comment: closingNote.id }),
       ...(after.advice === undefined ? {} : { advice: after.advice }),
     },
   };

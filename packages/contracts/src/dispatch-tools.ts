@@ -455,8 +455,28 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const commentOwner = documentOwnerValidation(true);
+const COMMENT_OWNER_RULE =
+  "Exactly one of issue and project is required, unless session names the session a direct post goes to or reply_to alone names the comment it answers; with project, artifact names the document.";
+const COMMENT_SESSION_RULE =
+  "session stands alone: a direct post belongs to that session's own conversation, so name no issue, project, artifact, quote, ref, reply_to_ask or turn with it.";
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
+
+/** The arguments `session` refuses beside it: each names an owner, a passage or an ask thread,
+ *  and a direct post has none of them. */
+const COMMENT_SESSION_EXCLUDES = [
+  "issue",
+  "project",
+  "artifact",
+  "quote",
+  "ref",
+  "reply_to_ask",
+  "turn",
+] as const;
+
+/** The arguments a bare `reply_to` goes without: each names where the comment goes, which the
+ *  command reads from the comment `reply_to` names instead. */
+const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -490,21 +510,36 @@ function mentionProblem(mentions: unknown): string | undefined {
   return undefined;
 }
 
+/** The refusal of the parts of dispatch_comment's rule `value` breaks, or undefined when it keeps
+ *  it. `session` is the whole owner of a direct post; otherwise the owner is the issue or the
+ *  document, or the comment a bare `reply_to` names. A mention is judged by its form alone beside
+ *  `session`: Dispatch itself refuses a direct post's mention of any other party. */
 function commentProblem(value: unknown): string | undefined {
-  const input = value as {
+  const input = value as Readonly<Record<string, unknown>> & {
+    readonly session?: unknown;
+    readonly reply_to?: unknown;
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
   };
   const mention = mentionProblem(input.mentions);
+  if (input.session !== undefined) {
+    return brokenParts([
+      [COMMENT_SESSION_EXCLUDES.every((name) => input[name] === undefined), COMMENT_SESSION_RULE],
+      [mention === undefined, mention ?? ""],
+    ]);
+  }
+  const bareReply =
+    typeof input.reply_to === "string" &&
+    COMMENT_BARE_REPLY_EXCLUDES.every((name) => input[name] === undefined);
   return brokenParts([
-    [commentOwner.check(value), commentOwner.message],
+    [bareReply || commentOwner.check(value), COMMENT_OWNER_RULE],
     [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE}, each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE}, each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -518,7 +553,7 @@ const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
-const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
+const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a comment before the close is sent, and that comment moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -615,7 +650,7 @@ function issueReasonProblem(input: {
 /** The refusal of the parts of dispatch_issue_update's rule `value` breaks, or undefined when it
  *  keeps the rule: reason is the close's note, so it goes with status done and with nothing else;
  *  expected_sequence goes without reason and without status done, since a close posts its reason
- *  as a message, which moves the sequence, before the close is sent; labels replaces every label
+ *  as a comment, which moves the sequence, before the close is sent; labels replaces every label
  *  and labels_add adds to them, so a call names one of the two, as the route refuses both;
  *  remove_external_link computes the remaining links from a fenced read, so it goes without
  *  external_links and without a close that changes the sequence first; an option of the status
@@ -708,26 +743,30 @@ const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 /**
  * dispatch_read: an issue, a project (alone, its documents; with artifact, one of them), or a ref,
- * exactly as every owned read - or a `message` alone, which addresses a conversation by any
- * message in it. A human's direct message to this session and the replies to it belong to no
- * issue or document, so the id is all there is. `history` reads one post's replaced bodies, and
- * a post is named by `ref` alone.
+ * exactly as every owned read - or a `message` or a `comment` alone, each of which addresses a
+ * conversation by a post in it. A direct conversation and its replies belong to no issue or
+ * document, so the id is all there is. `history` reads one post's replaced bodies, and a post is
+ * named by `ref` alone.
  */
 const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
   "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
 const READ_MESSAGE_RULE =
-  "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
+  "message stands alone: it names the conversation, so name no issue, project, artifact, ref or comment with it.";
+const READ_COMMENT_RULE =
+  "comment stands alone: it names the conversation, so name no issue, project, artifact, ref or message with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE}`;
 
 /**
- * Every owner rule a tool's validation refuses a call with: a document tool's two, dispatch_read's
- * and dispatch_message's, which `withoutOwnerRule` cuts off the front of a refusal.
+ * Every owner rule a tool's validation refuses a call with: a document tool's two, dispatch_comment's,
+ * dispatch_read's and dispatch_message's, which `withoutOwnerRule` cuts off the front of a refusal.
  */
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
   NAMED_DOCUMENT_OWNER_RULE,
+  COMMENT_OWNER_RULE,
   READ_OWNER_RULE,
   MESSAGE_OWNER_RULE,
 ];
@@ -735,6 +774,7 @@ const DISPATCH_OWNER_RULES: readonly string[] = [
 function readProblem(value: unknown): string | undefined {
   const input = value as {
     readonly message?: unknown;
+    readonly comment?: unknown;
     readonly issue?: unknown;
     readonly project?: unknown;
     readonly artifact?: unknown;
@@ -742,7 +782,13 @@ function readProblem(value: unknown): string | undefined {
     readonly history?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  if (typeof input.message !== "string") {
+  const conversation =
+    typeof input.message === "string"
+      ? { other: input.comment, rule: READ_MESSAGE_RULE }
+      : typeof input.comment === "string"
+        ? { other: input.message, rule: READ_COMMENT_RULE }
+        : undefined;
+  if (conversation === undefined) {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
@@ -752,18 +798,18 @@ function readProblem(value: unknown): string | undefined {
     input.issue === undefined &&
     input.project === undefined &&
     input.artifact === undefined &&
-    input.ref === undefined;
+    input.ref === undefined &&
+    conversation.other === undefined;
   return brokenParts([
-    [alone, READ_MESSAGE_RULE],
+    [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
-  refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+  message: READ_RULE,
+  refusal: (value) => readProblem(value) ?? READ_RULE,
 };
 
 export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
@@ -966,6 +1012,11 @@ const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWE
 const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+/** What each message tool says of the comment that stores its message: Dispatch keeps every
+ *  message as a comment with the same id, so the comment forms act on the same post. */
+const MESSAGE_IS_A_COMMENT =
+  "Dispatch stores every message as a comment with the same id, so the comment forms act on the same post:";
 
 /** What dispatch_ask and dispatch_edit_ask say about the bound on a question. It carries no
  *  number: the server owns the bound and `dispatch limits` prints it. */
@@ -1652,7 +1703,7 @@ export const dispatchToolSpecs = [
       "issue-update --remove-external-link. " +
       "components replaces the issue's own attachment. Closing an issue " +
       "(status done) requires reason, the note that says why: it is posted on the issue as a " +
-      "message, then the issue closes, so the close carries its note; closing an issue that is " +
+      "comment, then the issue closes, so the close carries its note; closing an issue that is " +
       "already closed is refused (ISSUE_CLOSED) before anything is posted. Reason goes only " +
       "with status done. Closing an issue withdraws every open ask " +
       "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
@@ -1689,7 +1740,7 @@ export const dispatchToolSpecs = [
       reason: z
         .string()
         .describe(
-          `Required with status done, and only with it: why the issue is closing. Posted on the issue as a message before it closes. ${BODY_BLOCK_RULE}`
+          `Required with status done, and only with it: why the issue is closing. Posted on the issue as a comment before it closes. ${BODY_BLOCK_RULE}`
         )
         .optional(),
       include_children: z
@@ -1797,7 +1848,7 @@ export const dispatchToolSpecs = [
       expected_sequence: z
         .number({ int: true, min: 1 })
         .describe(
-          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
+          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a comment before the close is sent, and that comment moves the sequence. Alone it changes nothing."
         )
         .optional(),
       components: componentsArgument(z).optional(),
@@ -2271,9 +2322,9 @@ export const dispatchToolSpecs = [
     name: "dispatch_comment",
     example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
-      "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
+      "Add review feedback to an issue or project document quote, reply to a question asked with dispatch ask, or post to one agent session in its own conversation. " +
       "Do not use it for an exact replacement; use " +
-      `dispatch suggest instead. A quote anchor is pinned to its block. A reply under an open ask asks for clarification, not an answer: answer it with reply_to_ask, or reword the ask with dispatch edit-ask, rather than opening a second ask. A party reference in the body delivers this comment to that party: dispatch://agent/<session id> for an agent session, dispatch://role/<token> for a role. This tool sends no delivery mode, so Dispatch steers that party. A session ID that cannot be used as a delivery target, such as one with a dot or a colon, is refused with 400 MENTION_INPUT. Write that reference in backticks or in a code block to name nobody. dispatch://person/<login> names a person, and Dispatch delivers nothing to a person. ${BODY_BLOCK_RULE} The lines images appends count toward it. ${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
+      `dispatch suggest instead. A quote anchor is pinned to its block. A reply under an open ask asks for clarification, not an answer: answer it with reply_to_ask, or reword the ask with dispatch edit-ask, rather than opening a second ask. A party reference in the body delivers this comment to that party: dispatch://agent/<session id> for an agent session, dispatch://role/<token> for a role. delivery names how it reaches each party, and Dispatch steers a party when the call names none. A session ID that cannot be used as a delivery target, such as one with a dot or a colon, is refused with 400 MENTION_INPUT. Write that reference in backticks or in a code block to name nobody. dispatch://person/<login> names a person, and Dispatch delivers nothing to a person. session posts a direct post to that one session, which belongs to no issue: dispatch read --comment <id> reads that conversation back, and a person's direct post reaches a session as a comment whose reply_with is dispatch comment --reply-to <id>. reply_to alone, with no issue, project or ref, reads the comment it answers and posts in its conversation: on its issue or document, or, for a post of a direct conversation, as this session's answer to the post Dispatch delivered to it, or as the person's next post where this session is not the conversation's. ${BODY_BLOCK_RULE} The lines images appends count toward it. ${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -2295,7 +2346,30 @@ export const dispatchToolSpecs = [
             "ask's clarification thread included). A block reference to one block of the comment " +
             "(dispatch://KEY/comment/<id>#b-<block id>) replies to that comment and names the " +
             "passage the reply answers. To reply to an ask, use reply_to_ask with the ask id, or " +
-            `with a reference to one of its parts, instead. Replies can reach thread participants and the issue's current route. ${WRITE_RECIPIENTS_RULE}`
+            "with a reference to one of its parts, instead. A whole comment id with no issue, " +
+            "project or ref posts in the conversation of the comment it names, which the command " +
+            "reads first, so it answers a post of a direct conversation too. " +
+            `Replies can reach thread participants and the issue's current route. ${WRITE_RECIPIENTS_RULE}`
+        )
+        .optional(),
+      session: z
+        .string({ min: 1 })
+        .describe(
+          "A session id, by itself: post a direct post to that one agent session, in its own " +
+            "conversation, which belongs to no issue or document; name no issue, project, " +
+            "artifact, quote, ref, reply_to_ask or turn with it. With reply_to the post is the " +
+            "person's next post in that conversation. It needs a credential holding the person " +
+            "scope, and one without it is refused 403 OAUTH_SCOPE_REQUIRED. A direct post " +
+            "mentions its session alone: Dispatch refuses any other mention with 400 " +
+            "MENTION_INPUT and stores nothing."
+        )
+        .optional(),
+      delivery: z
+        .enum(["btw", "aside", "steer"])
+        .describe(
+          "How the comment reaches each session it is delivered to: btw waits for its next turn, " +
+            "aside reaches it while a turn runs, and steer goes in as a keystroke at its terminal. " +
+            "Dispatch steers when the call names none."
         )
         .optional(),
       reply_to_ask: z
@@ -2480,6 +2554,7 @@ export const dispatchToolSpecs = [
       "required carries a reply_with command: answer with it, on that issue. One reading false carries none and asks for no answer; where " +
       "you answer one anyway, its card names what to answer. On Oh My Pi an Agents-page Send or Aside " +
       "arrives as a user message: answer in the conversation, with no dispatch message. " +
+      `${MESSAGE_IS_A_COMMENT} dispatch comment --issue posts the same note, dispatch comment --reply-to <id> answers a post of a direct conversation, and dispatch read --comment <id> reads that conversation back. ` +
       `${BODY_BLOCK_RULE} The lines images appends count toward it. ${ISSUE_REFERENCE}`,
     arguments: (z) => ({
       issue: z
@@ -2524,7 +2599,7 @@ export const dispatchToolSpecs = [
       "actor that replaced it and the time. Use it to correct what you wrote, never to answer: a " +
       "new point is a reply (dispatch message --in-reply-to). The block ids follow the new text, " +
       "so a reply that names a block of this message may name a block the edit removed. A message " +
-      `of a closed issue is edited too, and a deleted message is refused 409 POST_DELETED. ${BODY_BLOCK_RULE}`,
+      `of a closed issue is edited too, and a deleted message is refused 409 POST_DELETED. ${MESSAGE_IS_A_COMMENT} dispatch edit-comment --comment <id> edits it as well. ${BODY_BLOCK_RULE}`,
     arguments: (z) => ({
       message: z.string().describe(MESSAGE_ARGUMENT),
       body: z
@@ -2550,7 +2625,8 @@ export const dispatchToolSpecs = [
       "--history then marks the message deleted and lists no body. Correct a wording with " +
       "dispatch edit-message instead. A message of a closed issue is deleted too, and a second " +
       "delete is refused 409 POST_DELETED. A send its sender moves while the delete is being " +
-      "written is 409 DELETE_CONTENDED, with nothing written: run the same command again.",
+      "written is 409 DELETE_CONTENDED, with nothing written: run the same command again. " +
+      `${MESSAGE_IS_A_COMMENT} dispatch delete-comment --comment <id> withdraws it as well.`,
     arguments: (z) => ({
       message: z.string().describe(MESSAGE_ARGUMENT),
     }),
@@ -2572,7 +2648,7 @@ export const dispatchToolSpecs = [
       "one session. It spends that session a turn, so send once and read the reply with " +
       "dispatch read --message <id> rather than sending again. The call is answered once its first delivery " +
       "attempt has settled. It needs a credential holding the person scope, and one without it is refused " +
-      `403 OAUTH_SCOPE_REQUIRED, naming the scope. ${BODY_BLOCK_RULE}`,
+      `403 OAUTH_SCOPE_REQUIRED, naming the scope. ${MESSAGE_IS_A_COMMENT} dispatch comment --session <id> --delivery <mode> posts the same post to the session, and dispatch read --comment <id> reads its conversation back. ${BODY_BLOCK_RULE}`,
     arguments: (z) => ({
       session: z
         .string({ min: 1 })
@@ -3500,7 +3576,7 @@ export const dispatchToolSpecs = [
       "Read an issue or document summary, targeted ask, or targeted comment reply chain, or the conversation " +
       "a message belongs to. Do not use it for document contents; use dispatch doc-read instead. Supply ref, issue, " +
       "issue plus artifact (one of its documents), project plus artifact, or project alone, which lists the project's documents on no issue and nothing more; or message alone, which reads a human's direct message to this session and every " +
-      "reply to it (they belong to no issue). A document summary names its issue, reference, versions and, once its approval has been asked for, its approval. " +
+      "reply to it (they belong to no issue); or comment alone, which reads that comment and every reply in its thread, so a direct conversation, which belongs to no issue, reads by its root comment. A message is stored as a comment with the same id, so comment reads it too. A document summary names its issue, reference, versions and, once its approval has been asked for, its approval. " +
       "An issue read lists every document, picture and file the issue holds under `Documents:`, each by slug, filename and kind. " +
       "An anchored comment or ask also says where its quote sits, as `Position:`: the block's path from the top, " +
       "and in a table the row (0 is the header), the cells before the anchored one, and the column's header; " +
@@ -3565,6 +3641,15 @@ export const dispatchToolSpecs = [
         .describe(
           "A message id (uuid): reads the conversation it belongs to, the root message and every " +
             "reply. Name no issue, project, artifact or ref with it."
+        )
+        .optional(),
+      comment: z
+        .string()
+        .describe(
+          "A comment id (uuid): reads that comment and every reply in its thread; a direct " +
+            "conversation, which belongs to no issue, by its root. It reads as this session, as " +
+            "Dispatch reads a direct conversation only for a session in it. Name no issue, " +
+            "project, artifact, ref or message with it."
         )
         .optional(),
       events: z

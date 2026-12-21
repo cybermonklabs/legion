@@ -89,6 +89,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// dispatch_accept_suggestion's accept, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
+	"POST /api/v1/comments/{id}/direct-replies",
 	// dispatch_reject_suggestion's reject, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reject",
 	// dispatch_reopen_comment's reopen, kept here for the reason the rename above is.
@@ -156,6 +157,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	// own word that an answer given for them was right, which no proposed operation may give.
 	"PUT /api/v1/asks/{id}/agreement",
 	"PUT /api/v1/asks/{id}/asked-of",
+	// A plugin's take of a direct post as its user's own turn, which only the session it reached
+	// makes, as it alone answers that post.
+	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state",
 	// The Legion daemon's attestation record, which its session alone writes, as it alone writes the
 	// step records below: no agent's command makes it.
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",

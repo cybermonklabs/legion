@@ -39,7 +39,7 @@ import {
 import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
 import { hang } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
-import type { RequestCredential } from "../bearer";
+import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   DispatchClient,
   DispatchServiceError,
@@ -1296,6 +1296,37 @@ test("after a gateway page, a 400 text refusal echoing the key settles as Dispat
   expect(error).toEqual(
     expect.objectContaining({ code: "INVALID_MARKDOWN", status: 400, fromDispatch: true })
   );
+});
+
+// An older process answers an /api/v2 path it has no route for with its router's own code,
+// `404 NO_ROUTE`, where an /api/v1 path gets `404 NOT_FOUND` (`writeNoRoute`), each with the
+// message "no route for …". No handler ran, so the write goes again on the rolling-release
+// schedule under its one key, as after the /api/v1 answer, and the build that serves the route
+// takes it.
+test("a /api/v2 NO_ROUTE answer is retried after 1, 2 and 4 s", async () => {
+  const keys: (string | undefined)[] = [];
+  const waits: number[] = [];
+  const fetchImpl = async (_input: RequestInfo | URL, init: RequestInit = {}) => {
+    const key = (init.headers as Record<string, string> | undefined)?.["Idempotency-Key"];
+    keys.push(key);
+    return keys.length <= 3
+      ? refused(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments")
+      : json(posted, 201, key);
+  };
+  const client = new DispatchClient(BASE, bearerCredential("live"), fetchImpl as typeof fetch, {
+    sleep: async (ms) => {
+      waits.push(ms);
+    },
+  });
+
+  expect(await client.comment("DSP-1", comment)).toMatchObject({ id: posted.id });
+  expect(keys).toHaveLength(4);
+  expect(new Set(keys).size).toBe(1);
+  expect(waits).toHaveLength(3);
+  for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
+    expect(waits[index]).toBeGreaterThanOrEqual(base * 0.75);
+    expect(waits[index]).toBeLessThanOrEqual(base * 1.25);
+  }
 });
 
 /** The events of each kind of step that asks again, rotated along a path so each appears. */

@@ -241,6 +241,30 @@ describe("renderInbound and a body an event did not carry whole", () => {
     expect(rode.content).not.toContain("first part only");
   });
 
+  // A direct post belongs to no issue or document, and Dispatch reads one by its id only for a
+  // session in its conversation, so the host reads its whole body as the session it reached.
+  test("reads a direct post's whole body as the session it reached", async () => {
+    const requests: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      requests.push(`${url.pathname}${url.search}`);
+      return json({
+        comment: { ...comment, issue_key: null, direct_session_id: SESSION, body: STORED_BODY },
+        replies: [],
+      });
+    };
+    const client = new DispatchClient(SERVER, bearerCredential("token"), fetchImpl as typeof fetch);
+
+    const body = await wholeCarriedBody(
+      client,
+      { resource: "comment", id: COMMENT_ID, issueKey: null },
+      SESSION
+    );
+
+    expect(body).toEqual({ body: STORED_BODY });
+    expect(requests).toEqual([`/api/v1/comments/${COMMENT_ID}?session=${SESSION}`]);
+  });
+
   // A delete clears the body, so the card's body is empty and the deleted line every read prints
   // for a deleted post stands beside it as its body note, never in the body's place.
   test("an item deleted since the event has an empty body and the deleted line as its note", async () => {

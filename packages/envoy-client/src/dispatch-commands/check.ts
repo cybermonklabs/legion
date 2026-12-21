@@ -252,6 +252,12 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       if (message !== undefined && messageIdOf(message) === undefined) {
         problems.push(messageArgumentProblem("message"));
       }
+      const comment = optionalString(args, "comment");
+      if (comment !== undefined && normalizeUUID(comment) === undefined) {
+        problems.push(
+          "comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on"
+        );
+      }
       // The contract holds --history to a call that names a ref, and says so itself when none
       // does; what is left to say is that the ref must name one post, since the bodies a
       // history read lists are that post's.
@@ -320,6 +326,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
  *  fills both, and the read prints the ask or comment. */
 function readWithoutEvents(args: ToolArguments): string | undefined {
   if (optionalString(args, "message") !== undefined) return "a message's conversation";
+  if (optionalString(args, "comment") !== undefined) return "a comment's conversation";
   const ref = optionalString(args, "ref");
   switch (ref === undefined ? undefined : parseDispatchRef(ref)?.kind) {
     case "ask":
@@ -682,9 +689,23 @@ export async function resolveOwnerArguments(
   ) {
     return { args, ref, owner: null };
   }
-  // A read by `message` names a conversation, which a direct message's has no issue to own; the
-  // `dispatch_read` case reads it through GET /api/v1/messages/{id}.
-  if (tool === "dispatch_read" && typeof args.message === "string") {
+  // A read by `message` or `comment` names a conversation, which a direct one has no issue to
+  // own; the `dispatch_read` case reads it through GET /api/v1/messages/{id} or
+  // GET /api/v1/comments/{id}.
+  if (
+    tool === "dispatch_read" &&
+    (typeof args.message === "string" || typeof args["comment"] === "string")
+  ) {
+    return { args, ref, owner: null };
+  }
+  // A direct post names the session whose conversation it is in, and a bare `reply_to` (a whole
+  // comment id, no reference) the comment whose conversation it posts in, which `commentCommand`
+  // reads first: LEGION_ISSUE would post either on an unrelated issue.
+  if (
+    tool === "dispatch_comment" &&
+    (typeof args["session"] === "string" ||
+      (typeof args["reply_to"] === "string" && normalizeUUID(args["reply_to"]) !== undefined))
+  ) {
     return { args, ref, owner: null };
   }
   // `dispatch followers --comment` names a thread, which Dispatch reads by the comment alone, so

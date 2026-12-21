@@ -25,7 +25,9 @@ import type {
   ClaimedIssue,
   Comment,
   CommentRead,
+  CommentReplyRead,
   CommentThreadFollowers,
+  CommentWithTrees,
   CommentWriteResponse,
   ConstraintInput,
   ConstraintRead,
@@ -48,6 +50,8 @@ import type {
   DeployInput,
   DeployResponse,
   DeploysResponse,
+  DirectPostInput,
+  DirectReplyInput,
   DispatchApiMethod,
   DispatchEvent,
   DispatchLimits,
@@ -650,14 +654,15 @@ function jsonHoldsCredential(payload: unknown, credentials: ReadonlySet<string>)
   return false;
 }
 
-/** Whether `error` is a Dispatch process's answer that it has no route for the request (`404
- *  NOT_FOUND`, `NO_ROUTE_MESSAGE_PREFIX`), as a process older than a route answers it; a `404
+/** Whether `error` is a Dispatch process's answer that it has no route for the request, as a
+ *  process older than a route answers it: its router's `404 NOT_FOUND` on an /api/v1 path and
+ *  `404 NO_ROUTE` on an /api/v2 one, each with a message `NO_ROUTE_MESSAGE_PREFIX` starts. A `404
  *  NOT_FOUND` for a resource the server does not know says "not found" instead. */
 export function isNoRoute(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.status === 404 &&
-    error.code === "NOT_FOUND" &&
+    (error.code === "NOT_FOUND" || error.code === "NO_ROUTE") &&
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
 }
@@ -1505,7 +1510,7 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
  *   before any handler or its keyed layer runs: its `401 BROKER_TOKEN_NOT_ACTIVE`
  *   (`brokerTokenActor`), a dead token to present afresh where `canTellDeadToken` (the credential
  *   can be told and has not been told yet in this call), else a refusal nothing judged for the
- *   key; and an old build's `404 NOT_FOUND` "no route for …".
+ *   key; and an old build's `404 NOT_FOUND` "no route for …", `404 NO_ROUTE` on an /api/v2 path.
  * - An echoed 401 is no outcome of the key: the keyed layer releases the key on it, and it can
  *   come after the handler committed (`storedStatus`, request_keys.go), so the write may have
  *   landed (`uncommitted-401`).
@@ -1543,7 +1548,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   }
   if (
     status === 404 &&
-    answer.code === "NOT_FOUND" &&
+    (answer.code === "NOT_FOUND" || answer.code === "NO_ROUTE") &&
     answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
   ) {
     return "no-route";
@@ -3291,6 +3296,46 @@ export class DispatchClient {
   }
 
   /**
+   * `POST /api/v1/agents/{session_id}/comments`: a direct post to one session, a comment that
+   * session owns in its own conversation, which belongs to no issue; with `reply_to`, the person's
+   * next post in that conversation. The route is the person's, so the credential must hold the
+   * `person` scope. It answers once the post's first delivery attempt has settled, or within a
+   * second with it pending, with that attempt on the post.
+   */
+  async agentComment(
+    sessionId: string,
+    input: DirectPostInput
+  ): Promise<WithWriteRecipients<CommentWithTrees>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "agents", sessionId, "comments"],
+      WRITE_ROWS.agentComment,
+      input
+    );
+  }
+
+  /**
+   * `POST /api/v1/comments/{id}/direct-replies`: the session's answer to the delivery attempt of a
+   * post of a direct conversation that reached it, as `messageReply` answers a direct message.
+   * `followUp` asks to post more once the attempt is answered (`?follow_up=true`); without it an
+   * answered attempt hands back its stored reply and posts nothing. The result's `duplicate` says
+   * the route posted nothing.
+   */
+  async directReply(
+    id: string,
+    input: DirectReplyInput,
+    options: { readonly followUp?: boolean } = {}
+  ): Promise<WithWriteRecipients<CommentReplyRead>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "direct-replies"],
+      WRITE_ROWS.directReply,
+      input,
+      { query: options.followUp === true ? { follow_up: "true" } : undefined }
+    );
+  }
+
+  /**
    * `POST /api/v1/messages/{id}/reply`: the targeted session's reply to the delivery it
    * received. It takes no issue, so it is the route that answers a human's direct message -
    * a conversation Dispatch keeps without one - and the server settles the delivery attempt
@@ -3315,24 +3360,27 @@ export class DispatchClient {
   /**
    * `POST /api/v1/{messages|comments}/{id}/reply` as the session a targeted delivery reached: its
    * reply to that delivery attempt, or why it could not honour it (`postDeliveryReply`, whose
-   * body names the session as `actor` and the `attempt`). `followUp` is `messageReply`'s own
-   * option: the attempt is settled by the first reply Dispatch takes, so a second answer to it -
-   * the output a waiting reply promised - is posted only when it asks (`?follow_up=true`).
+   * body names the session as `actor` and the `attempt`); a post of a direct conversation is
+   * answered at `POST /api/v1/comments/{id}/direct-replies` instead (`direct`). `followUp` is
+   * `messageReply`'s own option: the attempt is settled by the first reply Dispatch takes, so a
+   * second answer to it - the output a waiting reply promised - is posted only when it asks
+   * (`?follow_up=true`).
    */
   async deliveryReply(
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
   ): Promise<void> {
-    const collection = resource === "message" ? "messages" : "comments";
-    await this.#write(
-      "POST",
-      ["api", "v1", collection, id, "reply"],
-      WRITE_ROWS.deliveryReply,
-      input,
-      { query: options.followUp === true ? { follow_up: "true" } : undefined }
-    );
+    const route =
+      resource === "message"
+        ? ["messages", id, "reply"]
+        : options.direct === true
+          ? ["comments", id, "direct-replies"]
+          : ["comments", id, "reply"];
+    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      query: options.followUp === true ? { follow_up: "true" } : undefined,
+    });
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {
@@ -3591,9 +3639,15 @@ export class DispatchClient {
   }
 
   /** `GET /api/v1/comments/{id}/blocks`: the comment's current blocks with their ids, text,
-   *  references and UTF-16 offsets into its stored body, and the comment's revision. */
-  async commentBlocks(id: string): Promise<ItemBlocks> {
-    return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
+   *  references and UTF-16 offsets into its stored body, and the comment's revision. A post of a
+   *  direct conversation is read as `session`, as `getComment` reads it. */
+  async commentBlocks(id: string, session?: string): Promise<ItemBlocks> {
+    return this.#json(
+      "GET",
+      ["api", "v1", "comments", id, "blocks"],
+      undefined,
+      session === undefined ? undefined : { session }
+    );
   }
 
   /** `GET /api/v1/messages/{id}/blocks`: the message's current blocks, read under
@@ -3744,21 +3798,29 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "comments", id, "followers"]);
   }
 
-  /** Pass a delivery to read the listener-confirmed original recipient of that role attempt. */
+  /** `GET /api/v1/comments/{id}`: the comment and its thread. A post of a direct conversation is
+   *  read as `session`, a session in it: Dispatch reads one by its id for no other caller but a
+   *  person. Pass a delivery to read the listener-confirmed original recipient of that role
+   *  attempt. */
   async getComment(
     id: string,
     read: AsOfRead = {},
-    delivery?: { readonly session: string; readonly target: string; readonly attempt: number }
+    delivery?: { readonly session: string; readonly target: string; readonly attempt: number },
+    session?: string
   ): Promise<CommentRead> {
-    return this.#read(
-      ["api", "v1", "comments", id],
-      delivery === undefined
-        ? undefined
+    const query = {
+      ...(session === undefined ? {} : { session }),
+      ...(delivery === undefined
+        ? {}
         : {
             delivery_session: delivery.session,
             delivery_target: delivery.target,
             delivery_attempt: delivery.attempt,
-          },
+          }),
+    };
+    return this.#read(
+      ["api", "v1", "comments", id],
+      Object.keys(query).length === 0 ? undefined : query,
       read
     );
   }
@@ -3827,10 +3889,18 @@ export class DispatchClient {
 
   /** `GET /api/v1/comments/{id}/history`: each entry an edit or a delete of the comment wrote,
    *  newest first: with the body an edit replaced while the comment stands, and with the deleted
-   *  mark and no body once it is deleted. Any authenticated caller
-   *  reads it, as it reads `getComment`. */
-  async commentHistory(id: string, read: AsOfRead = {}): Promise<PostHistoryRead> {
-    return this.#read(["api", "v1", "comments", id, "history"], undefined, read);
+   *  mark and no body once it is deleted. It is read under `getComment`'s rule, so a post of a
+   *  direct conversation is read as `session`, a session in it. */
+  async commentHistory(
+    id: string,
+    read: AsOfRead = {},
+    session?: string
+  ): Promise<PostHistoryRead> {
+    return this.#read(
+      ["api", "v1", "comments", id, "history"],
+      session === undefined ? undefined : { session },
+      read
+    );
   }
 
   async getComments(issue: string, read: AsOfRead = {}): Promise<Comment[]> {

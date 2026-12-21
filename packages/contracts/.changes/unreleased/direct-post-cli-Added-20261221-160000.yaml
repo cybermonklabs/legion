@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `dispatch_comment` takes `delivery` (btw, aside or steer) and `session`, a direct post to one
+  session that names no issue, project, document, quote, ref, ask or turn beside it; a bare
+  `reply_to` with no owner posts in the conversation of the comment it names. `dispatch_read`
+  takes `comment`, which reads a comment's conversation, a direct one by its root. The closing
+  reason of `dispatch_issue_update` is posted as a comment, and the message tools name the comment
+  form of each.
+time: 2026-12-21T16:00:00Z
+custom:
+  Issue: INFRA-9373

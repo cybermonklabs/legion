@@ -454,6 +454,24 @@ export const WRITE_ROWS = {
     in_reply_to: messageFields.in_reply_to.optional(),
     duplicate: z.boolean().optional(),
   }),
+  /** `commentCommand` reads a direct post's id and its first attempt's outcome, as a message's
+   *  send reads its own (`agentMessage`). */
+  agentComment: writeObject({
+    id: commentFields.id,
+    deliveries: z
+      .array(
+        z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+      )
+      .nullish(),
+  }),
+  /** `commentCommand` reads a session's answer to a direct post: its id and body, the post it
+   *  answers, and whether Dispatch posted nothing (`duplicate`), as `messageReply` is read. */
+  directReply: writeObject({
+    id: commentFields.id,
+    body: commentFields.body,
+    answers: commentFields.answers,
+    duplicate: z.boolean().optional(),
+  }),
   /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
   deliveryReply: writeObject({}),
   acceptMessageDelivery: writeObject({
