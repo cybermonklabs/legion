@@ -338,13 +338,26 @@ func neededID(word string) string {
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
 // defaults, and its block still names none).
 func ChangedTasks(held, next Plan) []string {
-	changed, _ := ChangedAndReplacedTasks(held, next)
-	return changed
+	return CompareTasks(held, next).Changed
 }
 
-// ChangedAndReplacedTasks also identifies the slugs that still exist but name new blocks, whose runs
-// began after the version held holds (Task.Replaces).
-func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
+// TaskChanges describes what a later plan version changes about the tasks of the plan in force.
+type TaskChanges struct {
+	Changed  []string
+	present  map[string]bool
+	replaced map[string]bool
+}
+
+// Removes reports whether the later version omits a held task or gives its slug to a new task.
+func (c TaskChanges) Removes(held string) bool {
+	return !c.present[held] || c.Replaces(held)
+}
+
+// Replaces reports whether the later version gives the same slug to a new occurrence.
+func (c TaskChanges) Replaces(held string) bool { return c.replaced[held] }
+
+// CompareTasks identifies edits, additions, omissions and replacements (Task.Replaces).
+func CompareTasks(held, next Plan) TaskChanges {
 	before := make(map[string]Task, len(held.Tasks))
 	for _, task := range held.Tasks {
 		before[task.ID] = task
@@ -372,7 +385,7 @@ func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
 		}
 	}
 	slices.Sort(changed)
-	return changed, replaced
+	return TaskChanges{Changed: changed, present: after, replaced: replaced}
 }
 
 // OwnershipRefusals is why giver may not give next over held: one reason for each task of changed,

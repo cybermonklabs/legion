@@ -99,7 +99,7 @@ type givenVersion struct {
 	stored     *record.StoredPlan
 	changed    []string
 	textOnly   []string
-	replaced   map[string]bool
+	taskDiff   plan.TaskChanges
 	source     string
 	taken      bool
 	passedOver *record.PlanVersion
@@ -358,18 +358,22 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	}
 	held := heldPlan(given.stored, fact.Held)
 	fact.Plan = keepHeldBlocks(given.stored, held, fact.Plan)
-	changed, replaced := plan.ChangedAndReplacedTasks(held, fact.Plan)
-	given.replaced = replaced
+	given.taskDiff = plan.CompareTasks(held, fact.Plan)
 	var running []plan.Refusal
-	for _, id := range changed {
+	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
-		if !ok {
+		removing := given.taskDiff.Removes(id)
+		if !ok || (removing && task.CanRemoveFromPlan()) {
 			given.changed = append(given.changed, id)
 			continue
 		}
 		state := task.State
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
+		}
+		if removing {
+			running = append(running, plan.RunningTaskChanged(id))
+			continue
 		}
 		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
 		// place, as a running task of a held issue does.
@@ -401,9 +405,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 // keepHeldBlocks is next with the held block ID on each task whose block ID differs from the held
 // one but that is not a new task. A run Dispatch dates from at or before the version Legion holds
 // is one Legion already took (plan.Task.Replaces). A run that began later is a new task only where
-// the plan in force could let the held one go: a version removes only a removable task
-// (record.TaskState.Removable), so a block the owner restores after Legion refused its removal
-// continues the task Legion holds, at that version and every later one.
+// a version may remove the held one (record.PlanTask.CanRemoveFromPlan), so a block the owner
+// restores after Legion refused its removal keeps belonging to the held task, even once it stops.
 func keepHeldBlocks(stored *record.StoredPlan, held, next plan.Plan) plan.Plan {
 	cloned := false
 	for i, task := range next.Tasks {
@@ -412,7 +415,7 @@ func keepHeldBlocks(stored *record.StoredPlan, held, next plan.Plan) plan.Plan {
 			continue
 		}
 		if task.Replaces(held.Tasks[at], held.Version) {
-			if row, ok := stored.TaskOf(task.ID); !ok || row.State.Removable() {
+			if row, ok := stored.TaskOf(task.ID); !ok || row.CanRemoveFromPlan() {
 				continue
 			}
 		}
@@ -600,10 +603,10 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if given.stored != nil {
 		for _, task := range given.stored.Tasks {
 			written.started = written.started || task.Place.Started()
-			if given.replaced[task.Task] || !slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
+			if given.taskDiff.Removes(task.Task) {
 				removed = append(removed, task.Task)
 			}
-			if !given.replaced[task.Task] && task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
+			if !given.taskDiff.Replaces(task.Task) && task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
 				written.stopped = append(written.stopped, task.Task)
 			}
 		}
@@ -999,7 +1002,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 func addedTasks(given givenVersion, next plan.Plan) []string {
 	added := []string{}
 	for _, task := range next.Tasks {
-		if _, held := given.stored.TaskOf(task.ID); !held || given.replaced[task.ID] {
+		if _, held := given.stored.TaskOf(task.ID); !held || given.taskDiff.Replaces(task.ID) {
 			added = append(added, task.ID)
 		}
 	}

@@ -131,9 +131,9 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 	for name, c := range map[string]recreation{
 		"removed in a version the daemon took":                     {state: record.TaskStopped, removedFirst: true},
 		"recreated in the next version the daemon took":            {state: record.TaskStopped},
-		"restored after a refused removal while it runs":           {state: record.TaskRunning, removedFirst: true},
-		"restored after a refused removal once done":               {state: record.TaskDone, removedFirst: true},
-		"restored while it runs, then stopped and another changed": {state: record.TaskRunning, removedFirst: true, stoppedAfter: true},
+		"restored after a refused removal while it runs":           {state: record.TaskRunning, removedFirst: true, refusalCode: "PLAN_REFUSED"},
+		"restored after a refused removal once done":               {state: record.TaskDone, removedFirst: true, refusalCode: "TASK_DONE"},
+		"restored while it runs, then stopped and another changed": {state: record.TaskRunning, removedFirst: true, stoppedAfter: true, refusalCode: "PLAN_REFUSED"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -152,6 +152,7 @@ type recreation struct {
 	state        record.TaskState
 	removedFirst bool
 	stoppedAfter bool
+	refusalCode  string
 }
 
 func recreateTask(t *testing.T, c recreation) {
@@ -207,9 +208,10 @@ func recreateTask(t *testing.T, c recreation) {
 		}
 		return task
 	}
-	held := func(why string) {
+	held := func(why string) record.PlanTask {
 		t.Helper()
-		if task := stored(); task.BlockID != tester.BlockID || task.JoinAttempt != evidence.Attempt {
+		task := stored()
+		if task.BlockID != tester.BlockID || task.JoinAttempt != evidence.Attempt {
 			t.Fatalf("%s: task c = %+v, want block %s at attempt %d", why, task, tester.BlockID, evidence.Attempt)
 		}
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -221,40 +223,43 @@ func recreateTask(t *testing.T, c recreation) {
 			}
 			return nil
 		})
+		return task
 	}
 	a.Text = "The attested task with changed instructions."
 	if c.state != record.TaskDone {
 		tester.Text = "The same task with changed instructions."
 	}
 	mustTake(t, "the text edit", give(2, a, tester, d))
-	held("after the text edit")
+	task := held("after the text edit")
+	mayRemove := task.CanRemoveFromPlan()
+	if want := c.refusalCode == ""; mayRemove != want {
+		t.Fatalf("a later version may remove task c in state %s = %t, want %t", task.State, mayRemove, want)
+	}
 	if c.removedFirst {
 		d.Needs = []string{"a"}
 		removal := give(3, a, d)
-		if c.state.Removable() {
+		if mayRemove {
 			mustTake(t, "the removal", removal)
 			if _, ok := tasksOf(t, pool, engine, root.Key)["c"]; ok {
 				t.Fatalf("the removal left task c")
 			}
-		} else if removal.Refusal == nil {
-			t.Fatalf("the removal of the %s task c = %+v, want it refused", c.state, removal)
+		} else if removal.Refusal == nil || removal.Refusal.Code != c.refusalCode {
+			t.Fatalf("the removal of the %s task c = %+v (refusal %+v), want %s", task.State, removal, removal.Refusal, c.refusalCode)
 		}
 		d.Needs = []string{"a", "c"}
 	}
 	restored := tester
 	restored.BlockID = root.Key + "/plan-md#c@4"
 	mustTake(t, "the version that adds c's block back", give(4, a, restored, d))
-	if !c.state.Removable() {
-		held("after the restore")
-		if task := stored(); task.State != c.state {
+	if !mayRemove {
+		if task := held("after the restore"); task.State != c.state {
 			t.Fatalf("the restore moved task c to %s, want it %s", task.State, c.state)
 		}
 		if c.stoppedAfter {
 			stopTasks(t, pool, root.Key, root.Generation, "c")
 			a.Text = "The attested task, changed once more."
 			mustTake(t, "a later version that changes only task a", give(5, a, restored, d))
-			held("after the stop and a later version")
-			if task := stored(); task.State != record.TaskStopped {
+			if task := held("after the stop and a later version"); task.State != record.TaskStopped {
 				t.Fatalf("the later version moved task c to %s, want it stopped", task.State)
 			}
 		}
