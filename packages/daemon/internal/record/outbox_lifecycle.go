@@ -327,14 +327,14 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // keeps the volume), and on an idle release's row one the release before wrote, whose check made
 // the ordinary read. No row carries "unrecorded", which is only a word of the teardown's line
 // (internal/daemon's teardownScope). A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so the way back of 20261205195710_pause_stop_pod takes the key off each
+// (DisallowUnknownFields), so the way back of 20261221014827_pause_stop_pod takes the key off each
 // queued issue_release row; the release before then names no scope.
 //
 // ReadConfirmed is true when explicit no-reader confirmation let the workspace check proceed,
 // rather than a read proving the workspace clean. ReadScope stays set for the teardown's log, but
 // a confirmed all-head check is no clean-read proof. Missing or false preserves existing clean
 // checks. A release before this field refuses a row that carries it (DisallowUnknownFields), so
-// the way back of 20261205195710_pause_stop_pod takes it off each queued issue_release row.
+// the way back of 20261221014827_pause_stop_pod takes it off each queued issue_release row.
 type IssueRelease struct {
 	Tree           string `json:"tree"`
 	Generation     uint64 `json:"generation"`
