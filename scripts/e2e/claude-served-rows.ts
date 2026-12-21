@@ -952,6 +952,8 @@ const CONTROLS: Record<string, string[]> = {
   "refused-line-never-took": ["unread-written"],
   "decide-late-refuses-absent": ["unread-absent"],
   "cancel-drop-no-withdrawal": ["unread-absent"],
+  // The reason line it removes also names a Stop's unknown mark (leftUnknownByStop), so it applies
+  // only to a tree whose receipt reply names that mark.
   "coded-reply-no-reason": ["legacy-unknown"],
   "drain-clears-holds": ["held-drain-keeps"],
   "thread-taken-no-status": ["taken-incomplete"],

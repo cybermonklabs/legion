@@ -106,6 +106,8 @@ fail() {
 }
 [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/upgrade-row-evidence.XXXXXX")
 mkdir -p "$evidence/logs"
+# Each B case's bridge opens its log under the evidence path after changing directory.
+evidence=$(cd "$evidence" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ur.XXXXXX")
 export LEGION_E2E_RUN=$work
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh disable=SC1091 # followed under shellcheck -x

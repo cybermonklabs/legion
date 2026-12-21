@@ -60,10 +60,12 @@ function literal(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** A person's Send of a row: its name in the row, its run token and the stored message. */
+/** A person's Send of a row: its name in the row, its run token, its words and the stored
+ *  message. */
 interface Sent {
   name: string;
   token: string;
+  body: string;
   id: string;
   sent: SentMessage;
 }
@@ -79,8 +81,9 @@ async function sendNamed(
 ): Promise<Sent> {
   const t = token(name);
   if (plan) ctx.provider.plan(t, plan);
-  const sent = await view.send(`${row} ${name}: reply with ${t}.`);
-  return { name, token: t, id: sent.id, sent };
+  const body = `${row} ${name}: reply with ${t}.`;
+  const sent = await view.send(body);
+  return { name, token: t, body, id: sent.id, sent };
 }
 
 /** The journal's handover records of the person's Send `id`, in their order. */
@@ -694,7 +697,8 @@ async function leaveLiveList(ctx: RowContext, leave: Leave): Promise<void> {
     );
     // One picture of the state, from the suspension: it is how the daemon stops a claim that it
     // resumes later. The page was last loaded while the session was gone. A written Send drawn from
-    // its own turn's row carries no delivery line, so F's own words, once on the page, show it.
+    // its own turn's row carries no delivery line, so F's own words, alone and once on the page,
+    // show it.
     if (leave === "suspended") {
       await waitFor(
         "Dispatch to hold F's write receipt written, for the screenshot of send-once-after-resume",
@@ -705,8 +709,9 @@ async function leaveLiveList(ctx: RowContext, leave: Leave): Promise<void> {
       await view.reload();
       await ctx.capture(view, "send-once-after-resume", {
         send: f.id,
-        words: f.token,
+        words: f.body,
         once: f.token,
+        alone: true,
       });
     }
   } finally {

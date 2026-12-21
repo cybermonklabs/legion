@@ -185,10 +185,13 @@ export interface ViewOptions {
   socketFrames?: boolean;
 }
 
-/** Where the page shows a state: the row of the person's Send `send`, holding `words`, and with
+/** Where the page shows a state: the row of the person's Send `send`, holding `words`, with
+ *  `alone` holding them and nothing else (no status, reply or held line under them), and with
  *  `once` the only row of the page holding that run token; or the outcome of the last Stop press,
  *  holding `stop`. */
-export type Showing = { send: string; words: string; once?: string } | { stop: string };
+export type Showing =
+  | { send: string; words: string; alone?: boolean; once?: string }
+  | { stop: string };
 
 /** Where the line of `words` in `element` stands: the deepest element whose text holds them is
  *  scrolled to the middle of its scroller where `scroll` is set, and `whole` says whether its box
@@ -449,15 +452,20 @@ export class LiveView {
         : this.page.getByTestId("agent-stop-outcome").first();
     const words = "send" in showing ? showing.words : showing.stop;
     const once = "send" in showing ? showing.once : undefined;
+    const alone = "send" in showing && showing.alone === true;
     // A row may have read a card or the Inbox in a page opened after this one, and Chromium slows
     // the timers of a page behind another.
     await this.page.bringToFront();
     await this.until(
-      `the page to show ${state}: ${JSON.stringify(words)}`,
-      async () =>
-        (await target.count()) > 0 &&
-        (await target.innerText()).includes(words) &&
-        (once === undefined || (await this.rows(once)).length === 1),
+      `the page to show ${state}: ${JSON.stringify(words)}${alone ? " alone in its row" : ""}`,
+      async () => {
+        if ((await target.count()) === 0) return false;
+        const text = (await target.innerText()).trim();
+        return (
+          (alone ? text === words : text.includes(words)) &&
+          (once === undefined || (await this.rows(once)).length === 1)
+        );
+      },
       60_000
     ).catch(async (error: unknown) => {
       const shown = (await target.count()) > 0 ? (await target.innerText()).slice(0, 300) : null;
@@ -488,6 +496,11 @@ export class LiveView {
         const text = await panelText();
         const shown = privateIn(text, hidden);
         if (shown.length > 0) throw new Error(`the page shows ${shown.join(", ")}`);
+        const row = (await target.innerText()).trim();
+        if (alone && row !== words)
+          throw new Error(
+            `the row that shows ${state} holds more than its words: ${JSON.stringify(row)}`
+          );
         const before = await target.evaluate(measureLine, { words, scroll: true });
         if (!before.whole)
           throw new Error(
