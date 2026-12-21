@@ -1515,6 +1515,12 @@ theorem Ok.tellInputHead {s : State} {e : Event} {A : List Applied} {st : Steppi
   ok_unfold [Workflow.tellInputHead]
   repeat' ok_step
 
+/-- The receipt a return keeps on its input's fail (`markedEvidence`) writes the evidence alone. -/
+theorem Ok.markedEvidence {s : State} {e : Event} {A : List Applied} {st : Stepping} {id attester : String}
+    {place : Int64} (h : Ok s e A st) : Ok s e A (markedEvidence st id attester place) := by
+  ok_unfold [Workflow.markedEvidence]
+  repeat' ok_step
+
 theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok s e A st) :
     Ok s e A (queueAttestationRead st s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
@@ -2594,12 +2600,12 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
       simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none] at h0
       exact h0 (by first | rfl | decide)
   rw [returnInputStep_moved p t row carried id hc']
+  refine Ok.markedEvidence ?_
   simp only [returnedInput]
   repeat' ok_step2
   all_goals first
     | (unfold MergeEntered
        intro hd
-       obtain ⟨hr, ha⟩ := hrep hd
        exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
     | (refine ⟨lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default), by assumption, ?_⟩
        obtain ⟨hr, ha⟩ := hrep (by assumption)

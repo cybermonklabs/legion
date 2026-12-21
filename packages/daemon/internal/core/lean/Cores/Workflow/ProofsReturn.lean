@@ -789,6 +789,11 @@ def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
     head := (s.tasks.getD (taskIndex s.tasks id).1 default).passedHead,
     reviewHead := row.decision.head, reviewBody := row.decision.body }
 
+/-- The receipt a return keeps on its input's fail (`markReturned`), as a write of its own: the evidence alone. The
+walks of the return step over it by name. -/
+def markedEvidence (st : Stepping) (id attester : String) (place : Int64) : Stepping :=
+  { st with s.evidence := markReturned st.s.evidence id attester place }
+
 /-- One pass of `returnInputs`' loop for the failed input `id`: an input that is not revocable (its steps did not
 pass, or its work is on main by its own pull request) or has no implementing place stays; else it returns as
 `returnInput` returns it, and its fail keeps the receipt of that return (`markReturned`). -/
@@ -802,7 +807,7 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (
       carried "" default
     let out := markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
       q.effects.length id (returnWhy st.s t row id)
-    { out with s.evidence := markReturned out.s.evidence id t.id t.«at» }
+    markedEvidence out id t.id t.«at»
 
 def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) :
     List String → List (String × List Effect × List Effect) × Stepping
@@ -854,7 +859,7 @@ theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : 
       let out := markAgentWait
         { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
         q.effects.length id (returnWhy st.s t row id)
-      { out with s.evidence := markReturned out.s.evidence id t.id t.«at» } := by
+      markedEvidence out id t.id t.«at» := by
   simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
 
 theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
