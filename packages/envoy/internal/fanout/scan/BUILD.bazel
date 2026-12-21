@@ -29,6 +29,7 @@ go_test(
     srcs = [
         "absence_live_test.go",
         "deposed_live_test.go",
+        "github_burst_live_test.go",
         "heads_live_test.go",
         "move_live_test.go",
         "predecessor_live_test.go",

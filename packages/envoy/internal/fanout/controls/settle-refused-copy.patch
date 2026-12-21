@@ -1,0 +1,17 @@
+Control settle-refused-copy of fanout-v-soft-limit: the scan arm settles a source whose copy the
+stream refused, a full ENVOY_MAILBOXES among the causes, as if every write it owes were stored, so
+the checkpoint passes a GitHub burst a full-store hold refused and no copy of it is stored after.
+It must fail TestAGitHubBurstDuringAFullStoreHoldIsCopiedBeforeTheCheckpointPassesIt:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAGitHubBurstDuringAFullStoreHoldIsCopiedBeforeTheCheckpointPassesIt$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1462,6 +1462,8 @@
+ 				p.log.Info("a write of a source was refused; the source waits unsettled under its copy id", "seq", o.src.Seq, "error", err)
+ 			}
+ 			o.refusal = err
++			// Control settle-refused-copy: a refused write settles its source.
++			o.stored = len(o.writes)
+ 			p.retryAt = p.clock.Now().Add(p.retryEvery())
+ 			return nil
+ 		}
