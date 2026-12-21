@@ -1903,11 +1903,14 @@ export class DispatchApiClient {
   }
 
   cancelGoingRequest(id: string, reason: "stopped" | "superseded", bounds: WriteBounds) {
-    return this.send({
-      body: { reason },
-      method: "POST",
-      path: `/api/v2/going-requests/${encodeURIComponent(id)}/cancel`,
-    }, bounds);
+    return this.send(
+      {
+        body: { reason },
+        method: "POST",
+        path: `/api/v2/going-requests/${encodeURIComponent(id)}/cancel`,
+      },
+      bounds
+    );
   }
 
   /**

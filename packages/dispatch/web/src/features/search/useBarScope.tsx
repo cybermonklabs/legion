@@ -94,7 +94,11 @@ export function useBarScope(
   // other field.
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";
   const canWiden = projectScope !== undefined && scopeLevel !== "project" && scope !== projectScope;
-  const targets = barTargets(scopeLevel, { block: blockScope, issue: pageIssue, project: pageProject });
+  const targets = barTargets(scopeLevel, {
+    block: blockScope,
+    issue: pageIssue,
+    project: pageProject,
+  });
   return {
     context: {
       block: targets.block === undefined ? "" : (cursor?.id ?? ""),

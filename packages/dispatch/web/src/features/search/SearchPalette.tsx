@@ -85,6 +85,7 @@ import {
   optionId,
   searchOperators,
   searchResultKind,
+  searchResultTitle,
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
@@ -689,7 +690,7 @@ function PaletteDialog({
   const groups = groupResults(results);
   const keyOrTitle =
     /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
-    results.some((result) => (result.title ?? "").toLowerCase() === needle);
+    results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
   const answerCard = useGoingBar({
     context: scope.context,
     enabled: queryEnabled && !keyOrTitle,
@@ -866,8 +867,11 @@ function PaletteDialog({
   const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  if (shownId !== active.id || listedQuery !== active.hits) {
-    setActive({ hits: listedQuery, id: shownId });
+  // An empty keyword answer hasn't chosen a row yet; let the first hit from the whole search
+  // take the highlight. Once a row was highlighted, remember this query even if it drops out.
+  const highlightedQuery = shownId !== null || reranked ? listedQuery : "";
+  if (shownId !== active.id || highlightedQuery !== active.hits) {
+    setActive({ hits: highlightedQuery, id: shownId });
   }
   // Focus stays in the input while the arrows move the highlight (`aria-activedescendant`), so
   // the list scrolls the highlighted row into its own view: an issue page offers more rows than
@@ -1045,10 +1049,14 @@ function PaletteDialog({
             <AnswerPanel
               answer={answerCard.answer}
               onOpenInPanel={undefined}
-              onStop={answerCard.stoppable ? () => {
-                answerCard.stopAnswer();
-                inputRef.current?.focus();
-              } : undefined}
+              onStop={
+                answerCard.stoppable
+                  ? () => {
+                      answerCard.stopAnswer();
+                      inputRef.current?.focus();
+                    }
+                  : undefined
+              }
               stale={false}
             />
           ) : null}

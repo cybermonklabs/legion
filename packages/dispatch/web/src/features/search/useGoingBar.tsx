@@ -5,7 +5,13 @@ import { api, apiErrorMessage, isRefusal } from "../../api/client";
 import { goingCapabilityQuery } from "../../api/queries";
 import { rumMark } from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { answerSettled, freshAnswer, type GoingAnswer, streamGoingAnswer, withFrame } from "../going/card/useGoingAnswer";
+import {
+  answerSettled,
+  freshAnswer,
+  type GoingAnswer,
+  streamGoingAnswer,
+  withFrame,
+} from "../going/card/useGoingAnswer";
 import { goingBounds } from "../going/going-store";
 import { MEANING_PAUSE_MS } from "./useTieredSearch";
 
@@ -56,21 +62,41 @@ export function useGoingBar(input: CardInput) {
       show(active.answer);
       void (async () => {
         try {
-          const request = await api.createGoingRequest({ context: latest.current.context, project, words }, goingBounds(login));
+          const request = await api.createGoingRequest(
+            { context: latest.current.context, project, words },
+            goingBounds(login)
+          );
           active.answer = { ...active.answer, runId: request.id };
           if (active.cancel !== undefined) {
-            await cancelRun(active, login);
+            // Stop was pressed before creation returned the id. Only this cancellation
+            // request, not the aborted stream read, can report a failed stop.
+            await cancelRun(active, login).catch(() => {
+              if (active.cancel === "stopped") show({ ...active.answer, stopFailed: true });
+            });
             return;
           }
           show(active.answer);
-          await streamGoingAnswer(request.id, (frame) => {
-            if (active.controller.signal.aborted) return;
-            show(withFrame(active.answer, frame));
-          }, active.controller.signal);
+          await streamGoingAnswer(
+            request.id,
+            (frame) => {
+              if (active.controller.signal.aborted) return;
+              show(withFrame(active.answer, frame));
+            },
+            active.controller.signal
+          );
         } catch (error) {
           if (!active.controller.signal.aborted) {
-            show({ ...active.answer, state: "failed", unreachable: apiErrorMessage(error, "The connection to Dispatch ended.") });
-          } else if (active.cancel === "stopped" && !isRefusal(error)) {
+            show({
+              ...active.answer,
+              state: "failed",
+              unreachable: apiErrorMessage(error, "The connection to Dispatch ended."),
+            });
+          } else if (
+            active.cancel === "stopped" &&
+            active.answer.runId === undefined &&
+            !isRefusal(error)
+          ) {
+            // The server may have accepted the question before the connection dropped.
             show({ ...active.answer, stopFailed: true });
           }
         }
@@ -91,7 +117,8 @@ export function useGoingBar(input: CardInput) {
   const answer = canAsk && shown?.words === words ? shown : undefined;
   useLayoutEffect(() => {
     const active = run.current;
-    if (answer === undefined || active === undefined || active.answer !== answer || active.reported) return;
+    if (answer === undefined || active === undefined || active.answer !== answer || active.reported)
+      return;
     const ms = Math.round(performance.now() - active.wordStart);
     if (answer.text !== "") active.firstWord ??= ms;
     if (!answerSettled(answer)) return;
@@ -101,7 +128,12 @@ export function useGoingBar(input: CardInput) {
     } else if (answer.state === "stopped") {
       rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "stopped" });
     } else if (answer.state === "ended" && active.firstWord !== undefined) {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", first_word_ms: active.firstWord, outcome: "shown", whole_ms: ms });
+      rumMark(TIMING_MARK.modelAid, {
+        aid: "bar-card",
+        first_word_ms: active.firstWord,
+        outcome: "shown",
+        whole_ms: ms,
+      });
     } else {
       rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "failed" });
     }
@@ -140,7 +172,11 @@ async function cancelRun(run: Run, login: string | undefined): Promise<void> {
   }
 }
 
-function stop(run: Run, reason: CancelReason, login: string | undefined): Promise<void> | undefined {
+function stop(
+  run: Run,
+  reason: CancelReason,
+  login: string | undefined
+): Promise<void> | undefined {
   if (run.cancel !== undefined || answerSettled(run.answer)) return;
   run.cancel = reason;
   run.controller.abort();

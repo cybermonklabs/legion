@@ -7,6 +7,15 @@ export function searchResultKind(value: string): SearchResultKind | undefined {
   return SEARCH_RESULT_KINDS.find((known) => known === value);
 }
 
+/** The hit's own title, not the name of the issue or document that holds a matching post. */
+export function searchResultTitle(hit: SearchResult): string | undefined {
+  if (hit.kind === "issue" && hit.owner.kind === "issue") return hit.owner.title;
+  if (hit.kind === "document") {
+    return hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title);
+  }
+  return undefined;
+}
+
 /** The operator forms `read` names, as the forms this dashboard knows. An answer's reading of
  *  the query carries each form as the plain string the route table declares, and
  *  `SEARCH_OPERATORS` is the closed list that string is one of; a form this build has no word

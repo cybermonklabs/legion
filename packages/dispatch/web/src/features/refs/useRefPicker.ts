@@ -8,7 +8,7 @@ import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { readRecents } from "../search/recents";
-import { searchResultKind, stepActive } from "../search/search-model";
+import { searchResultKind, searchResultTitle, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useCachedAgentText } from "./AgentName";
 import { useAgentRows } from "./agent-registry";
@@ -154,12 +154,7 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
 /** What a hit's node row is called: the thing's own name where it has one - an issue's title, a
  *  document's file name - else the words that matched (`matchedWords`). */
 function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
-  const named =
-    hit.kind === "issue" && hit.owner.kind === "issue"
-      ? hit.owner.title
-      : hit.kind === "document"
-        ? (hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title))
-        : undefined;
+  const named = searchResultTitle(hit);
   return named === undefined ? matchedWords(hit) : { label: named };
 }
 
