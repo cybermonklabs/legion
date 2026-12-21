@@ -29,6 +29,15 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
   "team",
 ] as const;
 
+const SHORT_TOPIC_KINDS = new Set([...STORED_TOPIC_KINDS, "role", "envoy"]);
+
+/** Use the listener's spelling before local follow filtering and warning matching. */
+export function normalizeSubscriptionTopic(topic: string): string {
+  const dot = topic.indexOf(".");
+  const first = dot === -1 ? topic : topic.slice(0, dot);
+  return SHORT_TOPIC_KINDS.has(first) ? `notifications.${topic}` : topic;
+}
+
 /**
  * The stream subjects whose topics carry one agent session's private payload, or the listener's
  * own record: each session's inbox, the Legion daemon's notices for a project's controller, a
@@ -178,11 +187,12 @@ export function warningsForNamedTopics(
   answer: Pick<Interest, "session_id" | "warnings">,
   named: readonly string[]
 ): string[] {
+  const canonical = new Set(named.map(normalizeSubscriptionTopic));
   return (answer.warnings ?? []).filter((warning) => {
     const space = warning.indexOf(" ");
     if (space <= 0) return true;
     const topic = warning.slice(0, space);
-    return named.includes(topic) || warning !== uncapturedTopicWarning(topic, answer.session_id);
+    return canonical.has(topic) || warning !== uncapturedTopicWarning(topic, answer.session_id);
   });
 }
 

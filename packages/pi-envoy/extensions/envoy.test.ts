@@ -7311,6 +7311,34 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a short subscription is followed and removed by its canonical name", async () => {
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    // A fresh module sees this test's mocked environment, not a prior test's extension state.
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?short-topic");
+    const fixture = createPi();
+    const context = sessionContext("ses_short_topic");
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    const unsubscribe = fixture.tools.find((tool) => tool.name === "envoy_unsubscribe");
+    if (subscribe === undefined || unsubscribe === undefined)
+      throw new Error("missing topic tools");
+
+    const subscribed = await subscribe.execute("", { topics: ["github.acme.widgets.pr.7.>"] });
+    expect(subscribed.details.added).toEqual([
+      "notifications.github.acme.widgets.pr.7",
+      "notifications.github.acme.widgets.pr.7.>",
+    ]);
+    expect(natsState.controls.has("notifications.github.acme.widgets.pr.7.>")).toBe(true);
+    const removed = await unsubscribe.execute("", { topics: ["github.acme.widgets.pr.7.>"] });
+    expect(removed.details.removed).toEqual([
+      "notifications.github.acme.widgets.pr.7",
+      "notifications.github.acme.widgets.pr.7.>",
+    ]);
+  });
+
   test("rejects malformed wildcard bases before opening subscriptions", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})

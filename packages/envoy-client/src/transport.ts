@@ -21,6 +21,7 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID } from "./machine";
+import { normalizeSubscriptionTopic } from "./stream-topics";
 import type { TmuxPlace } from "./tmux-place";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
@@ -683,8 +684,8 @@ export type UnsubscribeInput = {
 };
 
 /**
- * The concrete subjects a registration carries for each topic: a `<base>.>` wildcard, and its
- * base as a subject of its own, since `<base>.>` matches nothing published on the base itself.
+ * The concrete subjects a registration carries for each topic, using the listener's canonical
+ * spelling: a `<base>.>` wildcard and its base, since `<base>.>` matches nothing on the base.
  * The base is carried whether or not the stream subjects this build was compiled with capture it:
  * the listener judges that on a fresh read of the deployed stream's subjects, which a newer build
  * may have widened, and keeps a base nothing captures yet in the session's row and consumer filter
@@ -692,7 +693,8 @@ export type UnsubscribeInput = {
  */
 export function expandSubscriptionTopics(topics: readonly string[]): readonly string[] {
   const expanded = new Set<string>();
-  for (const topic of topics) {
+  for (const supplied of topics) {
+    const topic = normalizeSubscriptionTopic(supplied);
     const base = topic.endsWith(".>") ? topic.slice(0, -2) : undefined;
     if (base === undefined || base.includes("*") || base.includes(">")) {
       expanded.add(topic);
