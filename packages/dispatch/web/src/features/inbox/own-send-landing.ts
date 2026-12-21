@@ -197,6 +197,10 @@ export function useInboxOwnSend({
     new Map<string, { ask: AskSendMark; rows: readonly string[]; takesRow: boolean }>()
   );
   const sentHere = useRef(new Map<string, SendMark>());
+  /** The rows whose ask Send of the reader's Dispatch refused, until their next press: an ask's
+   *  Reply or Answer leaves its words in the card's own box, which the row must keep to show
+   *  them with the refusal (`replyUnderWay` in `Inbox.tsx`). */
+  const refusedHere = useRef(new Set<string>());
   /** The rows of the reader's own Send still out that the list has held past a live read that
    *  left them out (`holdPastRead`). */
   const heldPastRead = useRef(new Set<string>());
@@ -292,6 +296,8 @@ export function useInboxOwnSend({
 
   const onAskSendStart = (press: AskPress, takesRow: boolean) => {
     const { id } = press.ask;
+    refusedHere.current.delete(id);
+    refusedHere.current.delete(askReplyRow(id));
     const subject = retained();
     const rows: string[] = [];
     const askThread = (row: InboxListRow | undefined) =>
@@ -303,6 +309,19 @@ export function useInboxOwnSend({
       rows.push(id);
     }
     if (askThread(subject) || threads.some(askThread)) rows.push(askReplyRow(id));
+    // Done's answered row can change its id while this send is out, so its landing must reach
+    // both the ask's id and its dismissed thread's id, including one not listed at the press.
+    const answered = (row: InboxListRow | undefined) =>
+      row?.kind === "answered" && row.answered.id === id;
+    if (
+      answered(subject) ||
+      threads.some(answered) ||
+      presented.current.some(({ row }) => answered(row))
+    ) {
+      if (!rows.includes(id)) rows.push(id);
+      const reply = askReplyRow(id);
+      if (!rows.includes(reply)) rows.push(reply);
+    }
     if (rows.length === 0) return;
     // The earlier pending press this one replaces no longer reaches its rows when it answers.
     for (const row of pendingAsks.current.get(id)?.rows ?? []) heldPastRead.current.delete(row);
@@ -312,23 +331,25 @@ export function useInboxOwnSend({
       heldPastRead.current.delete(row);
     }
   };
-  const onAskSendRefused = (press: AskPress) => {
-    const pending = pendingAsks.current.get(press.ask.id);
-    if (pending?.ask.press !== press) return;
-    pendingAsks.current.delete(press.ask.id);
-    for (const row of pending.rows) heldPastRead.current.delete(row);
-    release();
-  };
-  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) => {
+  // An ask's press ends once, refused or landed: it gives up its pending rows, each row's hold
+  // past the read goes, and `settle` says what the row keeps of the press.
+  const endAskSend = (
+    press: AskPress,
+    settle: (row: string, pending: { ask: AskSendMark; takesRow: boolean }) => void
+  ) => {
     const pending = pendingAsks.current.get(press.ask.id);
     if (pending?.ask.press !== press) return;
     pendingAsks.current.delete(press.ask.id);
     for (const row of pending.rows) {
       heldPastRead.current.delete(row);
-      markSent(row, readBack, pending.takesRow, pending.ask);
+      settle(row, pending);
     }
     release();
   };
+  const onAskSendRefused = (press: AskPress) =>
+    endAskSend(press, (row) => refusedHere.current.add(row));
+  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
+    endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
 
   useHeldSendOutcomes((outcome) => {
     const id = inboxThreadSentBy(outcome.send.mutationKey);
@@ -379,6 +400,18 @@ export function useInboxOwnSend({
   const leaving = (id: string): boolean => sendOf(id).leaving;
   /** Whether the read that leaves row `id` out is its own Send's doing (`sendOf`). */
   const tookRow = (id: string): boolean => sendOf(id).took;
+  /** Whether a Reply of the reader's is out on row `id`: a Send that keeps its row, as an ask's
+   *  Reply still pending or a composer's send still active and not refused. A read that leaves the
+   *  row out meanwhile is another write's doing, such as a Dismiss in another tab. */
+  const replyOut = (id: string): boolean => {
+    const pending = pendingAsks.current.get(askOfRow(id));
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return !pending.takesRow;
+    const composer = activeComposer(id);
+    return composer !== undefined && composer.status !== "refused";
+  };
+  /** Whether the last ask Send of the reader's on row `id` was refused and no press of theirs has
+   *  followed it (`refusedHere`). The ask's card holds the words it handed back. */
+  const askSendRefused = (id: string): boolean => refusedHere.current.has(id);
   /** Whether a composer Send of the reader's on row `id` has landed here (`markSent`, whose mark
    *  names no ask): a composer its landing closes takes its own form away, while an Answer's or a
    *  Reply's form goes with its own answer only where the Send took the row (`tookRow`). */
@@ -407,6 +440,8 @@ export function useInboxOwnSend({
     /** During a write, only the pane or view keeping its form lets the list row follow a live
      *  read, and only while the list has not held that row past a read (`heldPastRead`). */
     leaving,
+    askSendRefused,
+    replyOut,
     tookRow,
     /** The list holds row `id` though the read no longer lists it. While the row's own Send is
      *  out, that Send no longer lets the row follow a read until the write answers
