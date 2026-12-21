@@ -21,6 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
+			{Condition: apicode.OutageEffectReused, Code: apicode.KeyReused},
 		},
 	}
 })

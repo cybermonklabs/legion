@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,6 +30,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    knownSessionsV2Query{},
 		List:     listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
-		Refusals: listRefusals(),
+		Refusals: listRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
 	}
 })
