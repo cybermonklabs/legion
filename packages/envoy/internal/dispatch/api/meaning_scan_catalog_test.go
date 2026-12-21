@@ -198,8 +198,8 @@ func meaningCatalogBound(t *testing.T, s *server) time.Duration {
 }
 
 // meaningCatalogUtility reports whether statement is one EXPLAIN cannot plan, so that it has no
-// query id the catalog can give it on the catalog's own database: a setting, or a statement of the
-// progress read's savepoint.
+// query id the catalog can give it on the catalog's own database: a `set local` setting, or a
+// statement of the progress read's savepoint.
 func meaningCatalogUtility(statement string) bool {
 	return strings.HasPrefix(statement, "set local ") || meaningCatalogSavepoint[statement]
 }
@@ -223,10 +223,10 @@ func meaningCatalogMeaning(statement string) bool {
 		statement != embeddingProjectKeysFilledQuery
 }
 
-// meaningCatalogBoundSetting reports whether statement is a setting EXPLAIN plans, as it plans
-// any select: the record of the end of the transaction's bound (searchDeadlineSetting) or the
-// bound of what is left of it (searchStatementLeft, searchReadLeft), which every search
-// transaction sends, keyword ones too.
+// meaningCatalogBoundSetting reports whether statement is a setting of the transaction's bound
+// that a select makes, which EXPLAIN plans as it plans any select: the record of the end of the
+// bound (searchDeadlineSetting) or what is left of it (searchStatementLeft, searchReadLeft). Every
+// search transaction sends them, keyword ones too.
 func meaningCatalogBoundSetting(statement string) bool {
 	return statement == searchStatementLeft || statement == searchReadLeft ||
 		strings.HasPrefix(statement, "select set_config('"+searchDeadlineParameter+"', ")
@@ -1185,10 +1185,10 @@ func meaningCatalogEntries(
 				TextSHA256: hex.EncodeToString(sum[:]), Text: text, Statement: "other", OutsideExclusionShared: true,
 			}
 			switch {
-			case meaningCatalogUtility(text):
-				entry.SharingEvidence = "a setting or a savepoint: EXPLAIN plans none, and transactions outside a search by meaning send the same ones"
 			case meaningCatalogBoundSetting(text):
 				entry.SharingEvidence = "a setting of the bound on the transaction's statements, which every search transaction sends"
+			case meaningCatalogUtility(text):
+				entry.SharingEvidence = "a setting or a savepoint: EXPLAIN plans none, and transactions outside a search by meaning send the same ones"
 			case text == embeddingProjectKeysFilledQuery:
 				entry.SharingEvidence = "the background embeddings project_key fill's completion read sends the same statement"
 			case meaningCatalogBM25Read(text):
