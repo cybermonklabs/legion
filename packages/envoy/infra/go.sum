@@ -461,8 +461,8 @@ github.com/shirou/gopsutil/v4 v4.26.2 h1:X8i6sicvUFih4BmYIGT1m2wwgw2VG9YgrDTi7cI
 github.com/shirou/gopsutil/v4 v4.26.2/go.mod h1:LZ6ewCSkBqUpvSOf+LsTGnRinC6iaNUNMGBtDkJBaLQ=
 github.com/sirupsen/logrus v1.9.4 h1:TsZE7l11zFCLZnZ+teH4Umoq5BhEIfIzfRDZ1Uzql2w=
 github.com/sirupsen/logrus v1.9.4/go.mod h1:ftWc9WdOfJ0a92nsE2jF5u5ZwH8Bv2zdeOC42RjbV2g=
-github.com/sjawhar/nats-server/v2 v2.0.0-20261220173909-151face59cee h1:7JHUYXn6W9N3QJrMfy2ErC+0f5KGtKoFvfRgTVpN4gY=
-github.com/sjawhar/nats-server/v2 v2.0.0-20261220173909-151face59cee/go.mod h1:DU/ml/nZzCnPqlHYBjgB/Zqj1SrrQN5MFS5YbYGzcKE=
+github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f h1:CyymJmY1dH/TWuw6DlttwQeULgcvUHcWr+FR1n/ZfxU=
+github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f/go.mod h1:DU/ml/nZzCnPqlHYBjgB/Zqj1SrrQN5MFS5YbYGzcKE=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=
 github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=

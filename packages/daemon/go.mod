@@ -272,4 +272,4 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 // nats-server from the nats-server fork's release, as packages/envoy/go.mod holds it, for a build
 // of this module with no workspace. Keep it equal to envoy's: the root go.work refuses
 // conflicting replacements.
-replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261220173909-151face59cee
+replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
