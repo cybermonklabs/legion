@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // acceptanceJudge is a stand-in for the workflow's judgement of sign_off and close_root
@@ -458,7 +459,7 @@ func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "needs_review", LastSeq: 7}}}
 	seedTree(t, h, "LEGION-208")
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })

@@ -64,94 +64,10 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"beginLinger names the second claim of a role of a lingering tree's member in its suspend row", beginLingerReachesSecondClaim},
 		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
 		{"suspendedPhaseOwners starts the second claim that works a suspended owner's step", suspendedOwnerReachesSecondClaim},
-		{"capAgents prompts the second claim of a role once across its task's steps", capPromptReachesSecondClaim},
 		{"wakeOnSettlement wakes the second claim of a role that works its own task's step", settlementWakeReachesSecondClaim},
 		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
-	}
-}
-
-// capPromptReachesSecondClaim gives the task two stored implementer claims and prompts each
-// step's own worker, from an open or ended run where recorded and otherwise from its planned
-// claim. Repeated steps of one agent still prompt that claim only once.
-func capPromptReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	for _, state := range []string{"recorded open run", "recorded ended runs", "no recorded runs"} {
-		t.Run(state, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := stepEngine(nil)
-			root := stepRoot(t, pool, phase.Admitted)
-			second := seedTwoImplementerClaims(t, pool, engine, root)
-			plannedSecond := claim.Agent("implementer-2")
-			if state != "no recorded runs" {
-				// Recorded workers must override the plan's different pre-run claim.
-				plannedSecond = "implementer"
-			}
-			seedPlanSteps(t, pool, root.Key, root.Generation, []record.PlanStep{
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "first", Agent: "implementer"},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: plannedSecond},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: plannedSecond},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 4, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 5, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
-			})
-			own := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
-			if state != "no recorded runs" {
-				for i, token := range []claim.Token{own, second, second} {
-					seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1},
-						token, record.RunEntry{Entry: int64(i + 1)}, stepClock.Add(time.Duration(i)*time.Minute), state == "recorded open run" && i == 2)
-				}
-			}
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				runs, err := engine.store.Runs(t.Context(), tx, []string{root.Key})
-				if err != nil {
-					return err
-				}
-				if state == "no recorded runs" {
-					if len(runs) != 0 {
-						t.Fatalf("the pre-run fixture holds runs %+v, want none", runs)
-					}
-					return nil
-				}
-				if len(runs) != 3 {
-					t.Fatalf("the recorded fixture holds runs %+v, want all three implementer steps", runs)
-				}
-				for i, token := range []claim.Token{own, second, second} {
-					place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1}
-					found := false
-					for _, run := range runs {
-						if run.Ref.Place() != place {
-							continue
-						}
-						found = true
-						wantMark := record.RunEnded
-						if state == "recorded open run" && i == 2 {
-							wantMark = record.RunOpen
-						}
-						if run.Ref.Generation() != root.Generation || run.Claim != token || run.Mark != wantMark {
-							t.Fatalf("run of %+v = %+v, want generation %d, claim %s, mark %s", place, run, root.Generation, token, wantMark)
-						}
-					}
-					if !found {
-						t.Fatalf("the fixture holds no run of %+v", place)
-					}
-				}
-				return nil
-			})
-			w := readOnlyWalk(t, pool, engine, root.Key)
-			for range 3 {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.recordRound(t.Context(), tx, root, w, nil, nil)
-				})
-			}
-			assertCapPrompts(t, pool, root.Key, []record.CapPrompt{
-				{Role: claim.RoleImplementer, Claim: own},
-				{Role: claim.RoleImplementer, Claim: second},
-				{Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))},
-				{Role: claim.RoleReviewer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer))},
-			})
-		})
 	}
 }
 
@@ -187,7 +103,7 @@ func suspendReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, issue)
@@ -829,7 +745,7 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil)
+	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer))

@@ -1302,19 +1302,14 @@ func (r *liveRig) checkIndependentProvision() error {
 }
 
 // second-owner: an issue on a repository of another owner (LEGION_E2E_REPO_SECOND_OWNER) gets an
-// issue pod whose workspace stands at that repository's default branch as GitHub names it, and
-// whose gh bundle holds a directory for every owner account its App is installed on, the run's two
-// owners among them: the agent is told the bundle's root (LEGION_GH_OWNERS_DIR), its own owner's
-// directory (GH_CONFIG_DIR) and the real gh (LEGION_GH_PATH). Under the agent's own environment
-// the image's gh, the `legion gh` wrapper, reads LEGION_E2E_REPO from that owner's directory,
-// while the real gh with the issue owner's directory cannot (404: the negative control that proves
-// the wrapper's pick, since LEGION_E2E_REPO is private to its owner); git, through the clone's
-// `legion git-credential` helper, lists LEGION_E2E_REPO's refs; and GitHub serves the credential
-// that helper hands out for LEGION_E2E_REPO the receive-pack advertisement (200), the answer it
-// gives a token that may write. What a role reaches is its App's installations: an issue of one
-// owner's repository holds a token that writes another owner's. The run's cache set holds both
-// repositories (cacheRepository, here and before the root's launch), so this proves reach across
-// owners and nothing about a repository no live record names.
+// issue pod whose workspace stands at that repository's default branch and whose gh bundle holds
+// the run's two installed owners. The agent is told the bundle's root (LEGION_GH_OWNERS_DIR), its
+// own owner's directory (GH_CONFIG_DIR) and the real gh (LEGION_GH_PATH). Under the agent's own
+// environment, the `legion gh` wrapper reads LEGION_E2E_REPO from that owner's directory, while
+// the real gh with the issue owner's directory cannot (404, the negative control). Git, through
+// the clone's `legion git-credential` helper, lists LEGION_E2E_REPO's refs; GitHub also serves
+// the helper's token the receive-pack advertisement (200), showing write access. The run's cache
+// set holds both repositories, so this proves reach across owners.
 // The advertisement is the request a `git push` opens with and writes nothing, where a real push
 // would leave a branch on a repository every run shares and nothing here would delete it. That
 // repository's cache is its own: the issue's launch makes it (its Sandbox is recorded for teardown
@@ -1361,9 +1356,8 @@ func (r *liveRig) checkSecondOwner() error {
 	if err != nil {
 		return err
 	}
-	// The bundle holds at most one directory per owner account the App is installed on, which GitHub
-	// decides and this run does not: the run's own two owners must be among them, and another
-	// account the App was installed on is no failure of this proof.
+	// The bundle holds one directory per installed owner; the run's two owners must be among
+	// them, and another directory is no failure of this proof.
 	if got := strings.Fields(owners); !slices.Contains(got, own) || !slices.Contains(got, other) {
 		return fmt.Errorf("%s's LEGION_GH_OWNERS_DIR lists %v, want %s and %s among them", c.name, got, own, other)
 	}
@@ -1515,9 +1509,8 @@ func (r *liveRig) checkReAdopt() error {
 		if !ok || !sameLocator(alive.Locator, loc) {
 			return fmt.Errorf("%s never reached alive at its recorded %s within %s", c.name, loc.Incarnation, liveGoneLimit)
 		}
-		// A role launcher that has not yet redialed the fresh listener — every real launcher
-		// retries every second (internal/launcher/launcher.go's reconnectDelay), and a fresh
-		// sweep can run before that — is legitimately Uncertain for a probe interval or two first
+		// A role launcher that has not yet redialed the fresh listener retries with backoff, and a
+		// fresh sweep can run before its next hello. It is legitimately Uncertain until it connects
 		// (observe.go's "disconnected" branch); the supervisor's judge() only counts the streak
 		// and re-arms the same probe, never a deadline (TestADisconnectedLauncherAtReadoptionIs-
 		// UncertainThenAliveNeverRelaunched). Anything else before alive — a different locator (something

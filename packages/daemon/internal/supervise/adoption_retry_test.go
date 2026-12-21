@@ -96,7 +96,6 @@ func (r *turnReportHold) taskTimers() (kinds []TimerKind, graceSeq uint64) {
 // report that comes first, and the wake that sends the task, end the hold and its timer with it.
 // A report of work running has no deadline, so it holds the task with no timer, past the grace.
 func TestAPhaseTaskHeldForATurnsReportIsAdoptedAtTheGraceDeadlineWithNoSweep(t *testing.T) {
-	t.Parallel()
 	t.Run("the grace runs out", func(t *testing.T) {
 		r := newTurnReportHold(t)
 		_, graceSeq := r.taskTimers()

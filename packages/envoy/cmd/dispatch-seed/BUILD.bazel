@@ -62,6 +62,9 @@ go_binary(
 
 go_test(
     name = "dispatch-seed_test",
+    # Its seeds run near the 300 s a medium test is given, so the leg it lands in decides whether
+    # it ends; a long test's 900 s does not depend on the leg.
+    timeout = "long",  # keep
     srcs = [
         "ask_nodes_test.go",
         "decision_step_tick_test.go",
