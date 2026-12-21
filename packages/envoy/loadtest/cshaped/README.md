@@ -23,6 +23,17 @@ over the counts stored.
   `X-Cshaped-Delay-Ms`, from the table in `CONTROL_DELAYS`.
 - `calibration`: the live sets with the base in the head's place, reading until cuts drawn from
   the recorded ones.
+- `diagnostic`: not a reading. The first and comment kinds alone (the first reads, the reads until
+  the count, the reads after a comment), paired and judged as the record's, at the record's m.
+  `loadgen cshaped-sample` samples every start of both sides alike, every 100 ms from before the
+  server starts until its reads end: the cgroup's `cpu.stat`, the server's and each Postgres's CPU
+  ticks, and both Postgres servers' non-idle sessions with their wait events
+  (`sample-<start>.jsonl`). After the live sets, `loadgen cshaped-diag` names each start's sweeps
+  and each head comment's lag to its issue's count commit, and a start from a cutover's state over
+  the head's live database times its fill with no read beside it.
+  With `DIAG_HEAD_WORKER=off` every timed start of the head runs with its worker off
+  (`DISPATCH_TEST_BACKLINK_WORKER=0`): no count commits, so no start has a cut, both sides end
+  their first starts after the first reads, the until sets get no pair, and no fill start runs.
 
 `SEED` fixes the order within each pair before the run. `DRY_RUN=1` runs every step of the
 schedule at small sizes over a small copy that the Job seeds, for a check of the script only; in

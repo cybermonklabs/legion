@@ -44,7 +44,7 @@ var (
 	// One start of the first reads also gives the reads until the count, so a Job runs four kinds.
 	cshapedRunKinds = []string{cshapedFirst, cshapedComment, cshapedWarm, cshapedMinute}
 	cshapedForms    = []string{"stored_or_live", "noform", "landing"}
-	cshapedRoles    = []string{"record", "rerun", "control", "calibration"}
+	cshapedRoles    = []string{"record", "rerun", "control", "calibration", "diagnostic"}
 )
 
 // cshapedSizes is how many pairs and reads each kind holds and how long the base reads when its

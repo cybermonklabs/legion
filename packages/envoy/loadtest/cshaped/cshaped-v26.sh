@@ -12,7 +12,18 @@
 [ "$HARNESS" = "$CSHAPED_SCRIPT_COMMIT" ] ||
   fail "HARNESS $HARNESS is not $CSHAPED_SCRIPT_COMMIT, the commit this script came from: its loadgen and SQL would not be this script's"
 say "RUN role=$ROLE seed=$SEED harness=$HARNESS (this script, loadgen and the SQL files) dry_run=${DRY_RUN:-0}"
-LIVE_KINDS=${LIVE_KINDS:-first comment warm minute}
+# The diagnostic role runs the first and comment kinds alone (the first reads, the reads until the
+# count, the reads after a comment), samples every start of both sides alike, then times a fill.
+if [ "$ROLE" = diagnostic ]; then LIVE_KINDS=${LIVE_KINDS:-first comment}; else LIVE_KINDS=${LIVE_KINDS:-first comment warm minute}; fi
+# DIAG_HEAD_WORKER=off (the diagnostic role alone) starts each of the head's timed starts with its
+# worker off (DISPATCH_TEST_BACKLINK_WORKER=0): the head's own read cost with no count work beside it.
+DIAG_HEAD_WORKER=${DIAG_HEAD_WORKER:-on}
+case $DIAG_HEAD_WORKER in
+  on) ;;
+  off) [ "$ROLE" = diagnostic ] || fail "DIAG_HEAD_WORKER=off is the diagnostic role's" ;;
+  *) fail "DIAG_HEAD_WORKER $DIAG_HEAD_WORKER is neither on nor off" ;;
+esac
+[ "$ROLE" != diagnostic ] || say "DIAG head_worker=$DIAG_HEAD_WORKER kinds=$LIVE_KINDS (not a reading)"
 DRY_RUN=${DRY_RUN:-0}
 FILL_SECONDS=${FILL_SECONDS:-3600}
 SWEEP_STOP_AFTER=${SWEEP_STOP_AFTER:-100}
@@ -23,8 +34,8 @@ LIVE_BASE_DB=live_b
 PG_B_PORT=5433
 CSHAPED_DIR=/work/harness/packages/envoy/loadtest/cshaped
 case $ROLE in
-  record | rerun | control | calibration) ;;
-  *) fail "ROLE $ROLE is none of record, rerun, control or calibration" ;;
+  record | rerun | control | calibration | diagnostic) ;;
+  *) fail "ROLE $ROLE is none of record, rerun, control, calibration or diagnostic" ;;
 esac
 # A dry run seeds its own small copy and its verdicts mean nothing, so it takes no pinned dump or
 # filler, and a Job given a pinned dump is never a dry run. A dry run of the record role unserves
@@ -259,6 +270,7 @@ live_start() {
     DISPATCH_WEB_DIST=/work/web DISPATCH_NATS_DISABLED=1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 \
     ENVOY_URL=http://127.0.0.1:9 "$@" "$binary" > "/work/server-$name.log" 2>&1 &
   pid=$!
+  echo "$pid" > "/work/pid-$name"
   eval "SERVER_${name//-/_}=$pid"
   started=$SECONDS
   while [ $((SECONDS - started)) -lt "${SERVER_BOOT_SECONDS:-1200}" ]; do
@@ -430,15 +442,39 @@ live_cuts_from() {
   fi
 }
 
+# diag_sample_start <name>: in the diagnostic role, loadgen cshaped-sample for the start, begun
+# before the server and ready (its first line written) before it starts, so its connects fall in
+# no read; it samples both Postgres servers whichever side starts. diag_sample_stop ends it.
+diag_sample_start() {
+  local waited=0
+  [ "$ROLE" = diagnostic ] || return 0
+  /work/loadgen cshaped-sample -out "/work/sample-$1.jsonl" -interval 100ms -server-pid-file "/work/pid-$1" \
+    -pg "head=/work/pg/postmaster.pid=$(PGURL postgres)" -pg "base=/work/pg-b/postmaster.pid=$(PGURL admin_b)" 2> "/work/sample-$1.err" &
+  DIAG_SAMPLER=$!
+  until [ -s "/work/sample-$1.jsonl" ]; do
+    kill -0 "$DIAG_SAMPLER" 2> /dev/null || { cat "/work/sample-$1.err"; fail "the sampler of $1"; }
+    [ "$waited" -lt 100 ] || fail "the sampler of $1 wrote no sample in 10 s"
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+}
+diag_sample_stop() {
+  [ -n "${DIAG_SAMPLER:-}" ] || return 0
+  kill "$DIAG_SAMPLER" 2> /dev/null
+  wait "$DIAG_SAMPLER" 2> /dev/null
+  DIAG_SAMPLER=
+}
+
 # live_side_start <side> <kind> <pair> <form> <deadline ms> [plan cuts json]: one side's start of
 # the first reads or of the reads after a comment. A head start begins in a cutover's state.
 live_side_start() {
   local side=$1 kind=$2 pair=$3 form=$4 deadline=$5 plan_cuts=${6:-[]} name binary db port hz first_end=0 cuts_from k f n status
   local comments='{}' sent=()
-  local -a pids=()
+  local -a pids=() env=()
   cuts_from=$(live_cuts_from "$side" "$kind")
   if [ "$side" = head ]; then
     name="h-$kind-$pair" binary=$HEAD_BIN db=$LIVE_HEAD_DB port=8871
+    [ "$DIAG_HEAD_WORKER" = on ] || env=(DISPATCH_TEST_BACKLINK_WORKER=0)
   else
     name="b-$kind-$pair" binary=$BASE_BIN db=$LIVE_BASE_DB port=8872
   fi
@@ -450,7 +486,8 @@ live_side_start() {
   live_trace_reset "$side"
   : > "/work/client-$name.tsv"
   LIVE_ENDED=false
-  live_start "$name" "$binary" "$db" "$port"
+  diag_sample_start "$name"
+  live_start "$name" "$binary" "$db" "$port" "${env[@]}"
   hz=$LIVE_HEALTHZ
   if [ "$kind" = first ]; then
     for k in $THREE; do
@@ -459,7 +496,10 @@ live_side_start() {
     done
     now_ms
     first_end=$NOW_MS
-    while :; do
+    # With the head's worker off no count commits, so no start has a cut: both sides end after the
+    # first reads, and the until sets get no pair.
+    [ "$DIAG_HEAD_WORKER" = on ] || LIVE_ENDED=true
+    while [ "$DIAG_HEAD_WORKER" = on ]; do
       for k in $THREE; do
         for f in $LIVE_FORMS; do
           LIVE_SEQ=$((LIVE_SEQ + 1))
@@ -486,6 +526,7 @@ live_side_start() {
     comments=$(printf '{%s}' "$(IFS=,; echo "${sent[*]}")")
     LIVE_ENDED=true
   fi
+  diag_sample_stop
   [ "$side" != head ] || [ "$ROLE" = calibration ] || live_autovacuum "$name" after
   stop_server "$name"
   live_trace "$side" "$name"
@@ -610,6 +651,40 @@ done
 [ "${PIPESTATUS[0]}" = 0 ] || fail "the judgement of the live sets"
 }
 
+# fill_run <name> <binary> <db> <port>: the server started, the slot samples in
+# /work/locks-<name>.txt, until the fill's end (or FILL_SECONDS).
+fill_run() {
+  local name=$1 binary=$2 db=$3 port=$4 t0 sampler ended=0
+  printf '%s\n' "select (extract(epoch from clock_timestamp()) * 1000)::bigint, count(*) from pg_catalog.pg_locks where locktype = 'advisory' and classid = $FILL_CLASSID and objsubid = 2 and granted" '\watch 0.1' |
+    psql -X -q -tA -F ' ' -h 127.0.0.1 -p 5432 -U postgres -d postgres > "/work/locks-$name.txt" 2>&1 &
+  sampler=$!
+  start_server "$name" "$binary" "$db" "$port"
+  t0=$SECONDS
+  while [ $((SECONDS - t0)) -lt "$FILL_SECONDS" ]; do
+    ended=$(q "$db" "select count(*) from public.issue_backlink_count_definitions where fill_ended_at is not null" 2> /dev/null)
+    [ "${ended:-0}" -ge 1 ] && break
+    sleep 1
+  done
+  kill "$sampler" 2> /dev/null
+  wait "$sampler" 2> /dev/null
+  say "FILL $name ended=${ended:-0} $(q "$db" "select 'fill_started_at=' || fill_started_at || ' fill_ended_at=' || coalesce(fill_ended_at::text, 'none')
+    || ' length_s=' || coalesce(round(extract(epoch from fill_ended_at - fill_started_at)::numeric, 3)::text, 'none')
+    || ' first_sweep_started_at=' || coalesce(first_sweep_started_at::text, 'none') from public.issue_backlink_count_definitions")"
+}
+# fill_times <name> <db>: the time from the fill's start until it counted each of the three and every
+# issue, against 3 and 30 minutes; sets T_THREE, the latest of the three.
+fill_times() {
+  local name=$1 db=$2 k t
+  T_THREE=0
+  for k in $THREE; do
+    t=$(q "$db" "select coalesce(round(extract(epoch from c.first_counted_at - d.fill_started_at)::numeric, 3)::text, 'none') from public.issue_backlink_count_definitions d left join public.issue_backlink_counts c on c.definition_id = d.id and c.part = '' and c.issue_key = '$k'")
+    say "FILL $name $k counted_after_s=$t bound=180 $([ "$t" != none ] && python3 -c "import sys; sys.exit(0 if $t <= 180 else 1)" && echo pass || echo FAIL)"
+    [ "$t" = none ] && T_THREE=none
+    [ "$T_THREE" = none ] || T_THREE=$(python3 -c "print(max($T_THREE, $t))")
+  done
+  t=$(q "$db" "select coalesce(round(extract(epoch from fill_ended_at - fill_started_at)::numeric, 3)::text, 'none') from public.issue_backlink_count_definitions")
+  say "FILL $name every-issue length_s=$t bound=1800 $([ "$t" != none ] && python3 -c "import sys; sys.exit(0 if $t <= 1800 else 1)" && echo pass || echo FAIL) issues_counted=$(q "$db" "select count(distinct issue_key) from public.issue_backlink_counts where part = ''") of $(q "$db" 'select count(*) from public.issues') links_all=$(awk '{s += $3} END {print s + 0}' /work/ranked.txt)"
+}
 # The sets the record Job carries beside the live sets run first, soon after copy_head's boot, as H6
 # ran them: a server over copy_head's counts sweeps every issue at its start on a UTC day the template
 # has not served (refs.RunBacklinkSweep), which would put the sweep's count statements beside these
@@ -958,40 +1033,6 @@ say "STORED unfilled rows=$(q cs_unfilled "select count(*) from issue_backlink_c
 # until it counted each of the three and every issue, the fill slots held at once sampled from
 # pg_locks every 100 ms, then one sweep through the test hook.
 clone copy cs_fill
-# fill_run <name> <binary> <db> <port>: the server started, the slot samples in
-# /work/locks-<name>.txt, until the fill's end (or FILL_SECONDS).
-fill_run() {
-  local name=$1 binary=$2 db=$3 port=$4 t0 sampler ended=0
-  printf '%s\n' "select (extract(epoch from clock_timestamp()) * 1000)::bigint, count(*) from pg_catalog.pg_locks where locktype = 'advisory' and classid = $FILL_CLASSID and objsubid = 2 and granted" '\watch 0.1' |
-    psql -X -q -tA -F ' ' -h 127.0.0.1 -p 5432 -U postgres -d postgres > "/work/locks-$name.txt" 2>&1 &
-  sampler=$!
-  start_server "$name" "$binary" "$db" "$port"
-  t0=$SECONDS
-  while [ $((SECONDS - t0)) -lt "$FILL_SECONDS" ]; do
-    ended=$(q "$db" "select count(*) from public.issue_backlink_count_definitions where fill_ended_at is not null" 2> /dev/null)
-    [ "${ended:-0}" -ge 1 ] && break
-    sleep 1
-  done
-  kill "$sampler" 2> /dev/null
-  wait "$sampler" 2> /dev/null
-  say "FILL $name ended=${ended:-0} $(q "$db" "select 'fill_started_at=' || fill_started_at || ' fill_ended_at=' || coalesce(fill_ended_at::text, 'none')
-    || ' length_s=' || coalesce(round(extract(epoch from fill_ended_at - fill_started_at)::numeric, 3)::text, 'none')
-    || ' first_sweep_started_at=' || coalesce(first_sweep_started_at::text, 'none') from public.issue_backlink_count_definitions")"
-}
-# fill_times <name> <db>: the time from the fill's start until it counted each of the three and every
-# issue, against 3 and 30 minutes; sets T_THREE, the latest of the three.
-fill_times() {
-  local name=$1 db=$2 k t
-  T_THREE=0
-  for k in $THREE; do
-    t=$(q "$db" "select coalesce(round(extract(epoch from c.first_counted_at - d.fill_started_at)::numeric, 3)::text, 'none') from public.issue_backlink_count_definitions d left join public.issue_backlink_counts c on c.definition_id = d.id and c.part = '' and c.issue_key = '$k'")
-    say "FILL $name $k counted_after_s=$t bound=180 $([ "$t" != none ] && python3 -c "import sys; sys.exit(0 if $t <= 180 else 1)" && echo pass || echo FAIL)"
-    [ "$t" = none ] && T_THREE=none
-    [ "$T_THREE" = none ] || T_THREE=$(python3 -c "print(max($T_THREE, $t))")
-  done
-  t=$(q "$db" "select coalesce(round(extract(epoch from fill_ended_at - fill_started_at)::numeric, 3)::text, 'none') from public.issue_backlink_count_definitions")
-  say "FILL $name every-issue length_s=$t bound=1800 $([ "$t" != none ] && python3 -c "import sys; sys.exit(0 if $t <= 1800 else 1)" && echo pass || echo FAIL) issues_counted=$(q "$db" "select count(distinct issue_key) from public.issue_backlink_counts where part = ''") of $(q "$db" 'select count(*) from public.issues') links_all=$(awk '{s += $3} END {print s + 0}' /work/ranked.txt)"
-}
 fill_run fill "$HEAD_BIN" cs_fill 8827
 fill_times fill cs_fill
 logged=$(grep 'msg="dispatch: backlink count fill passes"' /work/server-fill.log | grep -oE '(^| )passes=[0-9]+' | head -1 | cut -d= -f2)
@@ -1093,4 +1134,20 @@ for set in unfilled-roster-stored unfilled-stored; do trace_verdict "$set"; done
 say "VERDICT fill passes default=$DEFAULT_PASSES logged=${logged:-none} peak=$peak ${void:+VOID: $void}"
 fi
 run_live_sets
+if [ "$ROLE" = diagnostic ]; then
+  # ---- Each start's sweeps and each head comment's lag to its issue's count commit, then, with the
+  # head's worker on, a start from a cutover's state over the head's live database whose fill runs
+  # to its end with no read beside it: the fill's times, and whether that start swept.
+  /work/loadgen cshaped-diag -starts /work/live-starts.jsonl -logs /work | sed "s/^/$P-/"
+  [ "${PIPESTATUS[0]}" = 0 ] || fail "the diagnostic's sweeps and comment lags"
+  if [ "$DIAG_HEAD_WORKER" = on ]; then
+    live_reset diag-fill
+    fill_run diag-fill "$HEAD_BIN" "$LIVE_HEAD_DB" 8830
+    fill_times diag-fill "$LIVE_HEAD_DB"
+    stop_server diag-fill
+    say "DIAG-SWEEP diag-fill sweeps=$(grep -c 'msg="dispatch: backlink count sweep started"' /work/server-diag-fill.log)"
+  else
+    say "DIAG-FILL none: the head's worker is off, so no start fills"
+  fi
+fi
 say DONE

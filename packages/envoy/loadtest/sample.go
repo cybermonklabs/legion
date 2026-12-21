@@ -287,7 +287,12 @@ type procStatFields struct {
 }
 
 func readProcStat(pid int) (procStatFields, bool) {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	return readStatFile(fmt.Sprintf("/proc/%d/stat", pid))
+}
+
+// readStatFile reads a /proc/<pid>/stat file at path.
+func readStatFile(path string) (procStatFields, bool) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return procStatFields{}, false
 	}

@@ -144,6 +144,9 @@ commands:
   cshaped-stored-trace
                    one start over the counts stored judged by its log: its calls of the count
                    statement against 1 + R for each logged count; exit 3 where a sweep ran in it
+  cshaped-sample   until stopped, every -interval: the cgroup's cpu.stat, the server's and each
+                   Postgres's CPU ticks and each Postgres's non-idle sessions with their waits
+  cshaped-diag     each live start's sweeps and each head comment's lag to its issue's count commit
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -269,6 +272,10 @@ func main() {
 		err = runCshapedJudge(os.Args[2:])
 	case "cshaped-stored-trace":
 		err = runCshapedStoredTrace(os.Args[2:])
+	case "cshaped-sample":
+		err = runCshapedSample(os.Args[2:])
+	case "cshaped-diag":
+		err = runCshapedDiag(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":
