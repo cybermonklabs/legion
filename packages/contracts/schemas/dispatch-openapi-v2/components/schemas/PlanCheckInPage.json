@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/PlanCheckIn"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "next_before": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "next_before"
+  ],
+  "type": "object"
+}

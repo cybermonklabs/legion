@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "confirmed": {
+      "type": "boolean"
+    },
+    "link": {
+      "type": "string"
+    },
+    "person": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "person",
+    "link",
+    "confirmed"
+  ],
+  "type": "object"
+}

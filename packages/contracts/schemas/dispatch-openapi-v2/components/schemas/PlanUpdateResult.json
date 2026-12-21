@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "event": {
+      "$ref": "#/components/schemas/Event"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "event"
+  ],
+  "type": "object"
+}

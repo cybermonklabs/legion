@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed": {
+      "$ref": "#/components/schemas/PlanItemCounts"
+    },
+    "goal": {
+      "additionalProperties": false,
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/PlanItem"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "latest_check_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PlanCheckIn"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "legion_managed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "goal",
+    "items",
+    "closed",
+    "legion_managed",
+    "latest_check_in"
+  ],
+  "type": "object"
+}

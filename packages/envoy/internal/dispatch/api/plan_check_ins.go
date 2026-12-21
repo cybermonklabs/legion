@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,13 +21,14 @@ type planCheckIn struct {
 }
 
 type planCheckInQuery struct {
-	Before int `query:"before" min:"1"`
-	Limit  int `query:"limit"`
+	pageQuery
+	After  *string `query:"after"`
+	Before *string `query:"before"`
 }
 
 type planCheckInPage struct {
-	Items      []planCheckIn `json:"items"`
-	NextBefore *int          `json:"next_before"`
+	page[planCheckIn]
+	NextBefore *int `json:"next_before"`
 }
 
 func (s *server) listPlanUpdates(w http.ResponseWriter, r *http.Request) {
@@ -38,39 +41,77 @@ func (s *server) listPlanUpdates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	q := v2Query[planCheckInQuery](r)
-	limit := q.Limit
-	rows, err := readPlanCheckIns(ctx, pool, issue, q.Before, limit+1)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	result := planCheckInPage{Items: rows}
-	if len(rows) > limit {
-		result.Items = rows[:limit]
-		result.NextBefore = &rows[limit-1].Seq
+	defer tx.Rollback(ctx)
+	q := v2Query[planCheckInQuery](r)
+	result, err := readPlanCheckInPage(r, tx, issue, q)
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, result)
 }
 
-func readPlanCheckIns(ctx context.Context, q store.Queryer, issue string, before, limit int) ([]planCheckIn, error) {
-	query := `select seq, created_at, actor, payload from events
-		where issue_key = $1 and type = 'plan.updated'`
-	args := []any{issue, limit}
-	if before != 0 {
-		query += ` and seq < $3`
-		args = append(args, before)
+func readPlanCheckInPage(r *http.Request, tx pgx.Tx, issue string, q planCheckInQuery) (planCheckInPage, error) {
+	ctx := r.Context()
+	var last int64
+	if err := tx.QueryRow(ctx, `select last_seq from issues where key = $1`, issue).Scan(&last); err != nil {
+		return planCheckInPage{}, err
 	}
-	rows, err := q.Query(ctx, query+` order by seq desc limit $2`, args...)
+	log, err := ownerEventsReadOf(r, ownerEventsV2Query{pageQuery: q.pageQuery, After: q.After, Before: q.Before}, last)
 	if err != nil {
-		return nil, fmt.Errorf("read check-ins for %s: %w", issue, err)
+		return planCheckInPage{}, err
+	}
+	window, args := planCheckInWindow(issue, log.logPositions)
+	var total int
+	if err := tx.QueryRow(ctx, `select count(*) `+window, args...).Scan(&total); err != nil {
+		return planCheckInPage{}, err
+	}
+	rows, err := readPlanCheckIns(ctx, tx, window, args, q.pageQuery)
+	if err != nil {
+		return planCheckInPage{}, err
+	}
+	result := planCheckInPage{page: newPage(rows, total, q.pageQuery)}
+	if len(rows) != 0 && q.Offset+len(rows) < total {
+		result.NextBefore = &rows[len(rows)-1].Seq
+	}
+	return result, nil
+}
+
+func planCheckInWindow(issue string, positions logPositions) (string, []any) {
+	query := `from events where issue_key = $1 and type = 'plan.updated'`
+	args := []any{issue}
+	if positions.after != nil {
+		args = append(args, *positions.after)
+		query += fmt.Sprintf(" and seq > $%d", len(args))
+	}
+	if positions.before != nil {
+		args = append(args, *positions.before)
+		query += fmt.Sprintf(" and seq < $%d", len(args))
+	}
+	return query, args
+}
+
+func readPlanCheckIns(ctx context.Context, q store.Queryer, window string, args []any, page pageQuery) ([]planCheckIn, error) {
+	query := `select seq, created_at, actor, payload ` + window +
+		fmt.Sprintf(" order by seq desc limit $%d offset $%d", len(args)+1, len(args)+2)
+	rows, err := q.Query(ctx, query, append(args, page.Limit, page.Offset)...)
+	if err != nil {
+		return nil, fmt.Errorf("read check-ins: %w", err)
 	}
 	defer rows.Close()
 	result := []planCheckIn{}
 	for rows.Next() {
 		var item planCheckIn
 		if err := rows.Scan(&item.Seq, &item.At, &item.Actor, &item.planUpdatePayload); err != nil {
-			return nil, fmt.Errorf("read a check-in for %s: %w", issue, err)
+			return nil, fmt.Errorf("decode check-in: %w", err)
 		}
 		result = append(result, item)
 	}

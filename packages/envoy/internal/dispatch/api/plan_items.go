@@ -114,7 +114,8 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 		}
 		answer.Items = append(answer.Items, planItem{OwnerItem: item, Kind: "owner"})
 	}
-	latest, err := readPlanCheckIns(ctx, tx, issue, 0, 1)
+	window, args := planCheckInWindow(issue, logPositions{})
+	latest, err := readPlanCheckIns(ctx, tx, window, args, pageQuery{Limit: 1})
 	if err != nil {
 		return issueItems{}, err
 	}

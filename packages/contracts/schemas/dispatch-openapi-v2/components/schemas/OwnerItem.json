@@ -1,0 +1,70 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "check_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "decided_by": {
+      "$ref": "#/components/schemas/OwnerItemDecision"
+    },
+    "evidence_url": {
+      "type": "string"
+    },
+    "holder_session": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "removed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "requested_by": {
+      "$ref": "#/components/schemas/OwnerItemRequest"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "waiting",
+        "done",
+        "dropped"
+      ],
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "updated_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "waits_on": {
+      "$ref": "#/components/schemas/OwnerItemWait"
+    }
+  },
+  "required": [
+    "item_id",
+    "issue",
+    "block_id",
+    "title"
+  ],
+  "type": "object"
+}

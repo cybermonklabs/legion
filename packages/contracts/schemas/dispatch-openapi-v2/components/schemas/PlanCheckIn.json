@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "changes": {
+      "items": {
+        "$ref": "#/components/schemas/PlanUpdateChange"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "seq",
+    "at",
+    "actor",
+    "note",
+    "changes"
+  ],
+  "type": "object"
+}

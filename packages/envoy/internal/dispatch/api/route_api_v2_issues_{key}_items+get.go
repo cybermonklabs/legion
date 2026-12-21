@@ -5,7 +5,7 @@ import "net/http"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/items", Auth: authAny, Versions: onlyV2,
-		Resource: "items", Kind: kindCollection, Key: "{item_id}",
+		Resource: "items", Kind: kindReport,
 		Read: readEntry{Writes: readWritesState, AsOf: asOfNoHistory,
 			WriteNote: "Assigns durable owner-item IDs to the issue's live plan if an older server saved it without owner items. Saves no document version or notification."},
 		Description: "The issue's owner items (including removed items) and selected Legion tasks, the latest check-in, and counts of done and dropped owner items. legion_managed means the issue or a same-project ancestor carries the legion label.",

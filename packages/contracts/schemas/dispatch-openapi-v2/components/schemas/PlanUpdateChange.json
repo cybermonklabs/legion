@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "$ref": "#/components/schemas/OwnerItem"
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "to": {
+      "$ref": "#/components/schemas/OwnerItem"
+    }
+  },
+  "required": [
+    "item_id",
+    "revision",
+    "from",
+    "to"
+  ],
+  "type": "object"
+}

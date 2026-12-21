@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "link": {
+      "type": "string"
+    },
+    "person": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "person",
+    "link"
+  ],
+  "type": "object"
+}

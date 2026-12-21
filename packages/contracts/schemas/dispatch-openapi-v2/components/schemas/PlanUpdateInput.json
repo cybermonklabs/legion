@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "changes": {
+      "items": {
+        "$ref": "#/components/schemas/PlanItemChange"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "note": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "note",
+    "changes"
+  ],
+  "type": "object"
+}
