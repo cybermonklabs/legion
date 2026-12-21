@@ -110,6 +110,34 @@ var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
 
+func inboxRowsQuery(atCut bool, loginParameter int) string {
+	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
+	if !atCut {
+		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(loginParameter)
+	}
+	return `
+		with recursive subjects as (
+			select distinct i.key
+			from asks a
+			join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + inboxListedAsks + `
+		), ` + refs.IssuePriorityTerms + `
+		select ` + askReadColumns + `,
+		       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
+		` + askReadFrom + `
+		` + refs.IssuePriorityJoin + snoozeJoin + `
+		where ` + inboxListedAsks + `
+		  and ($2 = ''
+		       or ($2 = 'unassigned' and ` + askedOfPersonExpression + ` is null)
+		       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))
+		order by ` + refs.IssuePriorityResolved + ` asc nulls last, waiting_on desc,
+		         coalesce(lr.created_at, a.created_at) desc, a.id desc
+	`
+}
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -149,45 +177,83 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	//
 	// At a cut the inbox applies the same rule to the records at the cut (decision 10 of
 	// INFRA-4620's plan). The caller's snoozes keep no history, so the read joins none and each
-	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
+	// row leaves its snooze out. An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it.
-	_, atCut := asof.CutFrom(r.Context())
+	ctx := r.Context()
+	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin}
-	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		args = append(args, model.CanonicalLogin(caller.ID))
-		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with recursive subjects as (
-			select distinct i.key
-			from asks a
-			join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
-		), `+refs.IssuePriorityTerms+`
-		select `+askReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
-		`+askReadFrom+`
-		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
-		  and ($2 = ''
-		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
-		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
-		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
-		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
-	if err != nil {
+	var b pgx.Batch
+	var asks []inboxAsk
+	b.Queue(inboxRowsQuery(atCut, len(args)), args...).Query(func(rows pgx.Rows) error {
+		var err error
+		asks, err = scanInboxRows(rows, atCut && assigneeMode != "")
+		return err
+	})
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer rows.Close()
+	askPointers := make([]*model.Ask, len(asks))
+	var issueKeys []string
+	for index := range asks {
+		askPointers[index] = &asks[index].Ask
+		if issue := asks[index].Issue; issue != nil {
+			issueKeys = append(issueKeys, issue.Key)
+		}
+	}
+	trees := wantsDisplayTrees(r)
+	var threads listedAskThreadRows
+	var gates map[string][]model.ApprovalGateLine
+	if len(asks) != 0 {
+		ids := distinctAskIDs(askPointers)
+		var details pgx.Batch
+		apply := queueAskListDetails(ctx, &details, caller, ids, &threads, trees)
+		gates = queueApprovalGates(ctx, &details, issueKeys)
+		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &details).Close(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := apply(askPointers); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := s.completeListedAskThreads(ctx, caller, ids, &threads, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	at := elementsOf("")
+	gated := 0
+	for index := range asks {
+		if issue := asks[index].Issue; issue != nil {
+			asks[index].ApprovalGate = gates[issue.Key]
+		}
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
+		}
+		if atCut {
+			leaveOut(ctx, at(index)+"/snoozed_until")
+			approvalGateAtTheCut(ctx, asks[index].ApprovalGate, at(index))
+		}
+		asks[index].Thread = threads.shape(asks[index].ID, reader)
+		asks[index].shape(reader)
+	}
+	reader.resolve()
+	accesslog.NoteInboxGated(ctx, gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(ctx, 0)
+	WriteJSON(w, http.StatusOK, asks)
+}
+
+func scanInboxRows(rows pgx.Rows, omitUnknownAssignee bool) ([]inboxAsk, error) {
 	asks := []inboxAsk{}
 	for rows.Next() {
 		var ask inboxAsk
@@ -195,10 +261,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		var snoozedUntil *time.Time
 		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return nil, err
 		}
-		if atCut && assigneeMode != "" && row.WaitingOnPerson == "" {
+		if omitUnknownAssignee && row.WaitingOnPerson == "" {
 			continue
 		}
 		ask.Ask = row
@@ -215,64 +280,5 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		}
 		asks = append(asks, ask)
 	}
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	askPointers := make([]*model.Ask, len(asks))
-	askIDs := make([]string, len(asks))
-	var issueKeys []string
-	for index := range asks {
-		askPointers[index] = &asks[index].Ask
-		askIDs[index] = asks[index].ID
-		if issue := asks[index].Issue; issue != nil {
-			issueKeys = append(issueKeys, issue.Key)
-		}
-	}
-	// Read gates for the same issues the Inbox listed, in its ask-details batch.
-	batch := &pgx.Batch{}
-	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
-	gates := queueApprovalGates(r.Context(), batch, issueKeys)
-	if batch.Len() != 0 {
-		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if err := applyAskDetails(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The Inbox's asks and the threads under them are one read of the stored trees: each row
-	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	gated := 0
-	for index := range asks {
-		if issue := asks[index].Issue; issue != nil {
-			asks[index].ApprovalGate = gates[issue.Key]
-		}
-		if len(asks[index].ApprovalGate) > 0 {
-			gated++
-		}
-		asks[index].Thread = threads[asks[index].ID]
-		// The row's shape is taken once the ask is final: attachAskReadFields has just written
-		// the part ids of its options and of its answer into the row these fields stand in
-		// front of.
-		asks[index].shape(reader)
-	}
-	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	accesslog.NoteInboxGated(r.Context(), gated)
-	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
-	accesslog.NoteInboxQuoted(r.Context(), 0)
-	WriteJSON(w, http.StatusOK, asks)
+	return asks, rows.Err()
 }

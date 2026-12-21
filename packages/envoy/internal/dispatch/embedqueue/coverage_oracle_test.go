@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -87,14 +87,14 @@ func coverageRowsOf(t *testing.T, tx pgx.Tx, statement, identity string) ([]stri
 // row. A covered kind the report answers all zeros for, with no oldest lacking age, has no row, as
 // main's statements answer none for a kind holding no item. A covered kind whose lacking is not
 // its items less its current and failed carries it in its row, which then matches no statement's.
-func reportRowsOf(report model.SearchCoverage) ([]string, map[string]coverageRow) {
+func reportRowsOf(report search.SearchCoverage) ([]string, map[string]coverageRow) {
 	var rendered []string
 	byKind := map[string]coverageRow{}
-	for kind, counts := range map[string]model.SearchCoverageCounts{
+	for kind, counts := range map[string]search.SearchCoverageCounts{
 		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock, "comment_block": report.Kinds.CommentBlock,
 		"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart,
 	} {
-		if counts == (model.SearchCoverageCounts{}) {
+		if counts == (search.SearchCoverageCounts{}) {
 			continue
 		}
 		row := coverageRow{kind: kind, indexed: true, items: counts.Items, current: counts.Current, failed: counts.Failed, oldest: counts.OldestLackingSeconds}

@@ -1,8 +1,8 @@
 // Command loadgen is the Dispatch load-test harness: it seeds a local stack through Dispatch's
 // API, runs one load step (sessions on NATS, an event generator, a request generator, dashboard
 // live sockets, samplers and profiles) and renders the tables of one or more steps. stack.sh,
-// run-step.sh and run-series.sh drive it; every endpoint and token comes from the stack's
-// stack.json (guard.go).
+// run-step.sh and run-series.sh drive the local stack; their endpoints and tokens come from
+// stack.json (guard.go). Census commands read explicitly named endpoints.
 package main
 
 import (
@@ -20,10 +20,14 @@ commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
+  seed-asks        add census-sized asks, threads and inbound references, or verify the seed
   seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
                    asks, messages, session answer windows) through Dispatch; writes polls-seed.json
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
+  refs-census      measure ordinary and largest inbound references through Dispatch's API
+  read-limits-verdict
+                   check delivered request counts and server latency against the read limits
   run              one load step against the stack in stack.json; writes summary.json and profiles
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
@@ -56,11 +60,14 @@ commands:
                    offered rate of R5 and the unit sessions within 5% of the step's own targets,
                    no proposal past 30 unit sessions at once, every measurement of R6 present and
                    a pass or a fail for each criterion of R8; exit 1 on a failed clause
-  server-latency   the server's time per route from a step's dispatch.log request lines (count,
-                   p50, p95, p99, max, 5xx, mean db_ms) and a verdict per route; exit 1 on a fail
+  server-latency   the server's time per route from a step's dispatch.log request lines, in a time
+                   window or of the requests of its window-requests.txt (count, p50, p95, p99, max,
+                   5xx, mean db_ms, and 429 with the latter) and a verdict per route; exit 1 on a
+                   fail or no verdict
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
+  listener-census  read a listener's sessions and interests repeatedly; writes counts as JSON
   series-sessions  print the session count of the series step at a load factor
   open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
                    Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
@@ -108,12 +115,18 @@ func main() {
 		err = runSeed(os.Args[2:])
 	case "seed-refs":
 		err = runSeedRefs(os.Args[2:])
+	case "seed-asks":
+		err = runSeedAsks(os.Args[2:])
 	case "seed-polls":
 		err = runSeedPolls(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
 		err = runRefsFetch(os.Args[2:])
+	case "refs-census":
+		err = runRefsCensus(os.Args[2:])
+	case "read-limits-verdict":
+		os.Exit(runReadLimitsVerdict(os.Args[2:], os.Stdout, os.Stderr))
 	case "run":
 		err = runLoad(os.Args[2:])
 	case "loop-seed-plan":
@@ -156,6 +169,8 @@ func main() {
 		err = runBacklog(os.Args[2:])
 	case "restart-report":
 		err = runRestartReport(os.Args[2:])
+	case "listener-census":
+		err = runListenerCensus(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
 	case "open-docs-day":

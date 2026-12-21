@@ -20,15 +20,17 @@ import (
 // function literal handed to a Go method of an errgroup or of a duty.Work other than the server's
 // detached one, to a go statement, to a deferred call or to time.AfterFunc, through the caller
 // that names the SQL of a function that takes it as a parameter, a select of a SQL function that
-// writes, an unreadable statement, a CopyFrom, a SendBatch and a transaction begun on another
-// pool; the plant, in createStoredMessage, is reported. A function a main package stores in a
-// variable a handler calls through is reported by the main package's pass alone, at its // want
-// row. What the rule leaves is not: a stop, an allowed write, the server's detached work (the Go
-// of the field detached of the state server embeds), reads, a select of SQL functions that write
-// nothing, the shared pool's transaction, a read-only one, the routes that are no keyed route (a
-// GET, a PUT of /api/v1, a DELETE of the INFRA-979 tree, a test hook's PUT and DELETE), and a store
-// a test file makes. Nor is the row write of specresults.Insert, which its one caller hands a
-// transaction. The censuses' entries this tree does not hold are left out:
+// writes, an unreadable statement, a CopyFrom, a SendBatch, a transaction begun on another pool, a
+// write queued in a one-trip batch (store.Pool.SendBatchInOneTrip), and a one-trip batch another
+// function queued and one declared with a value, whose statements the rule cannot read; the
+// plant, in createStoredMessage, is reported. A function a main package stores in a variable a
+// handler calls through is reported by the main package's pass alone, at its // want row. What
+// the rule leaves is not: a stop, an allowed write, the server's detached work (the Go of the
+// field detached of the state server embeds), reads, a one-trip batch of a read, a select of SQL
+// functions that write nothing, the shared pool's transaction, a read-only one, the routes that
+// are no keyed route (a GET, a PUT of /api/v1, a DELETE of the INFRA-979 tree, a test hook's PUT
+// and DELETE), and a store a test file makes. Nor is the row write of specresults.Insert, which
+// its one caller hands a transaction. The censuses' entries this tree does not hold are left out:
 // TestAStaleEntryOfACensusIsReported holds them.
 func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
@@ -59,6 +61,9 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(80, "api.server.postComment, a bare write: update conns set used = true"),
 			at(81, "api.server.postComment, a bare write: update dials set used = true"),
 			at(104, "api.server.reset, a bare write: truncate notes"),
+			at(170, "api.mentionSender.sendBatches, a bare write: delete from lanes where served = true"),
+			at(173, "api.mentionSender.sendBatches, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			at(176, "api.mentionSender.sendBatches, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
 		)
 	}
 	slices.Sort(want)

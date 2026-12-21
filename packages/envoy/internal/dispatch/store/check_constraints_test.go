@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -75,7 +76,7 @@ var checkKinds = map[string]checkClass{
 		clauseReason: "api.tokenScopes checks the dependency inline while handling HTTP, with no standalone predicate",
 	},
 	"artifact_reviews.artifact_reviews_kind_check":                 words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
-	"artifacts.artifacts_role_check":                               reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
+	"artifacts.artifacts_role_check":                               reserving(words("documentwire.ArtifactRoles", goWords(&documentwire.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
 	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
 	"check_states.check_states_state_check":                        words("model.PassStandsYes, PassStandsNo and PassStandsUnknown, the answers passStandsOf gives and the check states settler stores (upsertCheckState)", func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),

@@ -97,7 +97,11 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if !ok {
 		t.Fatal("no statement of main's at 16d6d3e2 for an issue's count")
 	}
-	seen, _ := VisibilityArg(reader).([]byte)
+	credential := VisibilityArg(reader)
+	seen, ok := credential.(json.RawMessage)
+	if !ok {
+		t.Fatalf("visibility argument has type %T, want json.RawMessage", credential)
+	}
 	// The second of backlinkAddressShapes is the one address, which the statement binds as itself.
 	address := backlinkAddressShapes([]string{"COST-1"})[1]
 	types := []string{address.sqlType, "text[]", "jsonb"}
@@ -278,7 +282,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the asks' count: %v", err)
 	}
-	seen, _ := VisibilityArg(reader).([]byte)
+	seen, _ := VisibilityArg(reader).(json.RawMessage)
 	// The first of backlinkAddressShapes is every address, which six asks bind as an array.
 	address := backlinkAddressShapes(asks)[0]
 	types := []string{address.sqlType, "text[]", "jsonb", "text[]"}

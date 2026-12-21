@@ -22,6 +22,9 @@ const firstLineRunes = 160
 // excerptRunes bounds the head of an item's text shown beside an edge.
 const excerptRunes = 240
 
+// The extra rune tells HeadRefs whether the body continues beyond its lookahead.
+const itemExcerptWindowRunes = excerptRunes + mentions.LongestWholeReferenceRunes + 1
+
 // BlockExcerptRunes bounds the containing block a document mention's excerpt shows.
 const BlockExcerptRunes = 480
 

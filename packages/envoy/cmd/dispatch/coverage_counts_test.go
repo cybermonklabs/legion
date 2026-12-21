@@ -14,9 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -191,7 +191,7 @@ func requireHealthy(t *testing.T, p *dispatchProcess) {
 // transaction reads the statement before the kept counts, then sets main's route settings and
 // reads main's route statement. It answers how report differs from each, one line per kind, ""
 // when it differs from neither (statementDifference).
-func coverageDifference(t *testing.T, database *store.Store, oracles coverageOracles, report model.SearchCoverage) string {
+func coverageDifference(t *testing.T, database *store.Store, oracles coverageOracles, report search.SearchCoverage) string {
 	t.Helper()
 	identity := ""
 	if report.Identity != nil {
@@ -216,14 +216,14 @@ func coverageDifference(t *testing.T, database *store.Store, oracles coverageOra
 // covered kind's items, current, failed and lacking and every not-indexed count are the same, each
 // oldest lacking age is within 2 s of the statement's (the route read a moment before), and every
 // covered kind the statement answers no row for, which holds no item, the route answers all zeros.
-func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity string, report model.SearchCoverage) []string {
+func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity string, report search.SearchCoverage) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), statement, identity)
 	if err != nil {
 		t.Fatalf("run %s: %v", side, err)
 	}
 	defer rows.Close()
-	kinds := map[string]model.SearchCoverageCounts{
+	kinds := map[string]search.SearchCoverageCounts{
 		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock, "comment_block": report.Kinds.CommentBlock,
 		"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart,
 	}
@@ -260,7 +260,7 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 		t.Fatalf("read %s: %v", side, err)
 	}
 	for kind, got := range kinds {
-		if got != (model.SearchCoverageCounts{}) {
+		if got != (search.SearchCoverageCounts{}) {
 			differences = append(differences, fmt.Sprintf("%s: the route answers %+v, %s no row: no item", kind, got, side))
 		}
 	}
@@ -281,7 +281,7 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 		if answer.status != http.StatusOK {
 			t.Fatalf("the coverage route answers %s, want 200 with the kept counts", answer)
 		}
-		var report model.SearchCoverage
+		var report search.SearchCoverage
 		if err := json.Unmarshal(answer.body, &report); err != nil {
 			t.Fatalf("read the coverage route's answer: %v\n%s", err, answer.body)
 		}

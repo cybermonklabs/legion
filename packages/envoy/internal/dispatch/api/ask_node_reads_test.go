@@ -203,7 +203,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 // The rows a person's own pages draw an answer on read it off the ask's node too (R3): a person's
 // answers (GET /api/v1/me/answers, listMyAnswers: the ask's state, and whether the answer is the
 // one the ask holds now), the Reply row whose newest write is an ask's answer (GET
-// /api/v1/me/replies, answerReplyRows: the answerer and the answer's line, and the unread count
+// /api/v1/me/replies, scanMyReplyAnswers: the answerer and the answer's line, and the unread count
 // that counts the answer, myRepliesPageRest), and a document's asks by state (GET
 // /api/v1/artifacts/{id}/asks?state=, listArtifactAsksQueryOpen and listArtifactAsksQueryAnswered).
 // So do the reads that pick asks by their state across owners: the open asks the Replies list
@@ -286,7 +286,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		}
 	}
 
-	const reply = "the Reply row whose newest write is the ask's answer (GET /api/v1/me/replies, answerReplyRows)"
+	const reply = "the Reply row whose newest write is the ask's answer (GET /api/v1/me/replies, scanMyReplyAnswers)"
 	row := replyRow(t, getMyReplies(t, handler, "bob", ""), issueAsk)
 	if row.Reply.Kind != "answer" || row.Reply.Author != (model.Actor{Kind: "user", ID: "alice"}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
 		t.Errorf("%s shows %#v on ask %s, want alice's answer as its node holds it, %q", reply, row.Reply, issueAsk, "eu-west-1 - Closest to the users.")

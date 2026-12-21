@@ -1,10 +1,6 @@
 package texttrees
 
-import (
-	"strconv"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
+import "strconv"
 
 // AskTextField names the field one of an ask's stored texts stands in. A caller that needs only
 // the text ignores it (a write's store, the background fill), one that answers a text by its path
@@ -47,30 +43,24 @@ func (t AskText) Path(prefix string) string {
 	}
 }
 
-// AskContent is the stored content of one ask-shaped object: an ask itself (AskContentOf), or the
-// question and options an edit carried away (AskEditPreviousContent), which holds no answer and no
-// resolution. It is this package's own shape rather than model.Ask so that the three places an ask
-// is held - the row, the event payload and the fill's three jsonb columns - all walk the one way.
-type AskContent struct {
-	Question   string
-	Options    []model.AskOption
-	Answer     *model.AskAnswer
-	Resolution *model.AskResolution
+// AskOption is what the walk reads of one of an ask's answer options: its label and its
+// description, each "" where the option holds none.
+type AskOption interface {
+	AskOptionTexts() (label, description string)
 }
 
-func AskContentOf(ask model.Ask) AskContent {
-	return AskContent{
-		Question:   ask.Question,
-		Options:    ask.Options,
-		Answer:     ask.Answer,
-		Resolution: ask.Resolution,
-	}
-}
-
-// AskEditPreviousContent is the content an edit replaced: the question and the options as they
-// stood, which the ask's row no longer holds and every read of its history is shown.
-func AskEditPreviousContent(previous model.AskEditPrevious) AskContent {
-	return AskContent{Question: previous.Question, Options: previous.Options}
+// AskContent is the stored content of one ask-shaped object: an ask itself (api's askContentOf),
+// or the question and options an edit carried away (api's askEditPreviousContent), which holds no
+// answer and no resolution. AnswerText is the text of the answer it carries and ResolutionReason
+// the reason it was resolved with, each "" where there is none. It is this package's own shape so
+// that the three places an ask is held - the row, the event payload and the fill's three jsonb
+// columns - all walk the one way, and O is the option type of the place that holds it, so the walk
+// reads the options where they stand and copies none of them.
+type AskContent[O AskOption] struct {
+	Question         string
+	Options          []O
+	AnswerText       string
+	ResolutionReason string
 }
 
 // VisitAskTexts calls visit for every stored text content holds, in the order a reader meets them:
@@ -85,18 +75,15 @@ func AskEditPreviousContent(previous model.AskEditPrevious) AskContent {
 // An empty text is never visited: it has no tree and no stored row (pmdoc.DisplayJSON), so an
 // option with no description, an answer whose author wrote no text and a field a payload holds as
 // null are all simply absent.
-func VisitAskTexts(content AskContent, visit func(AskText)) {
+func VisitAskTexts[O AskOption](content AskContent[O], visit func(AskText)) {
 	visitAskText(visit, AskText{Field: AskQuestionText, Option: -1, Text: content.Question})
 	for index, option := range content.Options {
-		visitAskText(visit, AskText{Field: AskOptionLabelText, Option: index, Text: option.Label})
-		visitAskText(visit, AskText{Field: AskOptionDescriptionText, Option: index, Text: option.Description})
+		label, description := option.AskOptionTexts()
+		visitAskText(visit, AskText{Field: AskOptionLabelText, Option: index, Text: label})
+		visitAskText(visit, AskText{Field: AskOptionDescriptionText, Option: index, Text: description})
 	}
-	if content.Answer != nil && content.Answer.Text != nil {
-		visitAskText(visit, AskText{Field: AskAnswerText, Option: -1, Text: *content.Answer.Text})
-	}
-	if content.Resolution != nil {
-		visitAskText(visit, AskText{Field: AskResolutionReasonText, Option: -1, Text: content.Resolution.Reason})
-	}
+	visitAskText(visit, AskText{Field: AskAnswerText, Option: -1, Text: content.AnswerText})
+	visitAskText(visit, AskText{Field: AskResolutionReasonText, Option: -1, Text: content.ResolutionReason})
 }
 
 func visitAskText(visit func(AskText), text AskText) {
@@ -106,7 +93,7 @@ func visitAskText(visit func(AskText), text AskText) {
 	visit(text)
 }
 
-func AppendAskTexts(texts []string, content AskContent) []string {
+func AppendAskTexts[O AskOption](texts []string, content AskContent[O]) []string {
 	VisitAskTexts(content, func(text AskText) { texts = append(texts, text.Text) })
 	return texts
 }
@@ -117,6 +104,6 @@ func AppendAskTexts(texts []string, content AskContent) []string {
 // carries them and stores their trees (api's closeAsk, storeEventDisplayTrees) - and a rewording's
 // replaced question and labels are this same list over what the edit carried away (api's
 // askEditReads).
-func AskWrittenTexts(texts []string, question string, options []model.AskOption) []string {
-	return AppendAskTexts(texts, AskContent{Question: question, Options: options})
+func AskWrittenTexts[O AskOption](texts []string, question string, options []O) []string {
+	return AppendAskTexts(texts, AskContent[O]{Question: question, Options: options})
 }
