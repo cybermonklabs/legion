@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // writeListingPlanWorld writes project through the handler with two parents, a child of each, a
@@ -148,11 +149,15 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 // genericPlanReading is one reading of a statement's generic plan: the shared blocks of its top
 // node; its whole scans of the issues table, each a scan that ran and read all of one of its
 // relations, a sequential scan of its heap or a scan of one of its indexes with no index
-// condition (listingUnkeyedScans); and the loops of its probes of the indexes it builds an
-// issue's state at the cut through (listingStateIndexes).
+// condition (listingUnkeyedScans); the loops of its probes of the indexes it builds an issue's
+// state at the cut through (listingStateIndexes); the loops of its scans of each index, by the
+// index's name; and its index-only scans that fetched heap pages, which make it unsettled
+// (settledListingGenericPlan).
 type genericPlanReading struct {
 	blocks, stateProbes float64
 	wholeScans          []explaintest.Node
+	indexLoops          map[string]float64
+	heapFetches         []explaintest.Node
 	plan                json.RawMessage
 }
 
@@ -304,10 +309,16 @@ func listingGenericPlan(t *testing.T, database *store.Store, name, statement, pr
 	explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement, types, literals)
 	plan := explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement, types, literals)
 	nodes := explaintest.Nodes(t, plan)
-	reading := genericPlanReading{blocks: nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks, plan: plan}
+	reading := genericPlanReading{blocks: nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks, indexLoops: map[string]float64{}, plan: plan}
 	for _, node := range nodes {
 		if slices.Contains(listingStateIndexes, node.Index) {
 			reading.stateProbes += node.Loops
+		}
+		if node.Index != "" {
+			reading.indexLoops[node.Index] += node.Loops
+		}
+		if node.Type == "Index Only Scan" && node.HeapFetches > 0 {
+			reading.heapFetches = append(reading.heapFetches, node)
 		}
 	}
 	for _, scan := range listingUnkeyedScans(t, plan) {
@@ -346,6 +357,88 @@ func issueRelationPages(t *testing.T, database *store.Store) map[string]float64 
 	return pages
 }
 
+// settledListingGenericPlan is listingGenericPlan's reading of statement once it is settled. A
+// reading whose index-only scans fetched heap pages ran before a vacuum had marked those pages
+// all-visible, so its blocks hold heap reads that depend on when the vacuum could run, not on the
+// plan: it is refused as unsettled, not judged. The wait then lets the servers' work on database
+// end (awaitQuietDatabase), vacuums the tables the bulk writes again, with no analyze, so the
+// planner keeps the statistics of the first reading, and reads again, until a reading is settled.
+// Its failure names the last reading's index-only scans and the heap pages each fetched.
+func settledListingGenericPlan(t *testing.T, database *store.Store, name, statement, project string) genericPlanReading {
+	t.Helper()
+	reading := listingGenericPlan(t, database, name, statement, project)
+	testwait.Until(t, name+"'s reading to be settled, with no heap fetch by an index-only scan; refused as unsettled until then (the last reading's fetches)",
+		func() (string, bool) {
+			if len(reading.heapFetches) > 0 {
+				t.Logf("%s's reading refused as unsettled: %s", name, unsettledScans(reading))
+				awaitQuietDatabase(t, database, false)
+				if _, err := database.Pool.Exec(t.Context(), `vacuum `+strings.Join(listingNoiseTables, ", ")); err != nil {
+					t.Fatalf("vacuum the tables the bulk writes: %v", err)
+				}
+				reading = listingGenericPlan(t, database, name, statement, project)
+			}
+			return unsettledScans(reading), len(reading.heapFetches) == 0
+		})
+	return reading
+}
+
+// unsettledScans names each index-only scan of reading that fetched heap pages, with its fetches
+// and its loops.
+func unsettledScans(reading genericPlanReading) string {
+	scans := make([]string, 0, len(reading.heapFetches))
+	for _, scan := range reading.heapFetches {
+		scans = append(scans, fmt.Sprintf("%s fetched %.0f heap pages in %.0f loops", scan, scan.HeapFetches, scan.Loops))
+	}
+	return strings.Join(scans, "; ")
+}
+
+// btreeLevels is the level of each btree index of database's public schema, by name: how many
+// levels of pages stand above its leaves, each a block more that a probe of it reads
+// (pageinspect's bt_metap). pageinspect is a contrib module of the PostgreSQL image CI runs, and
+// CI's role, postgres, may create it in a test's database; a database that refuses it fails the
+// test as not run, so a missing extension never reads as a pass.
+func btreeLevels(t *testing.T, database *store.Store) map[string]float64 {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `create extension if not exists pageinspect`); err != nil {
+		t.Fatalf("NOT RUN: the bound reads each index's btree level with pageinspect's bt_metap, and this database refused the extension: %v", err)
+	}
+	rows, err := database.Pool.Query(t.Context(), `
+		select c.relname, (bt_metap(c.oid::regclass::text)).level
+		from pg_class c join pg_am a on a.oid = c.relam
+		where c.relkind = 'i' and a.amname = 'btree' and c.relnamespace = 'public'::regnamespace
+	`)
+	if err != nil {
+		t.Fatalf("read the btree levels of the indexes: %v", err)
+	}
+	defer rows.Close()
+	levels := map[string]float64{}
+	for rows.Next() {
+		var name string
+		var level int64
+		if err := rows.Scan(&name, &level); err != nil {
+			t.Fatalf("read the btree level of an index: %v", err)
+		}
+		levels[name] = float64(level)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the btree levels of the indexes: %v", err)
+	}
+	return levels
+}
+
+// strayHistoryListing is statement, the page at a cut bound to the cut, with a read beside it of
+// the history rows of every issue outside the listed project ($1): whole reads of the four
+// histories the page builds an issue's state from (listingStateIndexes), which the noise grows
+// tenfold. It answers the page's rows and probes no state index more, so it is the control that
+// the bound on blocks, with its credit for the btree levels an index gained, must fail.
+func strayHistoryListing(statement string) string {
+	stray := make([]string, 0, 4)
+	for _, history := range []string{"issues_history", "issue_links_history", "issue_external_links_history", "issue_components_history"} {
+		stray = append(stray, `(select count(*) from `+history+` where issue_key not like $1 || '-%')`)
+	}
+	return `select page.*, stray.rows from (` + statement + `) page, (select ` + strings.Join(stray, " + ") + ` as rows) stray`
+}
+
 // TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable is the plan test of
 // dispatch://INFRA-4847's spec, "How each cut is proven", item 1, for the page at a cut, under the
 // generic plan (plan_cache_mode = force_generic_plan), which the route never runs it under
@@ -358,8 +451,7 @@ func issueRelationPages(t *testing.T, database *store.Store) map[string]float64 
 // planner's choice from one run to the next (issues_pkey and issues_project_rank_order both
 // appear). It reads two smaller tables whole the same way, each once: asks, and after the noise
 // artifacts. Main's generic plan makes those scans too, and one more of the issues table for its
-// grouped read. Over the world of
-// writeListingPlanWorld, then ten times as many unrelated issues:
+// grouped read. Over the world of writeListingPlanWorld, then ten times as many unrelated issues:
 //   - the page's generic plan runs no scan with no index condition more than once, before and
 //     after the noise (requireListingScans);
 //   - after the noise it reads the issues table whole in no more scans than before it, each run
@@ -367,25 +459,35 @@ func issueRelationPages(t *testing.T, database *store.Store) map[string]float64 
 //   - it builds the state of no unrelated issue: its probes of the state indexes
 //     (listingStateIndexes) grow by at most a tenth and 10;
 //   - its shared blocks grow by at most the pages its whole scans of the issues table read more,
-//     each scan's loops times the pages its relation grew by, and 5% and 100 blocks of room for
-//     the rest of what the noise adds (366 blocks, 3.4% of the reading before it, when this test
-//     was written);
+//     each scan's loops times the pages its relation grew by; one block for each loop of a scan of
+//     an index for each btree level that index gained (btreeLevels), since a probe that
+//     descends one level more reads one block more, and the noise makes the typed histories'
+//     state indexes, whose rows are wider than main's state index's, a level deeper; and 5% and
+//     100 blocks of room for the rest of what the noise adds (366 blocks, 3.4% of the reading
+//     before it, when this test was written);
 //   - it reads no more than main's generic plan before and after (atMostMains).
+//
+// Each reading these bounds judge is settled (settledListingGenericPlan): one whose index-only
+// scans still fetch heap pages after the vacuum is refused as unsettled, not judged.
 //
 // The controls: main's generic plan, whose grouped read builds the state of every issue in the
 // database to count the page's children, must fail the bounds on blocks and probes; the page that
-// reads each candidate with no index condition (unkeyedCandidatesListing) must fail the scan
-// check; and a reading after the noise with one more whole scan of the issues table than the
-// reading before it must fail the bound on whole scans.
+// also reads the history rows of every unrelated issue (strayHistoryListing), with no probe more,
+// must fail the bound on blocks; the page that reads each candidate with no index condition
+// (unkeyedCandidatesListing) must fail the scan check; and a reading after the noise with one more
+// whole scan of the issues table than the reading before it must fail the bound on whole scans.
 func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
 	const project, other = "AOLG", "AOLH"
 	cut, template := writeListingPlanWorld(t, handler, database, settle, project, other, boundedSeedIssues/2)
 	head, main := boundAtCut(t, listIssuesPageQueryAtCut, cut), boundAtCut(t, mainAtCutListing(), cut)
+	stray := strayHistoryListing(head)
 	pagesBefore, issues := issueRelationPages(t, database), countRows(t, database, `select count(*) from issues`)
-	headBefore := listingGenericPlan(t, database, "listing_at_cut_generic_head", head, project)
-	mainBefore := listingGenericPlan(t, database, "listing_at_cut_generic_main", main, project)
+	levelsBefore := btreeLevels(t, database)
+	headBefore := settledListingGenericPlan(t, database, "listing_at_cut_generic_head", head, project)
+	mainBefore := settledListingGenericPlan(t, database, "listing_at_cut_generic_main", main, project)
+	strayBefore := settledListingGenericPlan(t, database, "listing_at_cut_generic_stray", stray, project)
 	t.Logf("before the noise: %d issues, relations of %v pages; the page's generic plan read %.0f shared blocks and probed the state %.0f times, main's %.0f and %.0f",
 		issues, pagesBefore, headBefore.blocks, headBefore.stateProbes, mainBefore.blocks, mainBefore.stateProbes)
 
@@ -398,8 +500,10 @@ func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T
 	if issuesAfter-issues < 10*issues {
 		t.Fatalf("the noise added %d issues, fewer than ten times the %d before it", issuesAfter-issues, issues)
 	}
-	headAfter := listingGenericPlan(t, database, "listing_at_cut_generic_head", head, project)
-	mainAfter := listingGenericPlan(t, database, "listing_at_cut_generic_main", main, project)
+	levelsAfter := btreeLevels(t, database)
+	headAfter := settledListingGenericPlan(t, database, "listing_at_cut_generic_head", head, project)
+	mainAfter := settledListingGenericPlan(t, database, "listing_at_cut_generic_main", main, project)
+	strayAfter := settledListingGenericPlan(t, database, "listing_at_cut_generic_stray", stray, project)
 	t.Logf("after the noise: %d issues, relations of %v pages; the page's generic plan read %.0f shared blocks and probed the state %.0f times, main's %.0f and %.0f",
 		issuesAfter, pagesAfter, headAfter.blocks, headAfter.stateProbes, mainAfter.blocks, mainAfter.stateProbes)
 	for _, reading := range []struct {
@@ -408,6 +512,11 @@ func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T
 	}{{"the page's", headAfter}, {"main's", mainAfter}} {
 		for _, scan := range reading.reading.wholeScans {
 			t.Logf("%s generic plan after the noise: %s, %.0f loops, %.0f shared blocks", reading.name, scan, scan.Loops, scan.SharedHitBlocks+scan.SharedReadBlocks)
+		}
+	}
+	for index, loops := range headAfter.indexLoops {
+		if levelsAfter[index] != levelsBefore[index] {
+			t.Logf("the page's generic plan after the noise: %s at btree level %.0f, %.0f before it, in %.0f loops", index, levelsAfter[index], levelsBefore[index], loops)
 		}
 	}
 
@@ -428,9 +537,13 @@ func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T
 			}
 			grown += scan.Loops * (pagesAfter[scannedRelation(scan)] - pagesBefore[scannedRelation(scan)])
 		}
-		if limit := before.blocks*1.05 + grown + 100; after.blocks > limit {
-			tb.Errorf("%s's generic plan read %.0f shared blocks after the noise, want at most %.0f: %.0f before it, and %.0f pages more in its %d whole scans of the issues table",
-				name, after.blocks, limit, before.blocks, grown, len(after.wholeScans))
+		deeper := 0.0
+		for index, loops := range after.indexLoops {
+			deeper += loops * max(levelsAfter[index]-levelsBefore[index], 0)
+		}
+		if limit := before.blocks*1.05 + grown + deeper + 100; after.blocks > limit {
+			tb.Errorf("%s's generic plan read %.0f shared blocks after the noise, want at most %.0f: %.0f before it, %.0f pages more in its %d whole scans of the issues table, and %.0f blocks for the btree levels its indexes gained",
+				name, after.blocks, limit, before.blocks, grown, len(after.wholeScans), deeper)
 		}
 		if limit := before.stateProbes*1.1 + 10; after.stateProbes > limit {
 			tb.Errorf("%s's generic plan probed the state indexes %.0f times after the noise, want at most %.0f: %.0f before it, so it builds the state of the unrelated issues",
@@ -445,6 +558,13 @@ func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T
 		fmt.Appendf(nil, "main's generic plan read %.0f shared blocks and probed the state %.0f times before the noise, %.0f and %.0f after",
 			mainBefore.blocks, mainBefore.stateProbes, mainAfter.blocks, mainAfter.stateProbes),
 		func(tb testing.TB) { hold(tb, "main's page at the cut", mainBefore, mainAfter) })
+	explaintest.RequireControlFails(t, "the page that also reads every unrelated issue's history rows, under the generic plan", "a control",
+		"a generic plan whose blocks grow only with the btree levels its indexes gained from one that reads the unrelated issues' history",
+		fmt.Appendf(nil, "the stray page's generic plan read %.0f shared blocks and probed the state %.0f times before the noise, %.0f and %.0f after",
+			strayBefore.blocks, strayBefore.stateProbes, strayAfter.blocks, strayAfter.stateProbes),
+		func(tb testing.TB) {
+			hold(tb, "the page that reads the unrelated issues' history", strayBefore, strayAfter)
+		})
 	extra := headAfter
 	extra.wholeScans = append(slices.Clone(headBefore.wholeScans), explaintest.Node{Type: "Seq Scan", Relation: "issues", Loops: 1})
 	explaintest.RequireControlFails(t, "the page's reading after the noise with one more whole scan of the issues table", "a control",
