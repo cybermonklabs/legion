@@ -857,7 +857,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		long503Err        string
 		prcloseWarnLine   string
 		prcloseWindow     identifierTimeWindow
-		native            r4NativeLogs
+		// prcloseIssueCreated and prcloseIssueArtifact are the created_at and primary_artifact_id of
+		// the prclose issue as its row holds them, which the advance step's answer and the rows its
+		// window wrote copy from that older row.
+		prcloseIssueCreated  time.Time
+		prcloseIssueArtifact string
+		native               r4NativeLogs
 		// windows holds the R4 window of each request whose outcome the case compares by its
 		// stored text, each through the state the case waits for.
 		windows r4Observation
@@ -1307,6 +1312,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			out.windows.Answers = map[string]identifierObservedAnswer{}
 		}
 		out.windows.Answers["setup:priority"], out.windows.Answers["setup:advance"] = prioObs, advObs
+		if err := prCloseEph.Stack.Pool.QueryRow(context.Background(), `SELECT created_at, primary_artifact_id::text FROM issues WHERE key = $1`, prIssue).Scan(&out.prcloseIssueCreated, &out.prcloseIssueArtifact); err != nil {
+			t.Fatalf("%s read the prclose issue's row: %v", role, err)
+		}
 		if _, err := prCloseEph.Stack.Pool.Exec(context.Background(), `
 			UPDATE issues SET claimed_by = '{"kind":"session","id":"r4-d27-prclose-sess"}'::jsonb, claimed_at = now()
 			WHERE key = $1
@@ -1643,10 +1651,22 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	// side's capture window, each time the pass left unchanged as the pass found it, and every other
 	// value exactly. The times that pass prints from its own clock, its runs backfills' through, its
 	// merged search's window and its runs listings' created windows, bind through the pass each side
-	// ran in that window (identifierDerivedConfig).
+	// ran in that window (identifierDerivedConfig). The advance step's answer, and the rows and
+	// notifications its window wrote, copy the prclose issue's created_at and primary_artifact_id,
+	// which bind to each side's own issue row.
 	windowsConfig := func(l, r d27RoleObs, toHead bool) r4ComparisonConfig {
 		var cfg r4ComparisonConfig
 		r4BindWindows(&cfg, l.windows, r.windows)
+		if err := cfg.IDBinder.BindPair(l.prcloseIssueArtifact, r.prcloseIssueArtifact, "artifacts.id"); err != nil {
+			t.Fatalf("bind the prclose issues' primary artifacts: %v", err)
+		}
+		advance := cfg.AnswerConfigs["setup:advance"]
+		advance.TimestampPaths = maps.Clone(advance.TimestampPaths)
+		if advance.TimestampPaths == nil {
+			advance.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		advance.TimestampPaths["$.created_at"] = identifierTimestampBinding{SourceColumn: "issues.created_at", LeftExpected: l.prcloseIssueCreated, RightExpected: r.prcloseIssueCreated, Preexisting: true}
+		cfg.AnswerConfigs["setup:advance"] = advance
 		r4NativeBindAnswerValues(&cfg, l.windows, r.windows)
 		identifierDerivedConfig(t, &cfg, &l.windows, &r.windows)
 		pref, bare := agedBinds(l, r)
