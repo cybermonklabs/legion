@@ -94,13 +94,16 @@ jobs:
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # why: .github/ci-notes/ci-job-worker-image.md#why-every-build-step-has-a-timeout-below-the-jobs
+    # What the steps below can spend, as release-push.test.sh computes and holds it.
+    timeout-minutes: 120
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
       group: ${{ inputs.publish && format('worker-image-{0}', github.sha) || format('worker-image-probe-{0}', github.run_id) }}
       cancel-in-progress: false
+      queue: max
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 120 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
       BUILT_SHA: ${{ github.sha }}
     outputs:
@@ -111,6 +114,7 @@ jobs:
       kept: ${{ steps.kept.outputs.kept }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           ref: ${{ env.BUILT_SHA }}
           # This job never pushes with git.
@@ -122,6 +126,7 @@ jobs:
         # .github/scripts/check-image-trigger-paths.sh, which pins this step as the image
         # build's own plumbing.
         id: image
+        timeout-minutes: 5
         run: |
           # Assigned first, never `echo "IMAGE=$(…)"`: a command substitution inside echo's
           # arguments cannot fail the step, since echo exits 0 whatever the substitution did, so
@@ -140,8 +145,11 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Compute tags
         id: meta
+        timeout-minutes: 5
         env:
           LEGION_VERSION: ${{ inputs.legion_version }}
+          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
+          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
         run: |
           short="${BUILT_SHA::12}"
           version_label="sha-$short"
@@ -149,6 +157,11 @@ jobs:
           if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then
             version_label="$LEGION_VERSION"
             release_version="$LEGION_VERSION"
+            # why: .github/ci-notes/ci-job-worker-image.md#why-a-release-build-refuses-an-empty-plugin-version
+            if [ -z "$PI_LEGION_VERSION" ] || [ -z "$PI_ENVOY_VERSION" ]; then
+              echo "::error::this release build of legion $LEGION_VERSION was given @sjawhar/pi-legion '$PI_LEGION_VERSION' and @sjawhar/pi-envoy '$PI_ENVOY_VERSION', and the Dockerfile links the checkout's own manifest for an empty one, which the release's plugin-pair check never saw; it builds nothing"
+              exit 1
+            fi
           fi
           {
             echo "built_sha=$BUILT_SHA"
@@ -160,6 +173,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
       - name: Read the contract entries' merge order
         id: contract_order
+        timeout-minutes: 5
         run: |
           if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
             echo "stamp=" >> "$GITHUB_OUTPUT"
@@ -174,6 +188,7 @@ jobs:
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 5
         with:
           # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
           cleanup: false
@@ -189,6 +204,7 @@ jobs:
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        timeout-minutes: 5
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -197,6 +213,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Keep the image the commit's tag already names
         id: kept
+        timeout-minutes: 5
         if: inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -206,6 +223,8 @@ jobs:
 
       - name: Build and push
         id: build
+        # why: .github/ci-notes/ci-job-worker-image.md#why-every-build-step-has-a-timeout-below-the-jobs
+        timeout-minutes: 30
         # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
         if: steps.kept.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -238,6 +257,7 @@ jobs:
 
       - name: Record digest
         id: record
+        timeout-minutes: 5
         if: inputs.publish
         env:
           DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
@@ -265,7 +285,8 @@ jobs:
     needs: build
     if: ${{ !cancelled() && inputs.publish && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # why: .github/ci-notes/ci-job-worker-image.md#why-every-build-step-has-a-timeout-below-the-jobs
+    timeout-minutes: 15
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
     # write stores the attestation with GitHub.
     permissions:
@@ -273,6 +294,7 @@ jobs:
       attestations: write
     steps:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        timeout-minutes: 5
         with:
           subject-name: ${{ inputs.image || needs.build.outputs.image }}
           subject-digest: ${{ inputs.attest_digest || needs.build.outputs.digest }}

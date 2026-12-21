@@ -1815,6 +1815,10 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then',
             'version_label="$LEGION_VERSION"',
             'release_version="$LEGION_VERSION"',
+            'if [ -z "$PI_LEGION_VERSION" ] || [ -z "$PI_ENVOY_VERSION" ]; then',
+            'echo "::error::this release build of legion $LEGION_VERSION was given @sjawhar/pi-legion \'$PI_LEGION_VERSION\' and @sjawhar/pi-envoy \'$PI_ENVOY_VERSION\', and the Dockerfile links the checkout\'s own manifest for an empty one, which the release\'s plugin-pair check never saw; it builds nothing"',
+            'exit 1',
+            'fi',
             'fi',
             '{',
             'echo "built_sha=$BUILT_SHA"',
@@ -1824,9 +1828,9 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             '} >> "$GITHUB_OUTPUT"',
         ),
         "computes the image's tags and labels from the built commit and the caller's "
-        "legion_version input, and whether this run is a release build, and writes them to "
-        "$GITHUB_OUTPUT for the kept step and the push: it reads the event context and no file "
-        "at all",
+        "legion_version input, and whether this run is a release build, refuses a release build "
+        "whose plugin pair is empty, and writes them to $GITHUB_OUTPUT for the kept step and the "
+        "push: it reads the event context and no file at all",
     ),
     (
         ".github/workflows/worker-image.yaml", "build", "record",

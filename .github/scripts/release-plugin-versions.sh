@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The Oh My Pi plugin pair this run's legion links: for each plugin, the version npm carries once
 # this run is through, which is the version that plugin's build job releases or, when it releases
-# nothing, the version of its newest tag. It writes the two as `pi_legion_version` and
+# nothing, the version of its newest tag this run's commit reaches. It writes the two as `pi_legion_version` and
 # `pi_envoy_version` on $GITHUB_OUTPUT, and fails when either cannot be resolved.
 #
 # Who runs it, and what it takes:
@@ -23,7 +23,7 @@ set -euo pipefail
 # pair_member <version output> <tag prefix>: the version npm carries for the plugin in
 # this run. This step's own dispatch is which that is: the version the plugin releases,
 # or, when it skips, nothing, and release-push.sh pair-version then reads the version of
-# its newest tag, which is what npm carries. A newest tag whose name is not <tag
+# its newest tag this commit reaches, which is what npm carries. A newest tag whose name is not <tag
 # prefix>X.Y.Z, and no such tag at all, print nothing, which the guards below refuse.
 pair_member() {
   local released=''

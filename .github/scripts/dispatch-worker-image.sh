@@ -21,8 +21,9 @@
 # holder's can wait behind it. The holder's build job's success ends the wait with exit 0,
 # whatever the holder's own status, naming the holder and that job, and its end without success,
 # or jobs that list no build job, send it back to the list.
-# GitHub cancels a commit's pending build when a newer run of the commit queues its own, so when
-# the build job completes cancelled, it reads that list again, up to MOVE_READS reads WAIT_SECONDS
+# A commit's group keeps up to 100 waiting builds, in order (`queue: max`), and GitHub cancels a
+# build that arrives when 100 wait, as a person can cancel one, so when the build job completes
+# cancelled, it reads that list again, up to MOVE_READS reads WAIT_SECONDS
 # apart, until one names a run it has not waited on that completed with success or is queued or in
 # progress (a failed or cancelled run does not stop it), and ends the wait at a success there, as
 # above, or else waits instead on the oldest such run queued or in progress, naming both runs, up
@@ -100,9 +101,10 @@ NEW_RUN_READS=4
 # NEW_RUN_READS for a run this script dispatched, until its jobs are first read; 1 for a reused one
 # and for one it moved to.
 new_run_reads=1
-# A pending build is cancelled only when a newer build of its commit is queued, and each of the 4
-# proofs .github/e2e-scripts.json marks head_worker_image dispatches one build at most: of one
-# wave of their builds, a job can wait on at most 3 that get cancelled.
+# GitHub cancels a waiting build of a commit only where 100 builds of it already wait in its group,
+# or where a person cancels it, and each of the 4 proofs .github/e2e-scripts.json marks
+# head_worker_image dispatches one build at most: of one wave of their builds, a job can move to at
+# most the 3 the other proofs dispatched.
 MOVES_MAX=3
 # 7 reads WAIT_SECONDS apart span 180 s at 30: over twice the 79 s GitHub's list has lagged a run.
 MOVE_READS=7
@@ -281,12 +283,12 @@ while :; do
   if [ -n "$build" ]; then
     read -r status conclusion job_url <<<"$build"
     if [ "$status" = completed ]; then
-      # GitHub cancels a commit's pending build when a newer run of the commit queues its own, so
+      # A commit's group cancels a build that arrives when 100 wait, and a person can cancel one, so
       # another run of SHA may have taken this one's place, and GitHub's list can name it late.
       if [ "$conclusion" = cancelled ]; then
         if [ "${#followed[@]}" -gt "$MOVES_MAX" ]; then
           printf -v names '%s, ' "${followed[@]}"
-          echo "::error::The build jobs of worker-image.yaml runs ${names%, } of $SHA, which this job waited on in turn, each completed with conclusion cancelled, the last at $job_url. GitHub cancels a commit's pending build when a newer run of the commit queues its own, and one wave of kind proofs at a commit cancels at most $MOVES_MAX builds that one job waits on, so this job waits on no further run. The kind proof does not start. Dispatch e2e.yaml again."
+          echo "::error::The build jobs of worker-image.yaml runs ${names%, } of $SHA, which this job waited on in turn, each completed with conclusion cancelled, the last at $job_url. A commit's group cancels a build only where 100 builds of it already wait or a person cancels it, and one wave of kind proofs at a commit dispatches at most $MOVES_MAX builds besides the one this job waits on, so this job waits on no further run. The kind proof does not start. Dispatch e2e.yaml again."
           exit 1
         fi
         for ((reads = 1; ; reads++)); do
@@ -305,7 +307,7 @@ while :; do
         fi
         if [ -n "$live_run" ]; then
           read -r next_id next_url <<<"$live_run"
-          echo "the build job of worker-image.yaml run $run_id of $SHA completed with conclusion cancelled: $job_url. GitHub cancels a commit's pending build when a newer run of the commit queues its own; waiting instead on worker-image.yaml run $next_id, the oldest dispatched build of $SHA listed that is queued or in progress (move ${#followed[@]} of $MOVES_MAX): $next_url"
+          echo "the build job of worker-image.yaml run $run_id of $SHA completed with conclusion cancelled: $job_url. A commit's group cancels a build that arrives when 100 wait, and a person can cancel one; waiting instead on worker-image.yaml run $next_id, the oldest dispatched build of $SHA listed that is queued or in progress (move ${#followed[@]} of $MOVES_MAX): $next_url"
           run_id=$next_id
           followed+=("$run_id")
           holder=''

@@ -340,7 +340,8 @@ SH
 chmod +x "$work/bin/sleep"
 
 # drive <ref> <sha> <dispatch answer> <run answer>...: stages the answers and runs the script
-# with the stand-in first on PATH, using e2e.yaml's head-worker-image limits for gh-read.sh.
+# with the stand-in first on PATH, and with fixed job and step limits for gh-read.sh, which no case
+# waits long enough to reach (release-push.test.sh holds e2e.yaml's real ones).
 # RUNS_LIST names run-list fixtures or absolute paths, separated by spaces, in read order.
 # It defaults to runs-list-none.json. The last list answers every later read.
 # JOBS and OTHER_JOBS list job fixtures in read order for the dispatched run and each other run.
@@ -792,10 +793,10 @@ check "  after that one read" "$(is "$(count jobs-calls)|$(count refused-jobs-ca
 check "  with no pause but the WAIT_SECONDS one between the two reads of the jobs" "$(is "$(count sleeps)" 1)"
 check "  and asking no rate limit" "$(is "$(count rate-calls)" 0)"
 
-# GitHub keeps one running and one pending build of a commit, and cancels the pending one 2-3 s
-# after a newer run of the commit is created, when that run queues its build. The script then reads
-# the list again and waits on the oldest run there it has not waited on yet; the lists read again
-# name newer runs of SHA in progress.
+# A commit's group keeps up to 100 waiting builds (`queue: max`); GitHub cancels a build that
+# arrives when 100 wait, and a person can cancel one, while another run of SHA builds. The script
+# then reads the list again and waits on the oldest run there it has not waited on yet; the lists
+# read again name newer runs of SHA in progress.
 newer_run_id=48520315144
 echo "case: the build job of the run it waits on is cancelled while a newer run of SHA runs, whose build job then succeeds"
 RUNS_LIST="runs-list-none.json runs-list-newer-in-progress.hand-made.json" \
@@ -878,8 +879,7 @@ check "reads the newer run and its jobs once each, the cancelled run's jobs no m
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 # After a cancellation the list can hold the run that holds the commit's group, in progress, and a
-# newer one pending behind it, queued, which a still newer run can cancel in turn: the script waits
-# on the older one.
+# newer one waiting behind it, queued: the script waits on the older one.
 echo "case: the list read again after a cancellation holds an older run in progress and a newer one queued"
 RUNS_LIST="runs-list-none.json runs-list-queued-in-progress.hand-made.json" \
   JOBS="jobs-build-cancelled.hand-made.json" OTHER_JOBS="jobs-47589722506.json" \

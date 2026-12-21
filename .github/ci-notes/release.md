@@ -38,15 +38,21 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the four build jobs together; for their names
-jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
-worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
+So a release waits for a runner six times before its image is named: for the four build jobs
+together; for their names jobs; for publish beside worker_image's build; for legion_tag's read of
+the release publish made; for worker_image_attest's attestation; and for worker_image_release. The
+run then waits for a seventh, worker_image_named, which releases and names nothing. Each stage
+holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
 attestations: write, cannot run in the job that ran the Dockerfile.
 
+legion_tag reads from GitHub whether this run's commit has a published legion release, so the jobs
+after it need no output of publish ("What legion_tag reads and why it is a job of its own", below).
 worker_image_release waits for worker_image_attest, then verifies the digest's attestation
-before naming the image ("What names the worker image on the legion release", below).
+before naming the image on the release legion_tag found ("What names the worker image on the legion release", below).
+worker_image_named comes last and holds up no release, only the run's end: it reads the same world
+and fails a run whose legion release has no worker image the worker-pin route takes ("What fails a run whose legion release names no worker image", below).
 
 Every job condition downstream of a skippable job uses `always()` and explicitly tests the result of every job whose outputs it reads.
 The admitted results depend on the downstream contract; see [What names the worker image on the legion release](#what-names-the-worker-image-on-the-legion-release).
@@ -221,11 +227,16 @@ Also before setup-go, so no dependency code has run yet either: the plugin pair 
 links, which the smoke test checks and the worker image installs. For each Oh My Pi plugin
 it is the version that plugin's build job releases in this run, decided from the same tags
 and the same arguments as that job's own version step, or, when the plugin has nothing to
-release, the version of its newest tag, which npm carries: a release commits nothing, so
-the committed manifest records no release and the tags alone say what was published. The
-workflow's one concurrency group keeps one run of main at a time, so no other run moves a
-tag between this step and the plugins' build jobs. publish's "legion: Check the linked
-plugin pair" refuses to release this legion unless npm then carries exactly this pair.
+release, the version of the newest tag of that plugin this run's commit reaches, which npm
+carries: a release commits nothing, so the committed manifest records no release and the tags
+alone say what was published. Only the tags the commit reaches count (`git for-each-ref
+--merged=HEAD`): a plugin tagged on a later commit was released after this commit, so a re-run of
+an older release pairs with what its first attempt paired with, and a release never pairs with a
+plugin tagged after its own commit. A tag that main's history does not reach, such as one on an
+abandoned branch, is no release of main either, so at main's tip this reads the newest tag main
+holds. The workflow's one concurrency group keeps one run of main at a time, so no other
+run moves a tag between this step and the plugins' build jobs. publish's "legion: Check the
+linked plugin pair" refuses to release this legion unless npm then carries exactly this pair.
 
 ## How legion_build stamps the contract order
 
@@ -463,11 +474,16 @@ both packages and a Codex finding the Codex package alone.
 The plugin pair npm carries for this run, which legion links and the worker image installs:
 for each Oh My Pi plugin, the version its build released when "Create GitHub release", the
 step that publishes its package, succeeded, or, when its build had nothing to release, the
-version of its newest tag, which npm carries: a release commits nothing, so the committed
-manifest records no release and the tags alone say what was published. ok=true only when
+version of the newest tag of it this run's commit reaches, which npm carries ("Why legion_build
+resolves the plugin pair before setup-go", above, says why only those tags): a release commits
+nothing, so the committed manifest records no release and the tags alone say what was published. ok=true only when
 both plugins are in one of those states; otherwise legion is not released and
 worker_image_attest does not attest the image on main, so neither links a plugin version
-npm lacks.
+npm lacks. publish's `pair_ok` output, which lets worker_image_attest attest a new image, is true
+only where, beside that, "legion: Check the linked plugin pair" passed, or legion_build had nothing
+of legion to release: an earlier attempt of the run can have released legion, which legion_tag hands
+on to worker_image_release, and an image whose pair this attempt did not check, whether its check
+failed, was skipped or was cancelled, must not be attested and named on it.
 
 ## Why legion is released only once both plugins are on npm
 
@@ -509,8 +525,48 @@ another commit) leaves no attestation for archives no release carries.
 ## What legion's GitHub release step does on a re-run
 
 `.github/scripts/release-push.sh#release)`: creates the release, reuses a published one, or publishes a draft an
-earlier attempt left, with the files the "legion: Check build's archives and write SHA256SUMS" step listed. Its
-version and tag are the job's outputs, which worker_image_release names the worker image on.
+earlier attempt left, with the files the "legion: Check build's archives and write SHA256SUMS" step listed. It
+writes no output: whether the release exists is legion_tag's to read, after publish, from GitHub
+("What legion_tag reads and why it is a job of its own", below).
+
+## What legion_tag reads and why it is a job of its own
+
+legion_tag runs after publish whatever publish ended as, and reads, through
+`.github/scripts/release-push.sh released`, whether GitHub holds a published legion release of
+this run's commit. It reads the world, not a job's output: it lists the repository's `legion-v*`
+tags, peeled, takes the one whose object is this commit, and asks GitHub's REST route for that
+tag's release, a route that answers a published release alone and gives a 404 for a draft or none.
+Every one of those reads answers yes, answers no, or answers nothing, and an answer of nothing
+fails the job rather than reading as "nothing released":
+
+- A published release gives the outputs `published=true`, `tag` and `version`, which worker_image_release names the image on, and a 404 gives `published=false`.
+
+- A tag list git refused, a line of it that is no `<object> refs/tags/<name>`, a list whose one parse failed, two legion tags of one commit, and a tag that is no `legion-v<X.Y.Z>` each fail the job: the parse that sorts the lines fails the read on its own failure, so no failure is taken for "this commit has none".
+
+- The list is one, of every tag of the repository, filtered here rather than by the remote, so no second list can disagree with it. This repository releases legion under `legion-v` tags, so a list with no `legion-v` tag, empty or not, fails the job: it has enumerated nothing this reader can use.
+
+- The release read takes the status field of the response's status line, not gh's words: a status that is neither 200 nor 404, and a response with no status line, each fail the job, so a failure whose message happens to name a 404 is not read as "not published". A 200 must answer with this tag's published release: a body that is no release object, that names another tag, or whose `draft` is not there as the boolean false, fails the job too.
+
+Reading the tags, not a version a job decided, ties the release to the commit: a release of
+another commit, whose tag a later version took, is no answer about this one. Reading GitHub, not
+publish, finds the release whatever stopped publish: a release step that failed, or was stopped at
+its limit, after GitHub took the release, and a publish cancelled whole, leave the release
+standing, and on a re-run legion_tag finds the release an earlier attempt made.
+
+A job GitHub cancels keeps every output a step of it had already written, and loses only those of
+a step that never ran. In a private sandbox copy of these jobs (sjawhar/legion-smoke, which only
+its owner reads), a publish cancelled at its limit after it had written `pair_ok` and created the
+release handed `pair_ok=true` on, legion_tag found the release, worker_image_attest attested and
+worker_image_release named the image, while the run itself ended cancelled (run 50047152447,
+attempt 1). A publish cancelled before its pair step, which is how a re-run can lose that output,
+handed nothing on: worker_image_attest and worker_image_release skipped, and the release of that
+commit kept no image (run 50047157709, attempt 1), which is the case worker_image_named fails.
+In release.yaml `pair_ok` is an expression over the plugin pair step and the linked-pair check, and
+legion's release step runs only after that check passed, so an attempt cancelled before it leaves
+`pair_ok` false and releases nothing of its own; where an earlier attempt released, that release
+gets no image from this one, which worker_image_named fails, and a re-run names one.
+legion_tag holds `contents: read` for a sparse checkout of .github/scripts, runs only git and gh,
+and ends with the no-credential tripwire.
 
 ## What the worker image build is given and what it pushes
 
@@ -569,10 +625,10 @@ called.
 
 ## What names the worker image on the legion release
 
-Names the worker image on the legion release this run made: tags the image's digest with the
-legion version on ghcr.io, so a version tag still means "released", and writes the digest
-reference into the release notes. It runs when legion released in this run, even when a later
-package in publish failed, and only when worker_image succeeded and worker_image_attest either
+Names the worker image on the legion release legion_tag found published: tags the image's digest
+with the legion version on ghcr.io, so a version tag still means "released", and writes the digest
+reference into the release notes. It runs whenever legion_tag found the release, whatever publish
+ended as, a cancel among them, and only when worker_image succeeded and worker_image_attest either
 succeeded or reported `skipped` together with worker_image's `kept=true`.
 Its `if:` uses `always()`, so a job skipped upstream does not skip it, and tests the allowed results of each job it needs.
 A failed or cancelled worker_image_attest call names no version, even with `kept=true`.
@@ -590,6 +646,17 @@ run, so no version tag and no release section names it. `attestations: read` is 
 read takes. release-push.test.sh reads the job's `needs`, its `if:` and its steps out of this
 workflow and runs the verify step against a stub gh.
 
+`release-push.sh version-tag` then reads the image's own `org.opencontainers.image.version` label
+from the registry and tags nothing unless it is the version of the release it would be named on.
+The attestation proves which workflow built the digest and from which commit, not which version it
+was built for or which plugin pair it links, and the version label is written from the same input
+as the pair (`.github/ci-notes/ci-job-worker-image.md`, "Why a release build refuses an empty
+plugin version"). So an image a dispatch of worker-image.yaml built for this commit, which links
+the checkout's own plugin manifests and carries a `sha-` label, is refused here even where a job
+output chose it. Its `org.opencontainers.image.revision` label must be the run's commit too, as
+worker_image_named checks it. A label the registry cannot answer, or that buildx answers with no
+JSON object, fails the step too: the release keeps no image rather than one whose version is unknown.
+
 It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
 release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
 Dockerfile worker_image ran.
@@ -605,11 +672,100 @@ from; no credential is left in the checkout.
 
 The runner's own docker buildx runs imagetools, so this job sets up no BuildKit builder.
 --prefer-index=false makes the tag a carbon copy of the single manifest the build pushed,
-where the default would wrap it in a new index of another digest; the read-back in this step's `run:` (`docker buildx imagetools inspect`) fails
-the job unless the tag names exactly the digest the release note and the attestation name.
+where the default would wrap it in a new index of another digest. `release-push.sh version-tag`
+points the version tag and the commit's `sha-` tag at that digest, then reads the version tag back
+with `docker buildx imagetools inspect` and fails the job unless it names exactly the digest the
+release note and the attestation name. It reads back the version tag alone: only this step writes
+a version tag, while a dispatch of worker-image.yaml at the same commit may move the commit's tag
+at any time (.github/ci-notes/ci-job-worker-image.md, "Why the build is grouped by commit and never
+cancelled").
 
 ## What the release's worker image section holds
 
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
-a whole-run rerun of this image needs, and says there why the write is a replace.
+a whole-run rerun of this image needs, and says there why the write is a replace. The section
+it replaces starts at a flush-left ATX level-two line GitHub reads as that heading (closing `#`s
+and runs of blanks apart; an indented one can sit inside a list item) and runs to the next
+flush-left heading of level 1 or 2, an ATX `#` or `##` line or a setext one underlined with `=` or
+`-` under flush-left plain text (a dash line under a list item is a rule, not a heading). A
+footnote definition or a link reference definition inside it is kept whole (a label over several
+lines, a destination or title on lines of their own), unless the new content writes the same
+lines: neither renders where it stands, and both are the body's, used elsewhere in it. Before it edits, it has
+GitHub's Markdown API render the body as it would save it, the body as it is, and the new body
+with a probe heading after it, and refuses unless GitHub would show the section once at the top
+level; every top-level block outside the section the same, and in the same order, before and
+after, each link and image in it pointing where it pointed; every footnote the notes outside the
+section refer to still shown after (new content may add its own, and drop those only its old
+content referred to); and the probe too. A body already holding exactly the section is left alone
+only once GitHub's render of it shows the section, so notes that hide it are refused, not
+reported as written. So a raw reading that misjudges where the section ends can only refuse, never take
+something away. Where something earlier in the notes hides the section, its error names an edit
+on GitHub and a re-run of the failed jobs; where GitHub would show it twice, the notes hold the
+heading in a spelling the edit does not replace (indented, a setext heading, a raw `<h2>`), and
+its error names rewriting it on GitHub and a re-run of every job;
+where the edit would change a block outside the section or take away a footnote, its error names
+the first difference and an edit on GitHub with a re-run of the failed jobs; where the content
+itself leaves a block open that would hide what follows, as a changelog fragment's unclosed
+comment would, nothing is written and a re-run refuses it again, so its error says to add the
+section to the release's notes on GitHub by hand with the block closed, and to fix the source for
+the next release.
+
+One shape of notes release-section mishandles is a known limit rather than a check, because worker_image_release never writes it and nobody editing a release on GitHub plausibly does: a link definition written inside a quote in the section, which release-section drops with the section, so a footnote that links by that label can point at a later definition after the edit.
+
+## What fails a run whose legion release names no worker image
+
+worker_image_named fails the run when GitHub holds a published legion release of this run's commit and the worker-pin route cannot take that release's worker image.
+Legion releases before its image is named, and even when the image's jobs fail ("What names the worker image on the legion release", above), so a release can be left with no worker image: in release run 49812466460 (https://github.com/cybermonklabs/legion/actions/runs/49812466460) the image build hung past its job's 30-minute timeout after publish had released legion-v30.0.3, worker_image_release skipped, the run ended cancelled, and nothing read that as a failure.
+
+The worker-pin route, as agent-infra#12740 makes it, takes the highest tag `X.Y.Z` of `ghcr.io/cybermonklabs/legion-worker` (Renovate's docker datasource), and pins it only where the image's linux/amd64 `org.opencontainers.image.revision` label is a commit on legion's main and its attestation verifies as signed by worker-image.yaml at `refs/heads/main` of cybermonklabs/legion, built from that commit.
+It reads no release notes and no `sha-` tag, so this job reads neither: it checks that rule on the release's own version tag.
+`.github/worker-image-route.json` states the rule once: the image, the versions the route takes, the repository, workflow and ref the attestation must name, and the revision label.
+agent-infra keeps a copy of the same bytes, and a test there fails where its own copies of the rule differ from it.
+release-push.test.sh holds this repository to the rule, reading files alone: release.yaml's verify step signs for its workflow at its ref and takes its ref as the source ref, `repo-paths.sh worker_image` of its repository is its image, and worker-image.yaml's build writes the built commit into its revision label.
+The route checks two facts at pin time that this job does not, because both hold by construction when release.yaml runs, so a check of them here could never fail on a real release: legion-pins (agent-infra's `legion-pins/pins/check.go`) requires the revision label's commit to be on main still, by GitHub's compare, and the attestation's certificate to name cybermonklabs/legion's repository id. release.yaml releases only commits of main, and main cannot be rewritten, so the release's commit stays on main; the repository's id changes only where the repository is deleted and created again.
+
+The job runs after legion_build, publish, legion_tag and the three image jobs, worker_image, worker_image_attest and worker_image_release, so it reads the world they left; its `if:` is `always()`, so it runs whatever they ended as, cancelled included, unless a person's cancel of the run keeps GitHub from starting it (below).
+It holds `contents: read` for a sparse checkout of .github/scripts, which in cone mode, actions/checkout's default, also holds each file directly under .github, the route's rule among them, and `attestations: read` for the verify of the image's attestation; a step runs .github/scripts/worker-image-named.sh, and the no-credential tripwire comes last, as for every job that runs a script of the checkout. Where the checkout itself fails, a step that needs no checkout fails the job with the read that could not happen, the commit and the re-run of the failed jobs, since no script is there to say it.
+The script reads no result and no output of another job, and nothing of the release's notes. It reads, through `release-push.sh released`, the release of this run's commit, then the route's rule from the checkout, then the registry and GitHub for the image under that release's version tag. Every read answers yes, answers no, or answers nothing, and an answer of nothing fails the run with that read named. Each of the four reads that leave the runner, the release, the tag's digest, that digest's labels and its attestation, is sent TERM at 55 seconds and KILL 5 seconds later, its answer read from a file rather than a pipe so no process it left behind holds the step, so the four end within 4 of the step's 5 minutes, and a read that stalls fails the step with the read, the commit and the re-run named, rather than with the runner's timeout line, which names neither:
+
+- GitHub holds no published legion release of this commit: the step passes. legion_build had nothing to release, or a job before this one failed and nothing released, and that job's own failure says why.
+
+- The route's rule cannot be read, or gives one of the four fields the script uses, `versions`, `workflow`, `ref` and `revision_label`, as anything but a non-empty string of one line: the step fails, naming that read and the re-run of the failed jobs.
+
+- The release's version does not match the rule's `versions`, read as a regular expression by jq, which reads that pattern as Renovate does: the step fails, naming the version and the pattern, and reads no image. The route never takes an image of that version, and a re-run releases the same version, so the error names no re-run: release a version the route takes, or change the rule here and in agent-infra together.
+
+- The registry holds no `<worker image>:<version>` (`repo-paths.sh worker_image`), which buildx says with the last line `ERROR: <image>:<version>: not found`: the step fails, naming the tag and the re-run of every job.
+
+- The image's `org.opencontainers.image.version` label and the label the rule names as `revision_label`, which worker-image.yaml's build writes, are not the release's version and this commit, compared as the JSON strings they are, so a label with a newline after the version is not the version: the step fails, naming the labels and the re-run of every job. They are read by the digest the tag gave, so the tag cannot move between the reads. A tag names some image; only these labels say it is this release's, so another release's image, or another commit's, under this release's tag fails. worker_image's keep step and `release-push.sh version-tag` compare both labels the same exact way, so neither keeps nor tags an image this step rejects.
+
+- `gh attestation verify` of that digest does not pass under the terms worker_image_release verifies before it names the image, with the rule's workflow and ref: this repository, this commit as the source digest, the workflow at the ref as the signer, the ref as the source ref, and a GitHub-hosted runner. The step fails, naming the tag, the digest and the signer, since the route would refuse the image. gh's failure does not tell an attestation that does not pass from a GitHub that did not answer, so the error names a re-run of the failed jobs once GitHub answers, and, where the verify fails again, a re-run of every job, which builds and attests the image again.
+
+- The registry holds the tag with this release's labels and an attestation that verifies: the step passes, naming the release, the tag, the digest, the version, the commit and the signer.
+
+- A read that answered nothing fails the step, naming the read: a tag list git refused, whose line is no `<object> refs/tags/<name>`, whose parser failed, or that holds tags and no `legion-v` tag; a release GitHub answered neither 200 nor 404 for, or whose 200 holds no release object, another tag, or no `draft: false`; the route's rule, above; a read of the version tag that failed for any reason but "not found", or whose answer is no `sha256:<64 hex>`; image labels the registry did not answer or answered with no JSON at all (an image with no labels is not this release's image, and fails as one); and any read that did not end within its bound, the attestation's verify included. legion_tag fails on the same release read with the same words, and this job's error beside it names the repair.
+
+Each error names the commit, the release once it is known, and its repair. A read that answered nothing names a re-run of the failed jobs, `gh run rerun <run id> --failed`, which runs this job again and reads again; where the read then answers that the release has no image the route takes, that error names the other repair. A release with no image the route takes names a re-run of every job of the run, `gh run rerun <run id>`: a re-run of the failed jobs keeps the outputs of every job that succeeded, so where one of those is the cause it would repair nothing, and this step reads nothing that tells the two apart ("What repairs a legion release that names no worker image", below). An attestation that does not verify names both, in that order, and a version the route does not take names none.
+
+Whether this job's failure turns the run red depends on how the run's other jobs ended: .github/ci-notes/ci-job-worker-image.md, "Why every build step has a timeout below the job's", says why, and how every job before this one ends a hang in a step as a failure.
+A job of the run can still end cancelled: by a person's cancel, after which this job runs only if GitHub still starts it, or by a stall in GitHub's own setup or completion of a job beyond the headroom its limit leaves, which no step's limit covers. A release's image build waits in its commit's group behind any publishing dispatch of that commit, and `queue: max` keeps it there rather than letting a later dispatch replace it (.github/ci-notes/ci-job-worker-image.md, "Why the build is grouped by commit and never cancelled"). Neither leaves the run green: GitHub ends it cancelled, which no one reads as a pass, and this job's own check run carries the reason wherever it ran.
+`queue: max` holds 100 waiting builds a group, and GitHub cancels the 101st: a release build that arrives at a full queue ends cancelled, and this job then fails, naming the version tag the registry does not hold.
+A re-run started from outside the run can also wait in this workflow's concurrency group and be replaced there ("What repairs a legion release that names no worker image", below).
+
+release-push.test.sh reads the job's `if:`, `needs`, `env:` and steps, legion_tag and worker_image_release's gate out of this workflow, and runs the script, legion_tag's read and `release-push.sh version-tag` against a stub git, gh and docker over each of these cases, the rule's cases with the script beside a rule of their own.
+
+## What repairs a legion release that names no worker image
+
+Re-run every job of the run, `gh run rerun <run id>` or "Re-run all jobs" on the run's page, which is the re-run worker_image_named's error names.
+A re-run of the failed jobs, `--failed`, repairs the common case, where the image's jobs are the ones that failed; it keeps the outputs of every job that succeeded, so where a job that succeeded reported nothing the jobs after it need it repairs nothing, and the run's own record does not say which happened.
+GitHub runs again each job a re-run of every job names, and legion_build and publish release the same version again, each step safe to repeat (docs/kubernetes/how-it-is-built--and-the-iteration-rule.md); legion_tag reads that release again, and worker_image_release names the image on it.
+
+Release run 48877922588 is the record of the case this section is for: GitHub stopped its build at the timeout on 2026-12-11, and its second attempt, a re-run of the failed jobs, built the image again in 14.45 minutes, attested it and named it on legion-v27.6.0, which repaired that release.
+A private sandbox copy of these jobs showed the same for a build stopped at its timeout and for one failed by a post step's limit, and, for a publish cancelled after it released, the re-run ran publish again, each of whose steps is safe to repeat ("What legion's GitHub release step does on a re-run", above); each second attempt ended in success (runs 49866949182, 49874274264 and 49866948948 of sjawhar/legion-smoke, which only its owner reads).
+
+What the re-run's worker_image does follows .github/ci-notes/ci-job-worker-image.md, "Why the build keeps the image its commit's tag already names": a release build keeps the image its version tag already names, which only worker_image_release writes, on an attested digest with this release's version and this commit's revision labels; else the image the commit's tag names where an earlier attempt of this release built and attested it with those labels; else it builds again, pushing the commit's tag alone, and worker_image_release then moves the version tag onto the new digest once its attestation verifies. So an image whose labels worker_image_named rejects is never the one a re-run keeps.
+Where worker_image succeeded and only worker_image_attest or worker_image_release failed, worker_image keeps its result and outputs, and the failed job and the jobs after it run again.
+
+A re-run waits in this workflow's concurrency group as a new run does, so a newer run can replace it before it starts: the second attempt of run 48552171438 ended cancelled with no job run, one second before the next push's run was created.
+The newer run releases its own commit and builds and names that commit's image, so the release the replaced re-run was for keeps no image; re-run it again once the group holds no waiting run where that release still needs one.
+The same rule cuts the other way: a re-run that enters the group while a newer push's run waits there replaces that run, whose commit is then released only with the next push. So look at the group before you re-run: where a run waits in it, re-run once that run has started.

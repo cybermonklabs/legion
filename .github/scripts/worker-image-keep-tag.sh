@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Reads the worker image's commit tag before worker-image.yaml's build job builds. Non-release
 # runs keep any image it names. A release keeps it only when main attested it for this commit
-# and its version label matches this release. The step runs after the registry login; the build
-# skips when it writes a digest, and the keeping run attests nothing.
+# and its version and revision labels are this release's and this commit. The step runs after the
+# registry login; the build skips when it writes a digest, and the keeping run attests nothing.
 # A tag cannot say which run pushed the image under it, since every run of the workflow can push
 # there; only main's attestation says a run on main built it.
 #
@@ -16,21 +16,24 @@
 #   GH_TOKEN         the job's token, for gh; it holds attestations: read.
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_OUTPUT  as Actions sets them.
 #
-# It reads TAG's digest with the runner's `docker buildx imagetools inspect`.
+# It reads TAG's digest with the runner's `docker buildx imagetools inspect`. A release build
+# reads $IMAGE:$RELEASE_VERSION first and, where the registry holds that tag, takes it as TAG.
 #   * The registry holds no TAG: it prints that this run builds, writes nothing and exits 0.
 #   * A non-release run keeps the digest without reading attestations or labels.
 #   * A release reads the digest's provenance attestations in GITHUB_REPOSITORY, verifies them
-#     under the consumers' terms with BUILT_SHA as the source digest, and reads its version label.
-#     No passing attestation or a version other than RELEASE_VERSION means it builds and moves
-#     the tag: it writes nothing and exits 0.
+#     under the consumers' terms with BUILT_SHA as the source digest, and reads its version and
+#     revision labels. No passing attestation, a version other than RELEASE_VERSION or a revision
+#     other than BUILT_SHA means it builds, pushes the commit's tag, the one tag the build pushes,
+#     writes nothing and exits 0. That holds where TAG was the release's version tag too: that tag
+#     stays until worker_image_release moves it, onto a digest whose attestation it verified.
 #   * Where it keeps the image, it writes digest=<digest> and kept=true to $GITHUB_OUTPUT, prints
 #     the tag and digest it keeps and exits 0. All reads after the tag read name that digest.
 #
 # It prints one ::error:: line, after the words of the tool that refused where one did, and exits
 # 1 when:
 #   * an input other than RELEASE_VERSION is empty,
-#   * buildx refuses the read of TAG and its last line is not `ERROR: <TAG>: not found`, the line
-#     it prints for a tag the registry does not hold,
+#   * buildx refuses the read of TAG, or of a release's version tag, and its last line is not
+#     `ERROR: <tag>: not found`, the line it prints for a tag the registry does not hold,
 #   * buildx answers a digest that is not sha256:<64 hex>,
 #   * on a release build, GitHub answers the attestations read with neither 200 nor 404, or gh
 #     gets no answer,
@@ -55,24 +58,44 @@ RELEASE_VERSION=${RELEASE_VERSION:-}
 error_file=$(mktemp)
 trap 'rm -f -- "$error_file"' EXIT
 
-# rebuild <why>: prints that this run builds its own image and moves TAG to it, and why, and exits 0.
+# rebuild <why>: prints that this run builds its own image and moves the commit's tag to it, and
+# why, and exits 0. Where TAG was the release's version tag it says that tag is not moved here: the
+# build pushes the commit's tag alone, and only worker_image_release moves the version tag, onto a
+# digest whose attestation it verified.
 rebuild() {
-  echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it."
+  local version_tag=''
+  [ "$TAG" != "$IMAGE:$RELEASE_VERSION" ] ||
+    version_tag=" The release's version tag is moved only by worker_image_release, on a digest whose attestation it verified."
+  echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves the commit's tag to it.$version_tag"
   exit 0
 }
 
-if ! digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$TAG" 2>"$error_file"); then
-  # No tag only on buildx's own line for a tag the registry does not hold, as the last line, for
-  # this reference. A refusal of another request that ends in "404 Not Found" (a token
-  # endpoint's), or a 5xx, says nothing about the tag, and reading it as no tag would move a tag a
-  # release may name.
-  if [ "$(tail -n 1 "$error_file")" = "ERROR: $TAG: not found" ]; then
-    echo "The registry holds no $TAG: this run builds, probes and pushes it."
-    exit 0
+# read_digest <tag>: sets digest to what the registry's <tag> names and returns 0, or returns 1 where
+# the registry holds no such tag. No tag only on buildx's own line for a tag the registry does not
+# hold, as the last line, for this reference. A refusal of another request that ends in "404 Not
+# Found" (a token endpoint's), or a 5xx, says nothing about the tag, and reading it as no tag would
+# move a tag a release may name, so it fails the job.
+read_digest() {
+  if digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1" 2>"$error_file"); then
+    return 0
+  fi
+  if [ "$(tail -n 1 "$error_file")" = "ERROR: $1: not found" ]; then
+    return 1
   fi
   cat "$error_file" >&2
-  echo "::error::buildx cannot read $TAG (its words are above), so this run cannot tell whether the registry holds that tag; it builds and pushes nothing"
+  echo "::error::buildx cannot read $1 (its words are above), so this run cannot tell whether the registry holds that tag; it builds and pushes nothing"
   exit 1
+}
+
+# A release reads first the tag of its own version, which only release.yaml's worker_image_release
+# writes, and only on a digest whose attestation it verified: where the registry holds it, a
+# re-run of the release keeps the image the release already names, whatever the commit's tag names
+# since. Only where it holds none does the release read the commit's tag.
+if [ -n "$RELEASE_VERSION" ] && read_digest "$IMAGE:$RELEASE_VERSION"; then
+  TAG="$IMAGE:$RELEASE_VERSION"
+elif ! read_digest "$TAG"; then
+  echo "The registry holds no $TAG: this run builds, probes and pushes it."
+  exit 0
 fi
 if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "::error::buildx answered '$digest' as the digest of $TAG, which is not sha256:<64 hex>"
@@ -102,14 +125,14 @@ if attestations=$(gh api --method GET --include "repos/$GITHUB_REPOSITORY/attest
 else
   read_status=$?
 fi
-status=${attestations%%$'\n'*}
-status=${status%$'\r'}
+status=$(awk 'NR == 1 && $1 ~ /^HTTP\// { print $2; exit }' <<<"$attestations") ||
+  status=''
 case "$read_status|$status" in
-  "0|HTTP/"*" 200 "*) ;;
-  *"|HTTP/"*" 404 "*) rebuild "which has no provenance attestation in $GITHUB_REPOSITORY" ;;
+  0\|200) ;;
+  *\|404) rebuild "which has no provenance attestation in $GITHUB_REPOSITORY" ;;
   *)
     cat "$error_file" >&2
-    echo "::error::GitHub answered the read of the attestations of $ref with '$status' (gh's words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing"
+    echo "::error::GitHub answered the read of the attestations of $ref with status '${status:-none}' (gh's words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing"
     exit 1
     ;;
 esac
@@ -146,14 +169,25 @@ if ! labels=$(docker buildx imagetools inspect --format '{{json .Image.Config.La
   echo "::error::buildx cannot read the labels of $ref, which $TAG names (its words are above)"
   exit 1
 fi
-if ! version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels" 2>"$error_file"); then
+# The labels must be a JSON object (or null, an image with none); anything else is no answer.
+jq -e 'type == "object" or . == null' <<<"$labels" > /dev/null 2>"$error_file" || {
   echo "::error::buildx answered the labels of $ref, which $TAG names, with no JSON object: $(head -n 1 "$error_file")"
   exit 1
+}
+# label_is <key> <want>: true where that label is exactly want, compared inside jq as version-tag
+# and worker_image_named compare it. A shell variable cannot hold a NUL byte and a substitution
+# drops trailing newlines, so a label that differs from the release's only by one of those would
+# read as equal there, be kept here, and be refused by version-tag on every re-run.
+label_is() { jq -e --arg key "org.opencontainers.image.$1" --arg want "$2" '.[$key] == $want' <<<"$labels" > /dev/null 2>&1; }
+# shown_label <key>: that label as JSON, so no line of its builder's text can reach the runner as
+# a workflow command, and a NUL byte or a newline in it shows.
+shown_label() { jq -c --arg key "org.opencontainers.image.$1" '.[$key]' <<<"$labels" 2>/dev/null || echo unreadable; }
+if ! label_is version "$RELEASE_VERSION"; then
+  rebuild "whose version label is $(shown_label version), not this release's $RELEASE_VERSION"
 fi
-if [ "$version" != "$RELEASE_VERSION" ]; then
-  # The label is its builder's text: %q prints a newline in it as \n, so no line of it can reach
-  # the runner as a workflow command.
-  printf -v shown '%q' "$version"
-  rebuild "whose version label is $shown, not this release's $RELEASE_VERSION"
+# The revision label too, as worker_image_named reads it: a label of another commit says the image
+# is not this build's, whatever its attestation.
+if ! label_is revision "$BUILT_SHA"; then
+  rebuild "whose revision label is $(shown_label revision), not this build's commit $BUILT_SHA"
 fi
-keep ", which a run of worker-image.yaml on main attested as built from $BUILT_SHA, with this release's version label $RELEASE_VERSION"
+keep ", which a run of worker-image.yaml on main attested as built from $BUILT_SHA, with this release's version label $RELEASE_VERSION and this commit's revision label"

@@ -85,6 +85,8 @@ labels() {
 }
 
 digest_read="buildx imagetools inspect --format {{.Manifest.Digest}} $tag"
+version_tag="$image:27.0.0"
+version_read="buildx imagetools inspect --format {{.Manifest.Digest}} $version_tag"
 labels_read() { printf 'buildx imagetools inspect --format {{json .Image.Config.Labels}} %s' "$image@$1"; }
 list_read() {
   printf 'gh [api][--method][GET][--include][repos/%s/attestations/%s][-f][per_page=1][-f][predicate_type=https://slsa.dev/provenance/v1]' "$repo" "$1"
@@ -93,10 +95,11 @@ verify_call() {
   printf 'gh [attestation][verify][oci://%s@%s][--repo][%s][--source-digest][%s][--cert-identity][%s@refs/heads/main][--source-ref][refs/heads/main][--deny-self-hosted-runners]' \
     "$image" "$1" "$repo" "$built_sha" "$signer"
 }
-# reads <digest> [verify]: the calls of a case that reads the attestations of <digest>, and
-# verifies them with `verify`.
+# reads <digest> [verify]: the calls of a release case whose version tag the registry does not
+# hold, which reads the commit's tag and then the attestations of <digest>, and verifies them with
+# `verify`.
 reads() {
-  printf '%s\n%s' "$digest_read" "$(list_read "$1")"
+  printf '%s\n%s\n%s' "$version_read" "$digest_read" "$(list_read "$1")"
   [ -z "${2:-}" ] || printf '\n%s' "$(verify_call "$1")"
 }
 
@@ -104,7 +107,8 @@ mkdir -p "$work/bin"
 cat > "$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
 # `docker buildx imagetools inspect --format <format> <ref>`: the digest read of STAND_IN_TAG is
-# answered from TAG_ANSWER, the labels read of STAND_IN_IMAGE@STAND_IN_DIGEST from LABELS_ANSWER.
+# answered from TAG_ANSWER, that of STAND_IN_VERSION_TAG from VERSION_TAG_ANSWER, and the labels
+# read of STAND_IN_IMAGE@STAND_IN_DIGEST from LABELS_ANSWER.
 # `out:<text>` prints the text, `err:<text>` prints it on stderr and exits 1, as buildx refuses.
 printf '%s\n' "$*" >> "$STAND_IN_CALLS"
 answer() {
@@ -118,6 +122,7 @@ answer() {
 if [ "$#" -eq 6 ] && [ "$1 $2 $3 $4" = "buildx imagetools inspect --format" ]; then
   case "$5|$6" in
     "{{.Manifest.Digest}}|$STAND_IN_TAG") answer "$TAG_ANSWER" "$*" ;;
+    "{{.Manifest.Digest}}|$STAND_IN_VERSION_TAG") answer "$VERSION_TAG_ANSWER" "$*" ;;
     "{{json .Image.Config.Labels}}|$STAND_IN_IMAGE@$STAND_IN_DIGEST") answer "$LABELS_ANSWER" "$*" ;;
   esac
 fi
@@ -193,21 +198,24 @@ exit 2
 SH
 chmod +x "$work/bin/docker" "$work/bin/gh"
 
-# keep <release_version> <tag answer> <attestations> [<labels answer>]: runs the script as the step
-# runs it, with the stand-ins first on PATH and $list_fault and $verify_fault as their faults. It
-# leaves the exit status in $rc, what the script printed (stdout and stderr) in $out, what it wrote
-# to $GITHUB_OUTPUT in $written and the stand-ins' calls in $calls.
+# keep <release_version> <tag answer> <attestations> [<labels answer>] [<version tag answer>]: runs
+# the script as the step runs it, with the stand-ins first on PATH and $list_fault and
+# $verify_fault as their faults. The registry holds no version tag unless <version tag answer>
+# says otherwise. It leaves the exit status in $rc, what the script printed (stdout and stderr) in
+# $out, what it wrote to $GITHUB_OUTPUT in $written and the stand-ins' calls in $calls.
 list_fault=""
 verify_fault=""
 keep() {
-  local digest=""
+  local digest="" version_answer=${5:-"err:ERROR: $version_tag: not found"}
   case $2 in out:*) digest=${2#out:} ;; esac
+  case $version_answer in out:*) digest=${version_answer#out:} ;; esac
   : > "$work/output"
   : > "$work/calls"
   set +e
   out=$(PATH="$work/bin:$PATH" IMAGE="$image" TAG="$tag" BUILT_SHA="$built_sha" \
     RELEASE_VERSION="$1" GITHUB_REPOSITORY="$repo" GITHUB_SERVER_URL=https://github.com \
     GITHUB_OUTPUT="$work/output" STAND_IN_CALLS="$work/calls" STAND_IN_TAG="$tag" \
+    STAND_IN_VERSION_TAG="$version_tag" VERSION_TAG_ANSWER="$version_answer" \
     STAND_IN_IMAGE="$image" STAND_IN_REPO="$repo" STAND_IN_DIGEST="$digest" TAG_ANSWER="$2" \
     ATTESTATIONS="$3" LABELS_ANSWER="${4:-}" LIST_FAULT="$list_fault" VERIFY_FAULT="$verify_fault" \
     "$keep_script" 2>&1)
@@ -276,6 +284,24 @@ result "version with newline and CR: exit 0, no output keys, verify then labels 
   0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
 check "version text starts no workflow command" "$(is "$(contains "$out" '^::')" false)"
 check "version text contains no literal CR" "$(is "$(contains "$out" $'\r')" false)"
+keep 27.0.0 "out:$dispatched" "$main_attested" "out:$(labels "$other_sha" 27.0.0)"
+result "this release's version on another commit's image: exit 0, no output keys, verify then labels by digest" \
+  0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
+check "another commit's image: it says why it builds, the label shown as JSON" \
+  "$(has_line "$out" "$tag names $image@$dispatched, whose revision label is \"$other_sha\", not this build's commit $built_sha: this run builds, probes and pushes its own image, and moves the commit's tag to it.")"
+keep 27.0.0 "out:$dispatched" "$main_attested" 'out:{"org.opencontainers.image.revision":"'"$built_sha"'","org.opencontainers.image.version":"27.0.0\n"}'
+result "this release's version with a newline after it: exit 0, no output keys, a build of its own" \
+  0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
+check "a version with a newline after it: it says why it builds, the label shown as JSON" \
+  "$(has_line "$out" "$tag names $image@$dispatched, whose version label is \"27.0.0\\n\", not this release's 27.0.0: this run builds, probes and pushes its own image, and moves the commit's tag to it.")"
+# A NUL byte after the version: a shell variable cannot hold one, so a comparison in the shell
+# reads the label as this release's version. The comparison is jq's, as version-tag's is, so the
+# image is not kept and version-tag never refuses an image this step kept.
+keep 27.0.0 "out:$dispatched" "$main_attested" 'out:{"org.opencontainers.image.revision":"'"$built_sha"'","org.opencontainers.image.version":"27.0.0\u0000"}'
+result "this release's version with a NUL byte after it: exit 0, no output keys, a build of its own" \
+  0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
+check "a version with a NUL byte after it: it says why it builds, the label shown as JSON" \
+  "$(has_line "$out" "$tag names $image@$dispatched, whose version label is \"27.0.0\\u0000\", not this release's 27.0.0: this run builds, probes and pushes its own image, and moves the commit's tag to it.")"
 
 echo "case 7: failed attestation reads and unclassified verify errors"
 for list_fault in "503 Service Unavailable" "403 Forbidden" net; do
@@ -333,6 +359,35 @@ for answer in "not json" '["org.opencontainers.image.version"]'; do
   check "labels '$answer': error annotation in one line" \
     "$(is "$(wc -l <<<"$out")|$(contains "$out" '^::error::')" '1|true')"
 done
+
+echo "case 12: a release over its own version tag"
+# The registry holds the release's version tag, which worker_image_release wrote on an attested
+# image: the release keeps that image whatever the commit's tag names since, as after a dispatch
+# that pushed the commit's tag beside the release's build.
+version_reads() {
+  printf '%s\n%s' "$version_read" "$(list_read "$1")"
+  [ -z "${2:-}" ] || printf '\n%s' "$(verify_call "$1")"
+}
+keep 27.0.0 "out:$dispatched" "$main_attested" "out:$(labels "$built_sha" 27.0.0)" "out:$released"
+result "version tag on the release's image: exit 0, its digest and kept=true, the commit's tag never read" \
+  0 "digest=$released"$'\nkept=true' "$(version_reads "$released" verify)"$'\n'"$(labels_read "$released")"
+# An image the version tag names that does not hold up: the build makes its own and pushes the
+# commit's tag, which is the only tag it pushes. The release's version tag stays where it is until
+# worker_image_release moves it, and only onto a digest whose attestation that job verified.
+keep 27.0.0 "out:$dispatched" "" "" "out:$released"
+result "version tag on an image with no attestation: exit 0, no output keys, and a build of its own" \
+  0 "" "$(version_reads "$released")"
+check "version tag on an image with no attestation: it says the build moves the commit's tag alone" \
+  "$(has_line "$out" "$version_tag names $image@$released, which has no provenance attestation in $repo: this run builds, probes and pushes its own image, and moves the commit's tag to it. The release's version tag is moved only by worker_image_release, on a digest whose attestation it verified.")"
+keep 27.0.0 "out:$dispatched" "$main_attested" "out:$(labels "$other_sha" 27.0.0)" "out:$released"
+result "version tag on an image of another commit: exit 0, no output keys, the same build" \
+  0 "" "$(version_reads "$released" verify)"$'\n'"$(labels_read "$released")"
+answer="ERROR: unexpected status from HEAD request to https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/27.0.0: 503 Service Unavailable"
+keep 27.0.0 "out:$released" "$main_attested" "" "err:$answer"
+result "version tag read $answer: exit 1, no output keys, only that read" 1 "" "$version_read"
+diagnostics "version tag read" "$answer"
+keep "" "out:$released" "" "" "out:$dispatched"
+result "a run that is no release never reads a version tag" 0 "digest=$released"$'\nkept=true' "$digest_read"
 
 echo "case 11: an empty input"
 : > "$work/output"

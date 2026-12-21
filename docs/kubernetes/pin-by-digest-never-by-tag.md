@@ -9,16 +9,17 @@ Where the digest is published:
   `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
   the test target `//packages/daemon:worker_image` in a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
 
-- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
+- the body of the `legion-v<version>` GitHub release, under "Worker image", which `release.yaml`'s `worker_image_release` writes once GitHub holds that release published for the run's commit, by this run or an earlier attempt of it, and only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
 
 A run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
 This includes `release.yaml` runs and dispatched `Worker Image` runs.
-Every run with `publish` enabled reads that tag first.
+Every run with `publish` enabled reads a tag before it builds: a release build reads `<image>:<its legion version>` first and, where the registry holds it, keeps that image; every other run, and a release whose version tag the registry does not hold, reads the commit's tag.
 A non-release run that finds the tag reads only its digest, keeps that image and attests nothing: it reads no attestations or labels, even on `main`.
-Only a release's own build may move an existing tag.
-It keeps the image only when `main`'s attestation for that commit verifies under the command below and its `org.opencontainers.image.version` label equals the release's version; otherwise it builds, pushes and moves the tag.
+Only a release's own build, and its `worker_image_release`, which points the tag at the image the release names, may move an existing tag; the builds of one commit that publish wait in one concurrency group, so no dispatch builds beside a release's build and moves the tag after it.
+It keeps the image only when `main`'s attestation for that commit verifies under the command below, its `org.opencontainers.image.version` label equals the release's version and its `org.opencontainers.image.revision` label is the commit; otherwise it builds, pushes and moves the commit's tag, which is the only tag a build pushes.
+A release's version tag moves only in `worker_image_release`, onto a digest whose attestation that job verified.
 With no tag, a run builds, pushes and attests its own image, subject to release.yaml's plugin-pair gate.
 Registry and attestation read failures other than not found fail the job instead of causing a rebuild.
 A release pushes its image before it attests it.
@@ -27,7 +28,8 @@ A merge group's build and the daily CI build publish no tag.
 
 Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
 It tags the exact digest that the run's `worker_image` job pushed or kept.
-The `publish` job must release that version in the same run.
+GitHub must hold the release of that version published for the run's commit, which `legion_tag` reads from GitHub after `publish` whatever `publish` ended as; an earlier attempt of the run may have published it.
+This is apart from the plugin-pair gate, which decides whether `worker_image_attest` attests a new image at all.
 The attest-only call must succeed, or report `skipped` together with the build call's `kept=true`.
 When the build call kept an image, both jobs of the attest-only call skip, so the call reports `skipped`.
 A failed or cancelled call remains refused even with `kept=true`, as does a skipped call without it.

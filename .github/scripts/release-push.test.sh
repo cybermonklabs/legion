@@ -33,10 +33,21 @@
 # legion archive check (`release-push.sh legion-assets`) and
 # go-release-notices.sh run over what it prints and refuses; for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
+# `fold-check` and `fold-orphans`, the changelog fragments; for
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job, and its gate: it names a version only once the image's
-# attestation verifies.
+# attestation verifies; for release.yaml's worker_image_named and its
+# worker-image-named.sh, which fail a run whose legion release has no worker
+# image the worker-pin route takes (.github/worker-image-route.json): none under
+# its version tag, one whose labels are another release's or another commit's,
+# or one whose attestation does not verify as main's worker-image.yaml's; they
+# bound every read and name the repair each error needs; legion_tag, which
+# reads that release, and release-push.sh's
+# version-tag, linked-pair and npm-publish; for publish and the jobs that build, attest, name and check the
+# image, and e2e.yaml's wait for the build, each of whose steps has a
+# timeout-minutes and whose limit is what those steps can spend; and for the
+# build's concurrency group, which a release's build shares with every publishing dispatch of its
+# commit.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -59,8 +70,9 @@
 # origin's main left where it was. The pair-version cases run over a
 # repository whose manifest holds an older version than its newest tag: a
 # released version wins, a released version that is not X.Y.Z is refused
-# rather than falling through, a package that released nothing takes its
-# newest tag, and a newest tag that is no release prints nothing.
+# rather than falling through, a package that released nothing takes the
+# newest tag its HEAD reaches, never one on a later commit, and a newest tag
+# that is no release prints nothing.
 # The `release` cases run against a stub `gh` first on PATH, which answers the
 # GraphQL release lookup for a release that does not exist, is a draft or is
 # published, can fail an upload, an edit or a create, and logs every call it gets. The
@@ -906,6 +918,21 @@ check "a package that released nothing: the newest tag's version, not the manife
   "$(is "$rc|$out" "0|1.10.0")"
 pair_version pi-envoy-v
 check "no released version at all: the same newest tag's version" "$(is "$rc|$out" "0|1.10.0")"
+# Only the tags of the run's own history count: a plugin tagged on a later commit was released
+# after this run's commit, and a re-run of this commit must pair with what its first attempt
+# paired with, not with whatever a later run released since.
+git -C "$pm" checkout -q -b later
+git -C "$pm" commit -q --allow-empty -m "later"
+git -C "$pm" tag pi-envoy-v1.12.0
+git -C "$pm" checkout -q main
+pair_version pi-envoy-v ''
+check "a newer tag on a commit after the run's commit: ignored, the newest tag the commit reaches wins" \
+  "$(is "$rc|$out" "0|1.10.0")"
+git -C "$pm" checkout -q later
+pair_version pi-envoy-v ''
+check "  and from that later commit the same tag is the newest it reaches" "$(is "$rc|$out" "0|1.12.0")"
+git -C "$pm" checkout -q main
+git -C "$pm" tag -d pi-envoy-v1.12.0 >/dev/null
 # A released version that is not X.Y.Z is refused rather than falling through to the newest tag:
 # the caller means a release it just made, and the fall-through would link the previous plugin
 # with no word said. Only an empty value falls through, which is the two steps' "this run
@@ -1041,9 +1068,70 @@ case "$1 $2" in
       [ "$1" != --notes-file ] || cp "$2" "$GH_TEST_DIR/edited.md"
       shift
     done ;;
+  "api markdown")
+    # GitHub's Markdown API, as release-section asks it to render the body it would write: render.awk
+    # below renders it ($GH_TEST_RENDER unset), or the section or the probe after it is hidden as an
+    # open block would hide it (hides-section, hides-probe), or the render fails (fails).
+    text=''
+    for arg in "$@"; do
+      case $arg in text=@*) text=${arg#text=@} ;; esac
+    done
+    case ${GH_TEST_RENDER:-} in
+      fails) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+      hides-section) echo '<h2 dir="auto">release-section probe</h2>' ;;
+      hides-probe) awk -v hide_probe=1 -f "$GH_TEST_DIR/render.awk" "$text" ;;
+      *) awk -f "$GH_TEST_DIR/render.awk" "$text" ;;
+    esac ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 GH
+# render.awk: the stand-in for GitHub's Markdown API. It makes each [^label] a footnote reference,
+# as GitHub does, with a hash drawn anew on every render. It shows an ATX heading of level one or two
+# (closing #s dropped) and a setext one (a line of = or - under a line of text that is no list item
+# or quote) as GitHub would where nothing hides it, and a raw <h2> line as itself; skips fenced
+# blocks (a fence closes on its own character, at least as long); renders a link definition as
+# nothing; puts each footnote definition (at any indent, looser than GitHub) in GitHub's footer;
+# and shows every other line as a paragraph of its own. hide_probe=1 hides the probe heading.
+cat > "$work/render.awk" <<'AWK'
+# GitHub draws a new hash for its footnote names on every render; so does this stand-in.
+BEGIN { srand(); hash = sprintf("%08x", int(rand() * 2147483647)) }
+# refs <text>: the text with each [^label] made the reference GitHub makes of it.
+function refs(s,   out, lab) {
+  out = ""
+  while (match(s, /\[\^[^]]+\]/)) {
+    lab = substr(s, RSTART + 2, RLENGTH - 3)
+    out = out substr(s, 1, RSTART - 1) "<sup><a href=\"#user-content-fn-" lab "-" hash "\" data-footnote-ref=\"\">" lab "</a></sup>"
+    s = substr(s, RSTART + RLENGTH)
+  }
+  return out s
+}
+function flush() { if (pending != "") { print "<p>" refs(pending) "</p>"; pending = "" } }
+fence == "" && match($0, /^ ? ? ?(```+|~~~+)/) { flush(); fence = substr($0, RSTART, RLENGTH); sub(/^ */, "", fence); next }
+fence != "" { run = $0; sub(/^ */, "", run); if (substr(run, 1, 1) == substr(fence, 1, 1) && length(run) >= length(fence) && run !~ /[^`~]/) fence = ""; next }
+/^<h2>.*<\/h2>$/ { flush(); print; next }
+/^[ \t]*\[\^[^]]+\]:/ { flush(); match($0, /\[\^[^]]+\]/); lab = substr($0, RSTART + 2, RLENGTH - 3); note = $0; sub(/^[ \t]*\[\^[^]]+\]:[ \t]*/, "", note); notes = notes "<li id=\"user-content-fn-" lab "-" hash "\"><p>" note "</p></li>"; next }
+# A link definition renders nothing: its label over one line or more, its destination where the
+# label line has none, and a title line after it.
+def_tail && NF && (!destination || /^[ \t]*["(]/) { destination = 1; next }
+{ def_tail = 0 }
+label_open { if (/\]:/) { label_open = 0; def_tail = 1; destination = $0 !~ /\]:[ \t]*$/; next } if (!NF || /\]/) { label_open = 0; flush(); print "<p>" label_line "</p>" } else next }
+/^ ? ? ?\[[^]^][^]]*\]:/ { flush(); def_tail = 1; destination = $0 !~ /\]:[ \t]*$/; next }
+/^ ? ? ?\[[^]^][^]]*$/ { flush(); label_open = 1; label_line = $0; next }
+/^##?([ \t]|$)/ {
+  flush()
+  level = $0 ~ /^##/ ? 2 : 1
+  title = $0
+  sub(/^##?[ \t]*/, "", title)
+  sub(/[ \t]+#+[ \t]*$/, "", title)
+  if (!(hide_probe && level == 2 && title == "release-section probe")) print "<h" level " dir=\"auto\">" title "</h" level ">"
+  next
+}
+pending != "" && /^ ? ? ?(=+|-+)[ \t]*$/ { level = $0 ~ /=/ ? 1 : 2; print "<h" level " dir=\"auto\">" pending "</h" level ">"; pending = ""; next }
+!NF { flush(); next }
+/^ ? ? ?([-+*]|[0-9]+[.)])([ \t]|$)/ || /^ ? ? ?>/ { flush(); print "<p>" refs($0) "</p>"; next }
+{ flush(); pending = $0 }
+END { flush(); if (notes != "") print "<section data-footnotes=\"\" class=\"footnotes\"><ol>" notes "</ol></section>" }
+AWK
 chmod +x "$work/bin/gh"
 release_run() {
   local state=$1 fail=$2
@@ -1205,7 +1293,7 @@ section_run() {
   : > "$work/calls"
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE=published \
-    GH_TEST_FAIL='' LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" release-section pkg-v1.0.1 "$@" \
+    GH_TEST_FAIL='' GH_TEST_RENDER="${render:-}" LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" release-section pkg-v1.0.1 "$@" \
     < "$work/section-stdin.md" 2>&1)
   rc=$?
   set -e
@@ -1219,9 +1307,19 @@ edited_is() {
 }
 body_view=$(argv release view pkg-v1.0.1 --repo example/repo --json body -q .body)
 # The edit's --notes-file names a file under the command's own temporary directory, so the log
-# line is read by its shape; one_edit: the body view and one edit, and nothing else.
+# line is read by its shape, as are the renders' text files; one_edit: the body view, GitHub's
+# renders of the body it would write, of the body as it is (where it holds anything) and of the
+# new body with the probe after it, and one edit, in that order, and nothing else.
 notes_edit='^\[release\]\[edit\]\[pkg-v1\.0\.1\]\[--repo\]\[example/repo\]\[--notes-file\]\[/'
-one_edit() { is "$(grep -c . <<<"$calls")|$(contains "$calls" "$notes_edit")" '2|true'; }
+notes_render='^\[api\]\[markdown\]\[-f\]\[mode=gfm\]\[-f\]\[context=example/repo\]\[-F\]\[text=@/'
+# view_render: the body view and GitHub's render of it, and nothing else, as a body already
+# holding the section takes.
+view_render() { is "$(grep -c . <<<"$calls")|$(sed -n 1p <<<"$calls")|$(sed -n 2p <<<"$calls" | grep -c -- "$notes_render")" "2|$body_view|1"; }
+one_edit() {
+  local n
+  n=$(grep -c . <<<"$calls")
+  is "$( [ "$n" -ge 4 ] && echo some)|$(sed -n "2,$((n - 1))p" <<<"$calls" | grep -c -- "$notes_render")|$(sed -n "${n}p" <<<"$calls" | grep -c -- "$notes_edit")" "some|$((n - 2))|1"
+}
 printf 'Pkg v1.0.1, built from the tag.\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n' > "$work/body.md"
 kept=$(<"$work/body.md")
 section_run '## Changelog' "$entries"
@@ -1240,12 +1338,12 @@ check "a section already there: replaced, the body's other lines in their order 
 check "a section already there: nothing of what it held is left" "$(is "$(contains "$edited" 'an older entry')" false)"
 cp "$work/expected-body.md" "$work/body.md"
 section_run '## Changelog' "$entries"
-check "a body already holding it: exits 0, viewing the body and editing nothing" "$(is "$rc|$calls|$edited" "0|$body_view|")"
+check "a body already holding it: exits 0, viewing the body, having GitHub render it, and editing nothing" "$(is "$rc|$(view_render)|$edited" "0|true|")"
 check "a body already holding it: says the release already holds it" \
   "$(contains "$out" '^Release pkg-v1\.0\.1 already holds this ## Changelog section$')"
 printf '\n\n' >> "$work/body.md"
 section_run '## Changelog' "$entries"
-check "a body differing in trailing newlines alone: still edits nothing" "$(is "$rc|$calls" "0|$body_view")"
+check "a body differing in trailing newlines alone: still edits nothing" "$(is "$rc|$(view_render)" "0|true")"
 printf 'Lead sentence.\n\n## Changelog\n\n- an older entry\n' > "$work/body.md"
 section_run '## Changelog' "$entries"
 check "a section at the end of the body: replaced, the lead kept" \
@@ -1260,6 +1358,305 @@ printf '`%s`\n' 'ghcr.io/example/worker@sha256:b2' > "$work/section-stdin.md"
 section_run '## Worker image' -
 check "content on standard input: written under that heading" \
   "$(is "$rc|$(edited_is 'Pkg v1.0.1, built from the tag.' '## Worker image' "$work/section-stdin.md")" '0|true')"
+# A heading inside a fenced block is the block's text, not a heading: a changelog example that
+# shows a "## Worker image" section stays as it is, and the section goes after it. A fence closes
+# only on its own character, at least as long as it opened, so the three-backtick line inside a
+# four-backtick block, and a backtick line inside a tilde block, close nothing.
+fenced_example=$(printf 'Pkg v1.0.1, built from the tag.\n\n````markdown\n```\n## Worker image\n\n`ghcr.io/example/worker@sha256:old`\n````\n\n~~~md\n```\n## Worker image\n~~~')
+printf '%s\n' "$fenced_example" > "$work/body.md"
+section_run '## Worker image' -
+check "a fenced example of the heading: kept byte for byte, and the section written after it" \
+  "$(is "$rc|$(edited_is "$fenced_example" '## Worker image' "$work/section-stdin.md")" '0|true')"
+check "  viewing the body, having GitHub render what it would write, then editing it once" "$(one_edit)"
+# What GitHub would show decides, not a reading of the Markdown here: the body as it would be
+# written goes to GitHub's Markdown API with a probe heading after it. Where GitHub would hide the
+# section, something earlier in the notes hides it, and the repair is an edit on GitHub; where it
+# would hide the probe, the content itself leaves a block open, which a re-run of the same commit
+# renders again. Either is refused, naming the repair, and nothing is edited.
+printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
+render=hides-section section_run '## Worker image' -
+check "GitHub would hide the section: refused, naming the edit on GitHub and the re-run of the failed jobs, editing nothing" \
+  "$(is "$rc|$(contains "$out" "^::error::release-push\.sh release-section: GitHub would not show the ## Worker image section of release pkg-v1\.0\.1 at the top level: something earlier in its notes, such as an HTML comment or a fenced block left open, hides it; edit the release's notes on GitHub to close it, then re-run this run's failed jobs (gh run rerun <run id> --failed --repo example/repo)$")|$edited" '1|true|')"
+render=hides-probe section_run '## Changelog' "$entries"
+check "the content would hide what follows it: refused, naming the content and that a re-run renders it again, editing nothing" \
+  "$(is "$rc|$(contains "$out" "^::error::release-push\.sh release-section: the content for the ## Changelog section of release pkg-v1\.0\.1 (.*section-entries\.md) leaves a block open that would hide every section written after it, so nothing was written and a re-run of this commit refuses it again; add the ## Changelog section to the release's notes on GitHub by hand with that block closed, and fix where the content comes from (for a changelog, its fragment) for the next release$")|$edited" '1|true|')"
+render=fails section_run '## Worker image' -
+check "a render GitHub did not answer: refused, editing nothing" "$(is "$rc|$edited" "1|")"
+# A footnote definition inside the section is the body's: GitHub moves it to the footer, so it is
+# kept, and the reference to it still has its note.
+printf 'Lead with a note[^1].\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n\n[^1]: the note\n' > "$work/body.md"
+section_run '## Worker image' -
+check "a footnote definition inside the section: kept before the new section" \
+  "$(is "$rc|$edited" "$(printf '0|Lead with a note[^1].\n\n[^1]: the note\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:b2`')")"
+# A footnote GitHub shows that the edit would take away, here one the stand-in reads at an indent
+# the raw reading takes for code: the footnotes before and after differ, and the edit is refused.
+printf 'Lead with a note[^1].\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n\n     [^1]: the note\n' > "$work/body.md"
+section_run '## Worker image' -
+check "an edit that would take away a footnote GitHub shows: refused, naming it, editing nothing" \
+  "$(is "$rc|$(contains "$out" "^::error::release-push\.sh release-section: replacing the ## Worker image section of release pkg-v1\.0\.1 would take away a footnote GitHub shows and the notes outside the section refer to, 'the note': the edit cannot tell its definition from its own section; edit the release's notes on GitHub to move that definition before the ## Worker image section, then re-run this run's failed jobs (gh run rerun <run id> --failed --repo example/repo)$")|$edited" '1|true|')"
+# Every spelling GitHub shows as the same level-two heading is the section replaced: closing #s and
+# runs of blanks too.
+printf 'Lead.\n\n##   Worker   image ##\n\n`ghcr.io/example/worker@sha256:a1`\n' > "$work/body.md"
+section_run '## Worker image' -
+check "the section under '##   Worker   image ##': replaced, not doubled" \
+  "$(is "$rc|$edited" "$(printf '0|Lead.\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:b2`')")"
+# A dash line under a list item is a rule, not a setext heading: the old entries go with the section.
+printf 'Lead.\n\n## Changelog\n\n- an old entry\n---\nold tail\n' > "$work/body.md"
+section_run '## Changelog' "$entries"
+check "a list item over a dash line in the section: no heading, the whole old section replaced" \
+  "$(is "$rc|$(edited_is 'Lead.' '## Changelog' "$entries")" '0|true')"
+# A heading GitHub shows the same as the section but written in a way the edit does not replace,
+# here a raw <h2> line: GitHub would show the section twice, so the edit is refused, naming the
+# rewrite on GitHub.
+printf 'Lead.\n\n<h2>Worker image</h2>\n\nold\n' > "$work/body.md"
+section_run '## Worker image' -
+check "a heading GitHub shows as the section but the edit does not replace: refused, naming the rewrite, editing nothing" \
+  "$(is "$rc|$(contains "$out" "^::error::release-push\.sh release-section: GitHub would show the ## Worker image section of release pkg-v1\.0\.1 2 times at the top level, not once: its notes hold a heading GitHub shows the same, written in a way this edit does not replace (such as one indented, a setext heading underlined with -, or a raw <h2>); edit the release's notes on GitHub to write it as '## Worker image' or remove it, then re-run all of this run's jobs (gh run rerun <run id> --repo example/repo)$")|$edited" '1|true|')"
+# A heading indented inside a list item is the list item's, not the section: only a flush-left
+# heading starts the section replaced, so the list item and what it holds are kept.
+printf 'Lead.\n\n- a change\n\n  ## Worker image\n\n  keep this\n' > "$work/body.md"
+section_run '## Worker image' -
+check "a heading indented inside a list item: kept with the list item, the section written after it" \
+  "$(is "$rc|$edited" "$(printf '0|Lead.\n\n- a change\n\n  ## Worker image\n\n  keep this\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:b2`')")"
+# A link reference definition inside the section is the body's: kept, so the link that uses it
+# still resolves.
+printf 'See [the docs][d].\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n\n[d]: https://example.com/docs\n' > "$work/body.md"
+section_run '## Worker image' -
+check "a link definition inside the section: kept before the new section" \
+  "$(is "$rc|$edited" "$(printf '0|See [the docs][d].\n\n[d]: https://example.com/docs\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:b2`')")"
+# Content that adds a footnote of its own: written, since every footnote shown before still shows.
+printf -- '- a fix[^1]\n\n  [^1]: the note\n' > "$work/section-footnote.md"
+printf 'Lead.\n' > "$work/body.md"
+section_run '## Changelog' "$work/section-footnote.md"
+check "content that adds a footnote: written" \
+  "$(is "$rc|$(edited_is 'Lead.' '## Changelog' "$work/section-footnote.md")" '0|true')"
+# And its re-run finds the body already holding it: the content's own definition is not kept
+# twice, so the body is unchanged and nothing is edited.
+cp "$work/edited.md" "$work/body.md"
+section_run '## Changelog' "$work/section-footnote.md"
+check "  and its re-run edits nothing, keeping no second copy of the content's definition" \
+  "$(is "$rc|$(view_render)" "0|true")"
+# A body already holding exactly the section is done only once GitHub shows it: notes that hide
+# it are refused, as a write would be, so a re-run of the failed jobs runs this again after the fix.
+printf 'Lead.\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:b2`\n' > "$work/body.md"
+render=hides-section section_run '## Worker image' -
+check "a body already holding the section, which GitHub hides: refused, naming the edit on GitHub, editing nothing" \
+  "$(is "$rc|$(contains "$out" "^::error::release-push\.sh release-section: GitHub would not show the ## Worker image section of release pkg-v1\.0\.1 at the top level")|$edited" '1|true|')"
+# A heading indented inside one of the section's list items is the item's: it ends nothing, so a
+# re-run of the same content finds the body holding it and edits nothing.
+printf -- '- an entry\n\n  ## Upgrade notes\n\n  run the migration\n' > "$work/section-indented.md"
+printf 'Lead.\n' > "$work/body.md"
+section_run '## Changelog' "$work/section-indented.md"
+cp "$work/edited.md" "$work/body.md"
+section_run '## Changelog' "$work/section-indented.md"
+check "content with a heading indented in a list item: its re-run edits nothing" "$(is "$rc|$(view_render)" "0|true")"
+# A link definition whose label spans lines, or whose destination and title follow on their own
+# lines, is kept whole.
+printf 'See [the docs][long label] and [the guide][g].\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n\n[long\nlabel]: https://example.com/docs\n[g]:\n  https://example.com/guide\n  "The guide"\n' > "$work/body.md"
+section_run '## Worker image' -
+check "link definitions over several lines inside the section: kept whole before the new section" \
+  "$(is "$rc|$edited" "$(printf '0|See [the docs][long label] and [the guide][g].\n\n[long\nlabel]: https://example.com/docs\n[g]:\n  https://example.com/guide\n  "The guide"\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:b2`')")"
+# The section replaced ends at the next heading of level one or two, a setext one too: the other
+# section and its text are kept, and the new section goes after them.
+printf 'Lead.\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n\nCompatibility notes\n-------------------\n\nKeep this.\n' > "$work/body.md"
+section_run '## Worker image' -
+check "a setext heading after the section: kept with its text, the section replaced after it" \
+  "$(is "$rc|$edited" "$(printf '0|Lead.\n\nCompatibility notes\n-------------------\n\nKeep this.\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:b2`')")"
+# A heading GitHub shows that the raw reading cannot tell from the section, here a raw <h2> line:
+# the edit would take it away, so GitHub's outline of the body before and after differ, and the
+# edit is refused, naming both outlines and the repair.
+printf 'Lead.\n\n## Worker image\n\n`ghcr.io/example/worker@sha256:a1`\n\n<h2>Compatibility notes</h2>\n\nKeep this.\n' > "$work/body.md"
+section_run '## Worker image' -
+check "an edit that would take away a heading GitHub shows: refused, naming what changes outside the section and the repair, editing nothing" \
+  "$(is "$rc|$(contains "$out" "^::error::release-push\.sh release-section: replacing the ## Worker image section of release pkg-v1\.0\.1 would change what GitHub shows outside it, at block 2, 'h2  Compatibility notes' before and none after: the edit cannot tell something there from its own section, such as a heading inside a list item or one written as raw HTML; edit the release's notes on GitHub so a level-two '## ' heading, flush left, ends the ## Worker image section, then re-run this run's failed jobs (gh run rerun <run id> --failed --repo example/repo)$")|$edited" '1|true|')"
+# notes_rendered over GitHub's own renders, captured from its Markdown API (gfm mode) for bodies
+# that hold the section worker_image_release writes: where GitHub hides or folds it (an HTML
+# comment on a list-marker line, after a tag, in a quote or a nested list item, closed only after
+# the section; a fence left open; a details element), the section is not at the top level and is
+# not counted; where GitHub shows it, the blocks under it are read as shown.
+cat > "$work/rendered.html" <<'HTML'
+<p dir="auto">Lead.</p>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+HTML
+check "GitHub's render of the plain body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\noutside\tp\t\tLead.')")"
+cat > "$work/rendered.html" <<'HTML'
+<ul dir="auto">
+<li>
+</li></ul>
+HTML
+check "GitHub's render of the list-marker-comment body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tul\tli\t')")"
+cat > "$work/rendered.html" <<'HTML'
+<details><summary>Details</summary></details>
+HTML
+check "GitHub's render of the details-comment body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tdetails\tsummary\tDetails')")"
+cat > "$work/rendered.html" <<'HTML'
+<div dir="auto"></div>
+HTML
+check "GitHub's render of the div-comment-closed-later body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tdiv\t\t')")"
+cat > "$work/rendered.html" <<'HTML'
+<blockquote>
+</blockquote>
+HTML
+check "GitHub's render of the quote-comment body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tblockquote\t\t')")"
+cat > "$work/rendered.html" <<'HTML'
+<ul dir="auto">
+<li>item
+  </li></ul>
+HTML
+check "GitHub's render of the nested-list-comment body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tul\tli\titem')")"
+cat > "$work/rendered.html" <<'HTML'
+<pre class="notranslate"><code class="notranslate">unclosed
+
+## Worker image
+
+`ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+</code></pre>
+HTML
+check "GitHub's render of the open-fence body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tpre\tcode\tunclosed ## Worker image `ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`')")"
+cat > "$work/rendered.html" <<'HTML'
+<details><summary>Details</summary>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p></details>
+HTML
+check "GitHub's render of the details-open body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tdetails\tsummary,h2,p,code\tDetails Worker image ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")"
+cat > "$work/rendered.html" <<'HTML'
+<ul dir="auto">
+<li>
+<p dir="auto">item</p>
+<pre class="notranslate"><code class="notranslate">code
+
+</code></pre>
+</li>
+</ul>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+HTML
+check "GitHub's render of the list-open-fence body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\noutside\tul\tli,p,pre,code\titem code')")"
+cat > "$work/rendered.html" <<'HTML'
+<p dir="auto">Lead.</p>
+<pre class="notranslate"><code class="notranslate">&lt;!-- x
+</code></pre>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+HTML
+check "GitHub's render of the indented-code-comment body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\noutside\tp\t\tLead.\noutside\tpre\tcode\t<!-- x')")"
+cat > "$work/rendered.html" <<'HTML'
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+<pre class="notranslate"><code class="notranslate">more
+</code></pre>
+HTML
+check "GitHub's render of the section-then-fence body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nblock\tpre')")"
+cat > "$work/rendered.html" <<'HTML'
+<h2 dir="auto">Worker image</h2>
+HTML
+check "GitHub's render of the inline-comment-ref body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1')")"
+cat > "$work/rendered.html" <<'HTML'
+<h2 dir="auto">Worker image</h2>
+<ol dir="auto">
+<li>
+<p dir="auto">a step</p>
+<pre class="notranslate"><code class="notranslate">`ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+</code></pre>
+</li>
+</ol>
+HTML
+check "GitHub's render of the numbered-fence-ref body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tol')")"
+cat > "$work/rendered.html" <<'HTML'
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+<h2 dir="auto">Other</h2>
+HTML
+check "GitHub's render of the setext-after body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\noutside\th2\t\tOther')")"
+cat > "$work/rendered.html" <<'HTML'
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+HTML
+check "GitHub's render of the two-sections body: notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=2\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")"
+cat > "$work/rendered.html" <<'HTML'
+<p dir="auto">Lead with a note<sup><a href="#user-content-fn-1-aa587994a1b8e3a2bebfcb217caab7f1" id="user-content-fnref-1-aa587994a1b8e3a2bebfcb217caab7f1" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup>.</p>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+<section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2>
+<ol dir="auto">
+<li id="user-content-fn-1-aa587994a1b8e3a2bebfcb217caab7f1">
+<p dir="auto">the note <a href="#user-content-fnref-1-aa587994a1b8e3a2bebfcb217caab7f1" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a></p>
+</li>
+</ol>
+</section>
+HTML
+check "GitHub's render of the footnote body (a body with a footnote, whose footer GitHub generates after the section): notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\noutside\tp\tsup,a[#user-content-fn-1]\tLead with a note1.\nfootnote\t1\tthe note ↩\toutside')")"
+cat > "$work/rendered.html" <<'HTML'
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+<h2 dir="auto">Compatibility notes</h2>
+<p dir="auto">Keep this.</p>
+HTML
+check "GitHub's render of the setext-other body (a section followed by a setext heading of another section): notes-rendered reads what it shows" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=1\nblock\tp\ncode\tghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\noutside\th2\t\tCompatibility notes\noutside\tp\t\tKeep this.')")"
+cat > "$work/footnote-a.html" <<'HTML'
+<p dir="auto">Lead with a note<sup><a href="#user-content-fn-1-aa587994a1b8e3a2bebfcb217caab7f1" id="user-content-fnref-1-aa587994a1b8e3a2bebfcb217caab7f1" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup>.</p>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+<section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2>
+<ol dir="auto">
+<li id="user-content-fn-1-aa587994a1b8e3a2bebfcb217caab7f1">
+<p dir="auto">the note <a href="#user-content-fnref-1-aa587994a1b8e3a2bebfcb217caab7f1" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a></p>
+</li>
+</ol>
+</section>
+HTML
+cat > "$work/footnote-b.html" <<'HTML'
+<p dir="auto">Lead with a note<sup><a href="#user-content-fn-1-a6dd496040dfc42eb711170701164b42" id="user-content-fnref-1-a6dd496040dfc42eb711170701164b42" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup>.</p>
+<h2 dir="auto">Worker image</h2>
+<p dir="auto"><code class="notranslate">ghcr.io/cybermonklabs/legion-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code></p>
+<h2 dir="auto">release-section probe</h2>
+<section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2>
+<ol dir="auto">
+<li id="user-content-fn-1-a6dd496040dfc42eb711170701164b42">
+<p dir="auto">the note <a href="#user-content-fnref-1-a6dd496040dfc42eb711170701164b42" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a></p>
+</li>
+</ol>
+</section>
+HTML
+# A link is read with where it points, so a definition taken away shows as a change outside the
+# section; and a footnote reference is read without the hash GitHub draws anew on every render, so
+# two renders of the same notes read the same.
+printf '%s\n' '<p dir="auto">See <a href="https://example.com/docs" rel="nofollow">the docs</a>.</p>' > "$work/rendered.html"
+check "notes-rendered reads a link outside the section with its target" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/rendered.html")" "$(printf 'sections=0\noutside\tp\ta[https://example.com/docs]\tSee the docs.')")"
+check "  and two renders of a footnoted body, with GitHub's two hashes, read its footnoted paragraph the same" \
+  "$(is "$("$release_push" notes-rendered '## Worker image' < "$work/footnote-a.html" | grep -m1 '^outside')" "$("$release_push" notes-rendered '## Worker image' < "$work/footnote-b.html" | grep -m1 '^outside')")"
+# A fence the section being replaced opened and left open is gone with that section: the rest of
+# the body ends in no block, so the write goes ahead and leaves no stray fence behind.
+printf 'Lead.\n\n## Worker image\n\n```\nunclosed\n' > "$work/body.md"
+section_run '## Worker image' -
+check "a fence left open inside the section being replaced: written, with no stray fence" \
+  "$(is "$rc|$(edited_is 'Lead.' '## Worker image' "$work/section-stdin.md")" '0|true')"
+# A body GitHub's editor saved with CRLF line ends: the heading still matches.
+printf 'Pkg v1.0.1.\r\n\r\n## Worker image\r\n\r\n`ghcr.io/example/worker@sha256:a1`\r\n' > "$work/body.md"
+section_run '## Worker image' -
+check "a body with CRLF line ends: its section is replaced, not doubled" \
+  "$(is "$rc|$(grep -c '^## Worker image' "$work/edited.md")|$(contains "$edited" 'sha256:a1')" '0|1|false')"
 # A content that is empty or missing, on either route: refused before the body is even read, so
 # the caller's step fails instead of leaving a heading over nothing.
 : > "$work/section-empty.md"
@@ -1357,11 +1754,11 @@ run_name_step "$work/wir-bare"
 check "with no checkout: the step exits 127, having called no gh, as every legion release did" \
   "$(is "$rc|$calls|$(contains "$out" 'release-push\.sh: No such file or directory')" "127||true")"
 run_name_step "$work/wir-checkout"
-# The notes file release-section hands gh is its own temporary one, so the last argument of the
-# edit call is cut away before the two calls are compared.
-check "with the checkout: the step exits 0, viewing the body and editing it once" \
-  "$(is "$rc|$(wc -l <<<"$calls")|$(sed -n 1p <<<"$calls")|$(sed -n '2s/\[[^]]*\]$//p' <<<"$calls")" \
-    "0|2|$(argv release view legion-v1.2.3 --repo example/repo --json body -q .body)|$(argv release edit legion-v1.2.3 --repo example/repo --notes-file)")"
+# The notes file release-section hands gh is its own temporary one, as are the files it has GitHub
+# render, so the last argument of the edit and render calls is cut away before they are compared.
+check "with the checkout: the step exits 0, viewing the body, having GitHub render it three times, and editing it once" \
+  "$(is "$rc|$(wc -l <<<"$calls")|$(sed -n 1p <<<"$calls")|$(sed -n '2,4s/\[[^]]*\]$//p' <<<"$calls" | sort -u)|$(sed -n '5s/\[[^]]*\]$//p' <<<"$calls")" \
+    "0|5|$(argv release view legion-v1.2.3 --repo example/repo --json body -q .body)|$(argv api markdown -f mode=gfm -f context=example/repo -F)|$(argv release edit legion-v1.2.3 --repo example/repo --notes-file)")"
 check "with the checkout: the body keeps its notes and gets the digest under ## Worker image" \
   "$(is "$(<"$work/edited.md")" "$(printf 'Generated notes\n\n## Worker image\n\n`%s`' "$ref")")"
 
@@ -1543,6 +1940,722 @@ done
 run_verify_step refused
 check "no attestation that verifies: the step fails, so the steps after it name no version" \
   "$(is "$rc|$(contains "$out" 'no attestations found')" "1|true")"
+
+echo
+echo "Case: release.yaml's worker_image_named fails a run whose legion release names no worker image"
+# .github/ci-notes/release.md, "What fails a run whose legion release names no worker image", says
+# what the job decides and why. Its step runs .github/scripts/worker-image-named.sh, which reads
+# the worker-pin route's rule beside it, GitHub and the registry, not the jobs before it: the job's
+# if: and the absence of any if:, env: or continue-on-error: that could skip the step or excuse its
+# failure are read from the workflow, and the script is run here with a stub git, gh and docker. So
+# are legion_tag, the job that reads that release for worker_image_release, and
+# worker_image_release's gate and reads of it.
+named_job=$(workflow_job worker_image_named)
+cond=''
+[ -z "$named_job" ] || job_if worker_image_named
+check "the job's if: is always(), so a cancelled, failed or skipped job it needs does not skip it" "$(is "$cond" 'always()')"
+check "the job runs after legion_build, publish, legion_tag and the three image jobs, so it reads the release they made" \
+  "$(contains "$named_job" '^    needs: \[legion_build, publish, legion_tag, worker_image, worker_image_attest, worker_image_release\]$')"
+# The settings that decide whether and how the step runs and what it reads, as YAML reads them:
+# the job's, and each step's but the no-credential tripwire's, whose env holds its own limit.
+job_settings() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+job = doc["jobs"].get(sys.argv[2], {})
+found = [f"job {key}" for key in ("continue-on-error", "defaults") if key in job]
+found += ["the workflow'"'"'s defaults"] if "defaults" in doc else []
+for step in job.get("steps", []):
+    if step.get("run") == ".github/scripts/release-push.sh no-credential" or step.get("name") == "Name the repair when the checkout failed":
+        continue
+    found += [f"step {key}" for key in ("if", "shell", "working-directory", "continue-on-error") if key in step]
+print(", ".join(found))
+' "$workflow" "$2"
+}
+# step_env <job> <step id>: that step's env:, one NAME=value line each, sorted.
+step_env() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["steps"]
+env = next((s.get("env") or {} for s in steps if s.get("id") == sys.argv[3]), {})
+print("\n".join(f"{name}={env[name]}" for name in sorted(env)))
+' "$workflow" "$1" "$2"
+}
+named_settings=$(job_settings "$workflow" worker_image_named)
+check "neither the job nor its step sets what would skip the step, change its shell or excuse its failure${named_settings:+: $named_settings}" \
+  "$(is "$named_settings" '')"
+named_env=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+env = yaml.safe_load(open(sys.argv[1]))["jobs"].get(sys.argv[2], {}).get("env", {})
+print("\n".join(f"{name}={env[name]}" for name in sorted(env)))
+' "$workflow" worker_image_named)
+# shellcheck disable=SC2016 # the workflow's own expression, compared as text
+check "the job gives the script the job's token and its step's own limit, and no result or output of another job" \
+  "$(is "$named_env|$(step_env worker_image_named named)" "|$(printf '%s\n' 'GH_TOKEN=${{ github.token }}' 'STEP_TIMEOUT_MINUTES=5')")"
+named_permissions=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+permissions = yaml.safe_load(open(sys.argv[1]))["jobs"].get(sys.argv[2], {}).get("permissions", {})
+print("\n".join(f"{name}={permissions[name]}" for name in sorted(permissions)) if isinstance(permissions, dict) else permissions)
+' "$workflow" worker_image_named)
+check "the job holds contents: read for its checkout and attestations: read for the attestation verify, and nothing else" \
+  "$(is "$named_permissions" "$(printf '%s\n' 'attestations=read' 'contents=read')")"
+# step_order <job>: each step's index, one line each, as `<index> checkout <sparse-checkout>` for a
+# checkout and `<index> run <run>` for a run, so a row can read which comes first.
+step_order() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"].get(sys.argv[2], {}).get("steps", [])
+for index, step in enumerate(steps):
+    if str(step.get("uses", "")).startswith("actions/checkout@"):
+        print(index, "checkout", (step.get("with") or {}).get("sparse-checkout", "").strip())
+    elif "run" in step:
+        print(index, "run", step["run"].strip())
+' "$workflow" "$1"
+}
+# checkout_order <step order>: `before` where the checkout of .github/scripts comes before the
+# step that runs worker-image-named.sh, `after` where it comes after, and `unread` where either is
+# missing. The row and its control both run this one predicate.
+checkout_order() {
+  awk '
+    $2 == "checkout" && $3 == ".github/scripts" && c == "" { c = $1 }
+    $2 == "run" && $3 == ".github/scripts/worker-image-named.sh" && s == "" { s = $1 }
+    END { print (c == "" || s == "") ? "unread" : (c + 0 < s + 0 ? "before" : "after") }
+  ' <<<"$1"
+}
+named_order=$(step_order worker_image_named)
+check "a step of the job runs .github/scripts/worker-image-named.sh, after a checkout of the scripts" \
+  "$(is "$(checkout_order "$named_order")" 'before')"
+# The same predicate over the job with its two steps swapped, which must not pass: the order is
+# what the row reads, not only that both steps are there.
+checkout_at=$(awk '$2 == "checkout" { print $1; exit }' <<<"$named_order")
+script_at=$(awk '$2 == "run" && $3 == ".github/scripts/worker-image-named.sh" { print $1; exit }' <<<"$named_order")
+swapped_order=$(awk -v c="$checkout_at" -v s="$script_at" '{ if ($1 == c) $1 = s; else if ($1 == s) $1 = c; print }' <<<"$named_order")
+check "  and the same predicate over the two steps swapped reads the script first" \
+  "$(is "$(checkout_order "$swapped_order")" 'after')"
+# A checkout that failed leaves no script to run: a step that needs none names the read that
+# could not happen, the commit and the re-run of the failed jobs.
+repair_step=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["worker_image_named"]["steps"]
+ids = [s.get("id") for s in steps]
+step = next((s for s in steps if s.get("name") == "Name the repair when the checkout failed"), {})
+print(step.get("if", ""))
+print(str("checkout" in ids and steps[ids.index("checkout")].get("uses", "").startswith("actions/checkout@")))
+print(step.get("run", ""))
+' "$workflow")
+repair_sha=0123456789abcdef0123456789abcdef01234567
+repair_out=$(GITHUB_SHA="$repair_sha" GITHUB_RUN_ID=9000 GITHUB_REPOSITORY=example/repo bash -e -c "$(sed -n '3,$p' <<<"$repair_step")" 2>&1)
+check "a checkout that failed: a step that needs no checkout names the read, the commit and the re-run of the failed jobs" \
+  "$(is "$(sed -n '1,2p' <<<"$repair_step" | tr '\n' '|')$repair_out" "failure() && steps.checkout.outcome == 'failure'|True|::error::the checkout of .github/scripts failed, so whether the legion release of commit $repair_sha names a worker image is unknown; re-run this run's failed jobs (gh run rerun 9000 --failed --repo example/repo)")"
+# (step_env is defined above, before the first row that reads a step's env.)
+tag_job=$(workflow_job legion_tag)
+cond=''
+[ -z "$tag_job" ] || job_if legion_tag
+check "legion_tag runs after publish, whatever publish ended as, and reads no output of another job" \
+  "$(is "$cond|$(contains "$tag_job" '^    needs: \[publish\]$')|$(contains "$tag_job" 'needs\.')" 'always()|true|false')"
+# shellcheck disable=SC2016 # the workflow's own expressions, matched as text
+check "  its outputs are what its read step wrote, and that step runs release-push.sh released with the job's token" \
+  "$(is "$(contains "$tag_job" '^      published: \${{ steps\.read\.outputs\.published }}$')|$(contains "$tag_job" '^      tag: \${{ steps\.read\.outputs\.tag }}$')|$(contains "$tag_job" '^      version: \${{ steps\.read\.outputs\.version }}$')|$(contains "$tag_job" '^        run: \.github/scripts/release-push\.sh released >> "\$GITHUB_OUTPUT"$')|$(step_env legion_tag read)" "true|true|true|true|$(printf '%s\n' 'GH_TOKEN=${{ github.token }}' 'STEP_TIMEOUT_MINUTES=2')")"
+# worker_image_release names the image on the release legion_tag found, after publish ended
+# however it ended, a job-level cancel among them.
+release_terms=$(job_if worker_image_release; PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import sys
+from workflow_conditions import top_level_conjuncts
+conjuncts = top_level_conjuncts(sys.argv[1]) or []
+print("|".join([str("needs.legion_tag.result == '"'success'"'" in conjuncts),
+                str("needs.legion_tag.outputs.tag != '"''"'" in conjuncts),
+                str(any("needs.publish" in term for term in conjuncts))]))
+' "$cond")
+check "worker_image_release's if: needs legion_tag's success and tag, and reads nothing of publish" \
+  "$(is "$release_terms" 'True|True|False')"
+release_job=$(workflow_job worker_image_release)
+# shellcheck disable=SC2016 # the workflow's own expressions, matched as text
+check "  and it names the image on legion_tag's tag and version" \
+  "$(is "$(contains "$release_job" '^      VERSION: \${{ needs\.legion_tag\.outputs\.version }}$')|$(contains "$release_job" '^      RELEASE_TAG: \${{ needs\.legion_tag\.outputs\.tag }}$')" 'true|true')"
+# step_field <job> <step name> <field>: that field of the named step, as YAML reads it.
+step_field() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["steps"]
+print(next((str(s.get(sys.argv[4], "")) for s in steps if s.get("name") == sys.argv[3]), ""))
+' "$workflow" "$1" "$2" "$3"
+}
+# publish's pair_ok, which lets worker_image_attest attest a new image, is false where the linked
+# plugin check ran and failed: an earlier attempt's release, which legion_tag hands on, would
+# otherwise be named an image whose plugin pair npm does not carry for it.
+pair_ok=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+print(yaml.safe_load(open(sys.argv[1]))["jobs"]["publish"]["outputs"]["pair_ok"])
+' "$workflow")
+# pair_ok_for <pair ok> <legion_pair outcome> <legion_build skip>: the expression's value for those
+# three, evaluated rather than read as text: each name is put in as the string GitHub would give,
+# and `&&`, `||`, `==` and the parentheses are Python's here as they are the workflow's.
+pair_ok_for() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import re, sys
+expression, ok, outcome, skip = sys.argv[1:]
+body = expression.strip()
+assert body.startswith("${{") and body.endswith("}}"), body
+body = body[3:-2]
+values = {"steps.pair.outputs.ok": ok, "steps.legion_pair.outcome": outcome, "needs.legion_build.outputs.skip": skip}
+names = set(re.findall(r"[a-z_]+(?:\.[a-z_]+)+", body))
+assert names <= set(values), names - set(values)
+for name, value in values.items():
+    body = body.replace(name, repr(value))
+body = body.replace("&&", " and ").replace("||", " or ")
+print("true" if eval(body, {"__builtins__": {}}) else "false")
+' "$pair_ok" "$1" "$2" "$3"
+}
+check "publish's pair_ok is true only where both plugins are on npm and legion's linked pair passed, or legion releases nothing" \
+  "$(is "$(pair_ok_for true success false) $(pair_ok_for true skipped true) $(pair_ok_for false success false) $(pair_ok_for true failure false) $(pair_ok_for true skipped false) $(pair_ok_for true cancelled false) $(pair_ok_for true '' false)" 'true true false false false false false')"
+check "worker_image_release's tag step runs the checkout's release-push.sh version-tag" \
+  "$(is "$(step_field worker_image_release "Tag the worker image with the legion version" run)" '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" version-tag')"
+mkdir -p "$work/tag-bin"
+cat > "$work/tag-bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TAG_CALLS"
+case $* in
+  *'{{json .Image.Config.Labels}}'*)
+    case $LABEL_ANSWER in
+      refused) echo 'ERROR: failed to do request: 503 Service Unavailable' >&2; exit 1 ;;
+      unreadable) printf 'not json\n' ;;
+      *) jq -cn --arg v "$LABEL_ANSWER" --arg r "$LABEL_REVISION" '{"org.opencontainers.image.version": $v, "org.opencontainers.image.revision": $r}' ;;
+    esac
+    ;;
+  *'{{.Manifest.Digest}}'*)
+    case $TAG_ANSWER in
+      refused) echo 'ERROR: failed to do request: 503 Service Unavailable' >&2; exit 1 ;;
+      *) echo "$TAG_ANSWER" ;;
+    esac
+    ;;
+esac
+STUB
+chmod +x "$work/tag-bin/docker"
+tag_sha=0123456789abcdef0123456789abcdef01234567
+# run_tag_script <digest the version tag reads back as> [<the image's version label>]
+# [<its revision label>]: release-push.sh version-tag with the stub docker, whose labels are the
+# release's version and the run's commit unless given; leaves rc, and tagged in the form
+# "<its output>|<the stub's calls>".
+run_tag_script() {
+  : > "$work/tag-calls"
+  set +e
+  tagged=$(cd "$work" && env PATH="$work/tag-bin:$PATH" TAG_CALLS="$work/tag-calls" TAG_ANSWER="$1" \
+    LABEL_ANSWER="${2-30.0.3}" LABEL_REVISION="${3-$tag_sha}" IMAGE=ghcr.io/example/repo/worker DIGEST=sha256:aaaa VERSION=30.0.3 \
+    GITHUB_SHA="$tag_sha" "$script_dir/release-push.sh" version-tag 2>&1)
+  rc=$?
+  set -e
+  tagged="$tagged|$(cat "$work/tag-calls")"
+}
+label_read='buildx imagetools inspect --format {{json .Image.Config.Labels}} ghcr.io/example/repo/worker@sha256:aaaa'
+tag_create='buildx imagetools create --prefer-index=false --tag ghcr.io/example/repo/worker:30.0.3 --tag ghcr.io/example/repo/worker:sha-0123456789ab ghcr.io/example/repo/worker@sha256:aaaa'
+tag_read='buildx imagetools inspect --format {{.Manifest.Digest}} ghcr.io/example/repo/worker:30.0.3'
+run_tag_script sha256:aaaa
+check "  the script reads the image's version label, points the version tag and the commit's sha- tag at the digest, and reads back the version tag alone" \
+  "$(is "$rc|$tagged" "0|ghcr.io/example/repo/worker:30.0.3 names sha256:aaaa|$label_read
+$tag_create
+$tag_read")"
+run_tag_script sha256:aaaa 29.0.0
+check "  an image whose version label is another version: it tags nothing, naming both versions" \
+  "$(is "$rc|$tagged" "1|::error::release-push.sh version-tag: ghcr.io/example/repo/worker@sha256:aaaa carries the version label \"29.0.0\", not \"30.0.3\", the version of the release it would be named on; it tags nothing|$label_read")"
+run_tag_script sha256:aaaa ''
+check "  and one with no version label at all" \
+  "$(is "$rc|$(contains "$tagged" 'carries the version label "", not "30\.0\.3"')|$(contains "$tagged" "imagetools create")" '1|true|false')"
+run_tag_script sha256:aaaa $'30.0.3\n'
+check "  an image whose version label is this version with a newline after it: it tags nothing" \
+  "$(is "$rc|$(contains "$tagged" "^::error::release-push\.sh version-tag: ghcr\.io/example/repo/worker@sha256:aaaa carries the version label \"30\.0\.3\\\\n\", not \"30\.0\.3\", the version of the release it would be named on; it tags nothing")|$(contains "$tagged" 'imagetools create')" '1|true|false')"
+run_tag_script sha256:aaaa 30.0.3 89abcdef0123456789abcdef0123456789abcdef
+check "  an image of this version whose revision label is another commit: it tags nothing, naming both commits" \
+  "$(is "$rc|$tagged" "1|::error::release-push.sh version-tag: ghcr.io/example/repo/worker@sha256:aaaa carries the revision label \"89abcdef0123456789abcdef0123456789abcdef\", not \"$tag_sha\", the commit of the release it would be named on; it tags nothing|$label_read")"
+for answer in refused unreadable; do
+  run_tag_script sha256:aaaa "$answer"
+  check "  a label read that answered nothing, here $answer: it tags nothing, saying the version is unknown" \
+    "$(is "$rc|$(contains "$tagged" "^::error::release-push\.sh version-tag: buildx .*ghcr\.io/example/repo/worker@sha256:aaaa.*, so whether it is the image of legion 30\.0\.3 is unknown; it tags nothing")" '1|true')"
+done
+run_tag_script sha256:bbbb
+check "  a version tag that reads back another digest fails it, naming both" \
+  "$(is "$rc|$tagged" "1|::error::ghcr.io/example/repo/worker:30.0.3 names sha256:bbbb, not sha256:aaaa, the digest worker_image gave|$label_read
+$tag_create
+$tag_read")"
+run_tag_script refused
+check "  and a read-back that answered nothing says so, rather than passing" \
+  "$(is "$rc|$(contains "$tagged" '^::error::release-push\.sh version-tag: buildx cannot read ghcr\.io/example/repo/worker:30\.0\.3 back .*, so whether it names sha256:aaaa is unknown')" '1|true')"
+# A release build whose plugin pair is empty builds nothing: worker-image.yaml's meta step refuses
+# it, since the Dockerfile would link the checkout's own manifest for the empty one.
+meta_step=$(workflow="$script_dir/../workflows/worker-image.yaml" workflow_step_run build "Compute tags")
+# run_meta_step <legion version> <pi-legion version> <pi-envoy version>: that step's body under
+# `bash -e` on main; leaves rc and out (combined).
+run_meta_step() {
+  set +e
+  out=$(cd "$work" && env GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$work/meta-output" \
+    BUILT_SHA="$tag_sha" IMAGE=ghcr.io/example/repo/worker LEGION_VERSION="$1" \
+    PI_LEGION_VERSION="$2" PI_ENVOY_VERSION="$3" bash -e -c "$meta_step" 2>&1)
+  rc=$?
+  set -e
+}
+run_meta_step 30.0.3 2.0.0 3.0.0
+check "a release build given both plugin versions: the step writes the release's version label" \
+  "$(is "$rc|$(contains "$(cat "$work/meta-output")" '^release_version=30\.0\.3$')" '0|true')"
+for empty in '2.0.0|' '|3.0.0'; do
+  run_meta_step 30.0.3 "${empty%|*}" "${empty#*|}"
+  check "  and one given an empty plugin version, here ${empty}: the step fails, naming the pair and that it builds nothing" \
+    "$(is "$rc|$(contains "$out" "^::error::this release build of legion 30\.0\.3 was given @sjawhar/pi-legion '${empty%|*}' and @sjawhar/pi-envoy '${empty#*|}', .* it builds nothing$")" '1|true')"
+done
+run_meta_step '' '' ''
+check "  while a run that is no release build, with no legion version, builds as before" \
+  "$(is "$rc|$(contains "$(cat "$work/meta-output")" '^release_version=$')" '0|true')"
+# The world the two read: the repository's legion-v tags, the release of the one that names this
+# commit, the registry and the image's attestation. One stub set answers all three commands.
+named_sha=0123456789abcdef0123456789abcdef01234567
+other_sha=89abcdef0123456789abcdef0123456789abcdef
+mkdir -p "$work/world-bin"
+cat > "$work/world-bin/git" <<'STUB'
+#!/usr/bin/env bash
+printf 'git %s\n' "$*" >> "$WORLD_CALLS"
+# The list of every tag, which is WORLD_TAGS (the legion-v ones) and WORLD_OTHER_TAGS unless
+# WORLD_ALL_TAGS gives it whole, and a list filtered by the legion-v pattern, which is WORLD_TAGS:
+# the reader must read the first alone.
+answer=$WORLD_ALL_TAGS
+[ "$answer" != derived ] || answer="$WORLD_TAGS$WORLD_OTHER_TAGS"
+case "$*" in *'refs/tags/legion-v*') answer=$WORLD_TAGS ;; esac
+case $answer in
+  *refused*) echo 'fatal: could not read from remote repository' >&2; exit 128 ;;
+  hangs) sleep 60 ;;
+  *) printf '%s' "$answer" ;;
+esac
+STUB
+# The reader's own sort, which a parser that exits nonzero stands in for: WORLD_SORT=refused.
+cat > "$work/world-bin/sort" <<'STUB'
+#!/usr/bin/env bash
+case $WORLD_SORT in
+  refused) echo 'sort: write failed' >&2; exit 2 ;;
+  *) exec /usr/bin/sort "$@" ;;
+esac
+STUB
+cat > "$work/world-bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf 'gh %s\n' "$*" >> "$WORLD_CALLS"
+case "$*" in
+  *--include*)
+    case $WORLD_RELEASE in
+      published) printf 'HTTP/2.0 200 OK\r\n\r\n{"tag_name":"legion-v30.0.3","draft":false}\n' ;;
+      # A draft, or none: the one answer this route gives for a release it does not publish.
+      none) printf 'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Not Found"}\n'; exit 1 ;;
+      # A failure whose words name a 404 that is not the status field: it says nothing about the
+      # release, and neither does a status line with 404 anywhere but there.
+      prose) printf 'HTTP/2.0 500 Internal Server Error\r\n\r\n{"message":"the upstream answered 404"}\n'; exit 1 ;;
+      elsewhere) printf 'HTTP/1.1 500 upstream 404 failure\r\n\r\n'; exit 1 ;;
+      other_release) printf 'HTTP/2.0 200 OK\r\n\r\n{"tag_name":"legion-v30.0.2","draft":false}\n' ;;
+      no_object) printf 'HTTP/2.0 200 OK\r\n\r\nnot json\n' ;;
+      # A body that leaves `draft` out, which says nothing about whether the release is one.
+      no_draft) printf 'HTTP/2.0 200 OK\r\n\r\n{"tag_name":"legion-v30.0.3"}\n' ;;
+      # A read that never answers, which only the script's own bound ends.
+      hangs) sleep 60 ;;
+      hangs_past_term) trap '' TERM; sleep 600 ;;
+      *) echo 'gh: Internal Server Error (HTTP 500)' >&2; exit 1 ;;
+    esac
+    ;;
+  'attestation verify '*)
+    # The verify of the image's attestation, which prints nothing where one passes, as gh does with
+    # no terminal, and gh's own last line where none does.
+    case $WORLD_ATTEST in
+      verifies) ;;
+      refused) echo 'Error: no attestations found' >&2; exit 1 ;;
+      hangs) sleep 60 ;;
+      *) echo 'gh: Internal Server Error (HTTP 500)' >&2; exit 1 ;;
+    esac
+    ;;
+esac
+STUB
+cat > "$work/world-bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >> "$WORLD_CALLS"
+case $* in
+  *'{{json .Image.Config.Labels}}'*)
+    case $WORLD_LABELS in
+      # The image worker-image.yaml's release build writes: this release's version, this commit.
+      built) printf '{"org.opencontainers.image.version":"30.0.3","org.opencontainers.image.revision":"%s"}\n' "$WORLD_SHA" ;;
+      other_version) printf '{"org.opencontainers.image.version":"30.1.0","org.opencontainers.image.revision":"%s"}\n' "$WORLD_SHA" ;;
+      other_commit) printf '{"org.opencontainers.image.version":"30.0.3","org.opencontainers.image.revision":"0000000000000000000000000000000000000000"}\n' ;;
+      version_newline) printf '{"org.opencontainers.image.version":"30.0.3\\n","org.opencontainers.image.revision":"%s"}\n' "$WORLD_SHA" ;;
+      none) printf 'null\n' ;;
+      unreadable) printf 'not json\n' ;;
+      *) echo 'ERROR: failed to do request: 503 Service Unavailable' >&2; exit 1 ;;
+    esac
+    ;;
+  *'{{.Manifest.Digest}}'*)
+    # The read of the release's version tag, which the registry holds as WORLD_DIGEST.
+    case $WORLD_REGISTRY in
+      holds) echo "$WORLD_DIGEST" ;;
+      missing) echo "ERROR: ${!#}: not found" >&2; exit 1 ;;
+      # An answer that is no sha256:<64 hex>: one hex digit short.
+      malformed) echo "${WORLD_DIGEST%?}" ;;
+      hangs) sleep 60 ;;
+      hangs_past_term) trap '' TERM; sleep 600 ;;
+      *) echo 'ERROR: failed to do request: 503 Service Unavailable' >&2; exit 1 ;;
+    esac
+    ;;
+esac
+STUB
+real_timeout=$(command -v timeout)
+cat > "$work/world-bin/timeout" <<STUB
+#!/usr/bin/env bash
+[ -z "\${WORLD_TIMEOUT_LOG:-}" ] || printf 'timeout %s\\n' "\$*" >> "\$WORLD_TIMEOUT_LOG"
+exec $real_timeout "\$@"
+STUB
+chmod +x "$work/world-bin/git" "$work/world-bin/sort" "$work/world-bin/gh" "$work/world-bin/docker" "$work/world-bin/timeout"
+world_image=$(GITHUB_REPOSITORY=example/repo "$script_dir/repo-paths.sh" worker_image)
+world_digest=${ref#*@}
+world_tag="$world_image:30.0.3"
+world_ref="$world_image@$world_digest"
+# run_world [VAR=value]...: the script, with a world whose legion-v30.0.3 tag names this run's
+# commit, whose release of it is published, whose registry holds $world_tag as $world_digest,
+# labelled with that version and this commit, and whose attestation of that digest verifies, each
+# VAR=value given replacing one of those; leaves rc, out (combined) and calls. WORLD_TAGS is the
+# repository's legion-v tags; `git ls-remote --tags` answers them with WORLD_OTHER_TAGS, unless
+# WORLD_ALL_TAGS gives the whole list. WORLD_SCRIPTS is the directory whose worker-image-named.sh
+# runs, which reads the route's rule beside that directory.
+run_world() {
+  local WORLD_TAGS="$named_sha	refs/tags/legion-v30.0.3
+$other_sha	refs/tags/legion-v30.0.2
+" WORLD_RELEASE=published WORLD_REGISTRY=holds WORLD_SORT=sorts WORLD_LABELS=built WORLD_ATTEST=verifies WORLD_READ_LIMIT=60 WORLD_TIMEOUT_LOG='' WORLD_SCRIPTS="$script_dir"
+  local WORLD_ALL_TAGS=derived WORLD_OTHER_TAGS="$other_sha	refs/tags/v1.0.0
+"
+  [ "$#" -eq 0 ] || local "$@"
+  : > "$work/world-calls"
+  set +e
+  out=$(cd "$work" && env PATH="$work/world-bin:$PATH" WORLD_CALLS="$work/world-calls" \
+    WORLD_TAGS="$WORLD_TAGS" WORLD_ALL_TAGS="$WORLD_ALL_TAGS" WORLD_OTHER_TAGS="$WORLD_OTHER_TAGS" WORLD_RELEASE="$WORLD_RELEASE" \
+    WORLD_SORT="$WORLD_SORT" WORLD_LABELS="$WORLD_LABELS" WORLD_SHA="$named_sha" \
+    WORKER_IMAGE_NAMED_READ_LIMIT="$WORLD_READ_LIMIT" WORLD_TIMEOUT_LOG="$WORLD_TIMEOUT_LOG" \
+    WORLD_DIGEST="$world_digest" WORLD_ATTEST="$WORLD_ATTEST" \
+    WORLD_REGISTRY="$WORLD_REGISTRY" GITHUB_REPOSITORY=example/repo GITHUB_RUN_ID=9000 \
+    GITHUB_SERVER_URL=https://github.example GITHUB_SHA="$named_sha" \
+    bash "$WORLD_SCRIPTS/worker-image-named.sh" 2>&1)
+  rc=$?
+  set -e
+  calls=$(cat "$work/world-calls")
+}
+# passes_quietly <regex>: true when the last run exited 0, printed a line the regex matches and
+# printed no ::error:: line.
+passes_quietly() { is "$rc|$(contains "$out" "$1")|$(contains "$out" '^::error::')" '0|true|false'; }
+# fails_with <regex>: true when the last run exited 1 and printed one ::error:: line, which the
+# regex matches.
+fails_with() { is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" "$1")" '1|1|true'; }
+rerun_all='Re-run all of this run'"'"'s jobs (gh run rerun 9000 --repo example/repo) to build the image and name it on legion-v30.0.3.'
+# re <text>: the text as a regex that matches it alone.
+re() { sed 's/[][\.*^$]/\\&/g' <<<"$1"; }
+# The signer the worker-pin route takes in this world: worker-image.yaml at refs/heads/main of this
+# repository, on its server. passed is the line the step passes with, as a regex.
+world_identity=https://github.example/example/repo/.github/workflows/worker-image.yaml@refs/heads/main
+passed="^legion-v30\.0\.3's worker image is ${world_tag//./\\.}, which the registry holds as $world_digest, labelled version 30\.0\.3 of commit $named_sha, and whose attestation verifies as signed by ${world_identity//./\\.}, as the worker-pin route requires$"
+run_world
+check "a release of this commit whose version tag holds this release's image, attested on main: the step passes, naming the tag, the digest and the commit" \
+  "$(passes_quietly "$passed")"
+check "  reading the commit's tags, that release, the version tag's digest, that digest's labels and its attestation, and nothing of this run's jobs or of the release's notes" \
+  "$(is "$calls" "git ls-remote --tags https://github.example/example/repo
+gh api --include repos/example/repo/releases/tags/legion-v30.0.3
+docker buildx imagetools inspect --format {{.Manifest.Digest}} $world_tag
+docker buildx imagetools inspect --format {{json .Image.Config.Labels}} $world_ref
+gh attestation verify oci://$world_ref --repo example/repo --source-digest $named_sha --cert-identity $world_identity --source-ref refs/heads/main --deny-self-hosted-runners")"
+failed_end="\. Whether the legion release of commit $named_sha names a worker image is unknown; re-run this run's failed jobs (gh run rerun 9000 --failed --repo example/repo) once the read answers\.$"
+unknown_end="\. Whether the legion release legion-v30\.0\.3 of commit $named_sha names a worker image is unknown; re-run this run's failed jobs (gh run rerun 9000 --failed --repo example/repo) once the read answers\.$"
+run_world WORLD_REGISTRY=missing
+check "a release whose version tag the registry does not hold: the step fails, naming the tag and the re-run of every job" \
+  "$(fails_with "^::error::legion-v30\.0\.3 is released from commit $named_sha, and no worker image is tagged 30\.0\.3 in ${world_image//./\\.}\. $(re "$rerun_all")$")"
+run_world WORLD_REGISTRY=refused
+check "a read of that tag that answered nothing: the step fails, naming that read and the re-run of the failed jobs" \
+  "$(fails_with "^::error::buildx cannot read ${world_tag//./\\.} (its words are above)$unknown_end")"
+run_world WORLD_REGISTRY=malformed
+check "  and so does an answer that is no sha256:<64 hex>, shown as JSON" \
+  "$(fails_with "^::error::buildx answered the digest of ${world_tag//./\\.} with \"sha256:1\{63\}\", which is no sha256:<64 hex>$unknown_end")"
+run_world WORLD_TAGS="$other_sha	refs/tags/legion-v30.0.3
+"
+check "a commit no legion tag names: the step passes, reading no release at all" \
+  "$(is "$(passes_quietly "^GitHub holds no published legion release of commit $named_sha, so no worker image is to be named$")|$(contains "$calls" '^gh ')" 'true|false')"
+run_world WORLD_RELEASE=none
+check "  and so does a tag whose release GitHub holds as a draft or not at all, its 404" \
+  "$(passes_quietly "^GitHub holds no published legion release of commit $named_sha, so no worker image is to be named$")"
+run_world WORLD_TAGS="$named_sha	refs/tags/legion-v30.0.3^{}
+"
+check "  an annotated tag of this commit is read peeled, as the commit's own" \
+  "$(passes_quietly "$passed")"
+run_world WORLD_ATTEST=refused
+check "an image whose attestation does not verify as main's worker-image.yaml's: the step fails, naming the tag, the digest, the signer and both re-runs" \
+  "$(fails_with "^::error::legion-v30\.0\.3 is released from commit $named_sha, and the attestation of ${world_tag//./\\.}, ${world_ref//./\\.}, does not verify as signed by ${world_identity//./\\.} for source ref refs/heads/main and source digest $named_sha on a GitHub-hosted runner (gh's words are above), so the worker-pin route would refuse it\. Re-run this run's failed jobs (gh run rerun 9000 --failed --repo example/repo) once GitHub answers; where it fails again, re-run all of this run's jobs (gh run rerun 9000 --repo example/repo), which builds and attests the image again\.$")"
+check "  with gh's own words above that error" "$(contains "$out" '^Error: no attestations found$')"
+run_world WORLD_ATTEST=hangs WORLD_READ_LIMIT=5
+check "  and a verify that never answers: the step fails within its bound, naming that read" \
+  "$(fails_with "^::error::GitHub did not answer the verify of the attestation of ${world_ref//./\\.} within 5 seconds$unknown_end")"
+# The route's rule, read beside the script's own directory, as a checkout holds both. route_tree
+# <name> [<rule>]: a tree at $work/<name> whose .github/scripts links each file of $script_dir and
+# whose .github/worker-image-route.json is <rule>, or that holds none where no rule is given.
+route_tree() {
+  mkdir -p "$work/$1/.github/scripts"
+  ln -sf "$script_dir"/* "$work/$1/.github/scripts/"
+  [ "$#" -lt 2 ] || printf '%s\n' "$2" > "$work/$1/.github/worker-image-route.json"
+}
+route_rule=$(<"$script_dir/../worker-image-route.json")
+route_tree route-none
+run_world WORLD_SCRIPTS="$work/route-none/.github/scripts"
+check "a checkout that holds no route rule: the step fails, naming that read, and reads no image" \
+  "$(is "$(fails_with "^::error::the worker-pin route's rule, \.github/worker-image-route\.json, gives no non-empty one-line versions (jq's words are above)$unknown_end")|$(contains "$calls" '^docker ')" 'true|false')"
+route_tree route-empty "$(jq '.ref = ""' <<<"$route_rule")"
+run_world WORLD_SCRIPTS="$work/route-empty/.github/scripts"
+check "  and so does a rule whose ref is empty, with jq's words naming it" \
+  "$(is "$(fails_with "^::error::the worker-pin route's rule, \.github/worker-image-route\.json, gives no non-empty one-line ref (jq's words are above)$unknown_end")|$(contains "$out" '^jq: error .*ref is ""')" 'true|true')"
+route_tree route-versions "$(jq '.versions = "^[0-9]+\\.[0-9]+$"' <<<"$route_rule")"
+run_world WORLD_SCRIPTS="$work/route-versions/.github/scripts"
+check "a release whose version the route's versions do not match: the step fails, naming both, and reads no image" \
+  "$(is "$(fails_with "^::error::legion-v30\.0\.3 is released from commit $named_sha, and its version 30\.0\.3 does not match $(re '^[0-9]+\.[0-9]+$'), the versions the worker-pin route takes (\.github/worker-image-route\.json), so that route never takes its worker image\.")|$(contains "$calls" '^docker ')" 'true|false')"
+# The rule agent-infra's pin route keeps a copy of, held to what this repository does:
+# release.yaml's verify step, which worker_image_release runs before it names an image, signs for
+# its workflow at its ref and takes its ref as the source ref; its source's worker image is its
+# image; and worker-image.yaml's build writes the built commit into its revision label.
+route_get() { jq -r --arg key "$1" '.[$key]' "$script_dir/../worker-image-route.json"; }
+verify_run=$(workflow_step_run worker_image_release "Verify the image's attestation")
+image_build=$(<"$script_dir/../workflows/worker-image.yaml")
+check "the route's rule is what this repository does: release.yaml's verify names its workflow, ref and source ref, its source's worker image is its image, and the build writes its revision label" \
+  "$(is "$(contains "$verify_run" "$(re "--cert-identity \"\$GITHUB_SERVER_URL/\$GITHUB_REPOSITORY/.github/workflows/$(route_get workflow)@$(route_get ref)\"")")|$(contains "$verify_run" "$(re "--source-ref $(route_get ref)")\( \|$\)")|$(GITHUB_REPOSITORY="$(route_get source)" "$script_dir/repo-paths.sh" worker_image)|$(route_get revision_label)|$(contains "$image_build" "^ *$(re "$(route_get revision_label)")=\\\${{ steps\.meta\.outputs\.built_sha }}$")" \
+    "true|true|$(route_get image)|org.opencontainers.image.revision|true")"
+run_world WORLD_LABELS=none
+check "an image with no labels at all: the step fails as not this release's image, not as an unanswered read" \
+  "$(fails_with "carries the version and revision labels null, not \\[\"30\.0\.3\",\"$named_sha\"\\]: it is another release's image, or another commit's\. $(re "$rerun_all")$")"
+run_world WORLD_LABELS=version_newline
+check "  an image whose version label is the release's with a newline after it: the step fails, the label shown as JSON" \
+  "$(fails_with 'carries the version and revision labels \["30\.0\.3\\n",')"
+# The production bound, with no override: every read is TERM at 55 seconds and KILL 5 after, and
+# the four reads end within the step's own limit.
+named_step_limit=$(step_env worker_image_named named | sed -n 's/^STEP_TIMEOUT_MINUTES=//p')
+run_world WORLD_READ_LIMIT='' WORLD_TIMEOUT_LOG="$work/timeout-calls"
+check "with no override, each of the four reads is bounded at 55 seconds and killed 5 after, within the step's $named_step_limit minutes" \
+  "$(is "$rc|$(grep -c '^timeout -k 5 55 ' "$work/timeout-calls")|$(( 4 * (55 + 5) < ${named_step_limit:-0} * 60 ))" '0|4|1')"
+rm -f "$work/timeout-calls"
+for labels in other_version other_commit; do
+  run_world WORLD_LABELS="$labels"
+  check "  an image whose version and revision labels are not this release's and this commit's, here $labels: the step fails" \
+    "$(fails_with "^::error::legion-v30\.0\.3 is released from commit $named_sha, and the worker image tagged 30\.0\.3, ${world_ref//./\\.}, carries the version and revision labels .*, not \\[\"30\.0\.3\",\"$named_sha\"\\]: it is another release's image, or another commit's\. $(re "$rerun_all")$")"
+done
+run_world WORLD_LABELS=unreadable
+check "  an answer to the label read that is no JSON object: the step fails, since what the image is is unknown" \
+  "$(fails_with "^::error::buildx answered the labels of ${world_ref//./\\.}, which ${world_tag//./\\.} names, with no JSON (jq's words are above)$unknown_end")"
+run_world WORLD_LABELS=refused
+check "  and a refused label read fails too" \
+  "$(fails_with "^::error::buildx cannot read the labels of ${world_ref//./\\.}, which ${world_tag//./\\.} names (its words are above)$unknown_end")"
+for release in prose elsewhere other; do
+  run_world WORLD_RELEASE="$release"
+  check "a read of that release whose status field is not 200 or 404, here $release: the step fails, since whether it is published is unknown" \
+    "$(fails_with "^::error::release-push\.sh released: GitHub answered the read of example/repo's release legion-v30\.0\.3 with status '\(500\|none\)' (gh's words are above), so whether it is published is unknown$failed_end")"
+done
+run_world WORLD_SORT=refused
+check "a read of this commit's tags whose own parser exited nonzero: the step fails, rather than reading no tag" \
+  "$(fails_with "^::error::release-push\.sh released: reading https://github\.example/example/repo's tags for $named_sha failed, so which release names it is unknown$failed_end")"
+run_world WORLD_TAGS="012345 refs/tags/legion-v30.0.3
+"
+check "a tag list whose line is no '<object> refs/tags/<name>': the step fails, rather than reading no tag" \
+  "$(fails_with "^::error::release-push\.sh released: git answered https://github\.example/example/repo's tags with 1 line(s) that are no '<object> refs/tags/<name>' (012345 refs/tags/legion-v30\.0\.3), so which release names $named_sha is unknown$failed_end")"
+run_world WORLD_RELEASE=other_release
+check "a release answer that names another tag or a draft: the step fails, since whether this tag is published is unknown" \
+  "$(fails_with "^::error::release-push\.sh released: GitHub answered the read of example/repo's release legion-v30\.0\.3 with the release 'legion-v30\.0\.2 draft=false', not 'legion-v30\.0\.3 draft=false', so whether legion-v30\.0\.3 is published is unknown$failed_end")"
+# A released answer that is neither published=true nor published=false says nothing about the
+# release: the step fails, naming that read, rather than take it for no release.
+mkdir -p "$work/loose-released"
+cp "$script_dir/worker-image-named.sh" "$work/loose-released/"
+printf '#!/usr/bin/env bash\necho tag=legion-v30.0.3\n' > "$work/loose-released/release-push.sh"
+chmod +x "$work/loose-released/release-push.sh"
+set +e
+out=$(GITHUB_REPOSITORY=example/repo GITHUB_RUN_ID=9000 GITHUB_SHA="$named_sha" bash "$work/loose-released/worker-image-named.sh" 2>&1)
+rc=$?
+set -e
+check "a released answer with no published line: the step fails, naming that read" \
+  "$(fails_with "^::error::release-push\.sh released answered neither published=true nor published=false$unknown_end")"
+run_world WORLD_RELEASE=no_draft
+check "  and so does one that leaves draft out, since it says nothing about whether the release is a draft" \
+  "$(fails_with "^::error::release-push\.sh released: GitHub answered the read of example/repo's release legion-v30\.0\.3 with the release 'legion-v30\.0\.3 draft=missing', not 'legion-v30\.0\.3 draft=false', so whether legion-v30\.0\.3 is published is unknown$failed_end")"
+run_world WORLD_TAGS="012345 refs/tags/legion-v30.0.3
+" WORLD_SORT=refused
+check "  a tag list of the wrong shape whose parser also failed: the step fails naming the failed read, not nothing released" \
+  "$(fails_with "^::error::release-push\.sh released: reading https://github\.example/example/repo's tags for $named_sha failed, so which release names it is unknown$failed_end")"
+run_world WORLD_RELEASE=hangs WORLD_READ_LIMIT=5
+check "a release read that never answers: the step fails within its bound, naming that read, the release, the commit and the re-run of the failed jobs" \
+  "$(fails_with "^::error::GitHub did not answer the read of legion-v30\.0\.3's release within 5 seconds$unknown_end")"
+run_world WORLD_ALL_TAGS=hangs WORLD_READ_LIMIT=5
+check "  and a tag list that never answers names the list it was reading" \
+  "$(fails_with "^::error::release-push\.sh released did not list this commit's tags within 5 seconds$failed_end")"
+# The clock starts before each run, so a read that outlived its bound shows as time spent: the
+# stub sleeps 600 seconds past TERM, and a run under 150 is one its bound and the kill ended.
+started=$SECONDS
+run_world WORLD_RELEASE=hangs_past_term WORLD_READ_LIMIT=5
+check "  and so does a release read whose process ignores TERM, well within its bound and the kill after it" \
+  "$(is "$(fails_with "^::error::GitHub did not answer the read of legion-v30\.0\.3's release within 5 seconds$unknown_end")|$(( SECONDS - started < 150 ))" 'true|1')"
+started=$SECONDS
+run_world WORLD_REGISTRY=hangs_past_term WORLD_READ_LIMIT=5
+check "  and a registry read that ignores TERM ends at the kill 5 seconds after its bound" \
+  "$(is "$(fails_with "^::error::the registry did not answer the digest of ${world_tag//./\\.} within 5 seconds$unknown_end")|$(( SECONDS - started < 150 ))" 'true|1')"
+run_world WORLD_REGISTRY=hangs WORLD_READ_LIMIT=5
+check "  and so does a registry read that never answers" \
+  "$(fails_with "^::error::the registry did not answer the digest of ${world_tag//./\\.} within 5 seconds$unknown_end")"
+run_world WORLD_TAGS=refused
+check "a failed release read is one error line, carrying the read and the re-run of the failed jobs" \
+  "$(is "$(grep -c '^::error::' <<<"$out")|$(contains "$out" "^::error::release-push\.sh released: git cannot list .*$failed_end")" '1|true')"
+run_world WORLD_RELEASE=no_object
+check "  and so does one whose body is no release object" \
+  "$(fails_with "^::error::release-push\.sh released: GitHub answered the read of example/repo's release legion-v30\.0\.3 with no release object (jq's words are above), so whether it is published is unknown$failed_end")"
+run_world WORLD_TAGS=refused
+check "a tag list git refused: the step fails, since which release names the commit is unknown" \
+  "$(fails_with "^::error::release-push\.sh released: git cannot list https://github\.example/example/repo's tags")"
+run_world WORLD_TAGS=''
+check "a tag list that named no legion tag of a repository that holds tags: the step fails, since that list answered nothing" \
+  "$(fails_with "^::error::release-push\.sh released: git listed 1 tag refs of https://github\.example/example/repo and no legion-v tag among them, so that list answered nothing about $named_sha$failed_end")"
+run_world WORLD_TAGS='' WORLD_ALL_TAGS=''
+check "  and so does an empty tag list, since this repository releases legion under legion-v tags" \
+  "$(fails_with "^::error::release-push\.sh released: git listed no tag of https://github\.example/example/repo, so that list answered nothing about $named_sha$failed_end")"
+# One complete list decides: a list the remote filtered, which here omits this commit's tag, is
+# never read, so it cannot answer "nothing released".
+run_world WORLD_TAGS="$other_sha	refs/tags/legion-v30.0.2
+" WORLD_ALL_TAGS="$named_sha	refs/tags/legion-v30.0.3
+$other_sha	refs/tags/legion-v30.0.2
+"
+check "  and a filtered list that omits this commit's tag is never read: the complete one names the release" \
+  "$(passes_quietly "$passed")"
+run_world WORLD_TAGS="$named_sha	refs/tags/legion-v30.0.3
+$named_sha	refs/tags/legion-v30.0.4
+"
+check "two legion tags of one commit: the step fails, since which release names it is unknown" \
+  "$(fails_with "^::error::release-push\.sh released: https://github\.example/example/repo holds 2 legion tags of $named_sha (legion-v30\.0\.3 legion-v30\.0\.4), so which release names it is unknown$failed_end")"
+run_world WORLD_TAGS="$named_sha	refs/tags/legion-v30.0.3-rc1
+"
+check "a legion tag of this commit that is no legion-v<X.Y.Z>: the step fails, since which version it releases is unknown" \
+  "$(fails_with "^::error::release-push\.sh released: https://github\.example/example/repo's legion tag of $named_sha, legion-v30\.0\.3-rc1, is no legion-v<X\.Y\.Z> tag, so which version it releases is unknown$failed_end")"
+
+echo
+echo "Case: each job whose cancel can sit beside a legion release outlasts what its steps can spend"
+# .github/ci-notes/ci-job-worker-image.md, "Why every build step has a timeout below the job's",
+# says why: a cancelled job leaves the run cancelled. A re-run of every job runs each build job and
+# names job again beside a release an earlier attempt made, so each step of every job release.yaml
+# runs before worker_image_named, of worker-image.yaml's build and attest jobs and of e2e.yaml's
+# head-worker-image, which waits for the build, has a positive timeout-minutes, and each job's
+# limit is what its steps can spend: the sum of their limits, each action step's limit again for
+# its post step, and 5 minutes measured for the job's own setup and completion.
+# head-worker-image's build step waits for the build job's limit and 12 minutes for runners.
+limits=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/worker-image.yaml" "$workflow" "$script_dir/../workflows/e2e.yaml" <<'PY'
+import sys, yaml
+SETUP_MINUTES = 5
+image, release, e2e = (yaml.safe_load(open(path))["jobs"] for path in sys.argv[1:4])
+def positive(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+jobs = [(f"release.yaml {name}", job) for name, job in release.items() if "steps" in job]
+jobs += [("worker-image.yaml build", image.get("build")), ("worker-image.yaml attest", image.get("attest")),
+         ("e2e.yaml head-worker-image", e2e.get("head-worker-image"))]
+for label, job in jobs:
+    if not job:
+        print(f"unbounded {label}: no such job")
+        continue
+    spent = SETUP_MINUTES
+    for index, step in enumerate(job.get("steps", [])):
+        limit = step.get("timeout-minutes")
+        if not positive(limit):
+            print(f"unbounded {label}: {step.get('name') or step.get('uses') or index}")
+            continue
+        spent += limit * (2 if "uses" in step else 1)
+    print(f"job {label}|{job.get('timeout-minutes')}|{spent}")
+wait_steps = (e2e.get("head-worker-image") or {}).get("steps", [])
+waits = [s.get("timeout-minutes") for s in wait_steps if s.get("name") == "Build this head's worker image"]
+print(f"wait {waits[0] if waits else None}|{(image.get('build') or {}).get('timeout-minutes')}")
+PY
+)
+unbounded=$(sed -n 's/^unbounded //p' <<<"$limits")
+check "every step of those jobs has a positive timeout-minutes${unbounded:+, which these lack: $(tr '\n' ';' <<<"$unbounded")}" \
+  "$(is "$unbounded" '')"
+release_jobs=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+print(sum("steps" in job for job in yaml.safe_load(open(sys.argv[1]))["jobs"].values()))
+' "$workflow")
+check "  and all ${release_jobs} of release.yaml's jobs with steps were read, and the three others" \
+  "$(is "$(grep -c '^job ' <<<"$limits")|$([ "$release_jobs" -ge 12 ] && echo enough)" "$((release_jobs + 3))|enough")"
+while IFS='|' read -r label limit spent; do
+  check "$label's timeout-minutes, $limit, is what its steps can spend, $spent" "$(is "$limit" "$spent")"
+done < <(sed -n 's/^job //p' <<<"$limits")
+IFS='|' read -r wait build_limit <<<"$(sed -n 's/^wait //p' <<<"$limits")"
+check "e2e.yaml's head-worker-image build step waits, $wait, the build job's limit and 12 minutes for runners" \
+  "$([[ $build_limit =~ ^[0-9]+$ ]] && is "$wait" "$((build_limit + 12))" || echo false)"
+# .github/ci-notes/ci-job-worker-image.md, "Why the build is grouped by commit and never cancelled":
+# every build of one commit that publishes, a release's and a publishing dispatch's alike, waits in
+# that commit's one group, never cancelling one that has started, so two never build it at once
+# and push its tag in turn; a probe, which pushes no worker image, takes a group of its own run;
+# and `queue: max` keeps every waiting build, so no later dispatch replaces a release's waiting
+# build.
+grouping=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/worker-image.yaml" <<'PY'
+import sys, yaml
+concurrency = yaml.safe_load(open(sys.argv[1]))["jobs"]["build"].get("concurrency") or {}
+print(concurrency.get("group"))
+print(concurrency.get("cancel-in-progress"))
+print(concurrency.get("queue"))
+PY
+)
+# shellcheck disable=SC2016 # the workflow's own expression, compared as text
+check "every publishing build of one commit, a release's and a dispatch's, waits in that commit's one group, never cancelled once started nor replaced while it waits" \
+  "$(is "$grouping" "$(printf '%s\n' "\${{ inputs.publish && format('worker-image-{0}', github.sha) || format('worker-image-probe-{0}', github.run_id) }}" False max)")"
+
+echo
+echo "Case: release-push.sh linked-pair and npm-publish, two publish steps' bodies"
+# linked-pair releases legion only where legion_build linked the plugin versions npm carries;
+# npm-publish is the Codex plugin's npm publish, which a package npm has never held cannot start.
+# Each runs with the environment its step gives it, npm-publish with a stub npm.
+# run_env <VAR=value>... -- <command>...: the command in $work with those variables; leaves rc and
+# out (combined).
+run_env() {
+  local vars=()
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done
+  shift
+  set +e
+  out=$(cd "$work" && env "${vars[@]}" "$@" 2>&1)
+  rc=$?
+  set -e
+}
+run_env LINKED_PI_ENVOY=2.0.0 LINKED_PI_LEGION=3.0.0 PI_ENVOY_VERSION=2.0.0 PI_LEGION_VERSION=3.0.0 -- "$script_dir/release-push.sh" linked-pair
+check "linked-pair passes where legion_build linked the versions npm carries" \
+  "$(is "$rc|$out" '0|legion links @sjawhar/pi-envoy 2.0.0 and @sjawhar/pi-legion 3.0.0, both on npm')"
+for differs in PI_ENVOY_VERSION=2.0.1 PI_LEGION_VERSION=3.0.1; do
+  run_env LINKED_PI_ENVOY=2.0.0 LINKED_PI_LEGION=3.0.0 PI_ENVOY_VERSION=2.0.0 PI_LEGION_VERSION=3.0.0 "$differs" -- "$script_dir/release-push.sh" linked-pair
+  check "  and fails, so legion is not released, where npm carries another version, here $differs" \
+    "$(is "$rc|$(contains "$out" '^::error::legion_build linked @sjawhar/pi-envoy 2\.0\.0 and @sjawhar/pi-legion 3\.0\.0, but npm carries .* for this run; not releasing legion$')" '1|true')"
+done
+mkdir -p "$work/npm-bin"
+cat > "$work/npm-bin/npm" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$NPM_CALLS"
+case "$1|${3:-}|$NPM_STATE" in
+  view\|name\|absent) echo 'npm error code E404' >&2; exit 1 ;;
+  view\|name\|failing) echo 'npm error code ETIMEDOUT' >&2; exit 1 ;;
+  view\|name\|*) echo "$2" ;;
+  view\|version\|has) echo 1.2.3 ;;
+  view\|version\|*) echo 'npm error code E404' >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$work/npm-bin/npm"
+# run_npm_publish <state>: npm-publish of @x/codex 1.2.3 with the stub npm in <state>; leaves rc,
+# out and calls.
+run_npm_publish() {
+  : > "$work/npm-calls"
+  run_env PATH="$work/npm-bin:$PATH" NPM_CALLS="$work/npm-calls" NPM_STATE="$1" -- \
+    "$script_dir/release-push.sh" npm-publish @x/codex 1.2.3 "$work/codex.tgz"
+  calls=$(cat "$work/npm-calls")
+}
+run_npm_publish absent
+check "npm-publish of a package npm has never held: a warning and exit 0, publishing nothing" \
+  "$(is "$rc|$(contains "$out" '^::warning::npm has no package @x/codex yet, .* Not publishing 1\.2\.3\.$')|$calls" '0|true|view @x/codex name')"
+run_npm_publish failing
+check "  a read of the package that fails another way: an error naming it and exit 1" \
+  "$(is "$rc|$out|$calls" '1|::error::reading @x/codex from npm failed: npm error code ETIMEDOUT|view @x/codex name')"
+run_npm_publish has
+check "  a version npm already has: skipped, publishing nothing" \
+  "$(is "$rc|$out|$calls" "0|npm already has @x/codex 1.2.3; skipping publish|view @x/codex name
+view @x/codex@1.2.3 version")"
+run_npm_publish lacks
+check "  a version npm lacks: published from the tarball, with provenance" \
+  "$(is "$rc|$calls" "0|view @x/codex name
+view @x/codex@1.2.3 version
+publish $work/codex.tgz --access public --provenance")"
 
 echo
 echo "Case 11b: restart leaves the release to a later unfinished run that holds this commit, else starts one"
@@ -3494,4 +4607,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, linked-pair, npm-publish, version-tag, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, its worker_image_named job and worker-image-named.sh against the worker-pin route's rule in .github/worker-image-route.json, that rule against release.yaml, repo-paths.sh and worker-image.yaml, legion_tag's read, the limits of every job before worker_image_named, of the image build and attestation and of e2e.yaml's wait for the build, the release build's concurrency group, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"

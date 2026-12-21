@@ -1269,7 +1269,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # download. So `timeout 125` ends each address's two attempts and that wait (125 s holds both
 # 60-second attempts and the second between them), and fetch() tries the next address on its exit
 # 124. A file's three addresses take at most about 6¼ minutes, and the stage's three files about
-# 19, of the 30 minutes of worker-image.yaml's build job.
+# 19, of the 30 minutes of worker-image.yaml's Build and push step.
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.

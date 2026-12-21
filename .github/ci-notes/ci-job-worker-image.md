@@ -150,6 +150,49 @@ built and pushed: release.yaml's two calls, on a push to main or a dispatch of r
 dispatch of worker-image.yaml itself, of main or of a branch. A dispatch with `publish: false`
 builds and probes and pushes nothing.
 
+## Why every build step has a timeout below the job's
+
+A job that GitHub stops at its `timeout-minutes` ends cancelled, and a run that holds a cancelled job ends cancelled, even beside a failed job: in a private sandbox copy of release.yaml's image jobs (sjawhar/legion-smoke, which only its owner reads; run 49866949182), worker_image_named failed beside the stopped build and the run still ended cancelled.
+A step that GitHub stops at its own `timeout-minutes` fails, its job fails with it, and the run ends failed (run 49868315418).
+A step's limit also bounds its action's post step, which gets the whole limit again from its own start (runs 49874274264 and 49876654138).
+GitHub does not stop a post step at the job's limit: it cancels the job 5 minutes later (run 49876654098).
+.github/ci-notes/release.md, "What fails a run whose legion release names no worker image", records the release a hung build left with no image.
+
+So every step of the build job and of the attest job has a `timeout-minutes`, as has every step of each release.yaml job that worker_image_named runs after, and of worker_image_named itself: publish, which releases legion, and worker_image_release, which names the image on it, and every build and names job, since a re-run of every job runs each of them again beside a release an earlier attempt made. Each of those jobs' limit is what its steps can spend: the sum of their limits, each action step's limit again for its post step, and 5 minutes of headroom for the job's own setup and completion.
+An action with no post step is charged for one all the same, which makes the job's limit longer than it needs to be and never shorter.
+A hang in a step then meets that step's limit before the job's, and the job fails rather than being cancelled; the job's limit is a backstop.
+The 5 minutes are headroom measured, not a bound: over the release runs from 2026-12-06 to 2026-12-16, "Set up job" took at most 5 seconds in 179 build jobs, 8 in 177 attest jobs, 3 in 104 worker_image_release jobs and 6 in 182 publish jobs, and "Complete job" at most 18, 4, 105 and 1 seconds.
+GitHub's own setup and completion are in no step's limit, so a stall there beyond that headroom, such as a slow download of the actions, can still end a job cancelled.
+
+Each step's limit, beside it in the workflow, stops a hang and no job that finished.
+From 2026-12-06 to 2026-12-16, Build and push took 5.8 minutes at the median and 16.35 at the most in 179 successful release builds, on the days the layer cache was cold, and 9.66 and 14.40 in 180 builds of dispatches of this workflow from 2026-12-11 to 2026-12-16; every other step took seconds, and the attest and worker_image_release jobs took at most 0.3 and 2.0 minutes.
+In 182 publish jobs its checkout, the whole history, took 6.3 minutes at the most and has 10; an npm publish took at most 1.8 minutes, and each step that writes to GitHub's releases at most 22 seconds, and each has 5; every other publish step took at most 27 seconds and has 2, or 1 for a step that runs one shell test.
+In 183 claude_envoy_build jobs its checkout took 7.2 minutes at the most and has 10, and every other step at most 24 seconds, with 5 for the dependency install and the two builds and 2 or 1 for the rest; claude_envoy_names took 0.3 minutes at the most, and each of its steps has 2.
+In 182 legion_build jobs its checkout took 5.0 minutes at the most and has 10, "Build legion" 10.2 and has 20, and every other step at most 60 seconds, with 5 for a cache, setup or upload action and the changelog render and 2 or 1 for the rest; in 183 jobs each of pi_envoy_build and pi_legion_build the checkout took 6.7 minutes at the most and has 10, and every other step at most 22 seconds, with 5 for the install and the uploads and 2 or 1 for the rest; each names job took 0.2 minutes at the most, and each of its steps has 2; legion_tag's one read has 2.
+The `install-changie` and `setup-bun` steps have 6 each, for the fallback a measured step never takes: .github/scripts/ci-tools.sh bounds the primary source at a minute of retries and a minute for the attempt running when it ends, and only then fetches the second source, whose bun archive is about 107 MB.
+A step that writes through gh-read.sh waits out a spent API budget within its own limit (its STEP_TIMEOUT_MINUTES) and fails by name past it.
+Build and push has 30 minutes, the build job's whole limit before each step had one, so it still holds the worst case packages/daemon/docker/worker.Dockerfile gives its download fallbacks, about 19 minutes for one stage's files.
+GitHub stopped two builds at the job's limit in those days: one is the release .github/ci-notes/release.md records under "What fails a run whose legion release names no worker image", and the other, release run 48877922588's, was not slow: it hung in "Post Run docker/setup-buildx-action" after the image was pushed, a post step that with `cleanup: false` runs no command of its own.
+
+`.github/workflows/e2e.yaml#head-worker-image` caps its wait for a dispatched build at the build job's limit and 12 minutes for runners ([its section](#why-a-kind-proof-dispatches-the-build-of-its-own-head-first)): a build that queues behind another dispatch of the same commit, or waits long for a runner, can outlast that cap, and GitHub then stops the step at its limit.
+Its own limit is what its steps can spend, by the same sum.
+release-push.test.sh computes each of those sums from the workflows and fails when a job's limit is not its sum, a step has no positive limit, or that wait is not the build job's limit plus 12 minutes.
+
+## Why a release build refuses an empty plugin version
+
+The `meta` step fails a release build, one on main whose caller set `legion_version`, that was given
+an empty `pi_legion_version` or `pi_envoy_version`.
+Those inputs are the plugin pair release.yaml's legion_build resolved and its publish checked
+against npm, and the build passes each as a build argument.
+packages/daemon/docker/worker.Dockerfile links the checkout's own manifest version where one is
+empty, so an image built that way carries a pair no check of the release ever saw, and
+worker_image_release would name it on the release.
+An input lost between jobs, which GitHub reports as an empty string rather than a failure, is the
+way that happens, so the build refuses it instead of building something the release's own checks
+did not cover.
+A dispatch, which has no such input and no `legion_version`, is no release build and builds as
+before.
+
 ## Why the build is grouped by commit and never cancelled
 
 Concurrency is job-level rather than workflow-level because this file is a called workflow.
@@ -158,32 +201,42 @@ Job-level concurrency behaves identically for its two triggers, `workflow_call` 
 That is the triggering commit for `release.yaml`'s call and for a `workflow_dispatch`.
 
 A build that publishes takes the `concurrency` `group: worker-image-${{ github.sha }}` with
-`cancel-in-progress: false`: one group per built commit. A run of one commit shares no group with
+`cancel-in-progress: false` and `queue: max`: one group per built commit, which release.yaml's
+build and every publishing dispatch of that commit share. A run of one commit shares no group with
 another commit's, so a pending run of one commit never drops another's, and no run cancels a build
-that has started. A build of the same commit that is still pending is cancelled, though, when the
-next one is queued, and `.github/scripts/dispatch-worker-image.sh` then takes instead a
-successful dispatched run of the commit, else the oldest one still queued or running.
+that has started. GitHub keeps one running and, by default, one pending run a group, a newer run
+replacing the pending one whatever cancel-in-progress says; `queue: max` keeps up to 100 pending
+runs instead, in the order they began to wait (docs.github.com, "Control the concurrency of
+workflows and jobs"), so no later dispatch replaces a release's build that waits; GitHub cancels a
+build that arrives when 100 wait.
+`.github/scripts/dispatch-worker-image.sh` takes a successful dispatched run of the commit, else
+the oldest one still queued or running.
 While each pull request called the file, its builds shared one group per pull request
 number, with cancel-in-progress on pull_request, so a newer head's build cancelled an older
 head's; no pull request calls the file now.
 
 A build with `publish: false`, a probe, takes a group of its own, `worker-image-probe-${{ github.run_id }}`, with the same `cancel-in-progress: false`.
-A probe pushes nothing and skips the kept step, so no build of its commit needs to wait for it.
-In the commit's group it would hold a release build of the same commit behind it, or take that build's pending place.
+A probe pushes no worker image and skips the kept step, so no build of its commit needs to wait for it.
+In the commit's group it would hold a release build of the same commit behind it.
 A probe's dispatch is titled `Worker Image probe` by the workflow's `run-name`, and `.github/scripts/dispatch-worker-image.sh` leaves a run of that title out: a probe that succeeded pushed no image for the kind proof to read.
 
-Two runs of one commit do share a group: release.yaml's build on a push to main, and a publishing
-dispatch of worker-image.yaml at that same commit. Such a dispatch at a commit another run is
-building waits for that build, and then keeps the image that build pushed without reading
-attestations or labels and without adding an attestation
-([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
-GitHub keeps one running and one pending run a
-group, and a newer run replaces the pending one whatever cancel-in-progress says: a manual
-`gh workflow run worker-image.yaml` at main's commit can replace release.yaml's pending build.
-release.yaml's worker_image then fails, so worker_image_attest and worker_image_release skip and
-nothing names an unattested image: that fails closed. Of a release run's two calls only the
-build-only one's build enters the group: the attest-only call's build skips on its `if:`, and a
-job its `if:` skips enters no job-level group.
+So two publishing builds of one commit never run at once: the later one reads the commit's `sha-` tag the
+earlier one pushed ([the keep rule](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
+A publishing dispatch after a release's build keeps the release's image. A release's build after a dispatch's
+keeps that image only where its attestation and both labels are the release's, which a
+dispatch's never are, so it builds and pushes its own, and worker_image_release points the
+commit's `sha-` tag and the version tag at it. Nothing pushes the commit's tag after that, so the
+commit's tag still names the digest the version tag names, the one the release's notes name.
+A group per kind of build, one for releases and one for dispatches, would let a dispatch that
+started before the release pushed finish after worker_image_release and move the commit's tag off
+the release's image, so the two tags of one release would name two images.
+With one group and the default queue of one, a second dispatch of the commit would replace a
+release's build that waits behind a first, and GitHub would cancel it; `queue: max` keeps it.
+The cost is a wait: a release's build waits for a dispatch of its commit that holds the group.
+Two release builds of one commit cannot be pending together: release.yaml's own group runs one
+release run at a time.
+Of a release run's two calls only the build-only one's build enters the group: the attest-only
+call's build skips on its `if:`, and a job its `if:` skips enters no job-level group.
 
 ## Why the build keeps the image its commit's tag already names
 
@@ -203,7 +256,7 @@ Only the image's attestation says that a run on main built it ([its section](#wh
 A run attests only a digest it built and pushed; a kept digest gets no new attestation from the keeping run.
 That boundary lets non-release runs keep a tag during the interval between a build's push and its attestation without claiming another run's build as their own.
 
-Only a release's own build may move an existing `sha-<commit>` tag:
+Only a release's own build, and its worker_image_release, which points the tag at the image the release names, may move an existing `sha-<commit>` tag; the builds of one commit that publish wait in one group, so no dispatch builds beside a release's build and moves the tag after it ([the grouping](#why-the-build-is-grouped-by-commit-and-never-cancelled)):
 
 - The registry holds no such tag: the run builds, probes and pushes, as before.
 
@@ -211,15 +264,18 @@ Only a release's own build may move an existing `sha-<commit>` tag:
   It reads no attestations, runs no `gh attestation verify` and reads no labels.
   This covers a dispatch from a branch or main, a push run with no release version, and the dispatch that `.github/workflows/e2e.yaml#head-worker-image` makes.
 
-- A release build finds the tag: it keeps the image only when main's attestation for this commit verifies and the image's `org.opencontainers.image.version` label equals the release's version.
+- A release build reads first the tag of its own version, `<image>:<release version>`, which only release.yaml's worker_image_release writes, on a digest whose attestation it verified: where the registry holds it, the build keeps that image under the same checks as the next case, whatever the commit's tag names since. A dispatch that moved the commit's tag after the release named its image therefore leaves a re-run of the release keeping the release's own image; a read of the version tag that fails another way than `not found` fails the job, as for the commit's tag.
   The `meta` step's non-empty `release_version` output marks a release build: on main with `legion_version` set, it is the version the same step writes as the version label.
-  The script receives it as `RELEASE_VERSION`; every other run receives an empty value.
+  The script receives it as `RELEASE_VERSION`; every other run receives an empty value and reads no version tag.
+
+- A release build whose version tag the registry does not hold, and that finds the commit's tag: it keeps the image only when main's attestation for this commit verifies and the image's `org.opencontainers.image.version` label equals the release's version and its `org.opencontainers.image.revision` label this commit, the two labels release.yaml's worker_image_named checks on the image the release names.
   The verify uses the consumers' terms from `docs/kubernetes.md`, "Pin by digest, never by tag", also used by `.github/workflows/release.yaml#worker_image_release`: `--repo` this repository, `--cert-identity` this workflow at `refs/heads/main`, `--source-ref refs/heads/main`, `--source-digest` `BUILT_SHA` and `--deny-self-hosted-runners`.
   Only an attempt of that release writes its version as the label on main, so a release keeps only an image that an earlier attempt of it built and attested.
 
-- Otherwise the release builds, probes and pushes its own image and moves the tag to it.
-  This includes a tag with no provenance attestation, one whose attestations all fail the terms, or an image with a different version label.
+- Otherwise a run that found the commit's tag builds, probes and pushes its own image and moves that tag to it.
+  This includes a tag with no provenance attestation, one whose attestations all fail the terms, or an image with a different version or revision label.
   A rerun whose earlier attempt attested no image therefore builds again.
+  A release build whose own version tag names an image that does not hold up builds too: the build pushes the commit's tag alone, so the version tag stays where it is until worker_image_release moves it, onto the new digest once its attestation verifies. An image whose labels worker_image_named rejects is therefore never the one a re-run of the release keeps.
 
 On a release build the step tells "no attestation passes" apart from a read that failed.
 It first reads the image's provenance attestations in this repository with `gh api`, as gh's verify reads them, and GitHub answers 404 where it holds none: the release builds.
@@ -242,7 +298,7 @@ The script fails the job, and so hands no digest on, in these cases:
 
 - On a release build, buildx cannot read the image's labels, or its answer is not valid label JSON.
 
-The version label is its builder's text, so the script prints it with bash's `%q`: a newline in it cannot start a line the runner reads as a workflow command.
+The script compares both labels inside jq, as `release-push.sh version-tag` and worker_image_named compare them: a shell variable cannot hold a NUL byte and a substitution drops trailing newlines, so a label that differs from the release's only by one of those would read as equal in the shell, be kept here, and then be refused by version-tag on every re-run. It shows a label as JSON, so no line of its builder's text can start a line the runner reads as a workflow command.
 
 A call with `publish: false` skips the step, so its build runs whatever the registry holds, and pushes nothing ([its section](#why-the-ci-build-pushes-and-attests-nothing)).
 The build job's concurrency group is the commit ([its section](#why-the-build-is-grouped-by-commit-and-never-cancelled)).
@@ -445,15 +501,14 @@ It runs one script of the branch's `.github/scripts` and builds and runs nothing
 That script reads nothing of the tree outside `.github/scripts`, so a sparse checkout of `.github` is the whole checkout the job needs.
 The proof job runs the branch's scripts, the binaries it builds and a kind cluster, so it keeps the workflow's `contents: read`, names no token in any step, and its checkout persists none.
 
-The step's limit is 42 minutes, set while the script waited for the whole run: worker-image.yaml's build job allows 30 and its attest job 10, which left 2 for runners when both jobs ran to their limits.
-The script now waits for the build job alone, so the limit leaves 12 for runners.
+The step's limit caps its whole wait at worker-image.yaml's build job limit and 12 minutes for runners, which release-push.test.sh holds ([the build's limits](#why-every-build-step-has-a-timeout-below-the-jobs)).
+That is a cap, not a promise that every build within its own limits is seen to finish: a dispatched run that queues behind another build of the same commit, a dispatch's or a release's, or waits long for a runner, can outlast it, and GitHub then stops the step at its limit, after the step's last log line named the run it was waiting for ([the grouping](#why-the-build-is-grouped-by-commit-and-never-cancelled)).
 A reused run was dispatched before the step started, so waiting on it takes no longer than waiting on a run the step dispatches.
 The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
-The job's 45 minutes add the checkout's 3.
+The job's limit is what its steps can spend, by the sum that section gives.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
 
-The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.
-A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
+A dispatch's build that publishes is grouped by its commit with every other publishing build of that commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another dispatch or `release.yaml` is building waits for that build, and then keeps the image it pushed; a probe takes a group of its own.
 
 That wait can outlast the step's limit, and the run that holds the group completes only after its `attest` job, so the script does not wait for that run to complete.
 Once the run's jobs list a `build` job that has not started, the script reads the list of runs again: a run of `$SHA` there completed with success ends the wait, and else the script takes the holder, the oldest one there queued or in progress that it has not waited on, since a successful `build` job of `$SHA` built or kept its image.
