@@ -36,8 +36,9 @@ const (
 // run; Kubectl, which runs kubectl with args and stdin and answers its standard output (the issue
 // pod's kubectl routes a build namespace's Jobs and Workloads to the manager and a Job's pods to
 // its worker); Store, the store of the cluster folder Prefix of Bucket; the bound the Job's pod
-// must be Ready within, from the submission, read Poll apart (launchPoll where 0); and how far
-// apart WatchNode reads the node's pods (launchWatch where 0).
+// must be Ready within, from the submission, read Poll apart (launchPoll where 0), which is also
+// how far apart WatchNode reads the Job; how far apart WatchNode reads the node's pods
+// (launchWatch where 0); and WatchNode's clock, the wall clock where nil.
 type LaunchOptions struct {
 	Manifest []byte
 	Kubectl  func(ctx context.Context, stdin []byte, args ...string) ([]byte, error)
@@ -45,6 +46,7 @@ type LaunchOptions struct {
 	Bound    time.Duration
 	Poll     time.Duration
 	Watch    time.Duration
+	clock    AuditClock
 }
 
 // launchJob is the Job of the manifest as the launcher submits and reads it: class is the compute
@@ -678,62 +680,128 @@ func milliCPU(quantity string) (int64, error) {
 	return int64(math.Ceil(cores * 1000)), nil
 }
 
-// WatchNode reads, every Watch while the run's Job has not ended, the other pods on the node the
-// launch placed the run's pod on, and writes each reading under the run's cluster folder
-// (nodePodsFolder), where the driver reads them into the run's record before its end. A launch
-// that placed no pod, or refused its node and deleted the Job, has no node to watch. It ends once
-// the manager's Job reads complete or failed, or once the Job's active deadline has passed since
-// its submission, and answers how many readings it wrote, naming the last of the reads or writes
-// that failed and how many did.
-func WatchNode(ctx context.Context, o LaunchOptions, record AdmissionRecord) (int, error) {
+// WatchNode reads the manager's Job every Poll and, every Watch until the Job ends, the other pods
+// on the node the launch placed the run's pod on, writing each reading under the run's cluster
+// folder (nodePodsFolder), where the driver reads them into the run's record before its end. A
+// launch that placed no pod, or refused its node and deleted the Job, has no node to watch. The
+// watch ends at the first read of the Job that answers complete, failed or not found, or once one
+// Watch past the Job's active deadline from its admission has passed, and writes how it ended
+// under the cluster folder (nodeWatchObject). It answers that end, failing for every end but
+// complete, so that a run whose Job was deleted before it read complete never reads as complete,
+// and naming the last of the reads or writes that failed and how many did.
+func WatchNode(ctx context.Context, o LaunchOptions, record AdmissionRecord) (NodeWatch, error) {
 	job, bucket, folder, run, _, err := launchManifest(o.Manifest)
 	if err != nil {
-		return 0, err
+		return NodeWatch{}, err
 	}
 	if len(record.Jobs) != 1 || record.Jobs[0].Node == "" || record.End == launchRefused {
-		return 0, nil
+		return NodeWatch{}, nil
 	}
 	a := record.Jobs[0]
-	every := o.Watch
+	poll, every, clock := o.Poll, o.Watch, o.clock
+	if poll <= 0 {
+		poll = launchPoll
+	}
 	if every <= 0 {
 		every = launchWatch
 	}
+	if clock == nil {
+		clock = auditWallClock{}
+	}
+	started := record.SubmittedAt
+	if a.AdmittedAt != nil {
+		started = *a.AdmittedAt
+	}
+	// Kueue's admission starts the Job, and its active deadline counts from its start.
+	until := started.Add(job.deadline + every)
 	store := o.Store(bucket, ClusterPrefix(folder, run))
-	written, failed, tries := 0, 0, 0
+	w := NodeWatch{End: watchUnended}
+	reads, next := 0, clock.Now().Add(every)
 	var last error
-	for time.Since(record.SubmittedAt) < job.deadline {
-		if err := workloadSleep(ctx, every); err != nil {
-			return written, err
+	for w.End == watchUnended && clock.Now().Before(until) {
+		if err := launchSleep(ctx, clock, poll); err != nil {
+			return w, err
 		}
-		tries++
-		ended, err := launchJobEnded(ctx, o.Kubectl, a.Name)
-		if ended {
-			break
+		reads++
+		state, err := launchJobState(ctx, o.Kubectl, a.Name, clock.Now())
+		switch {
+		case err == nil:
+			w.JobState = &state
+			if state.State != jobActive {
+				w.End = state.State
+			}
+		case errors.Is(err, errJobNotFound):
+			w.End = watchDeleted
+		default:
+			w.FailedReads, last = w.FailedReads+1, err
 		}
-		var reading NodePods
-		if err == nil {
-			reading, err = readPodsOnNode(ctx, o.Kubectl, a.Node, a.Pod)
-		}
-		if err == nil {
-			_, err = store.InsertOnce(ctx, fmt.Sprintf("%s%06d.json", nodePodsFolder, written+1), "application/json", workloadRaw(reading))
-		}
-		if err != nil {
-			failed, last = failed+1, err
+		if w.End != watchUnended || clock.Now().Before(next) {
 			continue
 		}
-		written++
+		next = next.Add(every)
+		reads++
+		reading, err := readPodsOnNode(ctx, o.Kubectl, a.Node, a.Pod)
+		if err == nil {
+			_, err = store.InsertOnce(ctx, fmt.Sprintf("%s%06d.json", nodePodsFolder, w.Readings+1), "application/json", workloadRaw(reading))
+		}
+		if err != nil {
+			w.FailedReads, last = w.FailedReads+1, err
+			continue
+		}
+		w.Readings++
 	}
-	if failed > 0 {
-		return written, fmt.Errorf("envoy-job launch: %d of %d readings of node %s's pods failed, the last: %w", failed, tries, a.Node, last)
+	w.EndedAt = clock.Now().UTC()
+	seen := "no read of it having answered"
+	if s := w.JobState; s != nil {
+		seen = fmt.Sprintf("last read %s at %s", s.State, s.ReadAt.Format(time.RFC3339))
 	}
-	return written, nil
+	var errs []error
+	switch w.End {
+	case watchDeleted:
+		errs = append(errs, fmt.Errorf("envoy-job launch: the Job %s read not found at %s, %s: a Job deleted before it read complete is no complete run", a.Name, w.EndedAt.Format(time.RFC3339), seen))
+	case watchFailed:
+		errs = append(errs, fmt.Errorf("envoy-job launch: the Job %s read failed (%s) at %s", a.Name, w.JobState.Reason, w.EndedAt.Format(time.RFC3339)))
+	case watchUnended:
+		errs = append(errs, fmt.Errorf("envoy-job launch: the Job %s had not ended at %s, one watch past its active deadline from its admission, %s", a.Name, w.EndedAt.Format(time.RFC3339), seen))
+	}
+	if w.FailedReads > 0 {
+		errs = append(errs, fmt.Errorf("envoy-job launch: %d of %d reads of the Job %s and of node %s's pods failed, the last: %w", w.FailedReads, reads, a.Name, a.Node, last))
+	}
+	if _, err := store.InsertOnce(ctx, nodeWatchObject, "application/json", workloadRaw(w)); err != nil {
+		errs = append(errs, fmt.Errorf("envoy-job launch: write the end of the watch of node %s: %w", a.Node, err))
+	}
+	return w, errors.Join(errs...)
 }
 
-// launchJobEnded is whether the manager's Job reads complete or failed.
-func launchJobEnded(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), name string) (bool, error) {
+func launchSleep(ctx context.Context, clock AuditClock, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-clock.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// jobActive is the state of a Job that reads neither complete nor failed.
+const jobActive = "active"
+
+// errJobNotFound is a read of a Job that the manager does not hold, since it was deleted.
+var errJobNotFound = errors.New("the manager holds no such Job")
+
+// launchJobState reads the manager's Job at now: complete or failed where its Complete or Failed
+// condition is true, with that condition's reason, and active otherwise; errJobNotFound where
+// kubectl answers that the Job is not found.
+func launchJobState(ctx context.Context, kubectl func(context.Context, []byte, ...string) ([]byte, error), name string, now time.Time) (JobState, error) {
+	state := JobState{State: jobActive, ReadAt: now.UTC()}
 	out, err := kubectl(ctx, nil, "-n", jobNamespace, "get", "job", name, "-o", "json")
+	if err != nil && strings.Contains(err.Error(), "(NotFound)") {
+		return state, fmt.Errorf("envoy-job launch: read the Job %s: %w: %w", name, errJobNotFound, err)
+	}
 	if err != nil {
-		return false, fmt.Errorf("envoy-job launch: read the Job %s: %w", name, err)
+		return state, fmt.Errorf("envoy-job launch: read the Job %s: %w", name, err)
 	}
 	var j struct {
 		Status struct {
@@ -741,11 +809,18 @@ func launchJobEnded(ctx context.Context, kubectl func(context.Context, []byte, .
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(out, &j); err != nil {
-		return false, fmt.Errorf("envoy-job launch: the Job %s: %w", name, err)
+		return state, fmt.Errorf("envoy-job launch: the Job %s: %w", name, err)
 	}
-	return slices.ContainsFunc(j.Status.Conditions, func(c kubeCondition) bool {
-		return (c.Type == "Complete" || c.Type == "Failed") && c.Status == "True"
-	}), nil
+	for _, c := range j.Status.Conditions {
+		switch {
+		case c.Status != "True":
+		case c.Type == "Complete":
+			state.State, state.Reason = watchComplete, c.Reason
+		case c.Type == "Failed":
+			state.State, state.Reason = watchFailed, c.Reason
+		}
+	}
+	return state, nil
 }
 
 // launchUsage is `loadgen envoy-job launch`'s usage.
@@ -772,7 +847,7 @@ func runKubectl(ctx context.Context, stdin []byte, args ...string) ([]byte, erro
 // Workload to the manager and its pods to its worker, and records production's reading and the
 // Job's admission, Ready time, node and wait for it under the run's cluster folder with the
 // metadata server's credential; it then reads the node's other pods every -watch until the Job
-// ends (WatchNode), so it runs as long as the run.
+// ends (WatchNode), so it runs as long as the run, and fails unless the Job read complete.
 func runLaunchCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-job launch", flag.ContinueOnError)
 	manifest := fs.String("manifest", "", "the rendered Job of one run (envoy-job render -out)")
@@ -817,9 +892,9 @@ func runLaunchCommand(args []string) error {
 			fmt.Printf("reading the other pods on %s every %s until the Job ends\n", job.Node, *watch)
 		}
 	}
-	written, watchErr := WatchNode(ctx, opts, record)
-	if written > 0 || watchErr != nil {
-		fmt.Printf("wrote %d readings of the node's pods\n", written)
+	w, watchErr := WatchNode(ctx, opts, record)
+	if w.End != "" {
+		fmt.Printf("the watch ended %s at %s, having written %d readings of the node's pods, %d reads failing\n", w.End, w.EndedAt.Format(time.RFC3339), w.Readings, w.FailedReads)
 	}
 	return errors.Join(err, watchErr)
 }

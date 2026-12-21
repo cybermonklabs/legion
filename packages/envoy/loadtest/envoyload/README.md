@@ -134,7 +134,10 @@ The build farm's heavy-work procedure, which the deployment repository documents
 - **The node and its neighbours.**
   The launcher keeps, in `cluster/admission.json`, the node's disks as its labels and status show them: the boot disk's type and size in GB (`cloud.google.com/gke-boot-disk` and `cloud.google.com/gke-boot-disk-size`), whether its ephemeral storage is on local SSD (`cloud.google.com/gke-ephemeral-storage-local-ssd`) and that storage's capacity (`jobs[].node_disks`).
   It keeps each NATS server's store as the Job declares it: its directory under the driver's work directory, the container's mount that holds it, that volume's kind, medium and size limit, and the disk that backs it, the node's boot disk or local SSD for an emptyDir of default medium (`jobs[].nats_stores`).
-  It reads the other pods on the node, each with its namespace, name and CPU request, its containers' requests summed, the kind of its controlling owner and the Job its `batch.kubernetes.io/job-name` label names, at the launch's end (`jobs[].node_pods`), and then every `-watch`, 5 minutes by default, until the manager's Job reads complete or failed, writing each reading to `cluster/node-pods/<sequence>.json`, which the driver reads into the record at its end (`cluster.native_jobs.node_pods`); so `envoy-job launch` runs as long as the run.
+  It reads the other pods on the node, each with its namespace, name and CPU request, its containers' requests summed, the kind of its controlling owner and the Job its `batch.kubernetes.io/job-name` label names, at the launch's end (`jobs[].node_pods`), and then every `-watch`, 5 minutes by default, until the Job ends, writing each reading to `cluster/node-pods/<sequence>.json`, which the driver reads into the record at its end (`cluster.native_jobs.node_pods`); so `envoy-job launch` runs as long as the run.
+  It reads the manager's Job every 5 seconds, so that it notices the Job's end within that time, and ends its watch at the first read that answers complete, failed or not found: a Job not found before a read answered complete or failed was deleted, and a run whose Job was deleted never reads as complete.
+  It writes how the watch ended to `cluster/node-watch.json` (`$defs/node_watch` in the results schema): `complete`, `failed`, `deleted`, or `unended` where one `-watch` past the Job's active deadline from its admission passed first, when, the last state it read of the Job and when, and how many readings it wrote and reads failed.
+  The Job ends after the driver writes the run's record, so no record holds that end; `envoy-job launch` prints it and fails for every end but `complete`.
   The issue pod's `kubectl` routes no read of pods by node, so it answers from the cluster the pod runs in, the worker of a run pinned there.
   The judge refuses a deciding run's record whose readings hold a Job's pod of any namespace, by its owner or its label, naming it, its Job, its CPU request and when it was read, and one with no reading at the launch's end or none during the run (`decidingNodeErr`); a DaemonSet's pod and a static pod are listed but do not count.
 
@@ -280,12 +283,13 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
 
    It runs the issue pod's plain `kubectl`, with no `KUBECONFIG` of its own, which reads production's pods and their nodes in the cluster the pod runs in, and sends the Job's create and its Workload's reads to the manager and the reads of the admitted Job's pod and node to the worker that runs them.
    It writes `cluster/production.json` and `cluster/admission.json` under the run's folder with the identity of the metadata server, prints the Job's times, node, the other pods on it, zone, compute class, machine type and the node's creation time, how the launch ended and how many events it kept, and fails, naming the Job, where it was not admitted or not Ready within 30 minutes of the submission, naming the Workload and Kueue's reason where Kueue evicted it, naming each read of the wait that failed, and naming the node and its machine type where that is not C4D, a node it refuses as soon as the pod is placed there, deleting the Job ("The machine type").
-   It then reads the node's other pods every `-watch` until the Job ends and writes each reading ("The node and its neighbours"); stopping it early leaves the record of a deciding run without them, which the judge refuses.
+   It then reads the node's other pods every `-watch` until the Job ends and writes each reading, and fails unless the Job read complete before it was deleted ("The node and its neighbours"); stopping it early leaves the record of a deciding run without them, which the judge refuses.
 
 3. Find the worker cluster that admitted the Job, as the heavy-work procedure's `job-where` step does.
    While the pod runs, watch its pods and follow the `driver` container's log there, and read the node's machine type.
 
 4. Read the Job's conditions on the manager until they read `Complete` or `Failed`.
+   Delete the Job only once `envoy-job launch` has ended, since a Job deleted before its watch reads it complete leaves the watch's end `deleted`.
    Before deleting the Job, save its whole record:
 
    ```sh

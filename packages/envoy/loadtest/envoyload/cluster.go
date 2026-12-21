@@ -43,6 +43,9 @@ const (
 	// node that the launcher takes while the run's pod runs (WatchNode), one object each, named by
 	// its sequence so that a listing reads them in order.
 	nodePodsFolder = "node-pods/"
+	// nodeWatchObject is the launcher's record of how its watch of the run's node ended, under the
+	// cluster folder (WatchNode).
+	nodeWatchObject = "node-watch.json"
 	// routeProxiesContainer is the container that runs every server's route delay proxies, outside
 	// each NATS container's limits (job.yaml.tmpl); the driver writes each server's route proxy file
 	// to its control directory (routeProxyFile).
@@ -153,6 +156,36 @@ type NodeRefusal struct {
 	RefusedAt     time.Time `json:"refused_at"`
 	LostS         float64   `json:"lost_s"`
 	JobDeleted    bool      `json:"job_deleted"`
+}
+
+// NodeWatch is the end of the launcher's watch of the run's node (WatchNode): how it ended and
+// when, the last state it read of the Job, nil where no read of it answered, how many readings of
+// the node's pods it wrote, and how many reads of the Job or the node's pods, or writes of a
+// reading, failed. The Job ends after the driver writes the run's record, so no record holds it.
+type NodeWatch struct {
+	End         string    `json:"end"`
+	EndedAt     time.Time `json:"ended_at"`
+	JobState    *JobState `json:"job_state"`
+	Readings    int       `json:"readings"`
+	FailedReads int       `json:"failed_reads"`
+}
+
+// The ways the watch of the run's node ends: the Job read complete, the Job read failed, the Job
+// read not found before it read either, or one Watch past the Job's active deadline from its
+// admission passed first. Only a complete end leaves `envoy-job launch` with no error.
+const (
+	watchComplete = "complete"
+	watchFailed   = "failed"
+	watchDeleted  = "deleted"
+	watchUnended  = "unended"
+)
+
+// JobState is one read of the manager's Job: active, complete or failed, the reason of its
+// Complete or Failed condition ("" while active), and when it was read.
+type JobState struct {
+	State  string    `json:"state"`
+	Reason string    `json:"reason"`
+	ReadAt time.Time `json:"read_at"`
 }
 
 // JobAdmission is one Job's: its name and role, when the manager created it, when Kueue admitted
