@@ -414,6 +414,9 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
 	var body []byte
 	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return composed.WorkflowState{}, nil
+		}
 		return composed.WorkflowState{}, err
 	}
 	state, err := decodeProjectState(body)

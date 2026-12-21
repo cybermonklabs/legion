@@ -2,8 +2,8 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,18 +42,10 @@ func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	assertWalksAt(t, pool, engine, key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 }
 
-// approvesReviewOf settles key's review round as approved through the workflow core (INFRA-3570
-// S3): the reviewer's phases row keeps the handoff the retro's task names, written to the store so
-// a later read of the row finds it, completed at the pull request's head (a person's approval
-// decides only a head the reviewer completed at, R27); GitHub's merge state for that head reads
-// clean, as a merge-state read writes it, so the round ends on the approval; on a plan whose tasks
-// attest, the read of the head that found every input the task carries is written, as the join's
-// read writes it; and a person with write access approves the head, which the core decides,
-// attests and moves.
+// Seed the merge and ancestry reads so the completion can settle without waiting on GitHub.
 func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
-	row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
-	row.HandoffRecord, row.HandoffVersion, row.Summary = "review-record", 1, "approved"
+	var head string
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
@@ -62,10 +54,7 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if pr == nil {
 			t.Fatalf("%s has no pull request on its branch to approve", key)
 		}
-		row.HandoffCommit = pr.HeadSHA
-		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
+		head = pr.HeadSHA
 		read := engine.Now()
 		pr.MergeState, pr.Mergeability, pr.StateReadAt, pr.EvidenceReadAt = record.MergeStateClean, record.MergeabilityMergeable, read, read
 		if err := engine.putPullRequest(ctx, tx, *pr); err != nil {
@@ -95,15 +84,12 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 				return err
 			}
 		}
-		_, err = engine.review(ctx, tx, intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: approvalReviewID.Add(1),
-			State: "approved", CommitID: pr.HeadSHA, Author: "a-person", AuthorCanWrite: true, SubmittedAt: read})
-		return err
+		return nil
 	})
+	report := reviewCompletion(t, pool, key, head, "pass")
+	report.HandoffRecord = "review-record"
+	mustTake(t, "the reviewer's approval", complete(t, pool, engine, fmt.Sprintf("approve:%s:%d:%d", key, report.Generation, report.Entry), report))
 }
-
-// approvalReviewID numbers the reviews approvesReviewOf submits, each newer than the last by GitHub's
-// order (the core takes the later of two deciding reviews of one run).
-var approvalReviewID atomic.Int64
 
 // heldBeforeItsRetro fails unless key stands held before its retro for its children
 // (record.HoldForChildren), its task held at its retro place for its children, accepted by nothing

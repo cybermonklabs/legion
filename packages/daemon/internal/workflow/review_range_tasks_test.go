@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -197,15 +196,8 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 	}
 }
 
-// decides records the reviewer's own review of the entry of task's review step that stands, of
-// state at head, on the reviewer's row where task stands (phaseRowOn), as the workflow core records
-// it since INFRA-3570 S3 (decideEach, which Save persists): the round's decision, at the head the
-// daemon recorded with it (reviewHead), and, since the review App's review is of the entry that
-// stands (its submission names the run's entry), that head as the commit the review read and the
-// reviewing claim's read of it, alone. The reviewing claim is the one the entry's run names, each
-// task's reviewer its own: the core keys a review's read by the review's claim, which must be the
-// reviewer's of the task (approval.go's reviewerClaim). The review's handler then moves the task on
-// its decision, which the next startsAt of the test makes.
+// Seed a completed round without starting the next step: this rig tests which previous read the
+// reviewer's next start shows, not how the completion enters that step.
 func (r *rangeRig) decides(task, state, head string) {
 	r.t.Helper()
 	s := r.scope(task)
@@ -215,8 +207,7 @@ func (r *rangeRig) decides(task, state, head string) {
 		r.t.Fatal(err)
 	}
 	reviewing := run.Claim
-	review := intake.PullRequestReview{State: state, Author: testReviewApp,
-		Body: "The review of " + task + ".", Submitted: submittedAt(reviewing, head, run.Entry.Entry)}
+	bodyOfReview := "The review of " + task + "."
 	run, _, err = r.records.Store.EndRun(r.t.Context(), r.records.tx, run.Ref, head)
 	if err != nil {
 		r.t.Fatal(err)
@@ -234,7 +225,7 @@ func (r *rangeRig) decides(task, state, head string) {
 		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 		r.t.Fatal(err)
 	}
-	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
+	reviewer.Decision = &record.ReviewDecision{State: state, Body: bodyOfReview, Head: head}
 	reviewer.ReviewedHead = reviewer.Decision.Head
 	reviewer.Reviews = maps.Clone(reviewer.Reviews)
 	if reviewer.Reviews == nil {

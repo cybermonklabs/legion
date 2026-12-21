@@ -61,6 +61,11 @@ func (g *githubFake) apply(id string, fact intake.Fact) {
 	g.serve()
 }
 
+func (g *githubFake) approve() {
+	g.t.Helper()
+	g.apply("approve", reviewCompletion(g.t, g.pool, "LEGION-208", headOne, "pass"))
+}
+
 // serve answers each read asked for, until nothing the engine asked is left: a read that GitHub
 // answers is a fact of its own, which can ask again.
 func (g *githubFake) serve() {
@@ -143,12 +148,10 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
 		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), state)
 	}
-	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 
 	t.Run("GitHub answers blocked once every check run on the head concluded", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
-		github.apply("approve", approve)
+		github.approve()
 		if len(github.answered) != 1 || github.answered[0] != record.MergeStateBlocked {
 			t.Fatalf("GitHub answered %v, want the one read the approval asked for, answered blocked", github.answered)
 		}
@@ -174,7 +177,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			t.Fatalf("clear GitHub's answer on the seeded pull request: %v", err)
 		}
 		github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
-		github.apply("approve", approve)
+		github.approve()
 		if len(github.answered) != 1 || github.answered[0] != record.MergeStateBlocked {
 			t.Fatalf("GitHub answered %v, want the one read the approval asked for, answered blocked", github.answered)
 		}
@@ -187,7 +190,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("GitHub holds a review request open on a blocked head whose runs concluded", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.requested = 1
-		github.apply("approve", approve)
+		github.approve()
 		if got := issuePhase(t, pool); got != phase.Reviewing {
 			t.Fatalf("LEGION-208 is in %s, want reviewing: a review GitHub asked for is not given yet", got)
 		}
@@ -224,7 +227,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
-		if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
+		if result := complete(t, pool, engine, "approve", reviewCompletion(t, pool, "LEGION-208", headOne, "pass")); result.Refusal != nil {
 			t.Fatalf("the approval was refused: %+v", result.Refusal)
 		}
 		if github.reads != 1 {
@@ -237,7 +240,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 
 	t.Run("GitHub answers unknown", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateUnknown)
-		github.apply("approve", approve)
+		github.approve()
 		waits(t, pool, "GitHub is still computing the merge state")
 		github.state = record.MergeStateBlocked
 		github.read()
@@ -251,7 +254,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a check re-run on the head the settlement already concluded", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.checks = record.HeadChecksRunning
-		github.apply("approve", approve)
+		github.approve()
 		waits(t, pool, "GitHub's rollup says a check of the head runs again")
 		github.checks = record.HeadChecksConcluded
 		github.read()
@@ -266,7 +269,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("GitHub answers blocked before it computed whether the head merges", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks = record.MergeabilityUnknown, record.HeadChecksUnread
-		github.apply("approve", approve)
+		github.approve()
 		waits(t, pool, "GitHub has not said the head merges, on a first read")
 		github.read()
 		waits(t, pool, "a second null read a minute after the first is below the floor")
@@ -299,7 +302,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a climb's null reads 30 seconds apart after a push to the base", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateUnknown)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, 30*time.Second
-		github.apply("approve", approve)
+		github.approve()
 		github.read()
 		github.read()
 		waits(t, pool, "three null reads within a minute are GitHub's recompute")
@@ -314,7 +317,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a null mergeable whose next reads fail is told at the time bound", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks = record.MergeabilityUnknown, record.HeadChecksUnread
-		github.apply("approve", approve)
+		github.approve()
 		first := github.at
 		unread := intake.PullRequestMergeStateUnread{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
 		clockReads(github.engine, first.Add(classify.NullMergeableTellAfter-time.Second))
@@ -351,7 +354,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
-			if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
+			if result := complete(t, pool, engine, "approve", reviewCompletion(t, pool, "LEGION-208", headOne, "pass")); result.Refusal != nil {
 				t.Fatalf("the approval was refused: %+v", result.Refusal)
 			}
 			waits(t, pool, "no read of this release has counted the review requests or read the rollup")
@@ -368,7 +371,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("null reads alternating blocked and unknown", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
-		github.apply("approve", approve)
+		github.approve()
 		waits(t, pool, "one null read, beside blocked")
 		github.state = record.MergeStateUnknown
 		github.read()
@@ -391,7 +394,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("null reads beside unknown alone", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateUnknown)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
-		github.apply("approve", approve)
+		github.approve()
 		waits(t, pool, "one null read, beside unknown")
 		github.read()
 		told := reviewStuckNotices(t, pool)
@@ -408,7 +411,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("findings of one head that take turns are each told once", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
-		github.apply("approve", approve)
+		github.approve()
 		github.read()
 		if told := reviewStuckNotices(t, pool); len(told) != 1 {
 			t.Fatalf("review-stuck notices %+v, want the one of the null mergeable", told)
@@ -437,7 +440,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("behind, a null mergeable, then behind again", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBehind)
 		github.step = classify.NullMergeableFloor
-		github.apply("approve", approve)
+		github.approve()
 		if told := reviewStuckNotices(t, pool); len(told) != 1 {
 			t.Fatalf("review-stuck notices %+v, want the one of behind", told)
 		}
@@ -461,7 +464,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a decision an earlier release marked keeps its finding", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBehind)
 		github.step = classify.NullMergeableFloor
-		github.apply("approve", approve)
+		github.approve()
 		if told := reviewStuckNotices(t, pool); len(told) != 1 {
 			t.Fatalf("review-stuck notices %+v, want the one of behind", told)
 		}
@@ -493,7 +496,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a review request withdrawn", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.requested = 1
-		github.apply("approve", approve)
+		github.approve()
 		if got := issuePhase(t, pool); got != phase.Reviewing {
 			t.Fatalf("LEGION-208 is in %s, want reviewing while a review is asked for", got)
 		}
@@ -518,7 +521,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
 			CheckedHead: headEarlier, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headEarlier, Conclusion: record.RunSucceeded}}})
 		github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
-		github.apply("approve", approve)
+		github.approve()
 		if len(github.answered) != 1 {
 			t.Fatalf("GitHub answered %v, want the one read the approval asked for", github.answered)
 		}
@@ -535,7 +538,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	for _, state := range []record.MergeState{record.MergeStateBehind, record.MergeStateDraft} {
 		t.Run("GitHub answers "+string(state), func(t *testing.T) {
 			pool, github := rig(t, state)
-			github.apply("approve", approve)
+			github.approve()
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("LEGION-208 is in %s, want reviewing: GitHub will not merge a head it answers %s", got, state)
 			}

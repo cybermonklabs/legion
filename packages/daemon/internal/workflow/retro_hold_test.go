@@ -528,15 +528,7 @@ func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 	}
 }
 
-// The reviewer's own report can land after its approval moved a parent with no acceptance step
-// into its hold before the retro. It is the first report of the run the approval ended, so it is
-// taken as such a report is wherever else the issue stands (the workflow core's leftItsPhase): on the reviewer's own
-// row and on its ended step's record, moving nothing, and the parent stays held for its child.
-// The control is the same reviewer's second report, of a run whose report already stands, which
-// is refused HANDOFF_NOT_CURRENT_PHASE as it is in every other phase. Before, a parent held for
-// its children stood where no role works, and the first report was refused too, so its handoff
-// never reached the step's record.
-func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *testing.T) {
+func TestAReviewersCompletionHoldsAParentForItsChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := loggedEngine()
@@ -549,35 +541,30 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	// The review event approves the round before the reviewer reports: its row has no report yet.
+	apply := applyFacts(t, pool, engine)
 	task := taskOf(t, pool, engine, root.Key)
 	run := taskRoleRun(t, pool, engine, root.Key, task.Task, claim.RoleReviewer)
 	pr := recordedPR(t, pool, root.Key)
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded},
-		intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: run.Ref.Starts(), State: "approved",
-			CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: engine.cfg.ReviewAppLogin, SubmittedAt: engine.now(),
-			Body: "approved", Submitted: submittedAt(reviewClaim, pr.HeadSHA, run.Entry.Entry)})
+	mustTake(t, "merge state", apply("merge-state", intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded}))
+	mustTake(t, "GitHub approval", apply("github-approval", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: run.Ref.Starts(),
+		State: "approved", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: engine.cfg.ReviewAppLogin,
+		Submitted: submittedAt(run.Claim, pr.HeadSHA, run.Entry.Entry)}))
+	assertPhase(t, pool, phase.Reviewing)
+	finishRetroWalkAncestry(t, pool, engine, root.Key, task.Task)
+	report := reviewCompletionOfRun(root.Key, run, pr.HeadSHA, "pass")
+	report.HandoffRecord = "review-parent"
+	mustTake(t, "the reviewer's approval", complete(t, pool, engine, "reviewer-approval", report))
 	finishRetroWalkAncestry(t, pool, engine, root.Key, task.Task)
 	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
 		t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
 	}
-	report := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "approved",
-		Commit: "c0ffee", HandoffRecord: "review-late", HandoffVersion: 1}
-
-	if result := complete(t, pool, engine, "the reviewer's report", report); result.Refusal != nil {
-		t.Fatalf("the reviewer's report after its approval held %s was refused %+v, want it taken", root.Key, result.Refusal)
-	}
-	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); !row.Completed() || row.HandoffRecord != "review-late" {
-		t.Fatalf("the reviewer's row = %+v, want its report recorded, naming review-late", row)
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); !row.Completed() || row.HandoffRecord != "review-parent" {
+		t.Fatalf("the reviewer's row = %+v, want its report recorded, naming review-parent", row)
 	}
 	writes := stepWrites(t, pool, root.Key)
-	if last := writes[len(writes)-1]; last.Role != "reviewer" || last.Report == nil || *last.Report != "review-late" {
-		t.Fatalf("the last step record write = %+v, want the reviewer's ended step reporting review-late", last)
-	}
-	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
-		t.Fatalf("%s after the reviewer's report stands in %s with hold %+v, want it still held from retro for its children", root.Key, held.Phase, held.Hold)
+	if last := writes[len(writes)-1]; last.Role != "reviewer" || last.Report == nil || *last.Report != "review-parent" {
+		t.Fatalf("the last step record write = %+v, want the reviewer's ended step reporting review-parent", last)
 	}
 
 	again := report

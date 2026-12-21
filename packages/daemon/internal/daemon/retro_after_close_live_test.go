@@ -1763,11 +1763,7 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			r.complete(key, tree, claim.RoleTester, "test", testCompletion(pull.Head.SHA))
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
-			reviewer := r.registerTask(key, tree, claim.RoleReviewer)
-			if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != stepRecordsHead {
-				r.fail("the daemon posted %s's reviewer's approval at %s, want %s", key, submitted.Head, stepRecordsHead)
-			}
-			reviewer.endTurn()
+			r.complete(key, tree, claim.RoleReviewer, "review", reviewCompletion("approve", stepRecordsHead))
 		}},
 		{phase.Accepting, phase.Retro, func() { r.signOff(key) }},
 	} {

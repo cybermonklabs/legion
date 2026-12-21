@@ -80,7 +80,7 @@ func (w *linkedWalk) toMerging() {
 	w.plan()
 	w.implement()
 	w.test()
-	w.review("APPROVED", phase.Accepting)
+	w.review("approve", phase.Accepting)
 	w.accept()
 	w.retro()
 }

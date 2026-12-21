@@ -3458,23 +3458,22 @@ export function legionHandoffReportRules(
  * names no head, when the commit its task's working copy stands on (`@-`, in the directory the
  * task's `Working copy:` line names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own
  * branch) is not on its task's branch at origin (`legion/<issue>@origin` for that task), and when
- * the report's head is not that pushed `@-`; a report naming no head leaves the planner's, the
- * tester's and the reviewer's completion without one. Retro and every completion of a phase its
- * role does not work report the commit the workspace stands on instead, the merger's reports the
- * head the merger merged, and a check report or a report of the retro after a close carries
- * neither commit nor report (nothing was pushed), so both are optional here, and the daemon
- * requires each where it applies. A named check report with either of these phase fields is
- * refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * the report's head is not that pushed `@-`. A planner or tester can finish without a commit.
+ * A review verdict requires the reviewed commit (`VERDICT_COMMIT_REQUIRED`). Retro and completions
+ * of phases the role does not work name the commit the workspace stands on. The merger names
+ * the commit it merged. A check report or a retro report after close carries no commit or report
+ * (`CHECK_PHASE_FIELDS_UNEXPECTED` for a named check).
  * The daemon refuses the implementer's completion of implementing, and records nothing, when the
  * open pull request on its task's branch is against another branch than the task's base, for a
  * task whose base is a need's branch or its join branch (`HANDOFF_PULL_REQUEST_BASE`, entry
  * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
  * are held to no base.
- * `verdict` is `pass`
- * or `fail` for the completion of the tester and of a role of the deployment or of the issue's
- * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * A review step sends `approve` or `changes` (`REVIEWER_VERDICT_REQUIRED`), and only the claim
+ * running that step can send it (`VERDICT_CALLER_FORBIDDEN`). A registered older plugin may
+ * send `pass` for `approve` or `fail` for `changes`. The tester and nonreview custom roles send
+ * `pass` or `fail` (`STEP_VERDICT_REQUIRED` for custom roles). A check report sends `pass`,
+ * `pending` or `fail` (`CHECK_VERDICT_REQUIRED`). Other phase completions send the empty string.
+ * `wakeAt` is the check report's alone: when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
@@ -3492,7 +3491,7 @@ export function legionHandoffReportRules(
  * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
  * (`PLAN_RATING_REQUIRED`). `returnTo` (contract 219) is the step a step that failed names for its
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
- * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
+ * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail` or `changes`
  * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
  * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
  * report of the retro after a close is a completion of a `done` issue with that rating and the
@@ -3535,9 +3534,11 @@ export const LegionHandoffCompleteRequest = z
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
     { message: "planRating and planReason appear together" }
   )
-  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
-    message: "returnTo is carried only by a completion with the verdict fail",
-  })
+  .refine(
+    (request) =>
+      request.returnTo === undefined || request.verdict === "fail" || request.verdict === "changes",
+    { message: "returnTo is carried only by a completion with the verdict fail or changes" }
+  )
   .refine(
     (request) =>
       request.checkOpenedAt === undefined ||

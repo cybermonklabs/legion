@@ -56,9 +56,9 @@ var closers = map[string]closer{
 		event: "the next reviewer report (workflow.NewReport)",
 		entry: "workflowcore.Completion applies the report through the runner",
 		liveAfter: func(t *testing.T) int {
-			r, report := roundRig(t)
-			first := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:")
-			r.apply(first.Key, workflow.NewReport(0, first))
+			r, completion := reviewingRig(t, nil)
+			const first = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+			applyReviewCompletion(r, first, completion(first))
 			id := roundEntry(t, r).ID
 			liveEpisode := func() int {
 				return r.count(`select count(*) from core_live_obligations
@@ -68,8 +68,8 @@ var closers = map[string]closer{
 			if live := liveEpisode(); live != 1 {
 				t.Fatalf("the first review report left %d live rows for %+v, want 1", live, id)
 			}
-			again := report("handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:again")
-			r.apply(again.Key, workflow.NewReport(0, again))
+			const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:again"
+			applyReviewCompletion(r, again, completion(again))
 			return liveEpisode()
 		},
 	},

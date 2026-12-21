@@ -106,9 +106,6 @@ type workflowRuntime struct {
 	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
 	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
 	roleApps appauth.RoleApps
-	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
-	// (tokenRefused).
-	forget          appauth.Forgetter
 	grants          *credential.Grants
 	projectID       string
 	dispatchProject string
@@ -411,20 +408,10 @@ type workflowRuntime struct {
 	launchedMu    sync.Mutex
 	launched      map[string]ghbranch.Repository
 	workspaceHeld func(issue string, repo ghrepo.Repository) bool
-	// reviewAppLogin is the review App's bot login from its boot lease, as the engine holds it: a
-	// review it submits decides a round by that login and the reviewer's recorded session
-	// (the workflow core's reviewOn), so reviewerCanWrite asks GitHub nothing about it.
+	// reviewAppLogin is the boot lease's bot login, for attributing pushes made by the review App.
 	reviewAppLogin string
 	// oneApp is github_apps.one_app_for_both_roles.
 	oneApp bool
-	// permissions holds, by repository and login, until when reviewerCanWrite's read of GitHub
-	// stands as no write access; permissionTTL is how long one stands, zero, in production, being
-	// reviewPermissionTTL, and a test shortens it. limitedUntil is when GitHub's last rate limit
-	// stops asking to be left alone: while it stands, no read is made.
-	permissionsMu sync.Mutex
-	permissions   map[permissionKey]time.Time
-	permissionTTL time.Duration
-	limitedUntil  time.Time
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
@@ -603,15 +590,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	logins, ok := tokens.(appauth.Logins)
 	if !ok {
-		return nil, fmt.Errorf("the GitHub App token source answers no App login, which the workflow judges pushes and reviews by")
-	}
-	forget, ok := tokens.(appauth.Forgetter)
-	if !ok {
-		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
+		return nil, fmt.Errorf("the GitHub App token source answers no App login for push attribution")
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
+		tokens: tokens, apps: tokens, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
@@ -682,7 +665,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
-	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch

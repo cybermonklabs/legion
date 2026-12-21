@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -25,10 +24,6 @@ type CoreEvents interface {
 	// before the event, so the core sees the move. cause names the observation; use
 	// the core's Cause constants where it reads the cause by name. at is the source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error
-	// Review applies the core's widened pull_request event of a review of pr (cause review, INFRA-3570
-	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it
-	// (LEGION's Q5). The core alone judges who decides, of which run, and what.
-	Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review coreworkflow.Review) error
 	// StuckReason is the core's reason the review round of task of issue stands stuck, as the
 	// record holds it now, "" for none (workflow.StuckReason). It applies no event.
 	StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error)

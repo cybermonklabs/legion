@@ -9,9 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -138,9 +136,8 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	}
 }
 
-// A pull request GitHub reopens is the same pull request: it keeps its newest review, which
-// orders every review it will have, and takes the head the reopen names - commits pushed while it
-// was closed reach no synchronize, so the reopen is the only fact that carries them.
+// Reopening a stored pre-cutover pull request keeps its legacy review order and takes the
+// new head, even though GitHub sent no synchronize while the pull request was closed.
 func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -266,7 +263,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	}
 
 	js := testJetStream(t)
-	stop := startConsume(t, js, pool, engine, nil)
+	stop := startConsume(t, js, pool, engine)
 	defer stop()
 	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.version", "../intake/testdata/dispatch/artifact-version.json")
 	testwait.Eventually(t, "captured version closes gate", func() bool {
@@ -280,46 +277,42 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	})
 }
 
-// The captured review's author, `reviewer`, is not the review App, so the approval decides the round
-// only because GitHub gives that account write access to the repository, which the consumer reads
-// before the fact reaches the engine: the review's whole path, decode, permission read and apply,
-// runs through the real consumer.
-func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
+func TestCapturedApprovedReviewPromptsAReadWithoutDecidingTheRound(t *testing.T) {
 	t.Parallel()
+	const key, head = "LEGION-208", "head-captured"
 	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "captured review", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	// The base requires no check, so the head's settlement gives no verdict, and an approval waits on none.
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", CheckedHead: "head-captured", Failing: []string{}})
-	// The reviewer completed at the head the captured review approves, so a person's approval of it
-	// ends the round (reviewRound).
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head-captured"})
-	var mu sync.Mutex
-	var asked []string
-	writers := func(_ context.Context, review intake.PullRequestReview) (bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		asked = append(asked, review.Repo+" "+review.Author)
-		return review.Repo == "sjawhar/legion" && review.Author == "reviewer", nil
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	seedReviewOf(t, pool, head, "green")
+	apply := applyFacts(t, pool, engine)
+	mergeState := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateUnknown}
+	mustTake(t, "GitHub is still computing mergeability", apply("unknown", mergeState))
+	report := reviewCompletion(t, pool, key, head, "pass")
+	mustTake(t, "the reviewer's approval", apply("approve", report))
+	assertPhase(t, pool, phase.Reviewing)
+	before := reviewerRow(t, pool)
+	if before.Decision == nil || before.Decision.State != "approved" || before.Decision.Head != head {
+		t.Fatalf("the completion did not approve the captured head: %+v", before)
 	}
+
+	reads := make(chan PullRequestKey, 1)
+	engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads <- pr }
 	js := testJetStream(t)
-	stop := startConsume(t, js, pool, testEngine(config.DesignGateRootIssues, nil), writers)
-	defer stop()
+	defer startConsume(t, js, pool, engine)()
 	publishCaptured(t, js, "notifications.github.sjawhar.legion.pr.42.review", "../intake/testdata/github/review.json")
-	testwait.Eventually(t, "captured approval reaches accepting", func() bool {
-		var gotPhase, status string
-		if err := pool.QueryRow(ctx, "select phase, status from issues where key = $1", "LEGION-208").Scan(&gotPhase, &status); err != nil {
-			return false
-		}
-		return gotPhase == string(phase.Accepting) && status == "needs_review"
-	})
-	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
-	assertOutboxKinds(t, pool, []string{"notice", "notice"})
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
-		t.Fatalf("the consumer asked GitHub about %v, want %v", asked, want)
+	if got, want := testwait.Receive(t, "merge state read after the captured review", reads), (PullRequestKey{Repo: "sjawhar/legion", Number: 42}); got != want {
+		t.Fatalf("the captured review requested a read of %+v, want %+v", got, want)
 	}
+	assertPhase(t, pool, phase.Reviewing)
+	if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != head || row.Decision.Person ||
+		row.Decision.Review != 0 || row.HandoffRecord != report.HandoffRecord {
+		t.Fatalf("the captured review replaced the reviewer's own decision: %+v", row)
+	}
+
+	mergeState.MergeState = record.MergeStateClean
+	mustTake(t, "the independent merge-state answer", apply("clean", mergeState))
+	assertPhase(t, pool, phase.Accepting)
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 }
 
 // The architect learns what a phase produced from its phase-finished notice: the worker's own
@@ -535,16 +528,12 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},
 		{
-			name: "approved review", current: phase.Reviewing, role: claim.RoleReviewer,
+			name: "reviewer approval completion", current: phase.Reviewing,
 			setup: func(t *testing.T, pool *pgxpool.Pool) {
-				// The reviewer has completed its round, so GitHub's approval on a green head is the
-				// review's second half and ends it.
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "claim", HandoffRecord: "review-1", HandoffVersion: 1})
-				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
+				seedReviewHead(t, pool, headOne, "green")
 			},
-			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+			fact: func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
+				return reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
 			},
 			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
 			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
@@ -790,8 +779,6 @@ func seedRecord(t *testing.T, pool *pgxpool.Pool, put func(pgx.Tx) error) {
 	}
 }
 
-// testReviewApp is the review App's bot login the test engines configure: a review it submits
-// decides a round.
 const testReviewApp = "legion-reviewer[bot]"
 
 // testEngine is the engine the workflow tests drive, under the design gate policy given and
@@ -856,14 +843,11 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 	return js
 }
 
-// startConsume runs the consumers on js, applying through engine, with permission as the
-// consumer's ReviewPermission (nil reads none), reading each Dispatch fact back from the captured
-// events (capturedDispatchEvent).
-func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
+func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine) func() {
 	t.Helper()
 	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
-		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
+		Logger: slog.Default(), ReadDispatchEvent: capturedDispatchEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),
 	})
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,6 +26,7 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 	for _, tc := range []struct {
 		name, decisionHead string
 		newWork            bool
+		voteOnly           bool
 		want               record.Approval
 		reruns             []int64
 		role               claim.Role
@@ -32,6 +34,8 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 		{name: "forward_from_the_approved_head", decisionHead: before,
 			want: record.Approval{Yes: true, Head: before, MergerTold: "merge@" + after}},
 		{name: "forward_with_only_the_destination_approved", decisionHead: after,
+			want: record.Approval{ResetWhy: "no recorded approval names the prior head", MergerTold: "hold@" + after}, reruns: []int64{4}, role: claim.RoleReviewer},
+		{name: "forward_with_only_a_github_vote_at_the_prior_head", decisionHead: before, voteOnly: true,
 			want: record.Approval{ResetWhy: "no recorded approval names the prior head", MergerTold: "hold@" + after}, reruns: []int64{4}, role: claim.RoleReviewer},
 		{name: "new_work_from_the_approved_head", decisionHead: before, newWork: true,
 			want: record.Approval{ResetWhy: "the head changed without a forward merge of main", MergerTold: "hold@" + after}, reruns: []int64{3, 4}, role: claim.RoleTester},
@@ -42,9 +46,17 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 			r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: before, Base: "main"})
 			records := record.NewStore()
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", StepPlace: 4,
+				const body = `{"review":"approved"}`
+				row := record.PhaseRow{Issue: issueKey, StepTask: "default", StepPlace: 4,
 					Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer",
-					Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: tc.decisionHead}})
+					Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: tc.decisionHead, Body: body, Entry: 1}}
+				if tc.voteOnly {
+					row.Decision.Review = 11
+				} else {
+					row.HandoffCommit, row.Verdict, row.CompletedAt = tc.decisionHead, workflow.VerdictPass, r.clock.Now().Add(-time.Second)
+					row.HandoffReport, row.HandoffRecord, row.HandoffVersion, row.HandoffSession = body, "rec-review", 1, "ses-reviewer"
+				}
+				return records.PutPhase(ctx, tx, row)
 			})
 			applyRoundLoadFact(r, "synchronize", intake.PullRequestSynchronized{Repo: repo, Number: 42,
 				Before: before, HeadSHA: after, Base: "main", UpdatedAt: r.clock.Now(),
@@ -84,42 +96,76 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 	}
 }
 
-func TestARetryOfALinkedOnlyStuckRoundTellsTheReviewerWhy(t *testing.T) {
+func TestARetryOfAReviewRoundReadsOnlyItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
-	const repo, head = "sjawhar/legion", "c3"
-	r := newRig(t, phase.Reviewing, nil)
-	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
-	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "docs-fix", State: record.PullRequestOpen, HeadSHA: head})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: repo, Number: 43}})
-	})
-	reviewer := runOf(t, r.load(workflow.Event{}), workflow.Reviewer)
-	const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:"
-	event := workflow.NewReport(0, workflow.Report{Key: key, Claim: reviewer.Claim, Role: workflow.Reviewer, Task: "default",
-		Generation: 7, Serving: 7, Entry: 1, Commit: head, Body: `{"head":"c3"}`, Record: "rec-" + key, Version: 1, Session: "ses-reviewer"})
-	before := r.load(event)
-	if before.PullRequest.Number != 0 || len(before.Linked) != 1 || before.Linked[0].Number != 43 {
-		t.Fatalf("round loaded own PR %+v and links %+v; want only linked PR #43", before.PullRequest, before.Linked)
-	}
-	r.apply(key, event)
-	var reason string
-	for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
-		if notice.Kind == "review-stuck" {
-			reason = notice.Reason
-		}
-	}
-	if !strings.Contains(reason, repo+"#43") {
-		t.Fatalf("the completed round's stuck notice = %q, want it to name the linked PR #43", reason)
-	}
-	r.clock.Advance(time.Second)
-	applyRoundLoadFact(r, "fail-reviewer", intake.ClaimFailed{Issue: issueKey, Role: claim.RoleReviewer})
-	applyRoundLoadFact(r, "retry-reviewer", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.RetryDecision})
-	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleReviewer ||
-		starts[0].Phase != phase.Reviewing || !strings.Contains(starts[0].Task, reason) {
-		t.Fatalf("retry starts = %+v, want one reviewer in reviewing told %q", starts, reason)
-	}
-	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, issueKey); n != 1 {
-		t.Errorf("owner's review-stuck notices = %d, want only the completion's notice", n)
+	const repo, key = "sjawhar/legion", "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+	const linkRejection = "fix only the linked pull request"
+	for _, tc := range []struct {
+		name string
+		own  *record.PullRequest
+	}{
+		{name: "linked pull request alone"},
+		{name: "own pull request waiting on GitHub", own: &record.PullRequest{
+			Number: 42, State: record.PullRequestOpen, HeadSHA: "c3", Base: "main", MergeState: record.MergeStateBehind,
+			Mergeability: record.MergeabilityMergeable, CheckedHead: "c3",
+			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: "c3", Conclusion: record.RunSucceeded}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, completion := reviewingRig(t, tc.own)
+			r.seedPullRequest(record.PullRequest{Number: 43, Branch: "docs-fix", State: record.PullRequestOpen, HeadSHA: "linked-head",
+				ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "linked-head", Body: linkRejection, Review: 11}})
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: repo, Number: 43}})
+			})
+			fact := completion(key)
+			before := r.load(workflow.NewReport(0, workflowcore.ReportOf(key, fact)))
+			var ownNumber int64
+			if tc.own != nil {
+				ownNumber = 42
+			}
+			if before.PullRequest.Number != ownNumber || len(before.Linked) != 1 || before.Linked[0].Number != 43 ||
+				before.Linked[0].Decision.State != workflow.DecisionChangesRequested {
+				t.Fatalf("round loaded own pull request %+v and links %+v, want own number %d and the rejection on link #43",
+					before.PullRequest, before.Linked, ownNumber)
+			}
+			if tc.own != nil && (before.PullRequest.MergeState != string(record.MergeStateBehind) || before.PullRequest.Checks == "") {
+				t.Fatalf("round loaded pull request #42 with merge state %q and check summary %q, want behind with a check from c3",
+					before.PullRequest.MergeState, before.PullRequest.Checks)
+			}
+			applyReviewCompletion(r, key, fact)
+
+			wantNotices := 0
+			var reason string
+			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
+				if notice.Kind == "review-stuck" {
+					reason = notice.Reason
+				}
+			}
+			if tc.own == nil {
+				roundEntry(t, r)
+				if reason != "" {
+					t.Fatalf("the linked-only round told the owner it was stuck: %q", reason)
+				}
+			} else {
+				wantNotices = 1
+				if !strings.Contains(reason, repo+"#42") || strings.Contains(reason, repo+"#43") {
+					t.Fatalf("the completed round's stuck notice = %q, want it to name only its own pull request #42", reason)
+				}
+			}
+			r.clock.Advance(time.Second)
+			applyRoundLoadFact(r, "fail-reviewer", intake.ClaimFailed{Issue: issueKey, Role: claim.RoleReviewer})
+			applyRoundLoadFact(r, "retry-reviewer", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.RetryDecision})
+			starts := r.starts()
+			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Phase != phase.Reviewing ||
+				(reason != "" && !strings.Contains(starts[0].Task, reason)) || strings.Contains(starts[0].Task, linkRejection) {
+				t.Fatalf("retry starts = %+v, want one reviewer in reviewing with only its own stuck reason %q", starts, reason)
+			}
+			if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, issueKey); n != wantNotices {
+				t.Errorf("owner's review-stuck notices = %d, want %d; retry must send none", n, wantNotices)
+			}
+		})
 	}
 }
 

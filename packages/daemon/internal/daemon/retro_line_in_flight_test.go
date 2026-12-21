@@ -141,7 +141,7 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 	}
 	r.implement()
 	r.test()
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	merger := r.tokenOf(issue, claim.RoleMerger)
 	launched := len(launchesOf(r.rt, merger))
 	r.accept()

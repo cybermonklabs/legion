@@ -126,12 +126,8 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	takeStart(t, h, reviewer.token, "LEGION-208", claim.RoleReviewer)
 	reviewer.owes(t, "the reviewing phase of LEGION-208")
 
-	// The reviewer completes and no review has decided its round, so the issue stays in
-	// reviewing, the reviewer's phase: its row records the completion the workflow took, and that
-	// is what says the work is done.
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed",
-		Report: reviewer.report("review", 1)}))
-	assertIssuePhase(t, h, phase.Reviewing)
+	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
+	assertIssuePhase(t, h, phase.Accepting)
 	reviewer.owesNothing(t)
 }
 
@@ -201,15 +197,13 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// No review has decided the reviewer's round, so its completion leaves the issue in
-	// reviewing, the reviewer's own phase, and the row records that completion.
 	t.Run("completion recorded", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Reviewing)
+		assertIssuePhase(t, h, phase.Accepting)
 		reviewer.owesNothing(t)
 		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
@@ -402,19 +396,20 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 	})
 
-	// The reviewer's own request for changes ends its round before its completion lands: the
-	// issue goes back to implementing, and the completion that follows is recorded on the
-	// reviewer's row as the report of the phase it left.
-	t.Run("round ended by its own review", func(t *testing.T) {
+	t.Run("GitHub changes do not settle the reviewer's task", func(t *testing.T) {
 		h, engine := newOwedHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
 		reviewer.owes(t, "the reviewing phase of LEGION-208")
 		reviewersOwnReview(t, h, engine, reviewer, time.Now())
+		assertIssuePhase(t, h, phase.Reviewing)
+		reviewer.owes(t, "the reviewing phase of LEGION-208")
+		changed := completionOf(t, reviewer, "review", headSHA, 1)
+		changed.Verdict = "changes"
+		completion(t, h.complete(changed))
 		assertIssuePhase(t, h, phase.Implementing)
 		reviewer.owesNothing(t)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
 	})
 
 	// A finished planner's pod was released and woken: the wake's task names no phase, and it
@@ -444,19 +439,20 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
 	})
 
-	// The reviewer's completion of its review record version 1 is taken, its own review then
-	// asks for changes, and it writes version 2 after the issue went back to implementing.
-	t.Run("handoff record newer than the last completion", func(t *testing.T) {
-		h, engine := newOwedHarness(t)
+	t.Run("a changed review report is not owed again", func(t *testing.T) {
+		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-		reviewersOwnReview(t, h, engine, reviewer, time.Now().Add(time.Minute))
+		changed := func(report int) HandoffCompleteRequest {
+			req := completionOf(t, reviewer, "review", headSHA, report)
+			req.Verdict = "changes"
+			return req
+		}
+		completion(t, h.complete(changed(1)))
 		assertIssuePhase(t, h, phase.Implementing)
-		reviewer.report("review", 2)
 		reviewer.owesNothing(t)
-		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 2)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		refused(t, h.complete(changed(2)), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
 	})
 
 	// A finished planner ends a turn of work its architect asked for: a turn no task of the
@@ -701,14 +697,14 @@ func legacyMergeForwardAsked(t *testing.T, h *harness, in phase.Phase) {
 		Phase: in, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
 }
 
-// completionOf is c's completion of the phase whose handoff word is word, at commit, naming
-// version of that handoff, which c writes under its own session first; a tester's carries a pass.
-// Each call mints a grant of its own, as each handoff_complete of the legion tool does.
 func completionOf(t *testing.T, c liveClaim, word, commit string, version int) HandoffCompleteRequest {
 	t.Helper()
 	request := HandoffCompleteRequest{GrantID: c.grant(t), Summary: word + " done", Commit: commit,
 		Report: c.report(word, version)}
-	if word == "test" {
+	switch word {
+	case "review":
+		request.Verdict = "approve"
+	case "test":
 		request.Verdict = "pass"
 	}
 	return request

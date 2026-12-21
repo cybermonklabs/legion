@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -52,15 +51,9 @@ const (
 	consumerFetchBatch = 1
 )
 
-// boundedReadsPerFact is the most bounded reads one fact's handling makes, each of them bounded
-// at AckWait. A review makes two — whether its pull request is recorded (recordedPullRequest)
-// and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
-// one after another, so they add up rather than overlap. A Dispatch fact makes at most two
-// windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
-// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
-// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
-// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
-// hand there, so a read added here has to be named there by hand too.
+// A Dispatch delivery can read the event and then prepare its repository or artifact. The two
+// AckWait windows are sequential. A GitHub lifecycle fact can read a head comparison once.
+// Update the daemon's boot line if another fact needs more windows.
 const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -240,19 +233,6 @@ type ConsumerSpec struct {
 	// clock their lag and position reads are bounded on, so a test can move both by hand. Nil is
 	// clock.Real.
 	Clock Clock
-	// ReviewPermission answers whether review's author has write access or higher to its
-	// repository, which is what lets a review decide a review round
-	// (PullRequestReview.AuthorCanWrite). The workflow decides inside a transaction and performs no
-	// I/O, so the answer is read here, before the fact is applied, only for a review that decides
-	// (PullRequestReview.Decides) and has an author, and within AckWait, which bounds this one read
-	// and not the delivery (the delivery mechanism: HandlerLimit's comment above), and
-	// HandlerLimit is what ends a handling that never returns. The bound here is what keeps one
-	// slow GitHub answer from holding the fact. An author GitHub gives no write access is false;
-	// a lookup that fails is an error, and the message is retried, after the nak delay its
-	// delivery count earns (nakDelay) or the longer wait a RetryLater names, rather than applied
-	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
-	// review's AuthorCanWrite false, so only the review App's own reviews decide.
-	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
 	// ReadHeadCommits classifies pull request head moves outside their transaction, within AckWait.
 	// A GitHub comparison failure cannot delay recording an actual merge. Other lifecycle
 	// observations retry the comparison, then apply unread at exhaustion. An error reading
@@ -260,7 +240,7 @@ type ConsumerSpec struct {
 	ReadHeadCommits func(ctx context.Context, repo string, number int, to string) (*HeadCommits, error)
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within
-	// AckWait, which bounds this one preparation rather than the delivery (ReviewPermission), and
+	// AckWait, which bounds this preparation rather than the delivery, and
 	// returns the fact to apply: the workflow performs no I/O, and takes the repository
 	// and its default branch when it first records an issue, so a retained event's missing
 	// repository (ResolvedRepoMissing) is filled here. A failed preparation is retried after the
@@ -270,7 +250,7 @@ type ConsumerSpec struct {
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
 	// PrepareArtifact readies what the workflow reads of the issue a Dispatch review event is on
 	// (DispatchArtifact.Issue and StatusChangedSeq), before the fact is applied, within AckWait,
-	// which bounds this one preparation rather than the delivery (ReviewPermission), and returns
+	// which bounds this preparation rather than the delivery, and returns
 	// the fact to apply: the workflow performs no I/O, and decides from Dispatch's view of the issue
 	// and its event log whether a person's approval of a parked labelled root's primary document
 	// queues that root, so the view is read here, for a person's approval that is not a carried
@@ -1612,24 +1592,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		}
 		decoded = stored
 	}
-	// A review of a pull request the daemon does not record goes to its transaction with no read
-	// of GitHub, where it is kept for the path that records the pull request, which reads the pull
-	// request's reviews again then (kept.go); a recorded one reads its body and its author's
-	// permission first, as before. A message with no stream position cannot be kept, and a review
-	// of it is acknowledged with no transaction, as before. A checks settlement needs no read and
-	// is not looked up here: its transaction keeps it or applies it.
-	recorded, err := recordedPullRequest(work, spec, pool, decoded.Fact)
-	if err != nil {
-		return nakOutcome("read whether the pull request is recorded", "nak the pull request read", err)
-	}
-	if !recorded {
-		if _, keeps := streamMessageOf(work); !keeps {
-			log(slog.LevelDebug, "a review of a pull request the daemon does not record, with no stream position, is acknowledged without a fact transaction",
-				"event_id", decoded.EventID)
-			return ackOutcome()
-		}
-		work = context.WithValue(work, unresolvedReviewKey{}, true)
-	}
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
@@ -1640,13 +1602,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
 	}
 	decoded.Fact = prepared
-	if recorded {
-		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
-		if err != nil {
-			return nakOutcome("read the reviewer's repository permission", "nak the reviewer's permission read", err)
-		}
-		decoded.Fact = fact
-	}
 	fact, err := readHeadCommits(work, spec, decoded.Fact)
 	if err != nil {
 		outcome := nakOutcome("read the commits of the moved head", "nak the pull request's commit read", err)
@@ -1880,32 +1835,6 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 	return metadata.Consumer
 }
 
-// recordedPullRequest says whether the daemon records the pull request a review names
-// (PullRequestReview), by repository and number as the workflow looks it up
-// (record.PullRequestRecorded), and is true for every other fact. It asks under the name the fact
-// carries and then, when that finds nothing, under the other name of the pair that names it
-// (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request already open
-// when its repository was transferred is recorded under the name it moved from, while the fact
-// names the one it moved to. It is one read-only transaction per name within the one AckWait, made
-// before the review's GitHub read (resolveReviewPermission), so a review of a pull request the
-// daemon does not record costs no GitHub read: it is kept with none (kept.go), and the path that
-// records its pull request reads the pull request's reviews from GitHub. A pull request recorded
-// after this read and before the review's transaction is found there, and the review is applied
-// again on its next delivery, which reads it (errWaitForRecording).
-func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
-		return true, nil
-	}
-	repo, number := review.Repo, review.Number
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return ghrepo.Under(spec.Renames, repo, func(name string) (bool, error) {
-		return store.ReadOnly(read, pool, fmt.Sprintf("read whether %s#%d is recorded", name, number), func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return record.PullRequestRecorded(ctx, tx, name, number)
-		})
-	})
-}
 
 // prepareRepository runs ConsumerSpec.PrepareRepository for a Dispatch issue fact, within AckWait,
 // and is the fact to apply. Every other fact passes through untouched.
@@ -1931,22 +1860,6 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 	return spec.PrepareArtifact(read, artifact)
 }
 
-// resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission
-// (ResolveAuthorCanWrite), before the fact enters its transaction, within AckWait. Every other fact
-// passes through untouched.
-func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	review, err := ResolveAuthorCanWrite(read, review, spec.ReviewPermission)
-	if err != nil {
-		return nil, err
-	}
-	return review, nil
-}
 
 // HeadComparisonError means GitHub could not classify a known head move. It does not cover
 // reading the recorded head: a failure to read the daemon's own record must not be bypassed.
@@ -2002,23 +1915,6 @@ func readHeadCommits(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 	return fact, nil
 }
 
-// ResolveAuthorCanWrite fills review's AuthorCanWrite from permission, the daemon's reader of the
-// author's repository permission, for a webhook's review (resolveReviewPermission) and the daemon's
-// own read of a pull request's reviews alike, so the workflow core's reviewOn judges both on the same
-// answer. Only a review that decides (Decides) and names its author is looked up: a comment decides
-// nothing whoever writes it, so it costs no GitHub call. No reader (a test, or a daemon without one)
-// leaves AuthorCanWrite false. A failed read is returned with the review unchanged.
-func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
-	if permission == nil || review.Author == "" || !review.Decides() {
-		return review, nil
-	}
-	canWrite, err := permission(ctx, review)
-	if err != nil {
-		return review, err
-	}
-	review.AuthorCanWrite = canWrite
-	return review, nil
-}
 
 // nakResolve naks message, whose delivery delivered failed as outcome says, at the delay that
 // delivery earns (retryDelay: the doubled nak delay, or a longer RetryLater wait in outcome.err),

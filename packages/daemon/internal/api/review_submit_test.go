@@ -239,11 +239,7 @@ func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 	return row.Decision
 }
 
-// The reviewer's approval through submit_review decides its round with no Legion footer in its
-// body: the review App posts it at the head the record holds, and the daemon's record of the
-// submission names the reviewer's claim and session, that head and the entry the claim served, so
-// the round holds the approval of that head.
-func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
+func TestASubmittedApprovalRecordsAReceiptWithoutDecidingItsRound(t *testing.T) {
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 
@@ -259,10 +255,6 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	if body := fmt.Sprint(creates[0]["body"]); strings.Contains(body, "legion:") {
 		t.Fatalf("the review posted carries a footer: %q", body)
 	}
-	decision := reviewerDecision(t, h)
-	if decision == nil || decision.State != "approved" || decision.Head != headSHA {
-		t.Fatalf("the reviewer's round holds %+v, want the approval of %s", decision, headSHA)
-	}
 	var recorded map[string][]record.SubmittedReview
 	if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -275,6 +267,18 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 		got[0].Session != reviewer.session || got[0].Head != headSHA || got[0].Entry != roleEntry(t, h, "LEGION-208", claim.RoleReviewer) {
 		t.Fatalf("the daemon recorded %+v, want review %d of the reviewer's claim %s and session %s at %s and its entry", got, answer.ReviewID,
 			reviewer.token, reviewer.session, headSHA)
+	}
+	assertIssuePhase(t, h, phase.Reviewing)
+	if decision := reviewerDecision(t, h); decision != nil {
+		t.Fatalf("posting the review set the round's decision to %+v, want no decision before completion", decision)
+	}
+
+	completion(t, h.complete(HandoffCompleteRequest{
+		GrantID: reviewer.grant(t), Summary: "Approved after review.", Verdict: "approve", Commit: headSHA,
+		Report: reviewer.report("review", 1),
+	}))
+	if decision := reviewerDecision(t, h); decision == nil || decision.State != "approved" || decision.Head != headSHA {
+		t.Fatalf("completion left the reviewer's decision at %+v, want approved at %s", decision, headSHA)
 	}
 }
 
@@ -318,16 +322,25 @@ func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.
 	})
 }
 
-// The reviewer's request for changes through submit_review ends its round at once, as the
-// reviewer's own deciding review does: the issue goes back to implementing.
-func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
-	h, _, _ := newReviewHarness(t)
+func TestALegacyRequestForChangesPostsFindingsWithoutDecidingItsRound(t *testing.T) {
+	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 
-	submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes", "body": "The empty list is not covered.",
+	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes", "body": "The empty list is not covered.",
 		"comments": []map[string]any{{"path": "src/main.go", "line": 7, "side": "RIGHT", "body": "Cover the empty list here."}}}))
 
-	assertIssuePhase(t, h, phase.Implementing)
+	creates := github.creates()
+	if len(creates) != 1 || creates[0]["event"] != "COMMENT" || creates[0]["body"] != "The empty list is not covered." {
+		t.Fatalf("GitHub was asked to create %+v, want one COMMENT with the findings", creates)
+	}
+	want := []ReviewComment{{Path: "src/main.go", Line: 7, Side: "RIGHT", Body: "Cover the empty list here."}}
+	if got := github.comments[answer.ReviewID]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("GitHub received inline findings %+v, want %+v", got, want)
+	}
+	assertIssuePhase(t, h, phase.Reviewing)
+	if decision := reviewerDecision(t, h); decision != nil {
+		t.Fatalf("posting findings set the round's decision to %+v, want no decision before completion", decision)
+	}
 }
 
 // A review the review App submitted whose Legion footer names the reviewer's session, its head
@@ -348,10 +361,7 @@ func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	}
 }
 
-// A retry of a submission whose reply was lost posts no second review: once on the daemon's way
-// back (the daemon recorded the review, and answers the retry from that record), and once on
-// GitHub's (GitHub took the review and its answer never came, and the retry finds it among #42's
-// reviews). Each retry answers the one review, and the round holds it.
+// The pre-create list and receipt cover lost replies from both the daemon and GitHub.
 func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	t.Run("the daemon's reply lost", func(t *testing.T) {
 		h, _, github := newReviewHarness(t)
@@ -370,26 +380,34 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 			t.Fatalf("the retry answered %+v, want the first answer %+v", again, first)
 		}
 	})
-	t.Run("GitHub's reply lost", func(t *testing.T) {
-		h, _, github := newReviewHarness(t)
-		reviewer := inReview(t, h)
-		github.lose = true
-		request := map[string]any{"event": "request_changes", "body": "Rename the widget."}
+	for _, name := range []string{"GitHub's reply lost", "GitHub's reply lost before the event changed"} {
+		t.Run(name, func(t *testing.T) {
+			h, _, github := newReviewHarness(t)
+			reviewer := inReview(t, h)
+			github.lose = true
+			request := map[string]any{"event": "request_changes", "body": "Rename the widget.", "grantId": reviewer.grant(t)}
 
-		request["grantId"] = reviewer.grant(t)
-		refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
-		assertIssuePhase(t, h, phase.Reviewing)
-		request["grantId"] = reviewer.grant(t)
-		again := submitted(t, submitReview(h, request))
+			refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
+			assertIssuePhase(t, h, phase.Reviewing)
+			if name == "GitHub's reply lost before the event changed" {
+				first := github.reviews["42"][0]
+				github.reviews["42"][0] = json.RawMessage(strings.Replace(string(first), `"COMMENTED"`, `"CHANGES_REQUESTED"`, 1))
+			}
+			request["grantId"] = reviewer.grant(t)
+			again := submitted(t, submitReview(h, request))
 
-		if creates := github.creates(); len(creates) != 1 {
-			t.Fatalf("GitHub was asked for %d reviews, want 1", len(creates))
-		}
-		if again.ReviewID != 4201 || again.Head != headSHA {
-			t.Fatalf("the retry answered %+v, want the review GitHub took, 4201 at %s", again, headSHA)
-		}
-		assertIssuePhase(t, h, phase.Implementing)
-	})
+			if creates := github.creates(); len(creates) != 1 {
+				t.Fatalf("GitHub was asked for %d reviews, want 1", len(creates))
+			}
+			if again.ReviewID != 4201 || again.Head != headSHA {
+				t.Fatalf("the retry answered %+v, want the review GitHub took, 4201 at %s", again, headSHA)
+			}
+			assertIssuePhase(t, h, phase.Reviewing)
+			if decision := reviewerDecision(t, h); decision != nil {
+				t.Fatalf("retrying a posting set the round's decision to %+v", decision)
+			}
+		})
+	}
 }
 
 // A review submitted at the head the record held, whose pull request moved to another head before
@@ -627,7 +645,7 @@ func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 	}
 }
 
-func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.T) {
+func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.T) {
 	h, engine, _ := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -662,10 +680,6 @@ func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.
 	if _, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "side-review-before-recording", review, engine); err != nil {
 		t.Fatal(err)
 	}
-	var kept int
-	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from kept_pull_request_facts where number = 77`).Scan(&kept); err != nil || kept != 1 {
-		t.Fatalf("kept side reviews = %d, %v; want one before its pull request is recorded", kept, err)
-	}
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 77}})
 	})
@@ -680,9 +694,8 @@ func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.
 		if err != nil {
 			return err
 		}
-		if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "approved" || pr.ReviewDecision.Head != assignedSideHead ||
-			pr.ReviewSeen.ID != answer.ReviewID {
-			t.Fatalf("the side pull request after kept replay = %+v; want its submitted approval seen and decided", pr)
+		if pr == nil || pr.ReviewDecision != nil || pr.ReviewSeen.ID != 0 {
+			t.Fatalf("the side pull request after recording = %+v; want the pull request with no decision from its GitHub review", pr)
 		}
 		return nil
 	})
@@ -812,7 +825,7 @@ func TestARecordedSubmissionRetriesWithoutGitHub(t *testing.T) {
 	}
 }
 
-func TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions(t *testing.T) {
+func TestTwoReviewSubmissionsInOneSecondKeepSeparateReceipts(t *testing.T) {
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	github.at = time.Now().UTC().Truncate(time.Second)
@@ -821,5 +834,17 @@ func TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions(t *testing.T) {
 	if first.ReviewID == second.ReviewID || len(github.creates()) != 2 {
 		t.Fatalf("two reviews in one second = %+v, %+v; want distinct review IDs and two creates", first, second)
 	}
-	assertIssuePhase(t, h, phase.Implementing)
+	assertIssuePhase(t, h, phase.Reviewing)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		for _, posted := range []submittedAnswer{first, second} {
+			receipt, err := records.SubmittedReviewOf(ctx, tx, "acme/widgets", posted.ReviewID)
+			if err != nil {
+				return err
+			}
+			if receipt == nil || receipt.ReviewID != posted.ReviewID || receipt.Head != headSHA {
+				t.Fatalf("receipt for %+v = %+v, want its own GitHub id and head", posted, receipt)
+			}
+		}
+		return nil
+	})
 }

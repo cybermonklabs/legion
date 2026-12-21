@@ -124,11 +124,8 @@ type Project struct {
 	// role the file named when it opened keeps that role, and moving the key to off ends no
 	// check that is already open.
 	ProductionCheck claim.Role
-	// CommentReviews is `review_on_github: comment`: the project's reviewer submits a COMMENT on
-	// GitHub, which decides nothing, and its completion's verdict decides its round. False, which
-	// a file that names no key or names `approve` gives, is the reviewer's APPROVE or
-	// REQUEST_CHANGES deciding its round. The daemon composes the reviewer's and the merger's
-	// texts for it, and the workflow lets no review of the review App decide a round under it.
+	// CommentReviews tells the reviewer to post comments rather than approvals to GitHub.
+	// The review completion decides the workflow's review step in either mode.
 	CommentReviews bool
 	// DefaultSteps is `default_steps` as the file names it, nil when it names none. Every reader
 	// asks RunsByDefault, which resolves the unset field.
@@ -181,9 +178,6 @@ const (
 	ReviewOnGitHubApprove = "approve"
 	ReviewOnGitHubComment = "comment"
 )
-
-// reviewCommentWaits is why the loader refuses `review_on_github: comment` (readProject).
-const reviewCommentWaits = "the reviewer cannot yet send its verdict at its completion (INFRA-4192, task t-w-verdict), and at comment no review of the review App decides a round, so every round would stay undecided; write approve or remove the key"
 
 // GitHubApp is one App's configuration. Load resolves a configured private-key source into
 // PrivateKey; LoadForValidation preserves command and secret sources without executing them.
@@ -402,7 +396,7 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		switch {
 		case word == ReviewOnGitHubApprove:
 		case word == ReviewOnGitHubComment:
-			return Project{}, nil, fmt.Errorf("%s.review_on_github: comment is refused by this release: %s", key, reviewCommentWaits)
+			project.CommentReviews = true
 		case !keyShape(word):
 			return Project{}, nil, shapelessWord(lineOf(key+".review_on_github", review), ReviewOnGitHubApprove+" or "+ReviewOnGitHubComment)
 		default:

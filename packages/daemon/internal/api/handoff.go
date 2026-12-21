@@ -51,7 +51,8 @@ import (
 // the task's base is a need's branch or its join branch, the open pull request must be against
 // that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
 // was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail.
+// of pass or fail. A review step's claim reports approve or changes and the head it reviewed.
+// Owner acceptance uses sign_off instead.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -68,11 +69,8 @@ import (
 // A member written null reads as left out, since encoding/json decodes null into a pointer as nil;
 // the contract's LegionHandoffCompleteRequest, which the plugins' daemon client
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
-// plugin sends one. ReturnTo is the step of the issue's running task that a failed
-// step names as the one its task returns to, by its place in the task, 1 for its first: only
-// the completion of a tester or of a role of the deployment or of the issue's plan with the
-// verdict fail names one (returnToRefusal), and it is a pointer for
-// the reason PlanRating is, so a completion naming 0 is refused rather than read as naming none.
+// plugin sends one. ReturnTo names where a failed step's task returns, 1 for its first step.
+// Like PlanRating, it is a pointer so an explicit 0 is refused rather than read as naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
 	GrantID string `json:"grantId"`
@@ -343,30 +341,46 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// as every retry of a completion taken is. An issue of one task stands where it stands itself,
 	// which the refusal above has read.
 	finished := stands == phase.Done
-	// The stored run's role chooses the report rules, since a keyed claim can run another role's
-	// step. A role of the deployment or the issue's plan reports a commit and pass or fail and
-	// writes no handoff record; its type gives a built-in role's rules to no claim.
 	role := position.stepRole(grant.Role)
+	completing := position.roleEntry(role)
+	reviewRun := &position.run
+	if reviewRun.Ref.Kind() == "" {
+		reviewRun = &completing
+	}
 	deploymentRole := claim.IsDeploymentRole(role)
-	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
-		return
+	review := role == claim.RoleReviewer || deploymentRole && role != "acceptance" && plan.Type(reviewRun.Kept.Type) == plan.TypeReview
+	hasReviewRun := reviewRun.Ref.Kind() != ""
+	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
+	verdict := req.Verdict
+	if review && hasReviewRun && serving != 0 {
+		var refusal *intake.Refusal
+		verdict, refusal = reviewCompletionVerdict(req.Verdict, c.PluginContract)
+		if refusal != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return
+		}
+		if strings.TrimSpace(req.Commit) == "" {
+			s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_COMMIT_REQUIRED", "a review verdict must name the head you reviewed in commit; nothing was recorded")
+			return
+		}
+	} else if !review {
+		if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+			return
+		}
+		if role == claim.RoleTester && verdict != "pass" && verdict != "fail" {
+			s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
+			return
+		}
+		if deploymentRole && verdict != "pass" && verdict != "fail" {
+			s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
+			return
+		}
+		if role != claim.RoleTester && !deploymentRole && verdict != "" {
+			s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a review step, the tester or a role of the deployment or the issue's plan reports a verdict")
+			return
+		}
 	}
-	if role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
-		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
-		return
-	}
-	if deploymentRole && req.Verdict != "pass" && req.Verdict != "fail" {
-		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
-		return
-	}
-	if role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
-		return
-	}
-	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
-	// the deployment's or of the issue's plan's (returnToRefusal), refused here on every other
-	// completion before anything is read or recorded.
-	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
+	if refusal := returnToRefusal(req, verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -397,9 +411,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// generation. Such a completion, and one from a claim other than the one that works its step
 	// (stepClaim), which the core refuses HANDOFF_NOT_THE_STEPS_WORKER, moves no run: it reads
 	// nothing of GitHub and writes no handoff record (works).
-	completing := position.roleEntry(role)
-	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
-	works := serving != 0 && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
+	works := serving != 0 && (!review || hasReviewRun) && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
 	// A completion of a run that is over is refused here, before the fact is applied, so nothing is
 	// recorded under its key: the workflow core spends the key of its own refusal of a stale run,
 	// and the worker's retry at the same commit would be answered HANDOFF_ALREADY_RECORDED,
@@ -409,6 +421,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if serving != 0 && serving != issue.Generation {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
+	}
+	if review && hasReviewRun {
+		worker, ok := reviewRun.ClaimOf(s.project)
+		if !ok || worker != grant.Claim {
+			s.writeFailure(w, r, http.StatusForbidden, "VERDICT_CALLER_FORBIDDEN", "only the claim of the review step can report its verdict; nothing was recorded")
+			return
+		}
 	}
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
@@ -432,11 +451,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// may, is the workflow core's to judge (HANDOFF_REPORT_REQUIRED, HANDOFF_REPORT_UNEXPECTED); a
 	// report the daemon writes is held here to the form Dispatch stores (reportInvalid), before
 	// anything is written.
-	// MERGE-DECISION: api/handoff.go: main held the report rule in this route and made it
-	// join-aware (runsJoinedAt: a reviewer of tester+reviewer carries its report while its task
-	// stands in testing); the line moved the report rule into the workflow core, and the route checks
-	// only the report's form. The line's version is kept, runsJoinedAt goes with main's rule, and the
-	// core's report rule must take main's join case.
 	if of == "" {
 		of = stands
 	}
@@ -479,14 +493,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// key. The entry is part of it so that a phase entered again at the same commit takes a key of
 	// its own.
 	//
-	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
-	// task is in the key before it, so a new task at pass 0 takes no key an earlier task of the
-	// issue used, and two tasks' completions of one role and one pass take two keys.
+	// A review returning the work increments the task's pass count before the caller can retry.
+	// Key the receipt to the review run's place and start count so the retry finds its own report.
 	//
-	// The step a fail names its task's return to (returnTo) ends the key when the completion
-	// names one, for the reason the verdict is in it: the core spends its refusal of a step it may
-	// not name (RETURN_REFUSED), so the same fail naming another step must be a fact of its own. A
-	// completion naming none keeps the key it had before returnTo existed.
+	// A failed step's returnTo ends the key when it is present. The core can spend a refused
+	// return (RETURN_REFUSED), so replacing the target must not replay the refusal.
 	//
 	// Who completed is in the key by its role, and by its claim's agent where that is not the role
 	// (completionWho): two claims of one issue can hold one role (a second agent of the role runs its
@@ -501,12 +512,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
-	counted := fmt.Sprint(pass)
+	var counted string
+	if review {
+		counted = fmt.Sprintf("review-%d-%d", reviewRun.Ref.Position(), reviewRun.Ref.Starts())
+	} else {
+		counted = fmt.Sprint(pass)
+	}
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-		entry, req.Commit, req.Verdict)
+		entry, req.Commit, verdict)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -540,6 +556,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		refusal := finishedTaskCompletion(grant.Role, grant.Issue, position.task, position.taskState)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
+	}
+	if review && works {
+		given := reviewRun.Entry.GivenPull
+		pull := reviewRun.PullRequest
+		if given.Known && given.Number > 0 && (pull == nil || pull.Number != given.Number || !s.renames.Same(pull.Repo, given.Repo)) {
+			s.writeFailure(w, r, http.StatusConflict, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
+			return
+		}
 	}
 	var proof *intake.AttestationRead
 	githubUnread := false
@@ -575,7 +599,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// its rating leaves the key unspent, so the same completion, corrected, applies.
 	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
+		Summary: req.Summary, Verdict: verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
@@ -607,6 +631,24 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+// Use one verdict for the fact and receipt so a retry under the other spelling is not a new report.
+func reviewCompletionVerdict(verdict string, pluginContract int) (string, *intake.Refusal) {
+	switch verdict {
+	case "approve":
+		return "pass", nil
+	case "changes":
+		return "fail", nil
+	}
+	message := "a review step must report the verdict approve or changes; nothing was recorded"
+	if pluginContract > 0 && pluginContract < entryNumber(reviewerCompletionVerdictContract) {
+		if verdict == "pass" || verdict == "fail" {
+			return verdict, nil
+		}
+		message = "a review step must report the verdict pass (approve) or fail (changes) with your plugin; nothing was recorded"
+	}
+	return "", &intake.Refusal{Status: http.StatusBadRequest, Code: "REVIEWER_VERDICT_REQUIRED", Message: message}
 }
 
 // retryChangedCode is the code of a completion sent again under its key with another report than
@@ -710,17 +752,8 @@ func completionWho(grant credential.Grant) string {
 	return who
 }
 
-// returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
-// names none or names one it may. failsAStep is whether the completion fails a step (the verdict
-// fail of a tester or of a role of the deployment or of the issue's plan, the roles
-// VERDICT_ROLE_FORBIDDEN leaves a verdict to), and what names the completion in a refusal. Every
-// refusal is a 400 its caller
-// writes before anything is recorded, so the same completion sent again, corrected, is taken:
-//
-//   - INVALID_RETURN_TO: returnTo below 1, which names no step of a task.
-//   - RETURN_TO_NEEDS_FAIL: a completion that fails no step names returnTo: a pass, another role's
-//     completion, or a production check's report, which is no step. Dropping it unread would let
-//     an agent believe it had sent the task back.
+// Reject a return target on a report that does not send a task back. Ignoring the target would
+// let the caller believe the task returned there.
 func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *intake.Refusal {
 	switch {
 	case req.ReturnTo == nil:
@@ -728,8 +761,12 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 	case *req.ReturnTo < 1:
 		return intake.InvalidReturnTo(int64(*req.ReturnTo))
 	case !failsAStep:
+		word := "fail"
+		if req.Verdict == "approve" {
+			word = "changes"
+		}
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "RETURN_TO_NEEDS_FAIL", Message: fmt.Sprintf(
-			"%s names returnTo, and only the completion of a step that failed, with the verdict fail, names the step its task returns to: send it again without returnTo; nothing was recorded", what)}
+			"%s names returnTo, and only the completion of a step that failed, with the verdict %s, names the step its task returns to: send it again without returnTo; nothing was recorded", what, word)}
 	}
 	return nil
 }

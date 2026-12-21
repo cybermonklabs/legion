@@ -62,7 +62,7 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 		ctx = context.WithValue(ctx, priorHeadKey{}, before)
 	}
 	if cause == workflow.CauseDeferredReviewExpired && !pr.Linked {
-		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
+		ctx = context.WithValue(ctx, deferredReviewPullKey{}, &stored)
 	}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
 		Tells: tells, Cause: cause, NewWork: newWork}))); err != nil {
@@ -99,33 +99,8 @@ func priorHead(ctx context.Context) (string, bool) {
 	return head, ok
 }
 
-// reviewRoundPullKey carries the non-linked pull request observed by a review or an expired
-// review read. It can supply the round's own pull request when the task's run names none.
-type reviewRoundPullKey struct{}
-
-// Review applies the core's widened pull_request event of a review of pr under key to issue (cause
-// review, INFRA-3570 S3): review is the review as the engine decoded it, task the task of the
-// scope pr is read on. The event carries the row the record holds for pr (storedPullRequest), as
-// PullRequest's does. The core alone judges who decides, of which run, and what (LEGION's Q5). Its
-// source time is the engine's clock (Engine.Now); the review's own submission time rides in review.
-func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review workflow.Review) error {
-	stood, err := e.core.issue(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	stored, err := e.core.storedPullRequest(ctx, tx, pr)
-	if err != nil {
-		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
-	}
-	if !pr.Linked {
-		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
-	}
-	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, stored), Cause: workflow.CauseReview, Review: review}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event))); err != nil {
-		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
-	}
-	return nil
-}
+// deferredReviewPullKey supplies the observed pull request when the deferred review's run has none.
+type deferredReviewPullKey struct{}
 
 // StuckReason is the workflow core's reason the review round of task of issue stands stuck, on the
 // state the record holds now at the engine's clock (workflow.StuckReason), "" for none: the state as

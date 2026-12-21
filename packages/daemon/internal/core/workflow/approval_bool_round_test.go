@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func TestStepRoundObligation(t *testing.T) {
 
 func TestStepRoundObligationReopensBeforeClosing(t *testing.T) {
 	t.Parallel()
-	start := lastEffect(rCompleted(pull(nil)), 1)
+	start := lastEffect(rOpen(reviewing(ReviewDecision{}, PullRequest{}), 1), 1)
 	next, effects := Step(start, again("reviewer-2", 300))
 	wantOpen := core.Open{Kind: "round", Subject: rSubject, Episode: next.Tasks[0].Round, Owner: owner, WorkLimit: core.StartBound}
 	wantClose := core.Close{Kind: "round", Subject: rSubject, Episode: 1, Outcome: core.Answered}
@@ -122,22 +123,21 @@ func rCheck(t *testing.T, c rCase, got State, effects []Effect) {
 	}
 }
 
-// rOpen is s with task a's round obligation open at episode.
 func rOpen(s State, episode int64) State {
 	return with(s, func(s *State) { s.Tasks[0].Round = episode })
 }
 
-// rCompleted is task a at its review, the reviewer's completion at h2 taken with no decision, its
-// round obligation open at episode 1, its own pull request pr.
 func rCompleted(pr PullRequest) State {
-	return rOpen(with(reviewing(ReviewDecision{}, pr), func(s *State) { s.Rows[3] = reviewedRow("", "") }), 1)
+	return rOpen(with(reviewing(ReviewDecision{}, pr), func(s *State) {
+		s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
+	}), 1)
 }
 
-// rPerson is the pull_request event of alice's review of h2 in state, with write access.
-func rPerson(s State, state string) Event {
-	return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: s.PullRequest, Cause: CauseReview,
-		Review: Review{Repo: "o/r", Number: 7, ID: 31, State: state, Head: "h2", Author: "alice", CanWrite: true,
-			Submitted: 250, Body: "see the error path"}})
+func rMergeState(s State, state string) Event {
+	pr := s.PullRequest
+	pr.Pushes, pr.MergeState = nil, state
+	return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeState})
 }
 
 func rMoot(id core.EffectID, episode int64) Effect {
@@ -148,10 +148,6 @@ func rRead(id core.EffectID, repo string, number int64) Effect {
 	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: repo, Number: number}}
 }
 
-// rGap is task d, which attests at its review step (claim cReviewer) and needs task a, which passed at
-// h1. d runs at its review, waits for nothing, never joined a's head (JoinedInputs empty), and holds
-// the round obligation at episode round; its reviewer's row holds decision d. The settle rejoins d:
-// its inputs moved.
 func rGap(round int64, d ReviewDecision) State {
 	return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean},
@@ -166,10 +162,11 @@ func rGap(round int64, d ReviewDecision) State {
 		Rows: []Row{{Task: "d", Place: 1, Role: Reviewer, Decision: d}}}
 }
 
-// rGapReport is d's reviewer's completion at h1, a head its decision at h2 does not stand at.
 func rGapReport() Report {
-	return Report{Key: "reviewer-1", Claim: cReviewer, Role: Reviewer, Task: "d", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h1", Body: "{}", Record: "rec", Version: 1, Session: "s"}
+	r := reviewerCompletion(VerdictPass)
+	r.Key, r.Task, r.Commit, r.Body, r.Record, r.Session = "reviewer-1", "d", "h1", "{}", "rec", "s"
+	r.Summary = ""
+	return r
 }
 
 func rMootOf(id core.EffectID, task string, episode int64) Effect {
@@ -177,15 +174,11 @@ func rMootOf(id core.EffectID, task string, episode int64) Effect {
 		Episode: episode, By: core.NoLongerWanted}}
 }
 
-// rJoin is the rejoin of d at attempt 1 from its review step, its first attesting place.
 func rJoin(id core.EffectID) Effect {
 	return Effect{ID: id, Kind: EffectJoin, Join: Join{Task: "d", Attempt: 1, Role: Reviewer, Place: 1, Phase: Reviewing,
 		From: Reviewing, Reason: rejoinReason}}
 }
 
-// rRejecting is task c, which attests input a at its review step: a passed at a1, and c joined a1
-// when c's own head was joined. c's own pull request o/r#12 is open and clean at c2. The reviewer's
-// completion was taken with no decision, and c holds the round obligation at episode 1.
 func rRejecting(joined string) State {
 	return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
 		PullRequest: PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 12, Head: "c2", Base: "main",
@@ -199,19 +192,15 @@ func rRejecting(joined string) State {
 		},
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
 			{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}},
-		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c2", Summary: "reviewed", Record: "rec-c-review",
-			Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200}}}
+		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer}}}
 }
 
-// rChangesOnC is alice's request for changes at c2 on c's own pull request, with write access.
-func rChangesOnC(s State) Event {
-	return NewPullRequest(300, PullRequestEvent{Task: "c", PullRequest: s.PullRequest, Cause: CauseReview,
-		Review: Review{Repo: "o/r", Number: 12, ID: 41, State: DecisionChangesRequested, Head: "c2", Base: "main",
-			Author: "alice", CanWrite: true, Submitted: 250, Body: "fix a"}})
+func rChangesOnC() Event {
+	r := reviewerCompletion(VerdictFail)
+	r.Task, r.Commit, r.Record = "c", "c2", "rec-c-review"
+	return NewReport(200, r)
 }
 
-// rWaitsAtReview says whether c stands at its review step waiting for its inputs' attestation and
-// a went back to its implementer, as wait says.
 func rWaitsAtReview(wait bool) func(State) string {
 	return func(s State) string {
 		ci, _ := taskIndex(s.Tasks, "c")
@@ -226,52 +215,52 @@ func rWaitsAtReview(wait bool) func(State) string {
 }
 
 func rCases() []rCase {
-	unanswered := reviewing(ReviewDecision{}, pull(nil))
-	approvedOpen := rOpen(reviewing(approved("h2"), pull(nil)), 2)
-	clean := rCompleted(pull(nil))
-	behind := rCompleted(pull(func(pr *PullRequest) { pr.MergeState, pr.Checks = "behind", headChecksLine }))
+	pr := pull(func(pr *PullRequest) { pr.Pushes = []Push{{Before: "h2", SHA: "h3"}} })
+	unanswered := reviewing(ReviewDecision{}, PullRequest{})
+	approvedOpen := rOpen(reviewing(ReviewDecision{}, pull(nil)), 2)
+	approvedWithPush := rCompleted(pr)
 	return []rCase{{
-		name:    "a_the_deferred_completion_at_a_conflicting_head_asks_no_round",
+		name:    "a_approval_at_a_conflicting_head_asks_for_a_read_instead_of_a_round",
 		start:   trConflicting(),
-		event:   NewReport(200, reviewerReport()),
+		event:   NewReport(200, reviewerCompletion(VerdictPass)),
 		want:    rView{Effects: []Effect{rRead(3, trRepo, 42)}},
-		control: "a round that waits on GitHub's merge state emits no open, only the read",
+		control: "a round waiting on the conflict read owes the read, not a round obligation",
 	}, {
-		name:    "b_a_completion_that_answers_nothing_keeps_the_round_episode",
+		name:    "b_completion_without_a_pull_request_opens_a_round_episode",
 		start:   unanswered,
-		event:   NewReport(200, reviewerReport()),
-		want:    rView{Round: 2, Effects: []Effect{roundAsked(2, "a")}},
+		event:   NewReport(200, reviewerCompletion(VerdictPass)),
+		want:    rView{Round: 1, Effects: []Effect{roundAsked(1, "a")}},
 		control: "the open effect's id is kept as the task's Round",
 	}, {
 		name:    "c_the_completion_answers_the_open_round",
 		start:   approvedOpen,
-		event:   NewReport(200, reviewerReport()),
+		event:   NewReport(200, reviewerCompletion(VerdictPass)),
 		want:    rView{Effects: []Effect{roundAnswered(6, "a", 2)}},
 		control: "a report that moves on closes the old episode as answered rather than mooting it",
 	}, {
 		name:    "d_the_round_comes_to_wait_on_github_moot",
-		start:   behind,
-		event:   rPerson(behind, DecisionApproved),
+		start:   approvedWithPush,
+		event:   rMergeState(approvedWithPush, "behind"),
 		want:    rView{Effects: []Effect{rMoot(3, 1)}},
-		control: "an approval of the head that leaves the round waiting on GitHub moots the open round (endRound in roundAfter); the engine asks the read until S3b",
+		control: "a fresh read of merge state makes the approved round wait on GitHub and moots the open round",
 	}, {
-		name:    "e_a_decision_that_moves_the_task_moots_the_round",
-		start:   clean,
-		event:   rPerson(clean, DecisionApproved),
+		name:    "e_a_merge_state_read_that_moves_the_task_moots_the_round",
+		start:   approvedWithPush,
+		event:   rMergeState(approvedWithPush, MergeStateClean),
 		want:    rView{Effects: []Effect{rMoot(6, 1)}},
-		control: "a decision at the head that moves the task out of its round moots the open round (endRound: roundStands false)",
+		control: "the clean head resolves the recorded approval and the move moots the open episode",
 	}, {
-		name:    "f_a_decision_that_returns_the_task_moots_the_round",
-		start:   clean,
-		event:   rPerson(clean, DecisionChangesRequested),
-		want:    rView{Effects: []Effect{rMoot(5, 1)}},
-		control: "a request for changes that returns the task moots the open round (endRound: roundStands false)",
+		name:    "f_changes_completion_clears_the_open_round",
+		start:   approvedOpen,
+		event:   NewReport(200, reviewerCompletion(VerdictFail)),
+		want:    rView{Effects: []Effect{roundAnswered(5, "a", 2)}},
+		control: "the changes completion closes the old episode as answered after returning the task",
 	}, {
-		name:    "g_control_a_round_still_unanswered_keeps_its_obligation",
-		start:   clean,
-		event:   rPerson(clean, "commented"),
+		name:    "g_control_a_github_comment_leaves_the_obligation_alone",
+		start:   approvedWithPush,
+		event:   abReview(approvedWithPush, abPerson(31, "commented", "h2")),
 		want:    rView{Round: 1},
-		control: "a review that decides nothing leaves the round running unanswered: its episode stays, and nothing is mooted",
+		control: "a GitHub comment leaves the existing round running and emits no obligation effect",
 	}, {
 		name:    "h_the_attestations_rejoin_moots_the_open_round",
 		task:    "d",
@@ -289,32 +278,68 @@ func rCases() []rCase {
 	}, {
 		name:    "i_a_round_the_completion_opens_and_the_settle_rejoins_is_mooted",
 		task:    "d",
-		start:   rGap(0, ReviewDecision{State: DecisionApproved, Head: "h2"}),
+		start: with(rGap(0, ReviewDecision{}), func(s *State) {
+			s.PullRequest = PullRequest{}
+		}),
 		event:   NewReport(200, rGapReport()),
 		want:    rView{Task: "d", Effects: []Effect{roundAsked(1, "d"), rMootOf(3, "d", 1), rJoin(4)}},
 		control: "a round the completion opens, in the same step as the settle rejoins the task, is mooted again before the join (TestRoundHeadGap's state)",
 	}, {
 		name:    "i2_the_answered_close_follows_the_rejoin",
 		task:    "d",
-		start:   lastEffect(rGap(1, ReviewDecision{State: DecisionApproved, Head: "h2"}), 1),
+		start: with(lastEffect(rGap(1, ReviewDecision{}), 1), func(s *State) {
+			s.PullRequest = PullRequest{}
+		}),
 		event:   NewReport(200, rGapReport()),
 		want:    rView{Task: "d", Effects: []Effect{roundAsked(2, "d"), rMootOf(4, "d", 2), rJoin(5), roundAnswered(6, "d", 1)}},
 		control: "the close of the prior episode follows the settle, and the rejoin moots only the newly opened episode",
 	}, {
-		name:    "j_a_rejection_that_returns_the_input_moots_the_round",
+		name:    "j_changes_completion_that_returns_the_input_answers_the_round",
 		task:    "c",
 		start:   rRejecting("c2"),
-		event:   rChangesOnC(rRejecting("c2")),
-		want:    rView{Task: "c", Effects: []Effect{rMootOf(4, "c", 1)}},
+		event:   rChangesOnC(),
+		want:    rView{Task: "c", Effects: []Effect{roundAnswered(4, "c", 1)}},
 		holds:   rWaitsAtReview(true),
-		control: "a decision at the head that returns the failed input leaves c at its review waiting for its attestation, no longer running free: the open round is mooted (endRound: the negation of openRound's guard)",
+		control: "the report returns the failed input, holds the reviewer for the new attestation, and clears the round",
 	}, {
-		name:    "j2_control_a_rejection_that_returns_nothing_keeps_the_round",
+		name:    "j2_changes_at_an_unjoined_head_keeps_the_round",
 		task:    "c",
 		start:   rRejecting("c0"),
-		event:   rChangesOnC(rRejecting("c0")),
+		event:   rChangesOnC(),
 		want:    rView{Task: "c", Round: 1},
 		holds:   rWaitsAtReview(false),
-		control: "the same request for changes where the rejection returns nothing (c joined at another head) leaves the round running unanswered: its episode stays, nothing is mooted",
+		control: "the same report cannot return an input it did not join, so the round is not closed",
 	}}
+}
+
+func TestAMergeOfMainKeepsTheReviewReportAtItsOriginalHead(t *testing.T) {
+	t.Parallel()
+	start := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) { pr.MergeState = "behind" }))
+	reviewed, effects := Step(start, NewReport(200, reviewerCompletion(VerdictPass)))
+	if reviewed.Tasks[0].At != 4 || reviewed.PullRequest.Approval != (Approval{Yes: true, Head: "h2"}) || refusalOf(effects) != "" {
+		t.Fatalf("setup: the approval must be recorded without leaving review: task=%+v, effects=%v", reviewed.Tasks[0], effectKinds(effects))
+	}
+	for _, newWork := range []bool{false, true} {
+		got, effects := Step(reviewed, abChange(abGitHub("h3"), "synchronize", newWork))
+		bound := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectBindApproval })
+		boundAtReviewedHead := bound && effects[0].Kind == EffectBindApproval &&
+			effects[0].Bind == (ApprovalBinding{Task: "a", Head: "h2", Entry: 1, PullRequest: 7})
+		endedAtReviewedHead := slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectEndStep && e.Step.Role == Reviewer && e.Step.Result == ResultPassed && e.Step.Commit == "h2"
+		})
+		retroCarriesReport := slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectOweTask && e.Owe.Role == Implementer && e.Owe.Phase == Retro &&
+				e.Owe.Report.Head == "h2" && e.Owe.Report.Verdict == VerdictPass && e.Owe.Report.Body == reviewBody
+		})
+		if newWork {
+			if got.Tasks[0].At != 4 || got.PullRequest.Approval != (Approval{}) || rrEndsAt(effects, 4) || retroCarriesReport || bound {
+				t.Errorf("ordinary push: approval=%+v, task=%+v, effects=%v; want the approval reset and no passed review",
+					got.PullRequest.Approval, got.Tasks[0], effects)
+			}
+		} else if got.Tasks[0].At != 5 || got.PullRequest.Approval != (Approval{Yes: true, Head: "h2"}) ||
+			!boundAtReviewedHead || !endedAtReviewedHead || !retroCarriesReport {
+			t.Errorf("merge of main: approval=%+v, task=%+v, effects=%v; want retro to carry the approval report from h2",
+				got.PullRequest.Approval, got.Tasks[0], effects)
+		}
+	}
 }

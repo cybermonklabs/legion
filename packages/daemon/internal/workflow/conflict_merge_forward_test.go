@@ -321,8 +321,6 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 // in testing (legacyRoundAsk) lands while the issue is in testing, after the reviewer's step: the
 // one claim of key a gets one landed message for the head the merge left, which tells the tester
 // to go on with its step at that head, and nothing asks that claim, as the reviewer, to review it.
-// What the test asserts is what the landing queues: that one landed message and no other, so no
-// review (record.MergeForwardReview), the message a merger's task would wait for an approval of.
 // The control is the plan `implementer reviewer tester`, whose runs are their roles' own claims:
 // its tester's claim gets the landed, in a row that names no claim and reaches the tester's own
 // (record.ClaimOrOwn), and its reviewer's claim gets nothing.

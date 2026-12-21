@@ -71,11 +71,7 @@ func namesInOrder(text string, names ...string) bool {
 	return true
 }
 
-// A review the reviewer submits through the daemon decides a round only when the head the daemon
-// posted it at is the pull request's current head, and the daemon posts a review only at a head
-// spelled as GitHub spells it - 40 lowercase hexadecimal characters (record.SubmittedReview,
-// the workflow core's reviewOn). So every fixture whose round a review decides seeds its heads from these, one per
-// head of the branch, and gives its reviews a record with reviewerSubmitted.
+// Use full commit IDs so the same heads can also represent GitHub review metadata.
 const (
 	// headEarlier is a head the branch left before headOne, for a fixture that needs a head no
 	// round of it stands at.
@@ -85,12 +81,7 @@ const (
 	headThree   = "3333333333333333333333333333333333333333"
 )
 
-// reviewerSubmitted is the daemon's record of a review submitted at head for LEGION-208's
-// reviewer, the claim the shared fixtures start it under (reviewClaim), as the review submission
-// route applies it (intake.PullRequestReview.Submitted): the reviewer's own review. It names no
-// entry, so it decides its round and moves no commit the reviewer read
-// (record.PhaseRow.ReviewedHead): a fixture whose proof reads that commit gives its review a record
-// with roundSubmitted.
+// Legacy review facts without an entry are a separate input from a completion.
 func reviewerSubmitted(head string) *record.SubmittedReview {
 	return submittedAt(reviewClaim, head, 0)
 }
@@ -100,22 +91,28 @@ func submittedAt(by claim.Token, head string, entry int64) *record.SubmittedRevi
 	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
 }
 
-// roundSubmitted is the daemon's record of by's review of the round that stands, submitted while
-// by served the entry LEGION-208's reviewer stands on when the review is built, its run's
-// (entryOf, record.RunEntry.Entry). Build the review after the round's entry is raised.
+// Match the submitted GitHub review to the current run without giving it a completion.
 func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head string) *record.SubmittedReview {
 	t.Helper()
 	return submittedAt(by, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
 }
 
-// submittedBy is the record reviewerSubmitted gives a review the review App submitted, and none for
-// anyone else's: a person's review decides on the commit_id the webhook carried it with
-// (the workflow core's reviewOn).
-func submittedBy(author, head string) *record.SubmittedReview {
-	if author == testReviewApp {
-		return reviewerSubmitted(head)
+func reviewCompletion(t *testing.T, pool *pgxpool.Pool, key, head, verdict string) intake.HandoffComplete {
+	t.Helper()
+	run := entryOf(t, pool, key, claim.RoleReviewer)
+	if run.Mark != record.RunOpen || run.Claim == "" || run.Entry.Entry == 0 || run.Entry.Task == "" {
+		t.Fatalf("%s's reviewer has no open run with an assigned entry: %+v", key, run)
 	}
-	return nil
+	return reviewCompletionOfRun(key, run, head, verdict)
+}
+
+func reviewCompletionOfRun(key string, run record.Run, head, verdict string) intake.HandoffComplete {
+	report := intake.HandoffComplete{Issue: key, Task: run.Ref.Place().Task, Generation: run.Ref.Generation(), Role: run.Role,
+		Claim: run.Claim, Entry: run.Entry.Entry, Commit: head, Verdict: verdict, Summary: "reviewed"}
+	if run.Role == claim.RoleReviewer {
+		report.HandoffRecord, report.HandoffVersion = "review-1", 1
+	}
+	return report
 }
 
 // mergingEngine is an engine of a gated project with a fixed clock, which the tests that drive an

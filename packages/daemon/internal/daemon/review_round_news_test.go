@@ -78,17 +78,17 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsSentenceLast(t *testing.T) 
 	wantRoundLast(t, "the reviewer's task sent again", resent, own, round)
 }
 
-// A news-only start names the selected reviewer's own recorded review, not an unproven scalar head.
-// The control applies the same review without the daemon's submission record.
+// A scalar reviewed head is not enough to name the previous round. The claim's completed review
+// proves it; an approval from GitHub does not.
 func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		reviewed  string
-		submitted bool
+		completed bool
 		want      string
 	}{
-		{name: "a reviewed commit", reviewed: roundNewsHead, submitted: true, want: roundNewsHead},
+		{name: "a reviewed commit", reviewed: roundNewsHead, completed: true, want: roundNewsHead},
 		{name: "an unproven commit", reviewed: roundNewsHead},
 		{name: "no reviewed commit"},
 	} {
@@ -98,15 +98,10 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
 			at := time.Now().UTC().Add(-time.Minute)
 			var run record.Run
-			submitted := &record.SubmittedReview{
-				Request: strings.Repeat("a", 64), Issue: reconcileRoot, Repo: "acme/widgets", Number: 42,
-				Head: roundNewsHead, Event: record.ReviewApprove, Claim: token, Session: "ses", Entry: 2,
-				ReviewID: 1, RecordedAt: at.Add(time.Second), SubmittedAt: at.Add(2 * time.Second),
-			}
 			r.inTx(func(tx pgx.Tx) error {
 				var err error
 				run, err = recordtest.SeedEntry(r.ctx, tx, r.records, reconcileRoot, claim.RoleReviewer,
-					record.RunEntry{Entry: 2, Task: "Review the previous change."}, at)
+					record.RunEntry{Entry: 2, Task: "Review the previous change.", Given: "Review the previous change."}, at)
 				if err != nil {
 					return err
 				}
@@ -118,24 +113,19 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 					Branch: claim.IssueBranch(reconcileRoot), HeadSHA: roundNewsHead, State: record.PullRequestOpen}); err != nil {
 					return err
 				}
-				if tc.submitted {
-					return r.records.PutSubmittedReview(r.ctx, tx, *submitted)
-				}
 				return nil
 			})
-			if tc.reviewed != "" {
-				fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: submitted.ReviewID,
-					State: "APPROVED", CommitID: submitted.Head, HeadSHA: submitted.Head, Author: reviewReadApp,
-					Body: "Approved.", SubmittedAt: submitted.SubmittedAt}
-				if tc.submitted {
-					fact.Submitted = submitted
-				}
-				engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-					Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger(), workflowtest.Core)
-				result, err := intake.ApplyFact(r.ctx, r.pool, "test", "review:entry-2", fact, engine)
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("apply the review: %+v, %v", result.Refusal, err)
-				}
+			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			switch {
+			case tc.completed:
+				applyCompletion(t, r.pool, "review:entry-2", intake.HandoffComplete{
+					Issue: reconcileRoot, Generation: 1, Role: claim.RoleReviewer, Claim: token, Entry: 2,
+					Commit: roundNewsHead, Verdict: "pass", Summary: "approved", HandoffRecord: "review-2", HandoffVersion: 1,
+				}, engine)
+			case tc.reviewed != "":
+				applyFact(t, r.pool, "github", "review:entry-2",
+					intake.PullRequestReviewRequests{Repo: "acme/widgets", Number: 42, HeadSHA: roundNewsHead}, engine)
 			}
 			r.inTx(func(tx pgx.Tx) error {
 				rows, err := r.records.Phases(r.ctx, tx, reconcileRoot)
@@ -143,11 +133,11 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 					return err
 				}
 				row, _ := record.StepRowOf(rows, claim.RoleReviewer, run.Ref.Task().String(), run.Ref.Position())
-				if got := row.Reviews[token]; tc.submitted && got != (record.ReviewRead{Head: roundNewsHead, Entry: 2}) {
-					t.Fatalf("the submitted review's recorded history = %+v, want its head and entry 2", got)
+				if got := row.Reviews[token]; tc.completed && got != (record.ReviewRead{Head: roundNewsHead, Entry: 2}) {
+					t.Fatalf("the completion's recorded review history = %+v, want its head and entry 2", got)
 				}
-				if !tc.submitted && len(row.Reviews) != 0 {
-					t.Fatalf("a review without submission provenance recorded history: %+v", row.Reviews)
+				if !tc.completed && len(row.Reviews) != 0 {
+					t.Fatalf("without a completion the review recorded history: %+v", row.Reviews)
 				}
 				if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref, tc.reviewed); err != nil {
 					return err

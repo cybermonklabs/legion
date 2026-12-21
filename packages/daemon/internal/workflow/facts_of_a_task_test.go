@@ -65,19 +65,8 @@ type factOfB struct {
 	place   record.TaskPlace
 }
 
-// Every kind of fact that names a task - through the claim of its step's agent, through the
-// pull request on its branch, or through its owner's call that names it - moves that task alone. In
-// each row tasks a and b run, the fact is addressed to b, and a's place, state, counts and entry
-// stand after it as they stood before it, while b stands where the fact leaves it. Each pull request
-// fact names b's pull request #45 by its number or its branch. The rows are each kind of
-// Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
-// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, the end
-// of a join, each fact of a pull request, and a stop.
-//
-// The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
-// rather than the task its fact names (its control: the review's handler reads the task that stands
-// where the issue stands, a, so the review row's request for changes on b's pull request returns a
-// to its implementer).
+// Both reviewers share a role name, so reading the issue's first task instead of the
+// completion's task can send back the wrong work.
 func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
@@ -189,10 +178,18 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 		{name: "GitHub's draft flag", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact:  given(intake.PullRequestDraft{Repo: repo, Number: 45, HeadSHA: "head-b", Draft: true, UpdatedAt: at}),
 			state: record.TaskRunning, place: stepPlace(2)},
-		{name: "a review", at: phase.Reviewing, a: aReviewing, b: bReviewing,
+		{name: "a GitHub review cannot move a task", at: phase.Reviewing, a: aReviewing, b: bReviewing,
 			fact: given(intake.PullRequestReview{Repo: repo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-b",
 				Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: at}),
-			state: record.TaskRunning, place: stepPlace(1)},
+			state: record.TaskRunning, place: stepPlace(2)},
+		{name: "a reviewer completion", at: phase.Reviewing, a: aReviewing, b: bReviewing,
+			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
+				const key = "LEGION-208"
+				issue := issueOf(t, pool, engine, key)
+				run := seedRunAt(t, pool, key, issue.Generation, stepPlace(2).StepPlace("b"),
+					agentClaim(t, key, "reviewer-2"), record.RunEntry{Entry: 1, Task: "Review task b."}, stepClock, true)
+				return reviewCompletionOfRun(key, run, "head-b", "fail")
+			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "the merge", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact:  given(intake.PullRequestMerged{Repo: repo, Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}),
 			state: record.TaskRunning, place: stepPlace(2)},
@@ -248,6 +245,11 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			}
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertTask(t, tasks, "b", row.state, row.place)
+			if _, githubReview := fact.(intake.PullRequestReview); githubReview {
+				if row := taskRoleRow(t, pool, engine, root.Key, "b", claim.RoleReviewer); row.Decision != nil || row.Completed() {
+					t.Fatalf("a GitHub review wrote a decision or a completion for b: %+v", row)
+				}
+			}
 			if isJoin {
 				assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
 				starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)

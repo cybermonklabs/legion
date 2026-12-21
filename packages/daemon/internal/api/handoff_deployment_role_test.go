@@ -90,8 +90,8 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			status: http.StatusBadRequest, code: "HANDOFF_REPORT_UNEXPECTED",
 			text: "the checker's completion of phase step of LEGION-208 carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
-		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
-			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", text: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"},
+		{name: "a nonreview custom role cannot approve", role: "checker", req: HandoffCompleteRequest{Summary: "looked", Verdict: "approve", Commit: headSHA},
+			status: http.StatusBadRequest, code: "STEP_VERDICT_REQUIRED", text: "a step of the role checker reports the verdict pass or fail; nothing was recorded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -172,9 +172,7 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 	}
 }
 
-// A keyed implementer claim can run a custom step. Its completion follows the stored run's
-// custom role for every configured type: commit and pass/fail verdict, with no handoff record.
-func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) {
+func TestAKeyedClaimReportsTheVerdictOfItsStoredCustomStepType(t *testing.T) {
 	const key = "LEGION-208"
 	for _, kind := range []plan.Type{plan.TypeTesting, plan.TypeReview, plan.TypeImplementation} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -191,6 +189,7 @@ func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) 
 				t.Fatalf("seed the keyed custom step: %v", err)
 			}
 			seedIssueAt(t, h, key, phase.Step)
+			seedPullRequest(t, h, key, headSHA)
 			seedEntry(t, h, key, "checker", 2)
 			worker := newLiveClaim(t, h, key, claim.RoleImplementer)
 			run := entryRunOf(t, h, key, "checker")
@@ -215,24 +214,27 @@ func TestAKeyedClaimReportsTheStoredCustomRoleRegardlessOfItsType(t *testing.T) 
 			worker.worksTask(t, supervise.RequestDeliver{ID: "outbox:checker-entry-2", Task: "Check the widget.",
 				Phase: phase.Step, Generation: 1, Entry: 2, Role: "checker", PlanTask: "a"})
 
+			verdict, missingVerdict, missingCommit := "pass", "STEP_VERDICT_REQUIRED", "MISSING_FIELD"
+			if kind == plan.TypeReview {
+				verdict, missingVerdict, missingCommit = "approve", "REVIEWER_VERDICT_REQUIRED", "VERDICT_COMMIT_REQUIRED"
+			}
 			for _, tc := range []struct {
-				req    HandoffCompleteRequest
-				status int
-				code   string
+				req  HandoffCompleteRequest
+				code string
 			}{
-				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA}, http.StatusBadRequest, "STEP_VERDICT_REQUIRED"},
-				{HandoffCompleteRequest{Summary: "checked", Verdict: "pass"}, http.StatusBadRequest, "MISSING_FIELD"},
-				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA, Verdict: "pass", Report: `{"note":"checked"}`}, http.StatusBadRequest, "HANDOFF_REPORT_UNEXPECTED"},
+				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA}, missingVerdict},
+				{HandoffCompleteRequest{Summary: "checked", Verdict: verdict}, missingCommit},
+				{HandoffCompleteRequest{Summary: "checked", Commit: headSHA, Verdict: verdict, Report: `{"note":"checked"}`}, "HANDOFF_REPORT_UNEXPECTED"},
 			} {
 				req := tc.req
 				req.GrantID = worker.grant(t)
-				refused(t, h.complete(req), tc.status, tc.code)
+				refused(t, h.complete(req), http.StatusBadRequest, tc.code)
 			}
 			if got := recordedCompletions(t, h, claim.RoleImplementer); got != 0 {
 				t.Fatalf("refused custom completions left %d recorded under the implementer claim's key, want none", got)
 			}
 
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "checked", Commit: headSHA, Verdict: "pass"}))
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "checked", Commit: headSHA, Verdict: verdict}))
 			taken := lastCompletion(t, facts)
 			if taken.Role != "checker" || taken.Claim != worker.token || taken.Task != "a" || taken.Entry != 2 ||
 				taken.Commit != headSHA || taken.Verdict != "pass" || taken.HandoffRecord != "" {
