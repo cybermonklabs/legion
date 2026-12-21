@@ -238,8 +238,8 @@ func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Dura
 // version and reads 8, started ago before now.
 func serveUnrecorded(t *testing.T, database *store.Store, ago time.Duration) {
 	t.Helper()
-	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at)
-		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f))`, ago.Seconds()))
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f), %d)`, ago.Seconds(), store.OwnerLockProtocol))
 }
 
 // afterRollbackToAnUnrecordedBuild is the table after N1, the first release at version 9, recorded
@@ -290,7 +290,8 @@ func cursorVersions(t *testing.T, database *store.Store) []int {
 // stay for the build that reads them.
 func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) {
 	database := afterRollbackToAnUnrecordedBuild(t)
-	seed(t, database, `insert into server_processes (instance, commit) values (gen_random_uuid(), 'rolled-back')`)
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'rolled-back', %d)`,
+		store.OwnerLockProtocol))
 
 	pass(context.Background(), database.Pool, unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
@@ -324,9 +325,9 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testin
 // is not in the fleet and N3's boot records no row of it.
 func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.T) {
 	database := afterTheRolledBackBuildStopped(t)
-	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at)
-		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute')`,
-		store.OwnerLockLegacyWindow.Seconds()))
+	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute', %d)`,
+		store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockProtocol))
 
 	pass(context.Background(), database.Pool, unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
