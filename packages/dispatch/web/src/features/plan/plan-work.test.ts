@@ -4,9 +4,11 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { installFakeLiveSockets, snapshotFrame } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import type { PlanItem, PlanItems } from "../../api/plan-items";
+import { liveSocketFor } from "../../api/live-socket";
+import { type PlanItem, type PlanItems, planItemsKey } from "../../api/plan-items";
 import type { StepRecord } from "../../api/types";
 import { joinPlanWork, usePlanWork } from "./plan-work";
 
@@ -117,11 +119,13 @@ test("a task keeps all runs of its document without interpreting its item ID", (
 });
 
 test.each([
-  ["no blocks", []],
-  ["a different block", ["retained"]],
+  ["no blocks", [], shownPlan, true],
+  ["a different block", ["retained"], shownPlan, true],
+  ["no displayed document", [], undefined, true],
+  ["a replacement document", ["retained"], { ...shownPlan, id: "replacement" }, false],
 ] as const)(
-  "a Legion item without a displayed block keeps its matching labelled runs (%s)",
-  (_shape, blocks) => {
+  "Plan places a Legion item's runs when its block is missing (%s)",
+  (_shape, blocks, displayed, matchesItem) => {
     const selected = { artifact_id: shownPlan.id, version: 5 };
     const earlier = { artifact_id: shownPlan.id, version: 3 };
     const other = { artifact_id: "other-plan", version: 3 };
@@ -150,18 +154,18 @@ test.each([
           task: "compile",
         },
       ],
-      shownPlan
+      displayed
     );
     expect(joined.byBlock.size).toBe(0);
     expect(joined.extra[0]?.item).toBe(item);
-    expect(joined.extra[0]?.runs?.rows.map(({ id, planVersion }) => [id, planVersion])).toEqual([
-      ["same-document", 3],
-    ]);
-    expect(joined.extra[0]?.runs?.recordedTask?.needs).toEqual(["setup"]);
-    expect(joined.unmatched[0]?.recordedTask).toBeUndefined();
-    expect(joined.unmatched.map(({ rows }) => rows.map(({ id }) => id))).toEqual([
-      ["different-document"],
-    ]);
+    expect(joined.extra[0]?.runs?.rows.map(({ id, planVersion }) => [id, planVersion])).toEqual(
+      matchesItem ? [["same-document", 3]] : []
+    );
+    expect(joined.extra[0]?.runs?.recordedTask?.needs).toEqual(matchesItem ? ["setup"] : undefined);
+    expect(joined.unmatched.at(-1)?.recordedTask).toBeUndefined();
+    expect(joined.unmatched.map(({ rows }) => rows.map(({ id }) => id))).toEqual(
+      matchesItem ? [["different-document"]] : [["same-document"], ["different-document"]]
+    );
   }
 );
 
@@ -286,9 +290,14 @@ test("a Legion item missing explicit identity does not claim a run by its item I
   expect(joined.unmatched[0]?.rows.map(({ id }) => id)).toEqual(["known-run"]);
 });
 
-test.each(["runs_revision", "plans_revision", "task_state_revision"] as const)(
-  "opening Plan reads once at a nonzero baseline and follows a later %s",
-  async (revision) => {
+test.each([
+  ["runs_revision", false],
+  ["plans_revision", false],
+  ["task_state_revision", false],
+  ["task_state_revision", true],
+] as const)(
+  "opening Plan reads once at a nonzero baseline and follows a later %s (cached items: %s)",
+  async (revision, cachedItems) => {
     await onFakeClock(async () => {
       const issue = "CORE-1";
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -322,6 +331,13 @@ test.each(["runs_revision", "plans_revision", "task_state_revision"] as const)(
         latest_check_in: null,
         legion_managed: true,
       };
+      if (cachedItems) {
+        client.setQueryDefaults(planItemsKey(issue), { staleTime: Infinity });
+        client.setQueryData(planItemsKey(issue), {
+          ...items,
+          items: [{ ...task, task_state: "passed" }],
+        });
+      }
       const read = spyOn(api, "getPlanItems").mockResolvedValue(items);
       const runs = spyOn(api, "listSteps").mockResolvedValue({ issue, tasks: [] });
       const view = renderHook(() => usePlanWork(issue), {
@@ -368,3 +384,67 @@ test.each(["runs_revision", "plans_revision", "task_state_revision"] as const)(
     });
   }
 );
+
+test("a delayed first live task revision refreshes items after their initial read", async () => {
+  await onFakeClock(async () => {
+    const issue = "CORE-1";
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sockets = installFakeLiveSockets();
+    const task: PlanItem = {
+      block_id: "",
+      issue,
+      item_id: "default item",
+      kind: "legion",
+      task_id: "default",
+      task_state: "passed",
+      title: "Default",
+    };
+    const items: PlanItems = {
+      closed: { done: 0, dropped: 0 },
+      goal: null,
+      items: [task],
+      latest_check_in: null,
+      legion_managed: true,
+    };
+    const read = spyOn(api, "getPlanItems").mockResolvedValue(items);
+    const runs = spyOn(api, "listSteps").mockResolvedValue({ issue, tasks: [] });
+    const view = renderHook(() => usePlanWork(issue), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    });
+    try {
+      await tick(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(view.result.current.items.data?.items[0]?.task_state).toBe("passed");
+      read.mockResolvedValue({ ...items, items: [{ ...task, task_state: "done" }] });
+      const socket = sockets.latest();
+      act(() => socket.open());
+      const frame = socket.subscribed("legion_issue");
+      act(() =>
+        socket.receive(
+          snapshotFrame(frame.sub, {
+            configured: true,
+            issue,
+            plans_revision: 0,
+            project: "CORE",
+            read: null,
+            runs_revision: 0,
+            state: null,
+            task_state_revision: 1,
+          })
+        )
+      );
+      await tick(1_100, 100);
+      expect(view.result.current.items.data?.items[0]?.task_state).toBe("done");
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(runs).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      liveSocketFor(client).close();
+      client.clear();
+      sockets.restore();
+      read.mockRestore();
+      runs.mockRestore();
+    }
+  });
+});

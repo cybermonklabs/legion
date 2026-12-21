@@ -44,7 +44,9 @@ export function joinPlanWork(
   const unmatched = new Map<string, UnmatchedPlanRuns>();
   const byBlock = new Map<string, PlanWorkRow>();
   const extra: ExtraRow[] = [];
-  let extraRuns: Map<string, PlanRuns> | undefined;
+  let extraRuns:
+    | Map<string, { document: NonNullable<StepRecord["plan_document"]>; work: PlanRuns }>
+    | undefined;
   for (const item of items ?? []) {
     const removed = item.kind === "owner" && Boolean(item.removed_at);
     const block = item.block_id;
@@ -66,19 +68,23 @@ export function joinPlanWork(
       extra.push({ item, key: item.item_id, runs, title: item.title });
       if (
         runs !== undefined &&
-        planDocument &&
-        item.plan_document?.artifact_id === planDocument.id
+        item.plan_document &&
+        (planDocument === undefined || item.plan_document.artifact_id === planDocument.id)
       ) {
         extraRuns ??= new Map();
-        extraRuns.set(runs.task, runs);
+        extraRuns.set(runs.task, { document: item.plan_document, work: runs });
       }
     }
   }
   const runsForDocumentTask = (
     taskId: string,
+    artifactId: string,
     recordedTask?: PlanStepTask
   ): PlanRuns | undefined => {
-    if (!blocks.has(taskId)) return extraRuns?.get(taskId);
+    if (artifactId !== planDocument?.id || !blocks.has(taskId)) {
+      const entry = extraRuns?.get(taskId);
+      return entry?.document.artifact_id === artifactId ? entry.work : undefined;
+    }
     const entry = byBlock.get(taskId);
     if (entry?.runs !== undefined) return entry.runs;
     const work: PlanRuns = {
@@ -93,9 +99,9 @@ export function joinPlanWork(
     // The task metadata is for the selected plan, not necessarily the version of a historical run.
     const taskDocument = task.document ?? null;
     const selected =
-      taskDocument !== null && taskDocument.artifact_id === planDocument?.id
-        ? runsForDocumentTask(task.task, task)
-        : taskDocument === null && task.task === "default"
+      taskDocument !== null
+        ? runsForDocumentTask(task.task, taskDocument.artifact_id, task)
+        : task.task === "default"
           ? defaultPlan?.work
           : undefined;
     if (selected !== undefined) selected.recordedTask = task;
@@ -103,10 +109,12 @@ export function joinPlanWork(
       const taskId = record.task;
       const document = record.plan_document ?? null;
       const row = stepRow(record);
-      if (document !== null && document.artifact_id === planDocument?.id) {
-        const work = runsForDocumentTask(taskId);
+      if (document !== null) {
+        const work = runsForDocumentTask(taskId, document.artifact_id);
         if (work !== undefined) {
-          if (document.version !== currentVersion) row.planVersion = document.version;
+          const version =
+            planDocument === undefined ? extraRuns?.get(taskId)?.document.version : currentVersion;
+          if (document.version !== version) row.planVersion = document.version;
           work.rows.push(row);
           continue;
         }
@@ -148,10 +156,14 @@ export function joinPlanWork(
 const NO_STEPS: readonly PlanStepTask[] = [];
 
 export function usePlanWork(issue: string, active = true) {
+  const queryClient = useQueryClient();
+  const { data: live, isFetchedAfterMount: liveArrived } = useQuery({
+    ...legionIssueQuery(issue),
+    enabled: active,
+  });
   const items = useQuery({ ...planItemsQuery(issue), enabled: active });
   const steps = useRecordedStepRuns(issue, active);
-  const queryClient = useQueryClient();
-  const live = useQuery({ ...legionIssueQuery(issue), enabled: active }).data;
+  const itemsRead = items.fetchStatus !== "idle" || items.isFetchedAfterMount;
   const runsRevision = live?.runs_revision;
   const taskRevision = live?.task_state_revision;
   const planRevision = live?.plans_revision;
@@ -172,21 +184,32 @@ export function usePlanWork(issue: string, active = true) {
       return;
     const last = seen.current;
     seen.current = { issue, plans: planRevision, runs: runsRevision, tasks: taskRevision };
-    // The queries own their initial reads; this effect only follows later live changes.
-    if (last === undefined || last.issue !== issue) return;
+    const previous = last?.issue === issue ? last : undefined;
+    // Only a cached snapshot is known to precede the initial reads.
+    const cachedBaseline = previous === undefined && !liveArrived;
     const targets = [];
-    const planChanged = planRevision !== undefined && planRevision !== (last.plans ?? 0);
-    const runsChanged = runsRevision !== undefined && runsRevision !== (last.runs ?? 0);
-    const tasksChanged = taskRevision !== undefined && taskRevision !== (last.tasks ?? 0);
-    if (planChanged || runsChanged) {
+    const planChanged = planRevision !== undefined && planRevision !== (previous?.plans ?? 0);
+    const runsChanged = runsRevision !== undefined && runsRevision !== (previous?.runs ?? 0);
+    const tasksChanged = taskRevision !== undefined && taskRevision !== (previous?.tasks ?? 0);
+    if (!cachedBaseline && (planChanged || runsChanged)) {
       targets.push({ exact: true, queryKey: issueStepsQuery(issue).queryKey });
     }
     // A new step run can change a planned badge without changing the state of the whole task.
-    if (planChanged || runsChanged || tasksChanged) {
+    // A cached baseline cannot vouch for items served from cache without a read.
+    if ((!cachedBaseline || !itemsRead) && (planChanged || runsChanged || tasksChanged)) {
       targets.push({ exact: true, queryKey: planItemsKey(issue) });
     }
     refreshQueries(queryClient, targets);
-  }, [active, issue, planRevision, queryClient, runsRevision, taskRevision]);
+  }, [
+    active,
+    issue,
+    itemsRead,
+    liveArrived,
+    planRevision,
+    queryClient,
+    runsRevision,
+    taskRevision,
+  ]);
   const answer = steps.data;
   return {
     items,
