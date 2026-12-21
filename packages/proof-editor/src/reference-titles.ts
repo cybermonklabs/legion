@@ -4,7 +4,7 @@ import {
   type WordsPiece,
   wordsFormatting,
   wordsPieceUnder,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-mentions";
 import type { DOMSerializer, Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { RenderSpecWithAttrs } from "./display-decorations";
 

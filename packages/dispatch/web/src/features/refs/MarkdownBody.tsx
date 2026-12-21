@@ -368,7 +368,7 @@ function PaintedBody({
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: inline ? "inline" : "block",
-      onRendered,
+      onRendered: onRendered === undefined ? undefined : () => onRendered(),
       ...sliceOptions,
       rawHtml: "text",
       references,
