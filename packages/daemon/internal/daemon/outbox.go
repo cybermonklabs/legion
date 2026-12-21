@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -4357,6 +4358,28 @@ func keptPluginBlockedTask(machine *supervise.Machine, task *supervise.RequestDe
 	return pending != nil && pending.ID == task.ID && pending.MinPluginContract == task.MinPluginContract
 }
 
+// reportGivesItsLookIDEntry is the API contract entry whose look report gives its look's id (api's
+// report-gives-its-look-id): the check route takes a production look's report only with that id,
+// which no plugin built before the entry sends.
+const reportGivesItsLookIDEntry = 20261127185859
+
+// lookTaskFloor is the plugin contract floor of work whose start row or delivery carries floor and
+// gives the look id lookID: a production look's task (one that gives a look id, which only a
+// look's start row names, record.SuperviseRequest.LookID) needs at least the number this build's
+// registry gives reportGivesItsLookIDEntry (api.ContractNumber), and any other work keeps its own
+// floor. The start of such a row gives it to the claim's start and its delivery (the outbox's
+// start), and the boot gives it to such a delivery that no turn has confirmed and that a release
+// before this one wrote without it (supervisor.restore), so the claim's sends read it from the
+// stored work, never from the task's text. The start row itself carries none, so the release
+// before reads every look start this one queues.
+func lookTaskFloor(floor int, lookID string) int {
+	if lookID == "" {
+		return floor
+	}
+	number, _ := api.ContractNumber(reportGivesItsLookIDEntry)
+	return max(floor, number)
+}
+
 // readmissionOf is the person's re-admission a start row names (record.SuperviseRequest.Readmission)
 // as the machine reads it (supervise.Readmission), the zero value for a row that names none.
 func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
@@ -4895,10 +4918,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		// The work this start brings its claim back for: the phase and run it was queued for, and
-		// the agent of its step (supervise.StartWork).
+		// The work this start brings its claim back for: the phase and run it was queued for, the
+		// agent of its step and the plugin contract its task needs (supervise.StartWork), which a
+		// look's start raises to the look report's (lookTaskFloor), for the start and its task alike.
+		floor := lookTaskFloor(payload.MinPluginContract, payload.LookID)
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent,
-			PlanTask: payload.PlanTask, MinPluginContract: payload.MinPluginContract}
+			PlanTask: payload.PlanTask, MinPluginContract: floor}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -5020,7 +5045,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: payload.MinPluginContract,
+			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: floor,
 				Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
