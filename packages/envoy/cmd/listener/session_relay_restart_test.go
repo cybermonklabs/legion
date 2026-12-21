@@ -207,8 +207,8 @@ func sessionPastTheEnd(t *testing.T, prefix string) (*relayRig, *clocktest.Fake,
 	return rig, fake, sessionID, standIn, first
 }
 
-// requireConsumerStart fails the test unless sessionID's consumer starts at start.
-func requireConsumerStart(t *testing.T, consumers *bus.SessionConsumers, sessionID string, start uint64, why string) {
+// requireConsumerStartsAt fails the test unless sessionID's consumer starts at start.
+func requireConsumerStartsAt(t *testing.T, consumers *bus.SessionConsumers, sessionID string, start uint64, why string) {
 	t.Helper()
 	info, err := consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
@@ -253,7 +253,7 @@ func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t 
 
 	requireFrames(t, standIn.receive(t, len(missed)), missed...)
 	rig.noneThroughMarker(t, standIn, sessionID)
-	requireConsumerStart(t, rig.consumers, sessionID, first, "the stream's first sequence, where create clamps the start the repair read")
+	requireConsumerStartsAt(t, rig.consumers, sessionID, first, "the stream's first sequence, where create clamps the start the repair read")
 }
 
 // A registration that arrives while a repair's failed create left the consumer missing creates it
@@ -279,7 +279,7 @@ func TestSessionConsumerRegistrationWhileARestartLeftNoConsumerCreatesItAtTheFlo
 	retry := fake.Now().Add(relayRetryFirst)
 	fake.AwaitArmedAt(t, "the relay's first retry before the next heartbeat", retry)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	requireConsumerStart(t, rig.consumers, sessionID, first, "the stream's first sequence, where create clamps the start the repair read, not the stream's end")
+	requireConsumerStartsAt(t, rig.consumers, sessionID, first, "the stream's first sequence, where create clamps the start the repair read, not the stream's end")
 
 	requireFrames(t, standIn.receive(t, len(backlog)), backlog...)
 	rig.noneThroughMarker(t, standIn, sessionID)

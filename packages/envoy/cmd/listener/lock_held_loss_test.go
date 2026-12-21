@@ -302,7 +302,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		standIn := startSessionStandIn(t, url, sessionID, nil)
 		fake, backoff := pausedOnRoleMessage(t, rig, sessionID, "lock-held-probe-gap")
 		standIn.receive(t, 1)
-		if err := rig.deps.sessions.SetRepositoryGap(testwait.Context(t), sessionID, mark); err != nil {
+		if err := rig.deps.sessions.SetRepositoryGap(testwait.Context(t), sessionID, mark, nil); err != nil {
 			t.Fatalf("mark %s's entry with a repository gap: %v", sessionID, err)
 		}
 		testwait.Until(t, "this listener's copy of the session's entry to carry the gap mark", func() (string, bool) {
