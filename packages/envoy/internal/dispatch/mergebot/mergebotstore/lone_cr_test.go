@@ -103,6 +103,14 @@ func (r refusalRow) same(o refusalRow) bool {
 	return r.reason == o.reason && r.kind == o.kind && r.at.Equal(o.at)
 }
 
+func (r refusalRow) String() string {
+	at := "null"
+	if !r.at.IsZero() {
+		at = r.at.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("{reason %q, kind %q, refused_at %s}", r.reason, r.kind, at)
+}
+
 func refusalOf(t *testing.T, p *store.Pool, id int64) refusalRow {
 	t.Helper()
 	var r refusalRow
@@ -156,7 +164,7 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 							t.Fatalf("RefuseMerge(%s, %q) = %v; want it recorded", kind, text.text, err)
 						}
 						if got := refusalOf(t, p, id); got.reason != text.stored || got.kind != kind || got.at.IsZero() {
-							t.Errorf("the row records %+v, want reason %q, kind %s and a time", got, text.stored, kind)
+							t.Errorf("the row records %v, want reason %q, kind %s and a time", got, text.stored, kind)
 						}
 					})
 					for _, seed := range []struct {
@@ -174,19 +182,19 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 								want := refusalRow{text.stored, kind, seed.stored.at}
 								for i := range 2 {
 									if err := s.RefuseMerge(t.Context(), id, kind, retry.reason); err != nil {
-										t.Fatalf("retry %d: RefuseMerge(%s, %q) over %+v = %v; want it recorded", i+1, kind, retry.reason, seed.stored, err)
+										t.Fatalf("retry %d: RefuseMerge(%s, %q) over %v = %v; want it recorded", i+1, kind, retry.reason, seed.stored, err)
 									}
 									if got := refusalOf(t, p, id); !got.same(want) {
-										t.Fatalf("after retry %d of %q over %+v the row records %+v, want %+v", i+1, retry.reason, seed.stored, got, want)
+										t.Fatalf("after retry %d of %q over %v the row records %v, want %v", i+1, retry.reason, seed.stored, got, want)
 									}
 								}
 								for _, refused := range []struct{ kind, reason string }{{kind, "status 405: Pull Request is not mergeable"}, {other, retry.reason}} {
 									if err := s.RefuseMerge(t.Context(), id, refused.kind, refused.reason); err == nil {
-										t.Errorf("RefuseMerge(%s, %q) was recorded over %+v", refused.kind, refused.reason, want)
+										t.Errorf("RefuseMerge(%s, %q) was recorded over %v", refused.kind, refused.reason, want)
 									}
 								}
 								if got := refusalOf(t, p, id); !got.same(want) {
-									t.Errorf("after the refused refusals the row records %+v, want %+v", got, want)
+									t.Errorf("after the refused refusals the row records %v, want %v", got, want)
 								}
 							})
 						}
