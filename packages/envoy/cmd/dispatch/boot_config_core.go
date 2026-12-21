@@ -371,6 +371,11 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
 	if err != nil {
 		problems.invalid("DISPATCH_LISTEN_FD", err)
+		// Every fix of the descriptor refuses a port listenAddress refuses: unset, the address is
+		// listenAddress's, and a socket takes only a port number equal to its own
+		// (listenfd.Socket.CheckAgainst), which no such port is.
+		_, err = listenAddress(env)
+		problems.invalid("DISPATCH_PORT", err)
 		return "", nil
 	}
 	setting := func(name string) listenfd.Setting {
@@ -394,6 +399,28 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 		return "", nil
 	}
 	return socket.Addr().String(), &socket
+}
+
+// listenMayBeLoopback says whether some fix of the listen settings leaves the server on a loopback
+// address, given listenAddr, resolveListen's address, which is "" where it refused one of them.
+// With DISPATCH_LISTEN_FD the server listens on the socket's address: a fix of a refused
+// descriptor may name a socket on any address, since the rule that DISPATCH_LISTEN_HOST match the
+// socket narrows no fix of the descriptor, and beside a socket that was read, no fix of a host or
+// port that does not match it moves the address. Without one, a fix of DISPATCH_PORT keeps
+// DISPATCH_LISTEN_HOST's host, which alone says whether the address is loopback.
+func listenMayBeLoopback(env settingValues, listenAddr string) bool {
+	if listenAddr != "" {
+		return routes.LoopbackHostPort(listenAddr)
+	}
+	if descriptor, set := env.lookup("DISPATCH_LISTEN_FD"); set {
+		socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+		return err != nil || routes.LoopbackHostPort(socket.Addr().String())
+	}
+	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return routes.LoopbackIP(host)
 }
 
 // listenAddress builds the listen address from DISPATCH_LISTEN_HOST and DISPATCH_PORT

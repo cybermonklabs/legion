@@ -347,6 +347,33 @@ func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	}
 }
 
+// A step-on process registers in the registry of live server processes before it starts its
+// GitHub loops, so a refusal there, as of a writing merge bot mode with no App key, must take the
+// process's row out before it exits: a row left behind would count as a live server of its build
+// until its heartbeat ages out.
+func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
+	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain
+	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
+	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
+	process.WaitExit(t, "its step-on boot in drain mode with no App key")
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, "private key") {
+		t.Fatalf("the step-on process with no App key exited %d; want 1, refusing the merge bot:\n%s", code, process.Output.String())
+	}
+	if !process.logged(registeredLine) {
+		t.Fatalf("the step-on process refused its merge bot before it registered, so this test proves nothing:\n%s", process.Output.String())
+	}
+	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
+		t.Errorf("server processes = %d after the refused boot, want none", got)
+	}
+}
+
 // Each writing repository is probed on its own, and a profile's failure counts against the
 // repository it failed on: a land repository starts though GITHUB_MERGE_BOT_LAND, which it needs,
 // fails on a stage repository, which does not, and each profile's line names the repository it

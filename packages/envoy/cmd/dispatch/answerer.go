@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -55,14 +54,19 @@ type answererConfig struct {
 // them or, in config check and migrate, as whatever the list is fixed to would read them, with or
 // without the test hooks, testHooksEnabled). A deployment may embed on Bedrock and answer on
 // Azure, or run only a model group on Azure, and the three are then read by whichever reads them.
-// It calls nothing and reads no file, so a model service that is down, or a token file that is
-// not written yet, never refuses boot.
+// Where a refused embedder setting leaves open whether a fix makes the embedder azure,
+// embedderPlace "", a set row of the sign-in is refused where DISPATCH_AZURE_EMBED_KEY is set and
+// nothing else reads the sign-in, since every fix refuses it then. It calls nothing and reads no
+// file, so a model service that is down, or a token file that is not written yet, never refuses
+// boot. Beside a DISPATCH_ANSWERER it refuses, it names what every fix of it refuses among the
+// settings of the two places (refuseChatValues).
 func resolveAnswerer(env settingValues, embedderPlace string, testHooksEnabled bool, problems *settingProblems) answererConfig {
 	place := strings.TrimSpace(env.get("DISPATCH_ANSWERER"))
 	switch place {
 	case "", placeAnswererAzure, placeAnswererEndpoint:
 	default:
 		problems.invalid("DISPATCH_ANSWERER", fmt.Errorf("DISPATCH_ANSWERER=%q (expected azure or endpoint)", place))
+		refuseChatValues(env, problems)
 		return answererConfig{}
 	}
 	chosen := "DISPATCH_ANSWERER is unset"
@@ -73,9 +77,19 @@ func resolveAnswerer(env settingValues, embedderPlace string, testHooksEnabled b
 		if set := settingsSet(env, azureChatSettingPrefix); len(set) > 0 {
 			problems.group("conflict", fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen), set...)
 		}
-		if embedderPlace != "" && embedderPlace != embed.PlaceAzure && !modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
+		_, keySet := azureEmbedKey(env)
+		var unread error
+		switch {
+		case embedderPlace != "" && embedderPlace != embed.PlaceAzure:
+			unread = errors.New("neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group")
+		case embedderPlace == "" && keySet:
+			// Every fix of the embedder refuses the sign-in beside the key: the azure place takes
+			// one credential, and every other place reads no sign-in.
+			unread = fmt.Errorf("a refused embedder setting leaves the embedder's place open, DISPATCH_ANSWERER is not azure and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or %s alone, and no other place reads it", azureKeyNames)
+		}
+		if unread != nil && !modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
 			if set := readAzureSignIn(env).set; len(set) > 0 {
-				problems.group("conflict", fmt.Errorf("%s set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group", strings.Join(set, ", ")), set...)
+				problems.group("conflict", fmt.Errorf("%s set, but %w", strings.Join(set, ", "), unread), set...)
 			}
 		}
 	}
@@ -93,6 +107,45 @@ func resolveAnswerer(env settingValues, embedderPlace string, testHooksEnabled b
 	return answererConfig{}
 }
 
+// refuseChatValues judges, beside a DISPATCH_ANSWERER that cannot be read, the settings of the two
+// places that are set, and names what every fix of it would refuse: an endpoint of the wrong
+// shape, a quota that is no positive integer, and a quota no answer fits in, one not more than
+// the least the answerer's calls are charged. The azure place refuses that quota as the ceiling of
+// the answerer's share (refuseQuotaNoCallFits), and the endpoint place and no place refuse it as
+// set where it is not read. Whether a setting is read or needed waits for the fix, so none is
+// named as missing or as set beside a place that does not read it. A quota no call of a model
+// group on the azure place's deployment fits in is weighed with the groups
+// (azureAnswererOfRefusedPlace).
+func refuseChatValues(env settingValues, problems *settingProblems) {
+	for _, name := range []string{"DISPATCH_AZURE_CHAT_ENDPOINT", "DISPATCH_CHAT_ENDPOINT"} {
+		if endpoint := strings.TrimSpace(env.get(name)); endpoint != "" {
+			problems.invalid(name, chatEndpointRefusal(name, endpoint))
+		}
+	}
+	quota, err := tokensPerMinute(env, answererQuotaSetting)
+	if err == nil && 0 < quota && quota <= answererLeastCharge {
+		err = ceilingServesNoCall(answererQuotaSetting, quota, answererCharged)
+	}
+	problems.invalid(answererQuotaSetting, err)
+}
+
+// azureAnswererOfRefusedPlace is, beside a DISPATCH_ANSWERER config check and migrate refuse, the
+// azure answerer its DISPATCH_AZURE_CHAT_* settings make, where its endpoint, its deployment and
+// its quota are each read; otherwise it is the zero answerer, which paces no deployment. A fix to
+// azure makes its quota the rate of its deployment where DISPATCH_MODEL_DEPLOYMENT_QUOTAS names
+// none, and every other fix refuses the quota as set, so a quota no call of a model group on that
+// deployment fits in is refused whatever DISPATCH_ANSWERER is fixed to (refuseQuotaNoCallFits).
+func azureAnswererOfRefusedPlace(env settingValues) answererConfig {
+	const endpointSetting = "DISPATCH_AZURE_CHAT_ENDPOINT"
+	endpoint := strings.TrimSpace(env.get(endpointSetting))
+	deployment := strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_DEPLOYMENT"))
+	quota, err := tokensPerMinute(env, answererQuotaSetting)
+	if endpoint == "" || chatEndpointRefusal(endpointSetting, endpoint) != nil || deployment == "" || err != nil || quota == 0 {
+		return answererConfig{}
+	}
+	return answererConfig{Place: placeAnswererAzure, Endpoint: endpoint, Model: deployment, TokensPerMinute: quota}
+}
+
 // chatEndpoint is the base URL /chat/completions is appended to, as the row name names it: it is
 // required, and an absolute https URL with a host and no query or fragment, since the client
 // builds the route and the query itself.
@@ -101,14 +154,23 @@ func chatEndpoint(env settingValues, name, place string) (string, error) {
 	if endpoint == "" {
 		return "", fmt.Errorf("%s is required when DISPATCH_ANSWERER is %s", name, place)
 	}
-	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+	if err := chatEndpointRefusal(name, endpoint); err != nil {
 		return "", err
+	}
+	return endpoint, nil
+}
+
+// chatEndpointRefusal is why endpoint, the set value of the setting name, is no base URL
+// chatEndpoint takes, or nil.
+func chatEndpointRefusal(name, endpoint string) error {
+	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+		return err
 	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || strings.ContainsAny(endpoint, "?#") {
-		return "", fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the chat completions route is appended to)", name, redact.URL(endpoint))
+		return fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the chat completions route is appended to)", name, redact.URL(endpoint))
 	}
-	return endpoint, nil
+	return nil
 }
 
 // resolveAzureAnswerer is resolveAnswerer for DISPATCH_ANSWERER=azure. The Azure chat form takes
@@ -122,14 +184,14 @@ func resolveAzureAnswerer(env settingValues, problems *settingProblems) answerer
 	}
 	cfg.APIVersion = strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_API_VERSION"))
 	cfg.Scope = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_SCOPE")), embed.DefaultEntraScope)
-	quota := strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"))
-	if quota == "" {
+	quota, err := tokensPerMinute(env, "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE")
+	switch {
+	case err != nil:
+		problems.invalid("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", err)
+	case quota == 0:
 		problems.add("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "required", errors.New("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure: the deployment's tokens-per-minute quota"))
-	} else if n, err := strconv.Atoi(quota); err != nil || n <= 0 {
-		problems.invalid("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", fmt.Errorf("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota))
-	} else {
-		cfg.TokensPerMinute = n
 	}
+	cfg.TokensPerMinute = quota
 	signIn := readAzureSignIn(env)
 	cfg.TenantID, cfg.ClientID, cfg.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
 	switch {

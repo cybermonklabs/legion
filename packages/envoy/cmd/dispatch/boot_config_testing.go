@@ -78,9 +78,15 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor))
 	}
-	if read, statement := boot.SearchFillReadTimeout, searchFillBounds(boot.SearchFillLockTimeout).statement; read > 0 && read <= statement && !problems.has("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT") {
-		problems.invalid("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the reads' statement timeout, so that Postgres's own timeouts still end a read before the client's deadline)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement))
+	// Beside a refused lock timeout the statement timeout is the least any fix of it gives, the
+	// floor's: a read timeout no longer than that is refused whatever the lock timeout is fixed to.
+	statement, against := searchFillBounds(boot.SearchFillLockTimeout).statement, "the reads' statement timeout"
+	if problems.has("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT") {
+		statement, against = searchFillBounds(searchFillTableLockTimeoutFloor).statement, "the shortest statement timeout any lock timeout gives"
+	}
+	if read := boot.SearchFillReadTimeout; read > 0 && read <= statement {
+		problems.invalid("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, %s, so that Postgres's own timeouts still end a read before the client's deadline)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement, against))
 	}
 	if boot.SearchFillStandbyRetry > textversions.StandbyRetryBound {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",

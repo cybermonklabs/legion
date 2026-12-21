@@ -7,9 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -139,12 +139,8 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 // (28000), a missing database (3D000), a missing privilege (42501) and the rest of class 53, such
 // as out of memory (53200). Wrapped errors count too.
 func isConnectionError(err error) bool {
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
-		switch pgErr.Code {
-		case "53300", "57P01", "57P02", "57P03":
-			return true
-		}
-		return strings.HasPrefix(pgErr.Code, "08")
+	if s := store.ReadSQLState(err); s.PgError() != nil {
+		return s.ConnectionException() || s.Is(pgerrcode.TooManyConnections, pgerrcode.AdminShutdown, pgerrcode.CrashShutdown, pgerrcode.CannotConnectNow)
 	}
 	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
 		return true

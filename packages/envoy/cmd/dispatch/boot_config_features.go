@@ -76,18 +76,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
-	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
-		if name := settingErrorPrefix(err, "", "DISPATCH_MERGE_GROUP_CANCELS", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"); name != "" {
-			problems.invalid(name, err)
-		} else {
-			// The App is set only in part, and the refusal names the settings left unset.
-			for _, name := range cancelAppSettings {
-				if strings.TrimSpace(env.get(name)) == "" {
-					problems.invalid(name, err)
-				}
-			}
-		}
-	}
+	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
 	if mergeWindowReposValid {
 		boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos)
 	} else {
@@ -234,9 +223,16 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	// The test intake override is the one RUM setting refused: without a local fixture it conflicts
 	// with the listener and identity, and with one it must be a loopback origin.
 	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
-	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
+	// Beside a refused DISPATCH_DEV_SIGNIN, whose fix 1 is a local fixture, or a refused
+	// DISPATCH_IDENTITY or listen setting under which a fix may leave header identity on a loopback
+	// listener, the override is judged as a local fixture judges it: what that refuses, every fix
+	// refuses.
+	headerIdentity := boot.IdentityHeader != "" || identityModeRefusal(identityMode) != nil
+	judgedLocal := localRUMFixture || problems.has("DISPATCH_DEV_SIGNIN") ||
+		(headerIdentity && listenMayBeLoopback(env, boot.ListenAddr))
+	if boot.RUM, err = resolveRUMConfig(env, judgedLocal); err != nil {
 		class := "invalid"
-		if !localRUMFixture {
+		if !judgedLocal {
 			class = "conflict"
 		}
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
@@ -514,36 +510,60 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 
 func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems *settingProblems) {
 	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
+	modeErr := identityModeRefusal(mode)
+	problems.invalid("DISPATCH_IDENTITY", modeErr)
 	switch {
-	case mode == "" || mode == "cookie":
-		// With no sign-in settings, cookie identity serves the agent-token API alone.
 	case mode == "iap":
 		switch {
 		case iapAudience == "":
 			problems.add("DISPATCH_IAP_AUDIENCE", "required", errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer"))
 		case !iapAudienceShape.MatchString(iapAudience):
-			problems.invalid("DISPATCH_IAP_AUDIENCE", fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", iapAudience))
+			problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
 		default:
 			boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
 		}
 		return
 	case strings.HasPrefix(mode, "header:"):
 		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
-		switch {
-		case boot.IdentityHeader == "":
-			problems.invalid("DISPATCH_IDENTITY", errors.New("DISPATCH_IDENTITY header name required"))
-		case http.CanonicalHeaderKey(boot.IdentityHeader) != identity.UserHeader:
-			// Never read a credential header such as Authorization or Cookie as a person.
-			problems.invalid("DISPATCH_IDENTITY", fmt.Errorf("DISPATCH_IDENTITY=%q: header identity reads %s alone; set DISPATCH_IDENTITY=header:%s", mode, identity.UserHeader, identity.UserHeader))
-		case env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1":
+		if modeErr == nil && env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1" {
 			problems.add("DISPATCH_IDENTITY_HEADER_TRUSTED", "required", errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses"))
 		}
-	default:
-		problems.invalid("DISPATCH_IDENTITY", fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader))
 	}
-	if iapAudience != "" && !problems.has("DISPATCH_IDENTITY") {
+	switch {
+	case iapAudience == "":
+	case modeErr == nil:
 		problems.add("DISPATCH_IAP_AUDIENCE", "conflict", errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap"))
+	case !iapAudienceShape.MatchString(iapAudience):
+		// Every fix of DISPATCH_IDENTITY refuses an audience of another shape: iap reads it and
+		// refuses it, and every other identity refuses it as set.
+		problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
 	}
+}
+
+// identityModeRefusal is why mode, DISPATCH_IDENTITY trimmed, names no identity the server takes,
+// or nil: cookie (or unset), iap, or header identity of identity.UserHeader. Header identity of
+// any other header is refused, so no setting can make it read a credential header such as
+// Authorization or Cookie as a person.
+func identityModeRefusal(mode string) error {
+	switch {
+	case mode == "" || mode == "cookie" || mode == "iap":
+		return nil
+	case strings.HasPrefix(mode, "header:"):
+		switch header := strings.TrimSpace(strings.TrimPrefix(mode, "header:")); {
+		case header == "":
+			return errors.New("DISPATCH_IDENTITY header name required")
+		case http.CanonicalHeaderKey(header) != identity.UserHeader:
+			return fmt.Errorf("DISPATCH_IDENTITY=%q: header identity reads %s alone; set DISPATCH_IDENTITY=header:%s", mode, identity.UserHeader, identity.UserHeader)
+		}
+		return nil
+	}
+	return fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
+}
+
+// iapAudienceShapeRefusal is the refusal of audience, DISPATCH_IAP_AUDIENCE's value, where
+// iapAudienceShape does not match it.
+func iapAudienceShapeRefusal(audience string) error {
+	return fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", audience)
 }
 
 func devSignInAppFence(boot bootConfig, app *auth.AppConfig, source appCredentialSource) error {

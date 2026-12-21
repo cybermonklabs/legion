@@ -74,6 +74,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("unset: IdentityHeader = %q, want cookie identity", boot.IdentityHeader)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "basic"}, "DISPATCH_IDENTITY")
+		// Beside an identity it refuses, the start judges only what every identity refuses of the
+		// sign-in settings, so a domain alone, which iap takes, leaves the identity the refusal.
+		if _, err := resolveBootConfig(envGetter(iapIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": "iap-proxy"}))); err == nil || !strings.HasPrefix(err.Error(), `DISPATCH_IDENTITY="iap-proxy"`) {
+			t.Errorf("an identity of no form beside an IAP audience and a domain: err = %v, want the refusal of DISPATCH_IDENTITY", err)
+		}
 		if iap, err := resolveBootConfig(envGetter(iapIdentityEnvironment(nil))); err != nil || iap.IAPAudience != testIAPAudience {
 			t.Errorf("iap: IAPAudience = %q, %v", iap.IAPAudience, err)
 		}

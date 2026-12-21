@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -152,8 +153,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
-	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "not-read"}},
-	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "not-read"}},
+	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
+	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
 	"DISPATCH_CANCEL_APP_PEM_B64":                {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_ID": "4242"}},
 	"ENVOY_URL":                                  {"https://user:secret@issuer.example", nil},
 	"ENVOY_ACCOUNT_TOKEN_FILE":                   {"unread-on-purpose", map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "audience"}},
@@ -326,6 +327,229 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 			out, errOut := requireConfigCheck(t, env, 1, name+":")
 			if tc.value != "" && strings.Contains(out+errOut, tc.value) {
 				t.Error("config check printed a setting value")
+			}
+		})
+	}
+}
+
+// configCheckException is a case TestConfigCheckNamesEveryCaseInOneRun does not require named,
+// since whether its value is refused depends on its governing settings. fix holds values of some of
+// them under which the case's value is taken, a value of "" unsetting the setting, and why says
+// how they decide it.
+type configCheckException struct {
+	governing []string
+	fix       map[string]string
+	why       string
+}
+
+// configCheckTogetherUnnamed are the cases neither all-at-once run requires named. Each is refused
+// in its own case only by what its governing settings say there, and in the all-at-once runs they
+// say otherwise: most hold another case's refused value, which a fix may change so that this
+// case's value is taken, as fix does; ENVOY_ALLOW_REMOTE_NATS and DISPATCH_CLICKHOUSE_URL hold a
+// value the run sets for another case, under which this case's value is taken in the run. The test
+// proves each: with fix applied to the run's settings config check still refuses, but names neither
+// the case nor any setting fix sets, and its own case, which names it, names none of its governing
+// settings.
+var configCheckTogetherUnnamed = map[string]configCheckException{
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT": {[]string{"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER"}, map[string]string{"DISPATCH_DEV_EMBEDDER": "", "DISPATCH_EMBEDDER": "azure"},
+		"read under the azure place alone, which takes any deployment name, and refused as set under the others"},
+	"DISPATCH_AZURE_CHAT_DEPLOYMENT": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "azure"},
+		"read under the azure place alone, which takes any deployment name, and refused as set under the others"},
+	"DISPATCH_AZURE_CHAT_API_VERSION": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "azure"},
+		"read under the azure place alone, which takes any api-version, and refused as set under the others"},
+	"DISPATCH_AZURE_CHAT_SCOPE": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "azure"},
+		"read under the azure place alone, which takes any scope, and refused as set under the others"},
+	"DISPATCH_CHAT_TOKEN_FILE": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "endpoint"},
+		"read under the endpoint place alone, which reads the file at each call only, and refused as set under the others"},
+	"DISPATCH_CHAT_MODEL": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "endpoint"},
+		"read under the endpoint place alone, which takes any model name, and refused as set under the others"},
+	"DISPATCH_AZURE_TENANT_ID": {configCheckSignInGoverning, map[string]string{"DISPATCH_ANSWERER": "azure"},
+		"taken as any value by the answerer, Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
+	"DISPATCH_AZURE_CLIENT_ID": {configCheckSignInGoverning, map[string]string{"DISPATCH_ANSWERER": "azure"},
+		"taken as any value by the answerer, Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": {configCheckSignInGoverning, map[string]string{"DISPATCH_ANSWERER": "azure"},
+		"read at each sign-in only by the answerer, Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
+	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION": {[]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND"}, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure"},
+		"read by an azure group, which takes any api-version, and refused as set by an anthropic one"},
+	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE": {[]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure", "DISPATCH_TEST_MODEL_URL": ""},
+		"read by an azure group beside no stand-in model, which takes any scope, and refused as set by an anthropic group or beside a stand-in"},
+	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": {[]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "anthropic", "DISPATCH_TEST_MODEL_URL": ""},
+		"read by an anthropic group beside no stand-in model, which reads the file at each call only, and refused as set by an azure group or beside a stand-in"},
+	"DISPATCH_SIGNIN_CLIENT_ID": {[]string{"DISPATCH_IDENTITY", "DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
+		"taken by cookie identity without dev sign-in, and refused as set by iap and header identity, and by dev sign-in beside a sign-in issuer"},
+	"DISPATCH_SIGNIN_CLIENT_SECRET": {[]string{"DISPATCH_IDENTITY", "DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
+		"taken by cookie identity without dev sign-in, and refused as set by iap and header identity, and by dev sign-in beside a sign-in issuer"},
+	"DISPATCH_IDENTITY_HEADER_TRUSTED": {[]string{"DISPATCH_IDENTITY"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
+		"read by header identity alone, which refuses any value but 1, and left unread by the others"},
+	"DISPATCH_LISTEN_HOST": {[]string{"DISPATCH_DEV_SIGNIN", "DISPATCH_LISTEN_FD"}, map[string]string{"DISPATCH_DEV_SIGNIN": "", "DISPATCH_LISTEN_FD": ""},
+		"refused only by dev sign-in, which takes a loopback host alone, and beside an inherited socket, which takes the socket's own IP alone; with neither, any host is taken"},
+	"DISPATCH_DEV_SIGNIN_SHARED_KEY": {[]string{"DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_DEV_SIGNIN": "1"},
+		"taken as any key by dev sign-in, and refused as set without it"},
+	"DISPATCH_PROJECT_REPOSITORY_READERS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
+		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
+	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL"}, map[string]string{"DISPATCH_AGENT_SECRETS_URL": ""},
+		"unset, it is needed only beside a broker URL"},
+	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": {[]string{"DISPATCH_TEST_MODELS", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODELS": ""},
+		"unset, it is needed only by an anthropic model the list names beside no stand-in model"},
+	"DISPATCH_CLICKHOUSE_SCHEMA_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
+		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
+	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
+		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
+}
+
+// configCheckSignInGoverning are the settings that decide whether the rows of the shared Azure
+// sign-in are taken: the embedder's place, the answerer's, Rewrite and Define's kind and the test
+// models' list choose whether anything reads them, and the Azure embedding key, in either form,
+// is the azure embedder's other credential, beside which it refuses them.
+var configCheckSignInGoverning = []string{
+	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_ANSWERER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
+	"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
+}
+
+// configCheckTogetherWithHooksUnnamed are the cases only the all-at-once run with the test hooks
+// does not require named, proved as configCheckTogetherUnnamed's are. Without the hooks each is
+// named for want of them.
+var configCheckTogetherWithHooksUnnamed = map[string]configCheckException{
+	"DISPATCH_TEST_MODELS_AZURE_API_VERSION": {[]string{"DISPATCH_TEST_MODELS"}, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure"},
+		"read by a listed azure kind, which takes any api-version, and refused as set by a list that leaves the kind out"},
+	"DISPATCH_TEST_MODELS_AZURE_SCOPE": {[]string{"DISPATCH_TEST_MODELS", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODEL_URL": ""},
+		"read by a listed azure kind beside no stand-in model, which takes any scope, and refused as set by a list that leaves the kind out or beside a stand-in"},
+}
+
+// configCheckNames are the settings config check names in env, by their names alone. Every env
+// it is given holds a setting config check refuses, so it requires exit 1: a run that crashes, or
+// that refuses nothing, names nothing.
+func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
+	t.Helper()
+	code, out, errOut := runReleaseCommand(t, env, "config", "check")
+	if code != 1 {
+		t.Errorf("config check: exit %d, want 1\n%s%s", code, out, errOut)
+	}
+	named := map[string]bool{}
+	for _, line := range strings.Split(errOut, "\n") {
+		if name, _, found := strings.Cut(line, ": "); found {
+			named[name] = true
+		}
+	}
+	return named
+}
+
+// In each of two runs of config check, every case of configCheckCases is set at once, each to the
+// value its own case refuses, and every case but the exceptions is named, by its name and in
+// whatever class, and no value is printed. The runs do not show that each case is refused for its
+// own value, since beside the other cases one may be named in another class or for another
+// reason. A companion a case sets beside its value is set too where it is no case of its own; one
+// that is a case keeps that case's value. Without the test hooks, which the hook switches'
+// companion turns off, each test-only case is named for want of them. With the hooks, the hook
+// switches, whose values the hooks take, are left out, and each test-only case is judged by its
+// value. Each exception is proved: its own case names it and none of its governing settings, and
+// in each run its fix leaves it and each setting the fix sets unnamed.
+func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
+	t.Parallel()
+	withHooks := maps.Clone(configCheckTogetherUnnamed)
+	maps.Copy(withHooks, configCheckTogetherWithHooksUnnamed)
+	for name, exception := range withHooks {
+		t.Run("the own case of "+name, func(t *testing.T) {
+			t.Parallel()
+			tc, isCase := configCheckCases[name]
+			if !isCase {
+				t.Fatalf("%s is excepted, but it is no case", name)
+			}
+			for setting := range exception.fix {
+				if !slices.Contains(exception.governing, setting) {
+					t.Errorf("%s's fix sets %s, which is none of its governing settings", name, setting)
+				}
+			}
+			own := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
+			maps.Copy(own, tc.also)
+			named := configCheckNames(t, own)
+			if !named[name] {
+				t.Errorf("%s's own case does not name it", name)
+			}
+			for _, governing := range exception.governing {
+				if named[governing] {
+					t.Errorf("%s's own case names %s, which governs it, so it does not show the case refused with that setting taken", name, governing)
+				}
+			}
+		})
+	}
+	for _, run := range []struct {
+		name    string
+		hooks   string // DISPATCH_TEST_HOOKS in the run
+		unnamed map[string]configCheckException
+	}{
+		{"without the test hooks", "", configCheckTogetherUnnamed},
+		{"with the test hooks", "1", withHooks},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+			companions := map[string]string{}
+			for name, tc := range configCheckCases {
+				if _, hookSwitch := tc.also["DISPATCH_TEST_HOOKS"]; hookSwitch && run.hooks == "1" {
+					continue
+				}
+				env[name] = tc.value
+				for companion, value := range tc.also {
+					if _, isCase := configCheckCases[companion]; isCase {
+						continue
+					}
+					if prior, set := companions[companion]; set && prior != value {
+						t.Fatalf("two cases set %s beside them, to %q and to %q", companion, prior, value)
+					}
+					companions[companion] = value
+				}
+			}
+			maps.Copy(env, companions)
+			if env["DISPATCH_TEST_HOOKS"] != run.hooks {
+				t.Fatalf("DISPATCH_TEST_HOOKS is %q in the run, want %q", env["DISPATCH_TEST_HOOKS"], run.hooks)
+			}
+			out, errOut := requireConfigCheck(t, env, 1)
+			named := map[string]bool{}
+			for _, line := range strings.Split(errOut, "\n") {
+				if name, _, found := strings.Cut(line, ": "); found {
+					named[name] = true
+				}
+			}
+			for name := range env {
+				tc, isCase := configCheckCases[name]
+				if !isCase {
+					continue
+				}
+				switch exception, excepted := run.unnamed[name]; {
+				case excepted && named[name]:
+					t.Errorf("%s is named beside every other case, so it is no exception (%s)", name, exception.why)
+				case !excepted && !named[name]:
+					t.Errorf("%s is not named beside every other case, where its own case names it", name)
+				}
+				if tc.value != "" && strings.Contains(out+errOut, tc.value) {
+					t.Errorf("config check printed %s's value", name)
+				}
+			}
+			if t.Failed() {
+				t.Logf("config check printed:\n%s%s", out, errOut)
+			}
+			for name, exception := range run.unnamed {
+				t.Run("the fix of "+name, func(t *testing.T) {
+					t.Parallel()
+					fixed := maps.Clone(env)
+					for setting, value := range exception.fix {
+						if value == "" {
+							delete(fixed, setting)
+						} else {
+							fixed[setting] = value
+						}
+					}
+					named := configCheckNames(t, fixed)
+					if named[name] {
+						t.Errorf("%s is named under its fix %v, so the fix does not show its value taken (%s)", name, exception.fix, exception.why)
+					}
+					for setting := range exception.fix {
+						if named[setting] {
+							t.Errorf("%s's fix %v leaves %s named, so it is no fix of that setting (%s)", name, exception.fix, setting, exception.why)
+						}
+					}
+				})
 			}
 		})
 	}
@@ -567,18 +791,29 @@ func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 }
 
 // Under the test hooks a refused DISPATCH_TEST_MODELS may be fixed to any list, which may list a
-// kind or a model or leave it out. Beside it config check and migrate weigh no test model, and name
-// a kind's setting only where the kind refuses it both unlisted, where its every setting is unread,
-// and listed: an endpoint, a key file or a scope set beside the stand-in model. A listed kind's
-// malformed ceiling, unread once the list leaves the kind out, is not named, nor a quota for one
-// of its models. A fix may list an azure model, so the list counts as a reader of the shared
-// Azure sign-in.
+// kind or a model or leave it out. Beside it config check and migrate weigh each kind's ceiling
+// alone, since a list that names the kind weighs it against the least a call of the kind is
+// charged, whatever model it names: a ceiling at that least is named, and one a token over it is
+// not. They name a kind's set setting where the kind's listed reading refuses it, since a list
+// that leaves the kind out refuses each of its set settings: an endpoint the kind refuses, a
+// malformed ceiling, and an endpoint, a key file or a scope set beside the stand-in model. A
+// setting the listed kind takes, here an api-version, is not named, nor a quota for one of its
+// models, which a list naming no such model leaves unweighed. A fix may list an azure model, so
+// the list counts as a reader of the shared Azure sign-in.
 func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *testing.T) {
 	t.Parallel()
+	least, _ := leastCharged(t)
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, true)
 	host := strings.TrimPrefix(peer.URL, "https://")
 	hooks := map[string]string{"DATABASE_URL": "postgres://" + host + "/dispatch", "DISPATCH_TEST_HOOKS": "1"}
+	listed := func(ceiling int) map[string]string {
+		return withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+			"DISPATCH_TEST_MODELS":                         "grok-4.7=azure,planted",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          peer.URL,
+			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": strconv.Itoa(ceiling),
+		}))
+	}
 	for _, row := range []struct {
 		name string
 		env  map[string]string
@@ -605,10 +840,24 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          peer.URL,
 			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "not-a-number",
 			"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             "grok-4.7=100",
-		})), []string{"DISPATCH_TEST_MODELS: invalid"}},
+		})), []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: invalid"}},
+		{"an endpoint the listed kind refuses and an api-version it takes", withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+			"DISPATCH_TEST_MODELS":                         "grok-4.7=azure,planted",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          "http://" + host,
+			"DISPATCH_TEST_MODELS_AZURE_API_VERSION":       "2024-10-21",
+			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000",
+		})), []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_ENDPOINT: invalid"}},
 		{"the shared sign-in, which nothing else reads", withOverrides(azureFederated, withOverrides(hooks, map[string]string{
 			"DISPATCH_TEST_MODELS": "planted-models",
 		})), []string{"DISPATCH_TEST_MODELS: invalid"}},
+		{"a listed kind's ceiling at the least a call of the kind is charged", listed(least),
+			[]string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: invalid"}},
+		{"a listed kind's ceiling a token over the least a call of the kind is charged", listed(least + 1),
+			[]string{"DISPATCH_TEST_MODELS: invalid"}},
+		{"a ceiling alone of a kind the list leaves out, at the least a call of the kind is charged", withOverrides(hooks, map[string]string{
+			"DISPATCH_TEST_MODELS":                             "planted-models",
+			"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": strconv.Itoa(least),
+		}), []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE: invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
@@ -622,8 +871,9 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 // Under the test hooks a refused DISPATCH_TEST_MODEL_URL may be fixed to unset, where each group
 // needs its own endpoint, key file and sign-in, or to a stand-in, which takes their place and
 // beside which each is refused. Beside it config check and migrate name none of them as missing or
-// as set beside the stand-in, judge no endpoint's shape and read no sign-in, and still name what
-// both fixes refuse: a key file no azure group reads.
+// as set beside the stand-in and read no sign-in, and still name what both fixes refuse: an
+// endpoint the group's kind refuses, here http to a host outside the cluster beside an azure
+// group, and a key file no azure group reads. An endpoint the kind takes is not named.
 func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -644,10 +894,10 @@ func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *test
 		want []string // the lines config check prints, in its order
 	}{
 		{"groups set as beside the stand-in", standIn(nil), []string{"DISPATCH_TEST_MODEL_URL: invalid"}},
-		{"an endpoint every kind refuses and one either kind takes", standIn(map[string]string{
+		{"an endpoint the kind refuses and one it takes", standIn(map[string]string{
 			rewriteDefineModel + "ENDPOINT":       "http://outside.example",
 			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": peer.URL,
-		}), []string{"DISPATCH_TEST_MODEL_URL: invalid"}},
+		}), []string{rewriteDefineModel + "ENDPOINT: invalid", "DISPATCH_TEST_MODEL_URL: invalid"}},
 		{"a key file no azure group reads", standIn(map[string]string{rewriteDefineModel + "KEY_FILE": "/var/run/model-gateway-key/key"}),
 			[]string{rewriteDefineModel + "KEY_FILE: conflict", "DISPATCH_TEST_MODEL_URL: invalid"}},
 	} {
@@ -758,6 +1008,175 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands refusing a partial broker set made %d connections, want none", n)
+	}
+}
+
+// A refused setting that says which other settings are read leaves open, until it is fixed,
+// whether each of them is read or needed: the embedder's dev flag and place, the answerer's place,
+// the inherited socket, the identity, dev sign-in and the search fill's lock timeout. Beside it
+// config check and migrate name none of them as missing or as set where it is not read unless
+// every fix makes it so, and still name each one that every fix refuses: a set one whose own value
+// is wrong, an Azure embedding key beside a row of the keyless sign-in, and that row where nothing
+// else reads the sign-in; beside a dev flag under bedrock, whose two fixes, the dev embedder and
+// bedrock, read neither, each Azure embedding setting and each row of the sign-in nothing else
+// reads; an Azure chat quota no answer fits in or no call of a model group on its deployment fits
+// in; a read timeout no longer than any lock timeout's statement timeout; a sign-in group beside a
+// domain or under Google's issuer, which every identity refuses; and a RUM intake origin that no
+// local fixture takes, and any origin where no fix makes the fixture local: beside a refused
+// identity or port on a listener of every interface. A loopback origin, which dev sign-in or
+// header identity on a loopback listener takes, is not named beside a refused flag, nor beside a
+// refused identity on a loopback listener, nor beside header identity and a refused descriptor,
+// whose fix may name a socket on a loopback address whatever host is set, or a refused port on a
+// loopback host. A cancel App set in part names each setting left unset and, in the same run, each
+// set one that is wrong, as does a whole one. Each command names those settings alone and
+// connects to nothing.
+func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
+	t.Parallel()
+	least, _ := leastCharged(t)
+	if least <= answererLeastCharge {
+		t.Fatalf("the least a group's call is charged, %d, is not more than the least an answerer's call is, %d: the rows of a quota no group call fits in would show the answerer's own refusal", least, answererLeastCharge)
+	}
+	keyFile := filepath.Join(t.TempDir(), "embed-key")
+	if err := os.WriteFile(keyFile, []byte("embed-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onChat := func(groupEndpoint, quota string) map[string]string {
+		return azureGroup(rewriteDefineModel, map[string]string{
+			rewriteDefineModel + "ENDPOINT": groupEndpoint, rewriteDefineModel + "DEPLOYMENT": "chat",
+			"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_ENDPOINT": "https://chat.example/models",
+			"DISPATCH_AZURE_CHAT_DEPLOYMENT": "chat", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": quota,
+		})
+	}
+	// rum is the browser RUM settings set whole beside overrides, so an intake origin taken as a
+	// local fixture's turns RUM on, rather than leaving it off with a warning on stderr.
+	rum := func(overrides map[string]string) map[string]string {
+		return withOverrides(rumFixtureSettings(), overrides)
+	}
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	for _, row := range []struct {
+		name string
+		set  map[string]string
+		want []string // the lines config check prints, in its order
+	}{
+		{"a cancel App set in part, with an ID and a key of no form",
+			map[string]string{"DISPATCH_CANCEL_APP_ID": "the-cancel-app", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
+			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: invalid", "DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+		{"a whole cancel App with an ID and a key of no form",
+			map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "0", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
+			[]string{"DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+		{"a dev embedder flag and a place of no form beside the Azure embedder's settings", map[string]string{
+			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_ENDPOINT": "http://embed.example/models",
+			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "many", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0",
+		}, []string{"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid", "DISPATCH_EMBEDDER: invalid"}},
+		{"a dev embedder flag of no form beside an Azure embedder with no credential", map[string]string{
+			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models",
+			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "0",
+		}, []string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid"}},
+		{"a place of no form beside an Azure key and a row of the keyless sign-in",
+			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
+			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid"}},
+		{"a dev embedder flag of no form beside an Azure key file and the keyless sign-in",
+			withOverrides(azureFederated, map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}), []string{
+				"DISPATCH_AZURE_CLIENT_ID: conflict", "DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: conflict",
+				"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_DEV_EMBEDDER: invalid",
+			}},
+		{"a dev embedder flag of no form beside an Azure embedding deployment",
+			map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0"},
+			[]string{"DISPATCH_AZURE_EMBED_DEPLOYMENT: conflict", "DISPATCH_DEV_EMBEDDER: invalid"}},
+		{"a dev embedder flag of no form beside a row of the keyless sign-in nothing else reads",
+			map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
+			[]string{"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_DEV_EMBEDDER: invalid"}},
+		{"a dev embedder flag of no form beside the azure place's deployment",
+			map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0"},
+			[]string{"DISPATCH_DEV_EMBEDDER: invalid"}},
+		{"a place of no form beside an Azure key and the keyless sign-in an azure group reads",
+			azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"}),
+			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_EMBEDDER: invalid"}},
+		{"a place of no form beside an Azure key alone",
+			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"},
+			[]string{"DISPATCH_EMBEDDER: invalid"}},
+		{"an answerer of no form beside the settings of both its places", map[string]string{
+			"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_ENDPOINT": "http://chat.example/models", "DISPATCH_AZURE_CHAT_DEPLOYMENT": "chat",
+			"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "-1", "DISPATCH_CHAT_ENDPOINT": "https://chat.example/v1?model=chat", "DISPATCH_CHAT_MODEL": "chat",
+		}, []string{"DISPATCH_ANSWERER: invalid", "DISPATCH_AZURE_CHAT_ENDPOINT: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid", "DISPATCH_CHAT_ENDPOINT: invalid"}},
+		{"an answerer of no form beside an Azure chat quota no answer fits in",
+			map[string]string{"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": strconv.Itoa(answererLeastCharge)},
+			[]string{"DISPATCH_ANSWERER: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
+		{"an answerer of no form beside an Azure chat quota an answer fits in",
+			map[string]string{"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": strconv.Itoa(answererLeastCharge + 1)},
+			[]string{"DISPATCH_ANSWERER: invalid"}},
+		{"an answerer of no form beside an Azure chat quota no call of a group on its deployment fits in",
+			onChat("https://chat.example/openai/v1", strconv.Itoa(least)),
+			[]string{"DISPATCH_ANSWERER: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
+		{"an answerer of no form beside an Azure chat quota a group on another deployment is not paced at",
+			onChat("https://models.example/openai/v1", strconv.Itoa(least)),
+			[]string{"DISPATCH_ANSWERER: invalid"}},
+		{"a lock timeout below the floor beside a read timeout no lock timeout's statement timeout is under",
+			map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "123us", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "321ms"},
+			[]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT: invalid", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT: invalid"}},
+		{"a lock timeout below the floor beside a read timeout past the floor's statement timeout",
+			map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "123us", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "2s"},
+			[]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT: invalid"}},
+		{"a descriptor that is no socket beside a port of no form",
+			map[string]string{"DISPATCH_LISTEN_FD": "not-a-descriptor", "DISPATCH_PORT": "http", "DISPATCH_LISTEN_HOST": "0.0.0.0"},
+			[]string{"DISPATCH_LISTEN_FD: invalid", "DISPATCH_PORT: invalid"}},
+		{"an identity of no form beside an IAP audience of another shape",
+			map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_IAP_AUDIENCE": "backend-service"},
+			[]string{"DISPATCH_IAP_AUDIENCE: invalid", "DISPATCH_IDENTITY: invalid"}},
+		{"an identity of no form beside an IAP audience of its shape",
+			map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_IAP_AUDIENCE": testIAPAudience},
+			[]string{"DISPATCH_IDENTITY: invalid"}},
+		{"an identity of no form beside a sign-in domain alone",
+			map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_SIGNIN_DOMAIN": "example.com"},
+			[]string{"DISPATCH_IDENTITY: invalid"}},
+		{"a header identity of another header beside a sign-in domain alone",
+			map[string]string{"DISPATCH_IDENTITY": "header:Authorization", "DISPATCH_SIGNIN_DOMAIN": "example.com"},
+			[]string{"DISPATCH_IDENTITY: invalid"}},
+		{"an identity of no form beside sign-in settings of which two are of no form", map[string]string{
+			"DISPATCH_IDENTITY": "oauth", "DISPATCH_SIGNIN_ISSUER": "https://issuer.example/?tenant=dispatch",
+			"DISPATCH_SIGNIN_CLIENT_ID": "client", "DISPATCH_SIGNIN_DOMAIN": "Example.COM",
+		}, []string{"DISPATCH_IDENTITY: invalid", "DISPATCH_SIGNIN_DOMAIN: invalid", "DISPATCH_SIGNIN_ISSUER: invalid"}},
+		{"an identity of no form beside a sign-in group under Google's issuer",
+			map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_SIGNIN_ISSUER": googleIssuer, "DISPATCH_SIGNIN_GROUP": "admins"},
+			[]string{"DISPATCH_IDENTITY: invalid", "DISPATCH_SIGNIN_GROUP: conflict"}},
+		{"a dev sign-in flag of no form beside a loopback RUM intake origin",
+			rum(map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9"}),
+			[]string{"DISPATCH_DEV_SIGNIN: invalid"}},
+		{"a dev sign-in flag of no form beside a RUM intake origin that is no loopback origin",
+			rum(map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://intake.example"}),
+			[]string{"DISPATCH_DEV_SIGNIN: invalid", "DISPATCH_TEST_RUM_INTAKE_ORIGIN: invalid"}},
+		{"an identity of no form on a loopback listener beside a loopback RUM intake origin",
+			rum(map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9"}),
+			[]string{"DISPATCH_IDENTITY: invalid"}},
+		{"an identity of no form on a listener of every interface beside a loopback RUM intake origin",
+			rum(map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9"}),
+			[]string{"DISPATCH_IDENTITY: invalid", "DISPATCH_TEST_RUM_INTAKE_ORIGIN: conflict"}},
+		{"a descriptor that is no socket beside header identity and a loopback RUM intake origin", rum(map[string]string{
+			"DISPATCH_LISTEN_FD": "not-a-descriptor", "DISPATCH_IDENTITY": "header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+			"DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9",
+		}), []string{"DISPATCH_LISTEN_FD: invalid"}},
+		{"a descriptor that is no socket on a host that is no loopback address beside header identity and a loopback RUM intake origin", rum(map[string]string{
+			"DISPATCH_LISTEN_FD": "not-a-descriptor", "DISPATCH_LISTEN_HOST": "10.0.0.1", "DISPATCH_IDENTITY": "header:X-Dispatch-User",
+			"DISPATCH_IDENTITY_HEADER_TRUSTED": "1", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9",
+		}), []string{"DISPATCH_LISTEN_FD: invalid"}},
+		{"a port of no form on a loopback host beside header identity and a loopback RUM intake origin", rum(map[string]string{
+			"DISPATCH_PORT": "http", "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_IDENTITY": "header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+			"DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9",
+		}), []string{"DISPATCH_PORT: invalid"}},
+		{"a port of no form on every interface beside header identity and a loopback RUM intake origin", rum(map[string]string{
+			"DISPATCH_PORT": "http", "DISPATCH_IDENTITY": "header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+			"DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9",
+		}), []string{"DISPATCH_PORT: invalid", "DISPATCH_TEST_RUM_INTAKE_ORIGIN: conflict"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, strings.Join(row.want, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands beside a refused choice made %d connections, want none", n)
 	}
 }
 
@@ -1065,18 +1484,26 @@ func TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently(t *testing.
 	}
 }
 
+// A cancel App setting refused stops migrate before it connects to anything, and migrate names it
+// beside each other cancel App setting it refuses in the same run: the key beside the client ID's
+// and the ID's cases is no key.
 func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
-	for _, name := range []string{"DISPATCH_MERGE_GROUP_CANCELS", "DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"} {
+	for name, want := range map[string]string{
+		"DISPATCH_MERGE_GROUP_CANCELS":  "DISPATCH_MERGE_GROUP_CANCELS: invalid\n",
+		"DISPATCH_CANCEL_APP_CLIENT_ID": "DISPATCH_CANCEL_APP_CLIENT_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
+		"DISPATCH_CANCEL_APP_ID":        "DISPATCH_CANCEL_APP_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
+		"DISPATCH_CANCEL_APP_PEM_B64":   "DISPATCH_CANCEL_APP_PEM_B64: invalid\n",
+	} {
 		t.Run(name, func(t *testing.T) {
 			tc := configCheckCases[name]
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch", name: tc.value}
 			maps.Copy(env, tc.also)
 			code, out, errOut := runReleaseCommand(t, env, "migrate")
-			if code != 1 || out != "" || errOut != name+": invalid\n" {
-				t.Errorf("migrate: exit %d, stdout %q, stderr %q; want exit 1 and only %s: invalid", code, out, errOut, name)
+			if code != 1 || out != "" || errOut != want {
+				t.Errorf("migrate: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", code, out, errOut, want)
 			}
 		})
 	}

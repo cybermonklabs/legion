@@ -69,12 +69,18 @@ func signInSettingNames() string {
 // ID, client secret and one of the group or domain; a domain under an issuer other than Google's,
 // whose tokens carry no `hd`; a domain that is not a lowercase DNS name; a group under Google's
 // issuer, whose tokens carry no `cognito:groups`. A deployment with the issuer, client ID, client
-// secret and group of a Cognito pool reaches none of them.
+// secret and group of a Cognito pool reaches none of them. Beside an identityMode resolveIdentity
+// refuses, which a fix may make any identity, it refuses only what every identity refuses
+// (checkSignInSettingsBesideRefusedIdentity).
 func checkSignInSettings(boot bootConfig, identityMode string, problems *settingProblems) {
 	const issuer = "DISPATCH_SIGNIN_ISSUER"
 	const group = "DISPATCH_SIGNIN_GROUP"
 	const domain = "DISPATCH_SIGNIN_DOMAIN"
 	problems.invalid(issuer, oidc.IssuerRefusal(issuer, boot.SignInIssuer))
+	if identityModeRefusal(identityMode) != nil {
+		checkSignInSettingsBesideRefusedIdentity(boot, problems)
+		return
+	}
 	var set []string
 	for _, setting := range signInSettings(boot) {
 		if setting.value != "" {
@@ -122,6 +128,22 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 	}
 	if boot.SignInGroup != "" && boot.SignInIssuer == googleIssuer {
 		problems.add(group, "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from %s carries none; set DISPATCH_SIGNIN_DOMAIN instead", googleIssuer))
+	}
+}
+
+// checkSignInSettingsBesideRefusedIdentity is checkSignInSettings beside a DISPATCH_IDENTITY that
+// resolveIdentity refuses, which a fix may make cookie, iap or header identity. Each identity
+// needs, takes or refuses the sign-in settings otherwise, so it names none as missing, and none as
+// set beside an identity that does not read it. It names what every identity refuses: a domain
+// that is not a lowercase DNS name, and a group beside a domain or under Google's issuer, which
+// cookie identity refuses and iap and header identity refuse whatever is beside it. The issuer's
+// own refusal is checkSignInSettings'.
+func checkSignInSettingsBesideRefusedIdentity(boot bootConfig, problems *settingProblems) {
+	if boot.SignInDomain != "" {
+		problems.invalid("DISPATCH_SIGNIN_DOMAIN", checkDomainShape(boot.SignInDomain))
+	}
+	if boot.SignInGroup != "" && (boot.SignInDomain != "" || boot.SignInIssuer == googleIssuer) {
+		problems.add("DISPATCH_SIGNIN_GROUP", "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is refused by every DISPATCH_IDENTITY beside DISPATCH_SIGNIN_DOMAIN or %s: cookie identity takes a Cognito pool's group alone, with no domain and from no Google token, and iap and header identity take no group", googleIssuer))
 	}
 }
 

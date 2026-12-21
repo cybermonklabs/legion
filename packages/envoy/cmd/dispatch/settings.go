@@ -459,12 +459,14 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}
 
 // cancelApp is the merge-group cancel's own App as the boot takes it from the DISPATCH_CANCEL_APP_*
-// settings: nil where none is set, and a refusal naming the settings left unset where some are
-// set and others not, or where cancels names an entry and none is set. The key is read as
-// DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value, and
-// the ID must be a positive decimal number: it names the scope the shared rate limits hold the
-// App's own calls under (githubapp.AppIDScope).
-func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig, error) {
+// settings: nil where none is set, and nil beside each refusal it files in problems. A list that
+// names an entry beside none of them is refused under DISPATCH_MERGE_GROUP_CANCELS, and a partial
+// set under each setting left unset. The ID must be a positive decimal number: it names the scope
+// the shared rate limits hold the App's own calls under (githubapp.AppIDScope). The key is read as
+// DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value. The
+// ID and the key are each judged whenever set, in a partial set as well, so config check names
+// every one that is wrong; a partial set's refusal comes first, so the boot names it.
+func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
 	var unset []string
 	for _, name := range cancelAppSettings {
 		if strings.TrimSpace(env.get(name)) == "" {
@@ -473,22 +475,34 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig,
 	}
 	switch {
 	case len(unset) == len(cancelAppSettings) && len(cancels) == 0:
-		return nil, nil
+		return nil
 	case len(unset) == len(cancelAppSettings):
-		return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", "))
+		problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
+		return nil
 	case len(unset) > 0:
-		return nil, fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+		err := fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+		for _, name := range unset {
+			problems.invalid(name, err)
+		}
 	}
-	raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+	var id int64
+	var idErr error
+	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
+		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
+			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+		}
+		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	}
-	pem, err := auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", env.get("DISPATCH_CANCEL_APP_PEM_B64"))
-	if err != nil {
-		return nil, err
+	var pem string
+	var pemErr error
+	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {
+		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
+		problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
 	}
-	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}, nil
+	if len(unset) > 0 || idErr != nil || pemErr != nil {
+		return nil
+	}
+	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}
 }
 
 // httpURLSetting checks the shape of an absolute HTTP(S) URL with no credential.
