@@ -55,8 +55,7 @@ go_test(
     ],
 )
 
-# In each mode, one after the other: 1,050 model steps, each starting a tool under legion-toolwrap,
-# and a 200 MiB history fixture. 869 s for both modes on a pod at load 9 to 15 on 4 CPUs.
+# Each mode runs alone: 1,050 bash steps, 100 read steps and a 200 MiB history fixture.
 # keep
 go_test_part(
     name = "e2e_steps_test",

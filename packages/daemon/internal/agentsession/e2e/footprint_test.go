@@ -102,9 +102,9 @@ func TestDriverMemory(t *testing.T) {
 
 // TestStepOverhead (c-footprint), in each mode, the modes one after the other so neither's timing
 // carries the other's load: 1,000 model steps of one turn against a mock model that answers at
-// once, each step calling a tool that ends at once, then 50 steps on a session with 200 MiB of
-// history. It reports the harness's time between the end of one model answer and the next model
-// request at p50 and p99, its parts, and the bytes the driver reads from Postgres per step.
+// once, then 100 model steps with a file read, then 50 steps on a session with 200 MiB of history.
+// It reports the harness's time between the end of one model answer and the next model request,
+// each stage at p50 and p99, and the bytes the driver reads from Postgres per step.
 //
 // It fails when a step on the long history reads more than one on a new session, or when the
 // driver's own part of a step costs more there (control: a driver that reads the whole log at
@@ -117,6 +117,12 @@ func TestStepOverhead(t *testing.T) {
 			c := r.dial()
 			fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
 			t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
+			r.file("work/e2e-file-steps.txt", "a line\n")
+			reads := r.steps(c, r.session(c), "e2e-file-steps", "file-steps", 100)
+			t.Logf("%s: 100 read steps: %s", m, reads)
+			if reads.p99 > stepP99Target {
+				t.Logf("REPORT: over target: %s: p99 read step overhead %s, above %s", m, reads.p99, stepP99Target)
+			}
 			long, _ := r.fixture(200)
 			if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
 				t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
@@ -129,28 +135,38 @@ func TestStepOverhead(t *testing.T) {
 			if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
 				t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
 			}
-			if deep.driverP50 > 2*fresh.driverP50+10*time.Millisecond {
-				t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.driverP50, fresh.driverP50)
+			if deep.stages[4].p50 > 2*fresh.stages[4].p50+10*time.Millisecond {
+				t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.stages[4].p50, fresh.stages[4].p50)
 			}
 		})
 	}
 }
 
-// stepStats are the readings of a turn's steps. A step's overhead is from the end of one model
-// answer to the next request; of it, start is tool_planned to tool_started (toolwrap's start and
-// the fenced write), run is tool_started to tool_result (toolwrap's release, the record, the
-// executor's follow and the result write; the tool itself takes about a millisecond), and driver
-// is tool_result to the next request (the driver reading the result and building the request).
+// A log timestamp is taken at insert, so each stage includes the end of the previous
+// transaction, including its commit.
+var stageNames = [5]string{"answer→model_reply", "model_reply→tool_planned", "tool_planned→tool_started",
+	"tool_started→tool_result", "tool_result→request"}
+
+type stage struct{ p50, p99 time.Duration }
+
 type stepStats struct {
-	steps                       int
-	p50, p99                    time.Duration
-	startP50, runP50, driverP50 time.Duration
-	bytesPerStep                int64
+	steps    int
+	p50, p99 time.Duration
+	stages   [5]stage
+	// The first and last tenth show how the driver's cost changes as the request window grows.
+	driverFirst, driverLast time.Duration
+	bytesPerStep            int64
 }
 
 func (s stepStats) String() string {
-	return fmt.Sprintf("%d steps, overhead p50 %s p99 %s (target p99 %s); of a step at p50: the tool's start %s, its run as the executor reports it %s, the driver's part %s; %d bytes read from Postgres a step",
-		s.steps, s.p50, s.p99, stepP99Target, s.startP50, s.runP50, s.driverP50, s.bytesPerStep)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d steps, overhead p50 %s p99 %s (target p99 %s)", s.steps, s.p50, s.p99, stepP99Target)
+	for i, name := range stageNames {
+		fmt.Fprintf(&b, "\n%s p50 %s p99 %s", name, s.stages[i].p50, s.stages[i].p99)
+	}
+	fmt.Fprintf(&b, "\nthe driver's part over the turn: first tenth %s, last tenth %s\n%d bytes read from Postgres a step",
+		s.driverFirst, s.driverLast, s.bytesPerStep)
+	return b.String()
 }
 
 // steps runs prompt's turn on sid, whose model steps the mock model's rule answers, one tool call
@@ -174,37 +190,59 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	if err != nil {
 		t.Fatal(err)
 	}
-	planned, started := map[string]time.Time{}, map[string]time.Time{}
-	for _, ev := range ofKind(evs, event.KindToolPlanned) {
-		planned[decode[event.ToolPlanned](t, ev).CallID] = ev.At
+	replies := ofKind(evs, event.KindModelReply)
+	if len(replies) != want {
+		t.Fatalf("the turn holds %d model replies, want %d", len(replies), want)
 	}
-	var start, run, driver []time.Duration
-	for _, ev := range ofKind(evs, event.KindToolStarted) {
-		call := decode[event.ToolStarted](t, ev).CallID
-		started[call] = ev.At
-		if at, ok := planned[call]; ok {
-			start = append(start, ev.At.Sub(at))
+	for _, ev := range replies {
+		if reply := decode[event.ModelReply](t, ev); reply.Fault != nil {
+			t.Fatalf("model reply at seq %d faulted: %+v", ev.Seq, reply.Fault)
 		}
 	}
+	planned := ofKind(evs, event.KindToolPlanned)
+	started := ofKind(evs, event.KindToolStarted)
 	results := ofKind(evs, event.KindToolResult)
-	if len(results) != want-1 {
-		t.Fatalf("the turn holds %d tool results, want one for each of its %d steps but the last", len(results), want)
+	n := want - 1
+	if len(planned) != n || len(started) != n || len(results) != n {
+		t.Fatalf("the turn holds %d plans, %d starts and %d results, want %d of each", len(planned), len(started), len(results), n)
 	}
-	for k, ev := range results {
-		if at, ok := started[decode[event.ToolResult](t, ev).CallID]; ok {
-			run = append(run, ev.At.Sub(at))
+	gaps := make([]time.Duration, 0, n)
+	var samples [len(stageNames)][]time.Duration
+	for i := range samples {
+		samples[i] = make([]time.Duration, 0, n)
+	}
+	for k := range n {
+		reply, plan, start, result := replies[k], planned[k], started[k], results[k]
+		if !(reply.Seq < plan.Seq && plan.Seq < start.Seq && start.Seq < result.Seq && result.Seq < replies[k+1].Seq) {
+			t.Fatalf("step %d: reply, plan, start, result and next reply out of sequence: %d, %d, %d, %d, %d",
+				k, reply.Seq, plan.Seq, start.Seq, result.Seq, replies[k+1].Seq)
 		}
-		driver = append(driver, reqs[k+1].Received.Sub(ev.At))
+		call := decode[event.ToolPlanned](t, plan).CallID
+		startedCall := decode[event.ToolStarted](t, start).CallID
+		res := decode[event.ToolResult](t, result)
+		if call != startedCall || call != res.CallID {
+			t.Fatalf("step %d: plan, start and result name different calls: %q, %q, %q", k, call, startedCall, res.CallID)
+		}
+		if res.Status != event.StatusOK || res.Result.IsError {
+			t.Fatalf("step %d: call %q ended %s: %s", k, call, res.Status, resultText(res))
+		}
+		times := [...]time.Time{reqs[k].Answered, reply.At, plan.At, start.At, result.At, reqs[k+1].Received}
+		for i := range samples {
+			samples[i] = append(samples[i], times[i+1].Sub(times[i]))
+		}
+		gaps = append(gaps, times[len(times)-1].Sub(times[0]))
 	}
-	var gaps []time.Duration
-	for i := range len(reqs) - 1 {
-		gaps = append(gaps, reqs[i+1].Received.Sub(reqs[i].Answered))
+	driver := samples[4]
+	tenth := max(1, n/10)
+	stats := stepStats{
+		steps: n + 1, p50: percentile(gaps, 50), p99: percentile(gaps, 99),
+		driverFirst: percentile(driver[:tenth], 50), driverLast: percentile(driver[n-tenth:], 50),
+		bytesPerStep: read / int64(want),
 	}
-	return stepStats{
-		steps: len(reqs), p50: percentile(gaps, 50), p99: percentile(gaps, 99),
-		startP50: percentile(start, 50), runP50: percentile(run, 50), driverP50: percentile(driver, 50),
-		bytesPerStep: read / int64(len(reqs)),
+	for i, durations := range samples {
+		stats.stages[i] = stage{p50: percentile(durations, 50), p99: percentile(durations, 99)}
 	}
+	return stats
 }
 
 func percentile(ds []time.Duration, p int) time.Duration {

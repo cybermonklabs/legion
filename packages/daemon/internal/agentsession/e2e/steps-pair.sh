@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Compare two checkouts against the same test Postgres (LEGION_TEST_PG_DSN).
+# Each test creates its own database. Full logs are left under the printed directory.
+# Use a private server with PostgreSQL's durability defaults; the test launcher disables them.
+set -euo pipefail
+
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+	printf 'usage: %s BASE_TREE HEAD_TREE [run|split]\n' "$0" >&2
+	exit 2
+fi
+mode=${3-run}
+case $mode in
+	run|split) ;;
+	*) printf 'mode must be run or split, got %s\n' "$mode" >&2; exit 2 ;;
+esac
+: "${LEGION_TEST_PG_DSN:?set LEGION_TEST_PG_DSN to the test Postgres server}"
+export LEGION_TEST_PG_DSN
+
+non_durable=$(psql -XAtw -v ON_ERROR_STOP=1 --dbname="$LEGION_TEST_PG_DSN" -c "
+	SELECT name || '=' || current_setting(name)
+	FROM unnest(ARRAY['fsync', 'synchronous_commit', 'full_page_writes']) AS settings(name)
+	WHERE current_setting(name) <> 'on'
+")
+if [[ -n $non_durable ]]; then
+	printf 'refusing a non-durable Postgres measurement:\n%s\n' "$non_durable" >&2
+	exit 1
+fi
+printf 'Postgres durability: fsync=on, synchronous_commit=on, full_page_writes=on\n'
+
+base=$(cd -- "$1" && pwd -P)
+head=$(cd -- "$2" && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/harness-steps-pair.XXXXXX")
+work=$(cd -- "$work" && pwd -P)
+printf 'Pair logs and binaries: %s\n' "$work"
+e2e=internal/agentsession/e2e
+
+build_side() (
+	local side=$1 tree=$2 out=$work/$1
+	cd -- "$tree/packages/daemon"
+	local -x TMPDIR=$out/tmp
+	mkdir -p "$TMPDIR"
+	if ! (
+		go build -o "$out/legion" ./cmd/legion &&
+		go build -o "$out/legion-toolwrap" ./cmd/legion-toolwrap &&
+		go build -o "$out/mockmodel" "./$e2e/mockmodel" &&
+		go build -o "$out/historyfixture" "./$e2e/historyfixture" &&
+		go test -c -o "$out/e2e.test" "./$e2e"
+	) >"$out/build.log" 2>&1; then
+		printf '%s build failed:\n' "$side" >&2
+		cat "$out/build.log" >&2
+		return 1
+	fi
+)
+
+snapshot() {
+	date -u +%FT%TZ
+	cat /proc/loadavg /sys/fs/cgroup/cpu.stat
+}
+
+run_side() (
+	local tree=$1 out=$2 status=0
+	cd -- "$tree/packages/daemon/$e2e"
+	export LEGION_HARNESS_E2E_LEGION=$out/legion
+	export LEGION_HARNESS_E2E_TOOLWRAP=$out/legion-toolwrap
+	export LEGION_HARNESS_E2E_MOCKMODEL=$out/mockmodel
+	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$out/historyfixture
+	snapshot >"$out/before.log"
+	TMPDIR=$out/tmp "$out/e2e.test" -test.run "^TestStepOverhead$/^$mode\$" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
+	if ((status == 0)) && ! grep -Eq "^ +--- PASS: TestStepOverhead/$mode " "$out/test.log"; then
+		printf 'No completed TestStepOverhead/%s reading\n' "$mode" >>"$out/test.log"
+		status=1
+	fi
+	snapshot >"$out/after.log"
+	return "$status"
+)
+
+build_side base "$base"
+build_side head "$head"
+
+run_side "$base" "$work/base" &
+base_pid=$!
+run_side "$head" "$work/head" &
+head_pid=$!
+status=0
+wait "$base_pid" || status=1
+wait "$head_pid" || status=1
+
+for side in base head; do
+	printf '\n%s before:\n' "$side"
+	cat "$work/$side/before.log"
+	printf '\n%s test:\n' "$side"
+	cat "$work/$side/test.log"
+	printf '\n%s after:\n' "$side"
+	cat "$work/$side/after.log"
+done
+exit "$status"
