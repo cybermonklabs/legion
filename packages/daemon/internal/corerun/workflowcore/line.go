@@ -1,6 +1,8 @@
 package workflowcore
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -55,9 +57,9 @@ func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task 
 func (l line) inputTask(issue record.Issue) workflow.Task {
 	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue), Pass: int64(l.task.Counts.Pass)}
 	if l.planned {
-		t.Needs = l.task.Needs
+		t.Needs = slices.Clone(l.task.Needs)
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-		t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
+		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	}
 	return t
 }

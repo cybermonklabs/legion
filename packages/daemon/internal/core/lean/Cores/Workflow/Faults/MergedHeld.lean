@@ -131,7 +131,7 @@ its implementing step; at the merged head `h2` the copy moves `a` on; the litera
 closed pull request and the copy's whole answer on an open one. -/
 theorem controls :
     ((step otherHead (NewReport 200 implementer)).2.map fun f => (f.kind, f.refuse.code, f.refuse.words)) =
-      [(EffectRefuse, "HANDOFF_NO_PULL_REQUEST", mergedWords)] ∧
+      [(EffectRefuse, "HANDOFF_NO_PULL_REQUEST", mergedIntoIssueWords)] ∧
     ((literalStep otherHead (NewReport 200 implementer)).2.all fun f => f.kind != EffectRefuse) = true ∧
     (literalStep otherHead (NewReport 200 implementer)).1.tasks.map (·.«at») = [2] ∧
     (step (mergedPull "h2" true) (NewReport 200 implementer)).1.tasks.map (·.«at») = [3] ∧

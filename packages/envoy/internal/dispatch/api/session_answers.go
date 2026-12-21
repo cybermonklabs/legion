@@ -17,8 +17,8 @@ const (
 	// sessionAnswersWindow is the window an answers read reads when the request names no start:
 	// GET /api/v1/agents/{session_id}/answers with no since, and GET
 	// /api/v2/agents/{session_id}/answers with no from (listSessionAnswersV2). It is the 72 hours
-	// every agent host carries on each model request.
-	sessionAnswersWindow = 72 * time.Hour
+	// every agent host carries on each model request, sessionanswers.Window.
+	sessionAnswersWindow = sessionanswers.Window
 	// sessionAnswersOldest bounds how far back a read's start may reach, /api/v1's since and
 	// /api/v2's from alike (sessionAnswersStart), so one read never walks more than a week of the
 	// events index.
@@ -53,7 +53,12 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // first, with total counting every item in the window. With max_chars the list stops after the
 // item whose words take the running sum past max_chars, in UTF-16 units as an agent host counts
 // its cap: a superset of what fits under the host's cap, and a body bounded at about that cap
-// plus one item.
+// plus one item. A read of the present that names no max_chars, whose list is the window whole,
+// carries a cursor: the position at the event log's horizon (sinceHorizon,
+// sessionanswers.PositionAt), taken before the list is read, from which ?after= answers what
+// changed (listSessionAnswerChanges). A read with max_chars carries none: changes merged into a
+// list it cut would leave out what the cut left out, so it neither waits for the horizon nor reads
+// a position.
 //
 // At a cut the window counts from the cut (decision 12 of INFRA-4620's plan): since defaults to
 // the cut less 72 hours, and a since older than the cut less 7 days is refused. A since later
@@ -61,7 +66,8 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // poll under a token that carries a cut is answered and not refused. If publication evidence is
 // missing for an event that names this session, the answer leaves out items and total together.
 // Otherwise the answer leaves out the question of each item's ask whose wording at the cut no
-// record gives (sessionAnswersAtTheCut), after max_chars has cut the list.
+// record gives (sessionAnswersAtTheCut), after max_chars has cut the list. A read at a cut carries
+// no cursor.
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -72,6 +78,10 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	if _, after := query["after"]; after {
+		s.listSessionAnswerChanges(w, r, session, query)
+		return
+	}
 	now := s.clock().Now().UTC()
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
@@ -93,6 +103,20 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	var cursor string
+	if !atCut && !limited {
+		horizon, err := s.sinceHorizon(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, horizon)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		cursor = position.Cursor()
+	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) {
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since, commandOutcomes); err != nil {
@@ -105,7 +129,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	response := model.SessionAnswersResponse{SessionID: session, Since: since, Total: len(items), Items: items}
+	response := model.SessionAnswersResponse{SessionID: session, Since: since, Total: len(items), Items: items, Cursor: cursor}
 	if limited {
 		response.Items = sessionAnswersWithin(items, maxChars)
 	}
@@ -114,6 +138,64 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// listSessionAnswerChanges answers GET /api/v1/agents/{session_id}/answers?after=<cursor>: what
+// changed in the session's answers since the read that answered the cursor
+// (sessionanswers.Changes), up to the event log's horizon (sinceHorizon), each item rendered over
+// the oldest window a read takes (sessionAnswersOldest), and the cursor the next read names. It
+// reads the whole of what changed, so it takes no since and no max_chars; command_outcomes reads as
+// the full read reads it. A cursor the log no longer holds, or one too far behind the horizon,
+// answers 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again. At a cut nothing
+// changes after any point, so the read answers no change and the cursor it was given.
+func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, session string, query url.Values) {
+	values := query["after"]
+	if len(values) != 1 {
+		writeError(w, r, apicode.InvalidQuery, "after must be one cursor an answers read answered")
+		return
+	}
+	for _, parameter := range []string{"since", "max_chars"} {
+		if _, present := query[parameter]; present {
+			writeError(w, r, apicode.InvalidQuery,
+				"after reads everything that changed since the read that answered its cursor, so it takes no since and no max_chars")
+			return
+		}
+	}
+	after, err := sessionanswers.ParseCursor(values[0])
+	if err != nil {
+		writeError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
+		return
+	}
+	commandOutcomes, declared, valid := parseQueryBool(query, "command_outcomes", false, false)
+	if declared && !valid {
+		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
+		return
+	}
+	answer := model.SessionAnswersChanges{
+		SessionID: session, Cursor: after.Cursor(), Changed: []model.SessionAnswer{}, Removed: []model.SessionAnswerRef{},
+	}
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	horizon, err := s.sinceHorizon(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	since := s.clock().Now().UTC().Add(-sessionAnswersOldest)
+	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, session, after, horizon, since, commandOutcomes)
+	if errors.Is(err, sessionanswers.ErrCursorStale) {
+		writeError(w, r, apicode.AnswersCursorStale,
+			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), change.Changed, change.Removed
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // parseSessionAnswersSince reads the window's start: the request's one since, an RFC 3339 time no

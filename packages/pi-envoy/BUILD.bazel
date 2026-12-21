@@ -28,12 +28,13 @@ _PACK_DATA = _PACKAGE + [
 _PACKS = ["//:bun_install_inputs"]
 
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
-# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
-# the daemon's prompts.
+# pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, the
+# daemon's prompts, and the host-tools.sh the role takeover smoke sources.
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/pi-shared:test_support",
+    "//scripts/e2e/lib:host-tools.sh",
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
@@ -274,6 +275,15 @@ filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "wss_test_support",
+    srcs = _PACKAGE + [
+        "//packages/pi-shared:srcs",
+        "//packages/pi-shared:test_support",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
