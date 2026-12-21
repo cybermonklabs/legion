@@ -122,7 +122,7 @@ func TestIsLegionPRIsTrueOnATaskBranch(t *testing.T) {
 func TestIsLegionPRIsFalseOnAnotherIssuesBranch(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	want := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
-	for _, branch := range []string{"legion/LEG-2", "legion/LEG-12", "legion/LEG-1x", "legion/LEG-1.", "legion/LEG-10", "legion/LEG-10.fix-x"} {
+	for _, branch := range []string{"legion/leg-1", "legion/LEG-2", "legion/LEG-12", "legion/LEG-1x", "legion/LEG-1.", "legion/LEG-10", "legion/LEG-10.fix-x"} {
 		requireLegionPRAt(t, pool, acceptanceRepo, 12, branch, false)
 		requirePRAcceptanceAt(t, pool, 12, branch, want)
 	}
