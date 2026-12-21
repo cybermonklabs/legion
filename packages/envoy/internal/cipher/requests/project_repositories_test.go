@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -58,12 +59,19 @@ func newTaskFixture(t *testing.T, tier string, named ...string) *taskFixture {
 // beside any others.
 func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *taskFixture {
 	t.Helper()
+	return newTaskFixtureOf(t, tier, file, proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 1001}}, named...)
+}
+
+// newTaskFixtureOf is newTaskFixtureServing whose GitHub stand-in serves the App and
+// installations github describes.
+func newTaskFixtureOf(t *testing.T, tier, file string, github proxyrulestest.GitHubOptions, named ...string) *taskFixture {
+	t.Helper()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
 	if err != nil {
 		t.Fatalf("start the GitHub stand-in: %v", err)
 	}
 	t.Cleanup(service.Close)
-	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 1001}})
+	stand := proxyrulestest.NewGitHubStand(github)
 	service.AnswerWith(stand.Answer)
 	_, pemText := githubtest.Key(t)
 	appValue, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
@@ -103,24 +111,59 @@ func (f *taskFixture) ask(t *testing.T, locations ...string) (Request, error) {
 	return f.m.Create(t.Context(), f.enr, signTargetRequest(t, f.m, f.key, "GITHUB_TASK", locations...), "")
 }
 
+// tokenRequest is one access_tokens request the GitHub stand-in was sent: the path, which names
+// the installation, and the repositories and permissions its body names.
+type tokenRequest struct {
+	Path         string            `json:"-"`
+	Repositories []string          `json:"repositories"`
+	Permissions  map[string]string `json:"permissions"`
+}
+
+// tokenRequests is each access_tokens request the GitHub stand-in was sent, in order.
+func (f *taskFixture) tokenRequests(t *testing.T) []tokenRequest {
+	t.Helper()
+	var asked []tokenRequest
+	for _, seen := range f.github.Requests() {
+		if seen.Method != http.MethodPost || !strings.HasSuffix(seen.Path, "/access_tokens") {
+			continue
+		}
+		request := tokenRequest{Path: seen.Path}
+		if err := json.Unmarshal([]byte(seen.Body), &request); err != nil {
+			t.Fatalf("decode the access_tokens body %q: %v", seen.Body, err)
+		}
+		asked = append(asked, request)
+	}
+	return asked
+}
+
 // tokenBodies is the repositories of each access_tokens body the GitHub stand-in was sent, in
 // order.
 func (f *taskFixture) tokenBodies(t *testing.T) [][]string {
 	t.Helper()
 	var bodies [][]string
-	for _, seen := range f.github.Requests() {
-		if seen.Method != http.MethodPost || !strings.HasSuffix(seen.Path, "/access_tokens") {
-			continue
-		}
-		var body struct {
-			Repositories []string `json:"repositories"`
-		}
-		if err := json.Unmarshal([]byte(seen.Body), &body); err != nil {
-			t.Fatalf("decode the access_tokens body %q: %v", seen.Body, err)
-		}
-		bodies = append(bodies, body.Repositories)
+	for _, asked := range f.tokenRequests(t) {
+		bodies = append(bodies, asked.Repositories)
 	}
 	return bodies
+}
+
+// readWith is the status the GitHub stand-in answers GET path with token as its bearer, sent on
+// a transport of its own, which no other test server's Close reaches.
+func (f *taskFixture) readWith(t *testing.T, token, path string) int {
+	t.Helper()
+	check, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.github.URL()+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check.Header.Set("Authorization", "Bearer "+token)
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	answer, err := (&http.Client{Transport: transport}).Do(check)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	_ = answer.Body.Close()
+	return answer.StatusCode
 }
 
 // rows counts the request rows, grant rows and credential-request records the broker holds,
@@ -298,18 +341,116 @@ func TestAWiderAnsweredRepositorySetIsRevoked(t *testing.T) {
 	if minted == "" || !slices.Equal(revoked, []string{minted}) {
 		t.Fatalf("GitHub was given back %q; want the token it minted, %q", revoked, minted)
 	}
-	check, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.github.URL()+"/installation/repositories", nil)
-	if err != nil {
+	if status := f.readWith(t, minted, "/installation/repositories"); status != http.StatusUnauthorized {
+		t.Fatalf("GitHub answered a read with the wider token %d; want 401, the token revoked", status)
+	}
+}
+
+// mergeBotPermissions are the permissions of mergeBotProfile: what a merge bot lands a pull
+// request with.
+const mergeBotPermissions = `{"contents": "write", "metadata": "read", "pull_requests": "write", "workflows": "write"}`
+
+// mergeBotProfile is MERGE_BOT, a profile of TASK_APP fixed to the one repository acme/widgets
+// and released as that account's bare token, as a merge bot's is.
+const mergeBotProfile = `{"name": "MERGE_BOT", "source": "TASK_APP", "github": {"accounts": ["acme"], "repositories": ["acme/widgets"], "permissions": ` + mergeBotPermissions + `, "value": "token"}}`
+
+// newMergeBotFixture is a taskFixture serving MERGE_BOT beside GITHUB_TASK, whose GitHub
+// stand-in has the App installed on acme (installation 1001) with more than MERGE_BOT names: an
+// uncut token reaches acme/other too, and the installation holds checks at write. So nothing but
+// a token request's own body keeps the token to MERGE_BOT's repository and permissions.
+func newMergeBotFixture(t *testing.T) *taskFixture {
+	t.Helper()
+	return newTaskFixtureOf(t, policy.TierAgent, policytest.ProfilesFile(taskProfile, mergeBotProfile), proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"acme": 1001},
+		Repositories:  map[string][]string{"acme": {"other", "widgets"}},
+		Permissions: map[string]map[string]string{"acme": {
+			"checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "workflows": "write",
+		}},
+	})
+}
+
+// releaseUntargeted is Create of name by the fixture's session with no target, which must grant
+// it, and the release of that grant.
+func (f *taskFixture) releaseUntargeted(t *testing.T, name string) (Release, error) {
+	t.Helper()
+	request, err := f.m.Create(t.Context(), f.enr, signTargetRequest(t, f.m, f.key, name), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create(%s) with no target = %+v, %v; want a grant", name, request, err)
+	}
+	return f.m.Values(t.Context(), *request.GrantID, f.enr, ReleaseCall{})
+}
+
+// TestAFixedProfileWithNoTargetAsksGitHubForItsOneRepositoryAndItsPermissionsAlone: the release
+// of MERGE_BOT, fixed to acme/widgets and asked for with no target, sends GitHub one token
+// request, to acme's installation, naming widgets alone and exactly MERGE_BOT's permissions,
+// though the installation reaches acme/other too and holds checks at write. A request naming no
+// repositories is answered a token of the whole account, and one naming more permissions a token
+// holding them, so the body is what keeps the token to the profile. The release hands over the
+// token GitHub answered, which reads acme/widgets and not acme/other.
+func TestAFixedProfileWithNoTargetAsksGitHubForItsOneRepositoryAndItsPermissionsAlone(t *testing.T) {
+	t.Parallel()
+	f := newMergeBotFixture(t)
+	release, err := f.releaseUntargeted(t, "MERGE_BOT")
+	token := release.Values["MERGE_BOT"]
+	if err != nil || token == "" {
+		t.Fatalf("Values(MERGE_BOT) = %+v, %v; want its token", release, err)
+	}
+	asked := f.tokenRequests(t)
+	if len(asked) != 1 || asked[0].Path != "/app/installations/1001/access_tokens" {
+		t.Fatalf("token requests = %+v; want one, to acme's installation (1001)", asked)
+	}
+	if !slices.Equal(asked[0].Repositories, []string{"widgets"}) {
+		t.Errorf("the token request names the repositories %q (none is the whole account); want widgets alone", asked[0].Repositories)
+	}
+	var want map[string]string
+	if err := json.Unmarshal([]byte(mergeBotPermissions), &want); err != nil {
 		t.Fatal(err)
 	}
-	check.Header.Set("Authorization", "Bearer "+minted)
-	answer, err := http.DefaultClient.Do(check)
-	if err != nil {
-		t.Fatalf("read with the revoked token: %v", err)
+	if !maps.Equal(asked[0].Permissions, want) {
+		t.Errorf("the token request asks for the permissions %v; want exactly MERGE_BOT's, %v", asked[0].Permissions, want)
 	}
-	_ = answer.Body.Close()
-	if answer.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GitHub answered a read with the wider token %d; want 401, the token revoked", answer.StatusCode)
+	for path, status := range map[string]int{
+		"/repos/acme/widgets": http.StatusOK,
+		"/repos/acme/other":   http.StatusNotFound,
+	} {
+		if got := f.readWith(t, token, path); got != status {
+			t.Errorf("GitHub answered GET %s with the released token %d; want %d", path, got, status)
+		}
+	}
+}
+
+// TestAWiderAnswerToAFixedProfileWithNoTargetIsRevoked: GitHub answers the release of MERGE_BOT,
+// fixed to acme/widgets and asked for with no target, a token wider than its request named: every
+// repository of the account, and a permission the request did not name. The release is refused,
+// handing over nothing, and the token is given back at GitHub, which no longer honours it.
+func TestAWiderAnswerToAFixedProfileWithNoTargetIsRevoked(t *testing.T) {
+	t.Parallel()
+	f := newMergeBotFixture(t)
+	f.stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensWider})
+	release, err := f.releaseUntargeted(t, "MERGE_BOT")
+	if !errors.Is(err, ErrMintFailed) || release.Values != nil {
+		t.Fatalf("Values(MERGE_BOT) answered a token of every repository = %+v, %v; want ErrMintFailed and nothing released", release, err)
+	}
+	if bodies := f.tokenBodies(t); len(bodies) != 1 || !slices.Equal(bodies[0], []string{"widgets"}) {
+		t.Fatalf("GitHub was asked for tokens of %q; want one, of widgets alone", bodies)
+	}
+	var revoked []string
+	for _, seen := range f.github.Requests() {
+		if seen.Method == http.MethodDelete && seen.Path == "/installation/token" {
+			revoked = append(revoked, strings.TrimPrefix(seen.Header.Get("Authorization"), "Bearer "))
+		}
+	}
+	var givenBack []proxyrulestest.GitHubCall
+	for _, call := range f.stand.Calls() {
+		if call.Method == http.MethodDelete && call.Path == "/installation/token" {
+			givenBack = append(givenBack, call)
+		}
+	}
+	if len(revoked) != 1 || len(givenBack) != 1 || !givenBack[0].Minted {
+		t.Fatalf("GitHub was given back %d tokens (%+v); want one, the token it minted", len(revoked), givenBack)
+	}
+	if status := f.readWith(t, revoked[0], "/installation/repositories"); status != http.StatusUnauthorized {
+		t.Fatalf("GitHub answered a read with the wider token %d; want 401, the token revoked", status)
 	}
 }
 
