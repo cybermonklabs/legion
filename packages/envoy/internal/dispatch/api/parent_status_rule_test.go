@@ -253,16 +253,12 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 				{http.MethodPost, "/api/v1/issues/" + child + "/status-change"},
 			} {
 				refused := rig.serve(agent.presenting(t, request.method, request.path, brokerToken, body))
-				if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
-					t.Errorf("%s %s under a %s parent: %d %s, want ISSUE_CLOSED", request.method, request.path, parentStatus, refused.Code, refused.Body.String())
-				}
+				requireChildStatusRefusal(t, refused, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 			}
 			refused := rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{
 				"status": "todo", "include_children": true,
 			}))
-			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
-				t.Errorf("v2 cascade under a %s parent: %d %s, want ISSUE_CLOSED", parentStatus, refused.Code, refused.Body.String())
-			}
+			requireChildStatusRefusal(t, refused, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
 			if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "done" {
 				t.Fatalf("child after refused reopen: %d %s, want done", read.Code, read.Body.String())
@@ -325,9 +321,7 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			t.Fatal(err)
 		}
 		refused := testwait.Receive(t, "the replaced controller's reopen to finish", answered)
-		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
-			t.Errorf("replaced controller: %d %s, want ISSUE_CLOSED", refused.Code, refused.Body.String())
-		}
+		requireChildStatusRefusal(t, refused, "STATUS_WRITE_NOT_PERMITTED", "closed child")
 	})
 	t.Run("cascade", func(t *testing.T) {
 		scoped := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})

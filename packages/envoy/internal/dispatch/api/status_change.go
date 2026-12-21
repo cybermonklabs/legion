@@ -526,6 +526,11 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
+	for _, write := range writes.steps {
+		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+	}
 	rule := s.deps.ParentStatusRule
 	if change.dryRun {
 		rule = everyProjectRule
@@ -546,7 +551,7 @@ func (s *server) planStatusChangeUnderLocks(
 			return statusChangePlan{}, nil, err
 		}
 		if s.deps.ParentStatusRule.childReopenNeedsController(writer, named, above) {
-			if err := requireChildReopenController(ctx, tx, writer, named.Project, false); err != nil {
+			if err := requireChildReopenController(ctx, tx, writer, named.Key, named.Project, false); err != nil {
 				return statusChangePlan{}, nil, err
 			}
 		}

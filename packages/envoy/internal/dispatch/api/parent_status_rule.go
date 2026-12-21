@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -170,7 +169,7 @@ func parentStatusRuleWriter() issueWriter {
 }
 
 const childReopenRuleText = "A closed child in a listed project or below an issue of a listed project can be reopened " +
-	"only by a person or the child's project controller; another writer receives 409 ISSUE_CLOSED. "
+	"only by a person or the child's project controller; another writer receives 403 STATUS_WRITE_NOT_PERMITTED. "
 
 func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
 	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
@@ -181,21 +180,11 @@ func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issu
 	})
 }
 
-func requireChildReopenController(ctx context.Context, q queryer, writer issueWriter, project string, lock bool) error {
-	if canUseControllerRole(writer, project) {
-		statement := controllerSessionSelect
-		if lock {
-			statement += ` for share`
-		}
-		role, err := queryControllerRole(ctx, q, statement, project, writer.actor.ID)
-		if err != nil {
-			return fmt.Errorf("read controller for child reopen in %s: %w", project, err)
-		}
-		if role != "" {
-			return nil
-		}
+func requireChildReopenController(ctx context.Context, q queryer, writer issueWriter, key, project string, lock bool) error {
+	if controller, err := statusController(ctx, q, writer, project, lock); err != nil || controller {
+		return err
 	}
-	return errorf(apicode.IssueClosed, "only a person or the project's controller can reopen a closed child issue")
+	return statusWriteRefusal(fmt.Sprintf("%s stays done: only a person or the project's controller can reopen a closed child.", key))
 }
 
 // statusChangeOptions is the two options of a status change (POST

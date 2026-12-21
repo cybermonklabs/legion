@@ -65,6 +65,9 @@ type legionIssueResponse struct {
 	// rise is how an open page learns of a run, since a run's write appends no event. It is in the
 	// GET body as well as the live one, so the two are one body.
 	RunsRevision int64 `json:"runs_revision"`
+	// StartWait names what holds a Todo child that has not been observed starting; absent once
+	// its daemon reports work and on issues outside the child-status rule.
+	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,awaiting_daemon"`
 }
 
 // legionIssueState is the state of an issue the daemon records, each value read through the one
@@ -174,12 +177,15 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 	}
 	defer tx.Rollback(ctx)
 	answer := legionIssueResponse{Issue: key}
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
+	var status string
+	var parent *string
+	if err := tx.QueryRow(ctx, `select project_key, status, parent_key from issues where key = $1`, key).Scan(&answer.Project, &status, &parent); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return legionIssueResponse{}, errorf(apicode.NotFound, "not found")
 		}
 		return legionIssueResponse{}, err
 	}
+	var current legion.IssueCurrent
 	_, err = legion.GetSettings(ctx, tx, answer.Project)
 	switch {
 	case errors.Is(err, legion.ErrNoSettings):
@@ -194,11 +200,21 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		if read != nil {
 			answer.Read = &legionIssueRead{At: read.at.UTC(), OK: read.ok, Error: read.failure}
 		}
-		current, err := legion.ReadIssue(ctx, tx, answer.Project, key)
+		current, err = legion.ReadIssue(ctx, tx, answer.Project, key)
 		if err != nil {
 			return legionIssueResponse{}, err
 		}
 		answer.State = legionIssueStateOf(key, current)
+	}
+	if status == "todo" && parent != nil && s.deps.ParentStatusRule.holds(answer.Project) &&
+		(!current.Recorded || (current.State.Phase == legion.PhaseAdmitted && current.State.Slot == nil)) {
+		managed, err := legionManagedStatus(ctx, tx, key)
+		if err != nil {
+			return legionIssueResponse{}, err
+		}
+		if managed {
+			answer.StartWait = childStartWait(&answer, current.Admission)
+		}
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
 		return legionIssueResponse{}, err
@@ -207,6 +223,35 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		return legionIssueResponse{}, err
 	}
 	return answer, nil
+}
+
+const childStartWaitText = " For a Todo child in a listed Legion tree, start_wait names what keeps it from starting, " +
+	"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +
+	"capacity (in the daemon's waiting line), or awaiting_daemon (no start or wait reported yet)."
+
+func childStartWait(answer *legionIssueResponse, admission *legion.Admission) string {
+	switch {
+	case !answer.Configured:
+		return "daemon_not_configured"
+	case answer.Read != nil && !answer.Read.OK:
+		return "daemon_unreachable"
+	}
+	var blocked, queued bool
+	if answer.State != nil {
+		blocked = len(answer.State.BlockedBy) != 0
+		queued = answer.State.WaitingLine != nil
+	} else {
+		blocked = len(admission.BlockersOf(answer.Issue)) != 0
+		_, _, queued = admission.Place(answer.Issue)
+	}
+	switch {
+	case blocked:
+		return "dependency"
+	case queued:
+		return "capacity"
+	default:
+		return "awaiting_daemon"
+	}
 }
 
 // legionIssueStateOf is the answer's state of key as legion.ReadIssue read it, nil where the daemon
