@@ -44,13 +44,17 @@ type slotsOrders struct {
 	Count                    int    // the slot count of takeSlotsInFD
 	Tests, Processes, Fewest int    // the need of takeSlotsInFD; Processes and Fewest TakeSlots's too
 	Hold                     bool   // once it took, hold the slots until its stdin ends
-	Server                   bool   // TakeSlots on DISPATCH_TEST_DATABASE_URL, in place of takeSlotsInFD on Dir
-	Main                     bool   // MainSlots on DISPATCH_TEST_DATABASE_URL, printing whether the binary may run its tests
-	Umask                    int    // where nonzero, the umask the child sets before its take
-	SwapRoot                 string // where nonempty, open <SwapRoot>/<SwapID> via shareSlotDir, swap it for a symlink, then takeSlotsInFD
-	SwapID                   string
-	SwapAside                string
-	SwapTarget               string
+	Server                   bool   // TakeSlots on URL, in place of takeSlotsInFD on Dir
+	Main                     bool   // MainSlots on URL, printing whether the binary may run its tests
+	// URL is the server Server and Main take slots on. The parent reads it (Server or
+	// SkipWithoutServer) and hands it over, so the child takes slots on the parent's server
+	// whichever variable the child's environment names it by.
+	URL        string
+	Umask      int    // where nonzero, the umask the child sets before its take
+	SwapRoot   string // where nonempty, open <SwapRoot>/<SwapID> via shareSlotDir, swap it for a symlink, then takeSlotsInFD
+	SwapID     string
+	SwapAside  string
+	SwapTarget string
 }
 
 var (
@@ -113,13 +117,13 @@ func TestSlotsChild(t *testing.T) {
 		}
 	case orders.Main:
 		var ok bool
-		slots, ok = MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), orders.Processes, orders.Fewest)
+		slots, ok = MainSlots(orders.URL, orders.Processes, orders.Fewest)
 		fmt.Printf("testdb-slots-child: may run its tests=%t\n", ok)
 		if !ok {
 			t.FailNow()
 		}
 	case orders.Server:
-		slots, err = TakeSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), orders.Processes, orders.Fewest)
+		slots, err = TakeSlots(orders.URL, orders.Processes, orders.Fewest)
 	default:
 		dirFD, _, openErr := openDirNoFollow(unix.AT_FDCWD, orders.Dir, orders.Dir)
 		if openErr != nil {
@@ -532,8 +536,8 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 	start := func(t *testing.T, server string) (*slotsChild, string) {
 		t.Helper()
 		root := filepath.Join(t.TempDir(), "budget")
-		child := startSlotsChild(t, slotsOrders{Main: true, Processes: 3, Fewest: 1}, nil,
-			"DISPATCH_TEST_DATABASE_URL="+server, SlotsDirEnv+"="+root)
+		child := startSlotsChild(t, slotsOrders{Main: true, Processes: 3, Fewest: 1, URL: server}, nil,
+			SlotsDirEnv+"="+root)
 		return child, root
 	}
 
@@ -579,13 +583,10 @@ func TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot(t *testing.T) {
 
 	t.Run("a server that refuses the connect, beside an address nothing listens on", func(t *testing.T) {
 		t.Parallel()
-		admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-		if admin == "" {
-			t.Skip("DISPATCH_TEST_DATABASE_URL must be set for a server that answers")
-		}
+		admin := SkipWithoutServer(t)
 		server, err := url.Parse(admin)
 		if err != nil {
-			t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse") // url.Parse's error quotes the URL
+			t.Fatal("the test server's URL does not parse") // url.Parse's error quotes the URL
 		}
 		refusing := url.URL{Scheme: server.Scheme, User: url.User("testdb_no_such_role"), Host: "127.0.0.1:1," + server.Host,
 			Path: "/postgres", RawQuery: server.RawQuery}
@@ -665,13 +666,10 @@ func TestOnlyARefusedOrUnroutedDialIsNothingListening(t *testing.T) {
 // No line names the URL's password.
 func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 	t.Parallel()
-	admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if admin == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to read a server's slot count")
-	}
+	admin := SkipWithoutServer(t)
 	server, err := url.Parse(admin)
 	if err != nil {
-		t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse") // url.Parse's error quotes the URL
+		t.Fatal("the test server's URL does not parse") // url.Parse's error quotes the URL
 	}
 	ctx := testwait.Context(t)
 	conn, err := pgx.Connect(ctx, WithConnectDeadline(t, admin))
@@ -703,7 +701,7 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 	password, _ := server.User.Password()
 	run := func(t *testing.T, args []string, env ...string) *slotsChild {
 		t.Helper()
-		child := startSlotsChild(t, slotsOrders{Server: true, Hold: true}, args, append(env, "GOMAXPROCS=16")...)
+		child := startSlotsChild(t, slotsOrders{Server: true, Hold: true, URL: admin}, args, append(env, "GOMAXPROCS=16")...)
 		t.Cleanup(func() {
 			if password != "" && strings.Contains(child.Output.String(), password) {
 				t.Errorf("the child printed the URL's password")
@@ -808,14 +806,12 @@ func TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer(t *testing.T) {
 // the symlink, writing its pid and name into the target.
 func TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to take a server's slots")
-	}
+	admin := SkipWithoutServer(t)
 	const sharedDir = os.ModeDir | os.ModeSticky | 0o777
 	// take starts a child's take of the server's slots under umask 077, with tmp its os.TempDir().
 	take := func(t *testing.T, tmp string) *slotsChild {
 		t.Helper()
-		return startSlotsChild(t, slotsOrders{Server: true, Umask: 0o077}, nil, "TMPDIR="+tmp, "GOMAXPROCS=16")
+		return startSlotsChild(t, slotsOrders{Server: true, Umask: 0o077, URL: admin}, nil, "TMPDIR="+tmp, "GOMAXPROCS=16")
 	}
 	// took runs a child's take to its exit and answers what it took (slotsResult's match).
 	took := func(t *testing.T, tmp string) []string {
@@ -950,7 +946,11 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 	t.Parallel()
 
 	var serverID string
-	if admin := os.Getenv("DISPATCH_TEST_DATABASE_URL"); admin != "" {
+	admin, set, err := Server()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set {
 		ctx := testwait.Context(t)
 		conn, err := pgx.Connect(ctx, WithConnectDeadline(t, admin))
 		if err != nil {
@@ -1038,7 +1038,7 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 		}
 		assertDirUnchanged(t, outside)
 		if serverID != "" {
-			child := startSlotsChild(t, slotsOrders{Server: true}, nil, SlotsDirEnv+"="+root)
+			child := startSlotsChild(t, slotsOrders{Server: true, URL: admin}, nil, SlotsDirEnv+"="+root)
 			if err := child.wait(t, "the child's exit"); err == nil {
 				t.Fatalf("TakeSlots exited 0 with root symlink %s:\n%s", root, child.Output.String())
 			}
@@ -1073,7 +1073,7 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 			if err := os.Symlink(outside, serverLeaf); err != nil {
 				t.Fatal(err)
 			}
-			child := startSlotsChild(t, slotsOrders{Server: true}, nil, SlotsDirEnv+"="+root)
+			child := startSlotsChild(t, slotsOrders{Server: true, URL: admin}, nil, SlotsDirEnv+"="+root)
 			if err := child.wait(t, "the child's exit"); err == nil {
 				t.Fatalf("TakeSlots exited 0 with id symlink %s:\n%s", serverLeaf, child.Output.String())
 			}
@@ -1107,7 +1107,7 @@ func TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory(t *testing.T)
 			if err := os.Symlink(outside, serverLeaf); err != nil {
 				t.Fatal(err)
 			}
-			child := startSlotsChild(t, slotsOrders{Server: true}, nil, SlotsDirEnv+"="+root)
+			child := startSlotsChild(t, slotsOrders{Server: true, URL: admin}, nil, SlotsDirEnv+"="+root)
 			if err := child.wait(t, "the child's exit"); err == nil {
 				t.Fatalf("TakeSlots exited 0 with id symlink %s:\n%s", serverLeaf, child.Output.String())
 			}
