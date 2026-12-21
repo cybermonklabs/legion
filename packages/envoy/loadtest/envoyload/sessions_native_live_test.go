@@ -189,6 +189,44 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	if !present {
 		t.Errorf("%s holds no presence of %s", native.PresenceBucket, recipient)
 	}
+
+	// A restarted recipient resumes each context after the last copy its previous run handled, as
+	// a client resumes: it reads the copy stored after its restart and no copy its previous run
+	// read, and its receipt writes its position at the revision that run left.
+	if err := driver.StopSession(testwait.Context(t), recipient); err != nil {
+		t.Fatalf("stop %s: %v", recipient, err)
+	}
+	if err := driver.StartSession(testwait.Context(t), SessionSpec{ID: recipient, Topics: []string{topic}, Policy: done}); err != nil {
+		t.Fatalf("restart %s: %v", recipient, err)
+	}
+	if err := driver.PublishTopic(testwait.Context(t), sender, topic, "a followed topic after the recipient's restart"); err != nil {
+		t.Fatalf("publish after the restart: %v", err)
+	}
+	all := testwait.Until(t, "the restarted recipient's frame of the topic published after its restart", func() ([]FrameTranscript, bool) {
+		var got []FrameTranscript
+		for _, frame := range driver.Transcripts() {
+			if frame.SessionID == recipient {
+				got = append(got, frame)
+			}
+		}
+		return got, len(got) > 0 && got[len(got)-1].StreamSeq > last.StreamSeq
+	})
+	var stored []StoredMessage
+	read := map[uint64]int{}
+	for _, frame := range all {
+		read[frame.MailboxSeq]++
+		if !slices.ContainsFunc(stored, func(m StoredMessage) bool { return m.StreamSeq == frame.StreamSeq }) {
+			stored = append(stored, StoredMessage{StreamSeq: frame.StreamSeq, Subject: frame.Subject, StoredAt: frame.StoredAt})
+		}
+	}
+	counts := DeliveryAccounting{MailboxCopies: true}.CountStorageToReceipt(stored, staticEligibility{recipient + "/" + ctx}, all, nil)
+	if len(all) != len(want)+1 || read[0] != 0 || counts.Reread == nil || *counts.Reread != 0 {
+		t.Errorf("the recipient read %d frames over its restart, of mailbox copies %v, a reread of %s; want %d frames of distinct copies, none read again",
+			len(all), read, workloadRaw(counts.Reread), len(want)+1)
+	}
+	if after := all[len(all)-1]; after.AnswerWord != "done" || after.AnswerErr != "" {
+		t.Errorf("the restarted recipient's frame is %+v, want it answered done with its position written", after)
+	}
 }
 
 // startFanoutProto starts fanoutproto on rig's cluster at urls, its servers' or proxies of them,

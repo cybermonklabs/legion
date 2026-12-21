@@ -672,8 +672,9 @@ Each phase's `offered` counts the keep-alives of its window in `keep_alives_per_
 `NativeSessions` (`sessions_native.go`) implements `Sessions` and `SessionConnections` on the native path, for a run with `driver: native`.
 Every session operation goes through one interface, `NativeSessionOps`: a context's registration as catch-up makes it, its retirement, its live subject, its mailbox reads, its receipts and position writes, and its presence.
 `NATSNativeOps` is its implementation with the harness's own NATS calls, so that the Go client library and the callout credentials can replace those calls in one place.
-A native session holds one or more contexts, each a registration of the person scope of its projects, and each frame of its transcript names its context.
+A native session holds one or more contexts, each a registration of the person scope of its projects, and each frame of its transcript names its context and the copy's own sequence in ENVOY_MAILBOXES (`MailboxSeq`).
 A session registers with no listener: a move changes only its connection, and it holds no role.
+A stopped session that starts again resumes each context after the last copy its previous run handled, as a client resumes, and writes its position at the revision that run left, so it reads no copy twice.
 
 Before any program starts, the run provisions `internal/nativeaccounts`' shared layout: four JetStream store accounts (`MAILBOXES`, `NOTIFICATIONS`, `PRESENCE`, `STORE`) and the JetStream-disabled serving accounts (`FANOUT`, `ROLE`, `SERVING`, `SESSION`), with each user identified by its nkey.
 The driver checks that the NATS image's `nats-server` reports the render's `-nats-version`.
@@ -1292,7 +1293,8 @@ A delivery is one pair of a stored message and one of its eligible recipients, w
 | `counts.stored` | the messages the ordered consumer saw stored, delivered or not |
 | `counts.eligible` | the deliveries the harness owes |
 | `counts.delivered` | the deliveries with at least one receipt in a transcript |
-| `counts.delivered_twice` | the deliveries whose recipient received a second frame of the message |
+| `counts.delivered_twice` | the deliveries whose recipient read two stored copies of the message: on a native step two frames of different mailbox sequences, on the listener any second frame |
+| `counts.reread` | a native step's deliveries whose recipient read one stored copy more than once, frames of the same mailbox sequence; absent from a run on the listener, whose frames name no copy. A nonzero `reread` is a harness fault the record names, and the deciding run's correctness reading does not count it as fan-out's |
 | `counts.lost` | the deliveries with no receipt by the settle, whose recipient was not intentionally absent; a stored message no transcript received is lost, never left out |
 | `counts.withheld` | a native step's GitHub deliveries with no receipt by the settle that fan-out withheld as its freshness rule allows: the recipient's mailbox holds fan-out's `repository_withheld` marker of the source, and the pass records show no pass fresh enough for it ("The native driver"); counted apart from `lost`, and absent from a run on the listener |
 | `counts.absent` | the deliveries to intentionally absent recipients, counted apart |

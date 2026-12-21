@@ -1447,7 +1447,7 @@
       }
     },
     "frame_transcript": {
-      "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings.",
+      "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings. MailboxSeq, on a native frame alone, is the copy's own sequence in ENVOY_MAILBOXES.",
       "type": "object",
       "required": [
         "SessionID",
@@ -1467,6 +1467,7 @@
       ],
       "properties": {
         "SessionID": { "type": "string" },
+        "MailboxSeq": { "type": "integer", "minimum": 1 },
         "ListenerInstance": { "type": "string" },
         "ReplyInbox": { "type": "string" },
         "ReplySubject": { "type": "string" },
@@ -1592,7 +1593,7 @@
       }
     },
     "counts": {
-      "$comment": "R3's counts. A delivery is one pair of a stored message and an eligible recipient. owed, present only on the full-store phase's count, is the deliveries with no frame at its settle whose source was above its partition's committed checkpoint, or the router's, where the drain did not finish. withheld, present only on a native step's count, is the GitHub deliveries with no frame whose recipient context holds fan-out's repository_withheld marker of the source where ENVOY_NOTIFICATIONS' pass records show no pass fresh enough for any project through which the context takes it; any other marked delivery is lost. Neither is required, so a record without them stays valid.",
+      "$comment": "R3's counts. A delivery is one pair of a stored message and an eligible recipient. owed, present only on the full-store phase's count, is the deliveries with no frame at its settle whose source was above its partition's committed checkpoint, or the router's, where the drain did not finish. withheld, present only on a native step's count, is the GitHub deliveries with no frame whose recipient context holds fan-out's repository_withheld marker of the source where ENVOY_NOTIFICATIONS' pass records show no pass fresh enough for any project through which the context takes it; any other marked delivery is lost. On a native step delivered_twice is the deliveries whose recipient read two distinct stored copies, frames of different mailbox sequences, and reread, present only there, is the deliveries whose recipient read one stored copy more than once: a nonzero reread is a harness fault the record names, and the deciding run's correctness reading does not count it as fan-out's. None of owed, withheld and reread is required, so a record without them stays valid.",
       "type": "object",
       "required": [
         "stored",
@@ -1608,6 +1609,7 @@
         "stored": { "$ref": "#/$defs/count" },
         "owed": { "$ref": "#/$defs/count" },
         "withheld": { "$ref": "#/$defs/count" },
+        "reread": { "$ref": "#/$defs/count" },
         "eligible": { "$ref": "#/$defs/count" },
         "delivered": { "$ref": "#/$defs/count" },
         "delivered_twice": { "$ref": "#/$defs/count" },

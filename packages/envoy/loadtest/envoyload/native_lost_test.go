@@ -181,8 +181,10 @@ func TestTheLostDeliveryGuardReadsEachRecipientsMailboxForItsCopy(t *testing.T) 
 
 	counts, lost, copies := r.w.countNativeDeliveries(r.ctx, DeliveryAccounting{}, []StoredMessage{src}, nil, nil)
 
-	if counts.Lost != 3 || counts.Withheld == nil || *counts.Withheld != 0 || copies != (LostCopies{Stored: 1, Absent: 1, Unreadable: 1}) {
-		t.Errorf("the step counts %d lost, withheld %s, and copies %+v; want 3 lost, none withheld, one copy in each state", counts.Lost, workloadRaw(counts.Withheld), copies)
+	if counts.Lost != 3 || counts.Withheld == nil || *counts.Withheld != 0 || counts.Reread == nil || *counts.Reread != 0 ||
+		copies != (LostCopies{Stored: 1, Absent: 1, Unreadable: 1}) {
+		t.Errorf("the step counts %d lost, withheld %s, reread %s and copies %+v; want 3 lost, none withheld or reread, one copy in each state",
+			counts.Lost, workloadRaw(counts.Withheld), workloadRaw(counts.Reread), copies)
 	}
 	by := lostBy(lost)
 	if c := by[unread].Copy; c == nil || c.State != LostCopyStored || c.MailboxSeq != copied || c.StoredAt == nil || !c.StoredAt.Equal(stored.Time) {

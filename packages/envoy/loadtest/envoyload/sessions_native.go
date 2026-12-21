@@ -576,6 +576,7 @@ type NativeSessions struct {
 	frames        []FrameTranscript
 	registrations []RegistrationTranscript
 	stops         []StopTranscript
+	resume        map[string]nativeResume
 }
 
 var (
@@ -613,6 +614,14 @@ type nativeContext struct {
 	repeats      uint64
 }
 
+// nativeResume is where a stopped session's context stopped reading: the last copy it handled,
+// its position's revision and its repeats. The session's next run resumes the context there, as a
+// client resumes, so that it reads no copy its previous run read and writes its position at the
+// revision that run left.
+type nativeResume struct {
+	lastSeq, revision, repeats uint64
+}
+
 // NewNativeSessions refuses a config with no operations or a zero seed.
 func NewNativeSessions(cfg NativeSessionsConfig) (*NativeSessions, error) {
 	switch {
@@ -625,7 +634,8 @@ func NewNativeSessions(cfg NativeSessionsConfig) (*NativeSessions, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &NativeSessions{cfg: cfg, now: now, readers: make(chan struct{}, nativeMailboxReaders), sessions: map[string]*nativeSession{}}, nil
+	return &NativeSessions{cfg: cfg, now: now, readers: make(chan struct{}, nativeMailboxReaders), sessions: map[string]*nativeSession{},
+		resume: map[string]nativeResume{}}, nil
 }
 
 // contextsOf are the contexts spec names, or one of the person scope of the driver's project.
@@ -669,6 +679,11 @@ func (s *NativeSessions) StartSession(ctx context.Context, spec SessionSpec) err
 	case s.sessions[spec.ID] != nil:
 		s.mu.Unlock()
 		return fmt.Errorf("native sessions: %s is already running", spec.ID)
+	}
+	for _, c := range contexts {
+		if r, ok := s.resume[spec.ID+"/"+c.ctx]; ok {
+			c.lastSeq, c.revision, c.repeats = r.lastSeq, r.revision, r.repeats
+		}
 	}
 	s.sessions[spec.ID] = sess
 	s.mu.Unlock()
@@ -827,8 +842,8 @@ func (s *NativeSessions) handleLocked(sess *nativeSession, c *nativeContext, fra
 		return
 	}
 	copied := frame.Item.Copy
-	transcript := FrameTranscript{SessionID: sess.id, Context: c.ctx, ReplySubject: frame.Subject, Subject: copied.OriginSubject, StreamID: copied.SourceStreamID,
-		Delivered: 1, StoredAt: frame.StoredAt(), ReceivedAt: s.now().UTC(), GapHeader: frame.GapBefore != nil}
+	transcript := FrameTranscript{SessionID: sess.id, Context: c.ctx, MailboxSeq: frame.Sequence, ReplySubject: frame.Subject, Subject: copied.OriginSubject,
+		StreamID: copied.SourceStreamID, Delivered: 1, StoredAt: frame.StoredAt(), ReceivedAt: s.now().UTC(), GapHeader: frame.GapBefore != nil}
 	if copied.SourceSeq != nil {
 		transcript.StreamSeq = *copied.SourceSeq
 	}
@@ -905,10 +920,16 @@ func (s *NativeSessions) StopSession(ctx context.Context, sessionID string) erro
 	if err != nil {
 		answer.Status, answer.Err = 0, err.Error()
 	}
+	closed := s.closeLive(sess)
+	sess.mu.Lock()
 	s.mu.Lock()
 	s.stops = append(s.stops, StopTranscript{SessionID: sess.id, ClientInstanceID: sess.instance, StartedAt: began, RoleHandBacks: []RoleHandBack{}, Delete: answer})
+	for _, c := range sess.contexts {
+		s.resume[sess.id+"/"+c.ctx] = nativeResume{lastSeq: c.lastSeq, revision: c.revision, repeats: c.repeats}
+	}
 	s.mu.Unlock()
-	return errors.Join(err, s.closeLive(sess))
+	sess.mu.Unlock()
+	return errors.Join(err, closed)
 }
 
 // FollowTopics registers each of the session's contexts again with topics beside its follows, in

@@ -956,6 +956,28 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 	}
 }
 
+// On a native step each frame names the mailbox copy it read: a recipient that reads two stored
+// copies of one source counts delivered twice, and one that reads one copy twice is delivered once
+// and counts a reread.
+func TestANativeCountTellsASecondStoredCopyFromASecondReadOfOneCopy(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
+	stored := []StoredMessage{{StreamSeq: 1, Subject: "notifications.team.load", StoredAt: at}}
+	frame := func(sid string, mailboxSeq uint64, after time.Duration) FrameTranscript {
+		return FrameTranscript{SessionID: sid, Context: "ctx_1", StreamSeq: 1, MailboxSeq: mailboxSeq, StoredAt: at, ReceivedAt: at.Add(after)}
+	}
+	frames := []FrameTranscript{
+		frame("ses_two_copies", 10, time.Millisecond), frame("ses_two_copies", 11, 2*time.Millisecond),
+		frame("ses_read_again", 20, time.Millisecond), frame("ses_read_again", 20, time.Second),
+		frame("ses_once", 30, time.Millisecond),
+	}
+	recipients := staticEligibility{"ses_two_copies/ctx_1", "ses_read_again/ctx_1", "ses_once/ctx_1"}
+	got := DeliveryAccounting{MailboxCopies: true}.CountStorageToReceipt(stored, recipients, frames, nil)
+	if got.Delivered != 3 || got.DeliveredTwice != 1 || got.Reread == nil || *got.Reread != 1 {
+		t.Errorf("the count is delivered %d, delivered twice %d and reread %s; want 3, 1 and 1", got.Delivered, got.DeliveredTwice, workloadRaw(got.Reread))
+	}
+}
+
 // latencyText is s with its statistics written out, nil as none.
 func latencyText(s LatencySummary) string {
 	text := func(v *float64) string {

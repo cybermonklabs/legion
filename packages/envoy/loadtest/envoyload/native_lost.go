@@ -66,7 +66,7 @@ func lostKeyOf(l LostDelivery) lostKey { return lostKey{l.SessionID, l.StreamSeq
 // count, the lost deliveries, each with its reading, and how many of those hold each state.
 func (w *loadWorkload) countNativeDeliveries(ctx context.Context, a DeliveryAccounting, stored []StoredMessage, frames []FrameTranscript, absent map[string]bool) (StorageToReceiptSummary, []LostDelivery, LostCopies) {
 	withheld := map[lostKey]bool{}
-	a.Withheld = func(l LostDelivery) bool { return withheld[lostKeyOf(l)] }
+	a.Withheld, a.MailboxCopies = func(l LostDelivery) bool { return withheld[lostKeyOf(l)] }, true
 	lost := []LostDelivery{}
 	a.OnLost = func(l LostDelivery) { lost = append(lost, l) }
 	counts := a.CountStorageToReceipt(stored, w.native.ledger, frames, absent)
