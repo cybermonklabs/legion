@@ -3283,19 +3283,22 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			var wb r4ComparisonConfig
 			var wObs, bObs *r4Observation
 			// Each refusal's error names the stored request's path, which holds the side's own ask
-			// or issue.
-			errorIDs := func() map[string]identifierComparisonConfig {
-				return map[string]identifierComparisonConfig{
-					"key_reused":    {IDPaths: map[string]string{"$.error": "asks.id"}},
-					"key_committed": {IDPaths: map[string]string{"$.error": "issues.key"}},
+			// or issue. A declared id path refuses two equal values, and probe stacks give both
+			// sides the same issue key, so the issue binds through the error only where the keys
+			// differ.
+			errorIDs := func(l, r keyControl) map[string]identifierComparisonConfig {
+				cfgs := map[string]identifierComparisonConfig{"key_reused": {IDPaths: map[string]string{"$.error": "asks.id"}}}
+				if l.issue != r.issue {
+					cfgs["key_committed"] = identifierComparisonConfig{IDPaths: map[string]string{"$.error": "issues.key"}}
 				}
+				return cfgs
 			}
 			if wOut != nil {
 				wObs = &wOut.obs
 			}
 			if bOut != nil {
 				if wOut != nil {
-					wb = r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), AnswerConfigs: errorIDs()}
+					wb = r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), AnswerConfigs: errorIDs(*wOut, *bOut)}
 					_ = wb.IDBinder.BindPair(wOut.ask, bOut.ask, "asks.id")
 					_ = wb.IDBinder.BindPair(wOut.scope, bOut.scope, "artifacts.id")
 					_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
@@ -3309,7 +3312,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 					r4OutputsRequireRequestLog(t, "H outputs/key-paths/control/"+ctrl.name+"/"+name, log)
 				}
 			}
-			bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), AnswerConfigs: errorIDs()}
+			bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), AnswerConfigs: errorIDs(left, hOut)}
 			_ = bh.IDBinder.BindPair(left.ask, hOut.ask, "asks.id")
 			_ = bh.IDBinder.BindPair(left.scope, hOut.scope, "artifacts.id")
 			_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
