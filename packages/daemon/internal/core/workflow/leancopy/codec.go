@@ -1253,7 +1253,7 @@ func PutRefusal(w *leancodec.Writer, f workflow.Refusal) {
 	w.Int64(f.Status)
 	w.String(f.Code)
 	w.String(f.Words)
-	w.Bool(f.Unspent)
+	w.Bool(false) // PLANT: the Go writer drops the refusal's Unspent.
 }
 
 func GetRefusal(r *leancodec.Reader) workflow.Refusal {
