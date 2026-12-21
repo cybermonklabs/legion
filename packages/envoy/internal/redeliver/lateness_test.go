@@ -14,11 +14,12 @@ import (
 // widenedLine is the line a sweep logs when it widens the look-back (widenedUntil).
 const widenedLine = "webhook redelivery widened its look-back: GitHub logged a failed attempt later than the look-back allows for"
 
-// judgedFirst records an OK attempt a second before now and runs the first sweep, which judges it
-// and writes a cursor that measures; it returns that attempt.
+// judgedFirst records a failed attempt, a second before now, of a delivery an earlier sweep closed,
+// and runs the first sweep, which judges it, asks GitHub for nothing, and writes a cursor that
+// measures; it returns that attempt.
 func (h *harness) judgedFirst() githubtest.Delivery {
 	h.t.Helper()
-	newest := h.deliverAt("guid-newest-judged", "workflow_job", http.StatusOK, h.clock.Now().Add(-time.Second))
+	newest := h.failClosed("guid-newest-judged", h.clock.Now().Add(-time.Second))
 	if report := h.sweep(); !report.Complete {
 		h.t.Fatalf("the first sweep is not complete: %+v", report)
 	}
@@ -321,12 +322,13 @@ func TestADeliveryThatWaitsKeepsItsNewestFailedAttemptAsSeen(t *testing.T) {
 
 // Every request a sweep sends GitHub is counted (redeliver.RequestsMetric): each page of its
 // listing under call="list" and each redelivery request under call="redeliver", refused ones among
-// them, all under caller="webhook_redelivery". Here a first sweep lists two pages, 150 OK attempts
-// and two failures, and asks for both failures, one of which GitHub refuses.
+// them, all under caller="webhook_redelivery". Here a first sweep lists two pages, 150 failed
+// attempts of a delivery an earlier sweep closed and two failures, and asks for both failures, one
+// of which GitHub refuses.
 func TestASweepCountsItsListingPagesAndRedeliveryRequests(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.deliverEvenly(150, "check_run", h.clock.Now().Add(-time.Minute), h.clock.Now())
+	h.failClosedEvenly(150, "guid-closed-filler", h.clock.Now().Add(-time.Minute), h.clock.Now())
 	h.fail("guid-accepted", http.StatusServiceUnavailable, 2*time.Minute)
 	refused := h.fail("guid-refused", http.StatusServiceUnavailable, 2*time.Minute)
 	h.webhook.Refuse(refused.ID, http.StatusUnprocessableEntity)

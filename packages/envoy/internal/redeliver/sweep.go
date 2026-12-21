@@ -381,6 +381,13 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	// The listing of OK attempts an earlier sweep left unfinished is read with the rest of the
+	// sweep's own state, before any write: a write lost with its connection fails every read after
+	// it, and a sweep that awaits no answer reads nothing more of the bucket.
+	heldAnswers, err := s.readAnswersProgress()
+	if err != nil {
+		return Report{}, err
+	}
 	// The listing ends listingLookback below the newest attempt the sweep before judged, and at no
 	// attempt GitHub lists above it, whatever its time (segment.ends). That leaves no answer to a
 	// request unread: GitHub's redelivery is a new attempt, above every attempt the sweep that
@@ -466,11 +473,6 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	// sweeps as that takes (readAnswers). With no request awaiting and none of that listing left
 	// unfinished, the sweep lists no OK attempt.
 	awaiting := run.awaited(unlisted)
-	heldAnswers, err := s.readAnswersProgress()
-	if err != nil {
-		run.keepProgress()
-		return run.report, err
-	}
 	if len(awaiting) > 0 || heldAnswers.held() {
 		if limited, err := run.readAnswers(awaiting, heldAnswers); limited || err != nil {
 			run.keepProgress()

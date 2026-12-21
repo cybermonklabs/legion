@@ -26,6 +26,35 @@ func (h *harness) deliverEvenly(n int, event string, from, to time.Time) {
 	}
 }
 
+// closeRecord writes the record of guid as an earlier sweep leaves a delivery it closed: delivered
+// after one request.
+func (h *harness) closeRecord(guid string) {
+	h.t.Helper()
+	if _, err := h.state.Put(redeliver.RecordKey("", guid), []byte(`{"attempts":1,"delivered":true}`)); err != nil {
+		h.t.Fatalf("close the record of %s: %v", guid, err)
+	}
+}
+
+// failClosed records a failed attempt GitHub made at at of guid, a delivery an earlier sweep closed,
+// which the listing of failed attempts returns and a sweep asks GitHub for nothing of.
+func (h *harness) failClosed(guid string, at time.Time) githubtest.Delivery {
+	h.t.Helper()
+	h.closeRecord(guid)
+	return h.deliverAt(guid, "workflow_job", http.StatusServiceUnavailable, at)
+}
+
+// failClosedEvenly records n failed attempts of guid, a delivery an earlier sweep closed, spread
+// evenly from from up to, not including, to, oldest first: pages of the listing of failed attempts
+// that a sweep reads and asks GitHub for nothing of.
+func (h *harness) failClosedEvenly(n int, guid string, from, to time.Time) {
+	h.t.Helper()
+	h.closeRecord(guid)
+	gap := to.Sub(from) / time.Duration(n)
+	for i := range n {
+		h.deliverAt(guid, "workflow_job", http.StatusServiceUnavailable, from.Add(time.Duration(i)*gap))
+	}
+}
+
 // attemptsSince counts the attempts GitHub's log holds that were made at or after since.
 func (h *harness) attemptsSince(since time.Time) int {
 	n := 0
@@ -47,11 +76,12 @@ func (h *harness) requireListingLine(listings, inWindow int) {
 }
 
 // A sweep whose cursor names no judged attempt, since GitHub listed the sweep before it nothing,
-// lists GitHub's attempts back to its cursor less cursorOverlap and no further: GitHub pages the
-// listing 100 attempts at a time, newest first. Here GitHub delivered 500 events over the 66
-// minutes Lookback names, and the cursor is one interval old, so its window holds about thirty of
-// them: the sweep sends one listing request where a listing of Lookback sends five, one for each
-// hundred attempts. Its own cursor then names the newest of them.
+// lists GitHub's failed attempts back to its cursor less cursorOverlap and no further: GitHub pages
+// the listing 100 attempts at a time, newest first. Here GitHub logged 500 failed attempts of a
+// delivery an earlier sweep closed over the 66 minutes Lookback names, and the cursor is one
+// interval old, so its window holds about thirty of them: the sweep sends one listing request where
+// a listing of Lookback sends five, one for each hundred attempts. Its own cursor then names the
+// newest of them.
 func TestASweepWhoseCursorNamesNoJudgedAttemptListsBackToTheCursor(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -61,7 +91,7 @@ func TestASweepWhoseCursorNamesNoJudgedAttemptListsBackToTheCursor(t *testing.T)
 		t.Fatal("the first sweep wrote no cursor")
 	}
 	h.clock.Advance(redeliver.Interval)
-	h.deliverEvenly(500, "check_run", h.clock.Now().Add(-redeliver.Lookback), h.clock.Now())
+	h.failClosedEvenly(500, "guid-closed-filler", h.clock.Now().Add(-redeliver.Lookback), h.clock.Now())
 
 	before := h.webhook.Listings()
 	runningSweep(h.sweeper())
@@ -139,8 +169,9 @@ func TestASweepsListingCostFollowsTheFailuresNotTheTraffic(t *testing.T) {
 // The listing spends the App's own budget, which its token mints and installation lookups spend
 // too, so a sweep whose answers say less than a fifth of that budget is left stops listing and
 // leaves the rest to the next sweep, which takes it up at the page this one stopped before. Here
-// the budget is 50 calls, so the sweep stops once 9 are left: 40 listing requests and the
-// redelivery request for the failure on the first page. Until GitHub's reset, an hour after the
+// the budget is 50 calls, so the sweep stops once 9 are left: 40 listing requests, of failed
+// attempts of a delivery an earlier sweep closed, and the redelivery request for the failure on the
+// first page. Until GitHub's reset, an hour after the
 // last answer, the sweep holds every sweep of its hook (holdForBudget), since each would spend
 // that fifth too: the hold any rate limit sets, with no strike, since GitHub refused nothing.
 func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
@@ -150,7 +181,7 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
 	oldest := h.deliverAt("guid-oldest", "workflow_job", http.StatusServiceUnavailable, now.Add(-4*time.Minute+time.Second))
-	h.deliverEvenly(28*235, "workflow_job", now.Add(-4*time.Minute+2*time.Second), now.Add(-time.Second))
+	h.failClosedEvenly(28*235, "guid-closed-filler", now.Add(-4*time.Minute+2*time.Second), now.Add(-time.Second))
 	newest := h.deliverAt("guid-newest", "workflow_job", http.StatusServiceUnavailable, now.Add(-time.Second))
 	h.webhook.SetRateBudget(50)
 
@@ -225,28 +256,6 @@ func runSweep(t *testing.T, sweeper *redeliver.Sweeper) redeliver.Report {
 	return report
 }
 
-// An attempt that got no HTTP answer has no status code from 400 to 599, so GitHub's
-// status=failure filter leaves it out. The sweep reads every attempt of its window, whatever its
-// status, so such a delivery is found among the hundreds of OK ones around it and redelivered.
-func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.sweep()
-	h.clock.Advance(redeliver.Interval)
-	now := h.clock.Now()
-	h.deliverEvenly(28*180, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Minute))
-	unanswered := h.deliverAt("guid-no-answer", "workflow_job", 0, now.Add(-time.Minute))
-	h.deliverEvenly(28*60, "workflow_job", now.Add(-time.Minute+time.Millisecond), now)
-
-	report := h.sweep()
-	if got := outcome(report, "guid-no-answer"); got != redeliver.Redelivered {
-		t.Fatalf("the delivery that got no answer: outcome %q, want %q", got, redeliver.Redelivered)
-	}
-	if got, want := h.requests(), []int64{unanswered.ID}; !slices.Equal(got, want) {
-		t.Fatalf("redelivery requests %v, want %v", got, want)
-	}
-}
-
 // A listing GitHub answers part way, and then fails, has decided the deliveries of the pages it
 // finished. The cursor stays where it was, and the next sweep reads the newest attempts back to
 // where the failed sweep began, then takes the listing up at the page that failed: each failed
@@ -258,8 +267,10 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
-	// 1,000 attempts over the last three minutes, oldest first, four of them failed: GitHub lists
-	// the newest 100 on page 1, so the failures fall on pages 1, 4, 7 and 10.
+	// 1,000 failed attempts over the last three minutes, oldest first, four of open deliveries and
+	// the rest of one an earlier sweep closed: GitHub lists the newest 100 on page 1, so the four
+	// fall on pages 1, 4, 7 and 10.
+	h.closeRecord("guid-closed-filler")
 	failedAt := map[int]bool{50: true, 350: true, 650: true, 950: true}
 	var failed []githubtest.Delivery
 	gap := 3 * time.Minute / 1000
@@ -269,7 +280,7 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 			failed = append(failed, h.deliverAt(fmt.Sprintf("guid-failed-%d", slot), "check_run", http.StatusServiceUnavailable, at))
 			continue
 		}
-		h.deliverAt(fmt.Sprintf("guid-ok-%d", slot), "check_run", http.StatusOK, at)
+		h.deliverAt("guid-closed-filler", "check_run", http.StatusServiceUnavailable, at)
 	}
 	slices.Reverse(failed) // newest first, the order the listing reaches them
 

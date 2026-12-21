@@ -21,12 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// failSpread records 1,000 attempts over the three minutes before now, oldest first, the slots of
-// failed failing and the rest OK, and returns the failed ones newest first, the order the listing
-// reaches them. GitHub lists the newest 100 on page 1, so slot s falls on page (999-s)/100+1.
+// failSpread records 1,000 failed attempts over the three minutes before now, oldest first: the
+// slots of failed of open deliveries, and the rest of one an earlier sweep closed, which a sweep
+// lists and asks GitHub for nothing of. It returns the open ones newest first, the order the
+// listing reaches them. GitHub lists the newest 100 on page 1, so slot s falls on page
+// (999-s)/100+1.
 func (h *harness) failSpread(failed ...int) []githubtest.Delivery {
 	now := h.clock.Now()
 	gap := 3 * time.Minute / 1000
+	h.closeRecord("guid-closed-filler")
 	var deliveries []githubtest.Delivery
 	for slot := range 1000 {
 		at := now.Add(-3*time.Minute + time.Duration(slot)*gap)
@@ -34,7 +37,7 @@ func (h *harness) failSpread(failed ...int) []githubtest.Delivery {
 			deliveries = append(deliveries, h.deliverAt(fmt.Sprintf("guid-failed-%d", slot), "check_run", http.StatusServiceUnavailable, at))
 			continue
 		}
-		h.deliverAt(fmt.Sprintf("guid-ok-%d", slot), "check_run", http.StatusOK, at)
+		h.deliverAt("guid-closed-filler", "check_run", http.StatusServiceUnavailable, at)
 	}
 	slices.Reverse(deliveries)
 	return deliveries
@@ -51,12 +54,13 @@ func ids(deliveries []githubtest.Delivery) []int64 {
 // After an outage, a sweep reads what failed since the last sweep, and asks again for the
 // deliveries whose retry is due, before it reads on into the backlog an earlier sweep left: a
 // burst larger than one sweep's requests must not hold back every newer failure and every due
-// retry until it is worked off. The backlog is read after them, and a delivery whose OK
-// redelivery is among the newest attempts is closed there, before the backlog's older failure of
-// it could ask for it again. Here a sweep asks for at most 50 deliveries. One delivery failed
-// before the first sweep, which GitHub refused to redeliver; then, while no sweep ran, 200 of 600
-// deliveries failed, about a third of each page; a sweep stops on the burst's second page, and
-// one more delivery fails before the next.
+// retry until it is worked off. The backlog is read after them, and a delivery whose request's OK
+// answer GitHub has logged is closed by the sweep's listing of OK attempts before the backlog's
+// older failure of it could ask for it again. Here a sweep asks for at most 50 deliveries. One
+// delivery failed before the first sweep, which GitHub refused to redeliver; then, while no sweep
+// ran, 200 deliveries failed among 400 failed attempts of a delivery an earlier sweep closed, about
+// a third of each page; a sweep stops on the burst's second page, and one more delivery fails
+// before the next.
 func TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -76,13 +80,14 @@ func TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog(t *testing.T) {
 	h.webhook.Refuse(due.ID, 0)
 	start := h.clock.Now()
 	var burst []int64
+	h.closeRecord("guid-closed-filler")
 	for i := range 600 {
 		at := start.Add(30*time.Second + time.Duration(i)*100*time.Millisecond)
 		if i%3 == 0 {
 			burst = append(burst, h.deliverAt(fmt.Sprintf("guid-burst-%03d", i), "check_run", http.StatusServiceUnavailable, at).ID)
 			continue
 		}
-		h.deliverAt(fmt.Sprintf("guid-fine-%03d", i), "check_run", http.StatusOK, at)
+		h.deliverAt("guid-closed-filler", "check_run", http.StatusServiceUnavailable, at)
 	}
 	h.clock.Advance(3 * redeliver.Interval)
 	if report := sweep(); report.Complete {

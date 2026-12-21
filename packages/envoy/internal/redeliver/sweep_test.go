@@ -845,15 +845,15 @@ func runningSweep(sweeper *redeliver.Sweeper) {
 	sweeper.SweepAndReport(context.Background())
 }
 
-// An attempt that got no HTTP answer (a listener slower than GitHub's ten seconds, or down) has
-// no status code from 400 to 599, which is all GitHub's status=failure filter returns. The sweep
-// takes every attempt whose status is not OK, as GitHub's own redelivery script does: such a
-// delivery is redelivered, and a redelivery that got no answer is asked again rather than read as
-// delivered.
-func TestADeliveryThatGotNoAnswerIsRedelivered(t *testing.T) {
+// A redelivery that got no HTTP answer (a listener slower than GitHub's ten seconds, or down) has no
+// status code GitHub documents, so it is in neither of the sweep's listings: the sweep after the
+// request reads every OK attempt since it, finds none of the delivery's, and asks again rather than
+// reads the delivery as delivered. A first attempt with no answer is in neither listing either, and
+// is not redelivered at all (answers.go).
+func TestARedeliveryThatGotNoAnswerIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-no-answer", 0, time.Minute)
+	h.fail("guid-no-answer", http.StatusGatewayTimeout, time.Minute)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
 
 	if got := outcome(h.sweep(), "guid-no-answer"); got != redeliver.Redelivered {
@@ -1441,10 +1441,10 @@ func TestAFirstSweepWritesItsCursorTheMarkerTheRecordsAndTheOpenOnesEntries(t *t
 	if got := h.logs.count("webhook delivery expired undelivered", "guid=guid-expiring"); got != 1 {
 		t.Fatalf("the first sweep logged the expiry %d times, want once:\n%s", got, h.logs)
 	}
-	// The two deliveries it redelivered are next looked at nine tenths of the first backoff on,
-	// at the next sweep (nineTenths), and the expired one is asked for no more, so no entry is
-	// owed it.
-	due := h.clock.Now().Add(nineTenths(2 * time.Minute))
+	// The two deliveries it redelivered await their answers, so each is next looked at from the
+	// moment of its request, the next sweep (attention), and the expired one is asked for no more,
+	// so no entry is owed it.
+	due := h.clock.Now()
 	want := []string{
 		"cursor", "index",
 		"guid.guid-expiring", "guid.guid-backlog", "guid.guid-refused",
@@ -1751,6 +1751,10 @@ func TestAStrayIndexEntryIsDeletedOnlyPastTheMargin(t *testing.T) {
 	waiting := h.fail("guid-waiting", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(waiting.ID, http.StatusUnprocessableEntity)
 	h.toTheLongestBackoff()
+	// The last request awaits its answer; a sweep a minute on reads for it, finds none, and leaves
+	// the record waiting out the longest backoff with its own entry an hour out.
+	h.clock.Advance(time.Minute)
+	h.sweep()
 	own := h.pendingOf("guid-waiting")
 	if own == "" {
 		t.Fatalf("the record of guid-waiting names no index entry: %v", h.keys())
