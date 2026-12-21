@@ -1397,9 +1397,9 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
-		// The socket arms its next heartbeat as each one fires, before it resolves its caller
-		// again, so the eleventh seen armed proves the tenth fired; its resolution is waited for
-		// on its own.
+		// The socket arms its next heartbeat only once its resolution of the caller has
+		// returned, so the eleventh seen armed says the tenth resolution returned; the count of
+		// the resolutions says each heartbeat resolved the caller.
 		driveHeartbeats(t, fake, opened.Add(heartbeat), 10, heartbeat, 1)
 		testwait.Until(t, "ten heartbeats to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
 			if r.Context().Err() != nil {

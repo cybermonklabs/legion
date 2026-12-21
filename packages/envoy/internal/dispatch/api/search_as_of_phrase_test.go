@@ -292,6 +292,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
+	settleKeywordTable(t, w.database)
 	phraseBoundCorpus(t, w.database, cut)
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
