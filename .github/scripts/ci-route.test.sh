@@ -68,6 +68,7 @@ REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
 CI_TEXT = CI_PATH.read_text()
 ROUTE = SCRIPTS / "ci-route.sh"
+SELECT_TEXT = (SCRIPTS / "ci-targets/select.sh").read_text()
 
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser"}
 # Every job of ci.yaml but private-names and daily-report, which keep conditions of their own.
@@ -490,11 +491,11 @@ class Routes(unittest.TestCase):
                              Evaluator({"inputs": {**inputs, "bazel-diff": given}}))["WITH_BAZEL_DIFF"] == "true"
 
     @staticmethod
-    def selection_calls(document, case):
+    def selection_calls(document, case, select=SELECT_TEXT):
         """The commands targets' select step runs on this case's route, each with its arguments
-        (printf %q): the step's own script, run with stand-ins for bazel, impacted.sh and targets.py
-        that record their arguments, over a base of b's. $RUNNER_TEMP and $GITHUB_WORKSPACE stand
-        for their directories."""
+        (printf %q): the step's own script and the select.sh it runs, whose text is select, with
+        stand-ins for bazel, impacted.sh and targets.py that record their arguments, over a base of
+        b's. $RUNNER_TEMP and $GITHUB_WORKSPACE stand for their directories."""
         step = next(step for step in document["jobs"]["targets"]["steps"]
                     if step.get("name") == "Select each leg's tests from the graph")
         with tempfile.TemporaryDirectory(prefix="ci-route-select-") as directory:
@@ -509,6 +510,9 @@ class Routes(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n')
                 path.chmod(0o755)
+            script = workspace / ".github/scripts/ci-targets/select.sh"
+            script.write_text(select)
+            script.chmod(0o755)
             env = {**case.environment(), **evaluated_env(step, Evaluator(case.context(document))),
                    "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
                    "RUNNER_TEMP": str(runner), "GITHUB_WORKSPACE": str(workspace)}
@@ -557,8 +561,9 @@ class Routes(unittest.TestCase):
         pull = next(case for case in CASES if case.name == "pull request")
         self.assertFalse(self.bazel_diff(mutate(("bazel-diff: ${{ github.event_name == 'pull_request' }}",
                                                  "bazel-diff: ${{ github.event_name == 'merge_group' }}")), pull))
-        skipped = mutate(('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then'))
-        self.assertEqual(self.selection_calls(skipped, pull),
+        self.assertEqual(SELECT_TEXT.count('if [ "$route" = pull_request ]; then'), 1)
+        skipped = SELECT_TEXT.replace('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then')
+        self.assertEqual(self.selection_calls(document, pull, skipped),
                          [impacted[1], f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
                                        f"--out {out}"])
 

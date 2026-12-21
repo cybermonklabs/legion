@@ -295,6 +295,7 @@ def ci_run_targets():
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
+            "ci-targets/select.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
             "leg_selection.py",
