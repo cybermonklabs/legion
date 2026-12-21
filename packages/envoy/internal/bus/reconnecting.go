@@ -97,10 +97,10 @@ func Reconnecting(err error) error {
 // the stream ensure's mark (unwatchedJetStream).
 type namedRequests struct {
 	nats.JetStreamContext
-	conn       *nats.Conn
-	operations *JetStreamAPIBank
+	conn             *nats.Conn
+	operations       *JetStreamAPIBank
 	bucketCreateWait time.Duration
-	unwatched  bool
+	unwatched        bool
 }
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }

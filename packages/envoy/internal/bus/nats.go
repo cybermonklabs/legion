@@ -86,8 +86,8 @@ type connectOpts struct {
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
 	withoutReconnect            bool
-	credential nats.Option
-	jetStreamAPIBank *JetStreamAPIBank
+	credential                  nats.Option
+	jetStreamAPIBank            *JetStreamAPIBank
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -715,7 +715,7 @@ type recoverableSubscription struct {
 //
 // A Client writes its lines through log, which a zero-value Client answers with followsDefault.
 type Client struct {
-	Conn *nats.Conn
+	Conn             *nats.Conn
 	jetStreamAPIBank *JetStreamAPIBank
 	// severable is Conn with its dialer, stored beside Conn under mu at each write of Conn
 	// (noteSeverable: install, ensureConnWithContext). Sever and clientOwning read it without mu,
@@ -1393,7 +1393,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
-		jetStreamAPIBank:             opts.jetStreamAPIBank,
+		jetStreamAPIBank:            opts.jetStreamAPIBank,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}

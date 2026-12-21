@@ -105,7 +105,7 @@ const (
 	// grants its calls, so a hub that runs none refuses both its write and its read, which both
 	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
-	CensusBucket = "envoy_census"
+	CensusBucket          = "envoy_census"
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists

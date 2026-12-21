@@ -87,4 +87,3 @@ func decodeConsumerNamesPage(data []byte, offset int) (consumerNamesPage, error)
 	}
 	return page, nil
 }
-
