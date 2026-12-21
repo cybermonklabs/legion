@@ -387,6 +387,11 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 	rt.earlier[token] = old.conn
 	rt.mu.Unlock()
 
+	// The refusal rebuilt the machine over the row, and the rebuild armed its relaunch: only then is
+	// the trigger removed, so the release the test lets through is the one the refusal left waiting.
+	testwait.Eventually(t, "the machine rebuilt over the refused release to arm its relaunch", func() bool {
+		return clock.liveOfKind(supervise.TimerRelaunch) > 0
+	})
 	letRelease()
 	relaunch(t, clock, cfg.ProbeInterval, "the claim to relaunch once the store takes its release", func() bool {
 		c := d.claim(token)

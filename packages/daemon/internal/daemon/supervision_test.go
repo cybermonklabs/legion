@@ -871,6 +871,9 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("spawns while the store refuses the release = %+v, want none", spawns)
 	}
+	testwait.Eventually(t, "the machine rebuilt over the refused release to arm its relaunch", func() bool {
+		return clock.liveOfKind(supervise.TimerRelaunch) > 0
+	})
 	letRelease()
 
 	relaunch(t, clock, cfg.ProbeInterval, "the claim to be launched again without a restart", func() bool {

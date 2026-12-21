@@ -1477,6 +1477,7 @@ GROUPS = [
     [
         "TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit",
         "TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne",
+        "TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted",
         "TestABacklogMoveWhileTheBootsRelaunchWaitsLaunchesNothingAndEndsTheMark",
         "TestABaseBatchReadCarriesTheBaseCommitGitHubNames",
         "TestABasePushDuringAClimbsFirstReadKeepsItsRead",

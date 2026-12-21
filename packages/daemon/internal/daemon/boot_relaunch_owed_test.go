@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -71,6 +72,13 @@ type ownedWaitRig struct {
 // follows the spawn.
 func newOwnedWaitRig(t *testing.T, task string) *ownedWaitRig {
 	t.Helper()
+	return newOwnedWaitRigOn(t, task, nil)
+}
+
+// newOwnedWaitRigOn is newOwnedWaitRig whose machines ask wrap of the rig's fake runtime for every
+// process, the fake itself where wrap is nil.
+func newOwnedWaitRigOn(t *testing.T, task string, wrap func(*fake.Runtime) runtime.Runtime) *ownedWaitRig {
+	t.Helper()
 	r := &ownedWaitRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
 		store: &ownedWaitStore{outboxClaimStore: &outboxClaimStore{}}, clock: &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}}
 	r.issue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -80,6 +88,9 @@ func newOwnedWaitRig(t *testing.T, task string) *ownedWaitRig {
 	holdSlot(t, r.pool, r.issue.Key)
 	r.token = mustClaimToken(t, r.issue.Key, claim.RoleImplementer)
 	r.sup, r.rt = r.boot()
+	if wrap != nil {
+		r.sup.deps.Runtime = wrap(r.rt)
+	}
 	m, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
