@@ -96,6 +96,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
   The task state sent to Dispatch comes from the committed task rows, not from step runs: an attestation can finish a task without a new run of that task.
   The same transaction queues the snapshot, and the board lane sends it with a revision that does not depend on the plan document's version.
+  If Dispatch does not serve the route yet, the board lane keeps retrying the newest pending snapshot rather than discarding the task's last change.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.

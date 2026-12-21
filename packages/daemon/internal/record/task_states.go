@@ -28,16 +28,28 @@ func (s *Postgres) queueTaskStates(ctx context.Context, tx pgx.Tx, issue string,
 	if s.taskStatesEnqueue == nil || generation == 0 {
 		return nil
 	}
-	// Take the snapshot now rather than re-reading at delivery time: a step-free
-	// attestation can change passed to done before the board lane gets to either.
+	// Workflow writers hold the apply-fact lock while reading the full set.
+	// Without it, concurrent updates of different tasks could each miss the other.
+	at := s.taskStatesNow()
 	var payload json.RawMessage
-	err := tx.QueryRow(ctx, `select jsonb_build_object('plan_generation', $2::bigint, 'tasks',
-		coalesce(jsonb_agg(jsonb_build_object('task_id', task, 'state', state) order by task), '[]'::jsonb))
-		from plan_tasks where issue = $1 and generation = $2`, issue, int64(generation)).Scan(&payload)
+	err := tx.QueryRow(ctx, `with superseded as (
+		delete from outbox where issue = $1 and kind = $3 and (payload->>'plan_generation')::bigint <= $2
+			and (lease_until is null or lease_until <= $4)
+	)
+	select case when not exists (
+		select 1 from outbox where issue = $1 and kind = $3 and (payload->>'plan_generation')::bigint > $2
+	) then (
+		select jsonb_build_object('plan_generation', $2::bigint, 'tasks',
+			coalesce(jsonb_agg(jsonb_build_object('task_id', task, 'state', state) order by task), '[]'::jsonb))
+		from plan_tasks where issue = $1 and generation = $2
+	) end`, issue, int64(generation), string(OutboxKindTaskStates), at).Scan(&payload)
 	if err != nil {
 		return fmt.Errorf("snapshot the task states of %s at generation %d: %w", issue, generation, err)
 	}
-	return s.taskStatesEnqueue(ctx, tx, OutboxRow{Issue: issue, Kind: OutboxKindTaskStates, Payload: payload, NextAt: s.taskStatesNow()})
+	if payload == nil {
+		return nil // A pending snapshot of a later generation already supersedes this one.
+	}
+	return s.taskStatesEnqueue(ctx, tx, OutboxRow{Issue: issue, Kind: OutboxKindTaskStates, Payload: payload, NextAt: at})
 }
 
 // previousTaskState locks the state the update replaces, so RETURNING can tell
@@ -49,20 +61,27 @@ const previousTaskState = `with previous as materialized (
 // QueueCurrentTaskStates runs at each project's boot before its outbox
 // starts. A database migration would sample projects still running an older
 // daemon, which could then change a task without ever publishing that change.
-func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, project string) error {
+func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, project string, at time.Time) error {
 	_, err := tx.Exec(ctx, `with snapshots as (
-		select task.issue,
+		select task.issue, task.generation,
 			jsonb_build_object('plan_generation', task.generation, 'tasks',
 				jsonb_agg(jsonb_build_object('task_id', task.task, 'state', task.state) order by task.task)) as payload
 		from plan_tasks task join issues issue on issue.key = task.issue and issue.generation = task.generation
 		where issue.project = $1 and task.generation > 0
 		group by task.issue, task.generation
+	), replacements as materialized (
+		select snapshot.* from snapshots snapshot
+		left join lateral (
+			select payload, (payload->>'plan_generation')::bigint as generation
+			from outbox where issue = snapshot.issue and kind = $2 order by generation desc, id desc limit 1
+		) pending on true
+		where pending.payload is distinct from snapshot.payload and coalesce(pending.generation, 0) <= snapshot.generation
+	), superseded as (
+		delete from outbox using replacements
+		where outbox.issue = replacements.issue and kind = $2
+			and (outbox.payload->>'plan_generation')::bigint <= replacements.generation
+			and (lease_until is null or lease_until <= $3)
 	) insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-	select $2, snapshot.issue, snapshot.payload, 0, now(), ''
-	from snapshots snapshot
-	left join lateral (
-		select payload from outbox where issue = snapshot.issue and kind = $2 order by id desc limit 1
-	) pending on true
-	where pending.payload is distinct from snapshot.payload`, project, string(OutboxKindTaskStates))
+	select $2, issue, payload, 0, $3, '' from replacements`, project, string(OutboxKindTaskStates), at)
 	return err
 }

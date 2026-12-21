@@ -29,69 +29,91 @@ func TestTaskStateOutboxFollowsCommittedTaskChanges(t *testing.T) {
 		}
 		must(t, records.PutPlan(ctx, tx, v, tasks, nil))
 	}
-	read := func() []string {
+	var previousID int64
+	check := func(query func(context.Context, string, ...any) pgx.Row, want string, count int, replaced bool) {
 		t.Helper()
-		rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = 'task_states' order by id`, planIssue)
-		must(t, err)
-		defer rows.Close()
-		var got []string
-		for rows.Next() {
-			var payload struct {
-				Generation int `json:"plan_generation"`
-				Tasks      []struct {
-					ID    string `json:"task_id"`
-					State string `json:"state"`
-				} `json:"tasks"`
-			}
-			var raw []byte
-			must(t, rows.Scan(&raw))
-			must(t, json.Unmarshal(raw, &payload))
-			if payload.Generation != 1 && payload.Generation != 2 || payload.Tasks == nil {
-				t.Fatalf("invalid snapshot: %s", raw)
-			}
-			snapshot := strconv.Itoa(payload.Generation) + "/"
-			for _, task := range payload.Tasks {
-				snapshot += task.ID + ":" + task.State + " "
-			}
-			got = append(got, snapshot)
+		var raw []byte
+		var id int64
+		var pending int
+		must(t, query(ctx, `select id, payload, count(*) over () from outbox
+			where issue = $1 and kind = 'task_states' order by id desc limit 1`, planIssue).Scan(&id, &raw, &pending))
+		var payload struct {
+			Generation int `json:"plan_generation"`
+			Tasks      []struct {
+				ID    string `json:"task_id"`
+				State string `json:"state"`
+			} `json:"tasks"`
 		}
-		must(t, rows.Err())
-		return got
+		must(t, json.Unmarshal(raw, &payload))
+		got := strconv.Itoa(payload.Generation) + "/"
+		for _, task := range payload.Tasks {
+			got += task.ID + ":" + task.State + " "
+		}
+		if got != want || payload.Tasks == nil || pending != count || (replaced && id <= previousID) || (!replaced && id != previousID) {
+			t.Fatalf("snapshot #%d = %q, pending=%d (previous #%d); want %q, pending=%d, replaces=%t",
+				id, got, pending, previousID, want, count, replaced)
+		}
+		previousID = id
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		put(tx, 1, "a", "b")
+		check(tx.QueryRow, "1/a:waiting b:waiting ", 1, true)
+		leasedID := previousID
+		_, err := tx.Exec(ctx, `update outbox set lease_token = 'test delivery', lease_until = $2 where id = $1`, leasedID, time.Now().Add(time.Hour))
+		must(t, err)
 		a := taskOf(t, tx, planIssue, 1, "a").ID
 		must(t, records.MoveTask(ctx, tx, a, TaskPlace{}, TaskRunning))
+		check(tx.QueryRow, "1/a:running b:waiting ", 2, true)
 		must(t, records.MoveTask(ctx, tx, a, TaskPlace{Kind: PlaceMerge}, TaskRunning))
+		check(tx.QueryRow, "1/a:running b:waiting ", 2, false)
 		must(t, records.HoldTask(ctx, tx, a, ""))
+		check(tx.QueryRow, "1/a:held b:waiting ", 2, true)
 		must(t, records.HoldTask(ctx, tx, a, HoldEscalated))
+		check(tx.QueryRow, "1/a:held b:waiting ", 2, false)
 		must(t, records.ReleaseTask(ctx, tx, a))
+		check(tx.QueryRow, "1/a:running b:waiting ", 2, true)
 		must(t, records.MoveTask(ctx, tx, a, TaskPlace{}, TaskPassed))
+		check(tx.QueryRow, "1/a:passed b:waiting ", 2, true)
 		must(t, records.MoveTask(ctx, tx, a, TaskPlace{}, TaskDone))
+		check(tx.QueryRow, "1/a:done b:waiting ", 2, true)
 		b := taskOf(t, tx, planIssue, 1, "b").ID
 		must(t, records.StopTask(ctx, tx, b, "blocked"))
+		check(tx.QueryRow, "1/a:done b:stopped ", 2, true)
 		must(t, records.StopTask(ctx, tx, b, "still blocked"))
+		check(tx.QueryRow, "1/a:done b:stopped ", 2, false)
 		must(t, records.DeleteTasks(ctx, tx, planIssue, 1, []string{"b"}))
+		check(tx.QueryRow, "1/a:done ", 2, true)
 		put(tx, 2, "a")
+		check(tx.QueryRow, "1/a:done ", 2, false)
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, false))
+		check(tx.QueryRow, "2/a:waiting ", 2, true)
 		must(t, records.DeletePlan(ctx, tx, planIssue, 2))
+		check(tx.QueryRow, "2/", 2, true)
 		must(t, records.DeletePlan(ctx, tx, planIssue, 2))
+		check(tx.QueryRow, "2/", 2, false)
+		// A late update of the old plan cannot replace the next generation's snapshot.
+		must(t, records.MoveTask(ctx, tx, a, TaskPlace{}, TaskPassed))
+		check(tx.QueryRow, "2/", 2, false)
+		var lease string
+		must(t, tx.QueryRow(ctx, `select lease_token from outbox where id = $1`, leasedID).Scan(&lease))
+		if lease != "test delivery" {
+			t.Fatalf("leased row %d lost its lease: %q", leasedID, lease)
+		}
 	})
 	abort := errors.New("abort the transaction")
+	committed := previousID
 	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.DeletePlan(ctx, tx, planIssue, 1); err != nil {
+		if err := records.CarryPlan(ctx, tx, planIssue, 1, 3, false); err != nil {
 			return err
 		}
+		check(tx.QueryRow, "3/a:waiting ", 2, true)
 		return abort
 	})
 	if !errors.Is(err, abort) {
 		t.Fatalf("roll back the task change: %v", err)
 	}
-	want := []string{"1/a:waiting b:waiting ", "1/a:running b:waiting ", "1/a:held b:waiting ", "1/a:running b:waiting ",
-		"1/a:passed b:waiting ", "1/a:done b:waiting ", "1/a:done b:stopped ", "1/a:done ", "2/a:waiting ", "2/"}
-	if got := read(); !slices.Equal(got, want) {
-		t.Fatalf("committed snapshots = %q, want %q", got, want)
-	}
+	previousID = committed
+	check(st.Pool().QueryRow, "2/", 2, false)
 }
 
 func TestTaskStateBootReadsOnlyTheStartingProjectsCurrentTasks(t *testing.T) {
@@ -107,13 +129,26 @@ func TestTaskStateBootReadsOnlyTheStartingProjectsCurrentTasks(t *testing.T) {
 			putTasks(t, tx, key, 2, 1, "old-generation")
 			putTasks(t, tx, key, 3, 1, "current")
 		}
-		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION"))
-		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION"))
+		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION", planGivenAt))
+		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION", planGivenAt))
+		var issues []string
+		must(t, tx.QueryRow(ctx, `select array_agg(issue order by issue) from outbox where kind = 'task_states'`).Scan(&issues))
+		if !slices.Equal(issues, []string{planIssue}) {
+			t.Fatalf("boot of LEGION queued snapshots for %v, want just %s", issues, planIssue)
+		}
+		must(t, records.QueueCurrentTaskStates(ctx, tx, "OTHER", planGivenAt))
+		var before int64
+		must(t, tx.QueryRow(ctx, `select id from outbox where kind = 'task_states' and issue = $1`, otherIssue).Scan(&before))
 		// An older daemon is still moving the other project's tasks. Its
 		// current state is not known to the project's first upgraded peer.
 		other := taskOf(t, tx, otherIssue, 3, "current")
 		must(t, records.MoveTask(ctx, tx, other.ID, TaskPlace{}, TaskDone))
-		must(t, records.QueueCurrentTaskStates(ctx, tx, "OTHER"))
+		must(t, records.QueueCurrentTaskStates(ctx, tx, "OTHER", planGivenAt))
+		var after int64
+		must(t, tx.QueryRow(ctx, `select id from outbox where kind = 'task_states' and issue = $1`, otherIssue).Scan(&after))
+		if after <= before {
+			t.Fatalf("boot reused task state revision %d instead of replacing it with a newer one", before)
+		}
 	})
 	rows, err := st.Pool().Query(ctx, `select issue, payload->>'plan_generation', payload->'tasks'->0->>'task_id',
 		payload->'tasks'->0->>'state' from outbox where kind = 'task_states' order by issue, id`)

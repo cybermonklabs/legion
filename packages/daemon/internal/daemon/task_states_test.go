@@ -28,13 +28,14 @@ func TestTaskStatesSettleOnMissingRouteOrAcknowledgement(t *testing.T) {
 		body        string
 		wantPending int
 		retry       bool
+		wantLog     string
 	}{
-		{"older router", 404, `{"code":"NO_ROUTE","error":"no route for PUT /api/v2/issues/LEGION-1/task-state-set"}`, 0, false},
-		{"bare 404", 404, `404 page not found`, 0, false},
-		{"superseded", 200, `{"plan_generation":2,"seq":1,"superseded":true}`, 0, false},
-		{"missing acknowledgement", 200, `{}`, 1, false},
-		{"wrong acknowledgement then exact retry", 200, `{"plan_generation":1,"seq":1,"superseded":false}`, 1, true},
-		{"retryable server failure", 503, `{"error":"try again"}`, 1, false},
+		{"older router", 404, `{"code":"NO_ROUTE","error":"no route for PUT /api/v2/issues/LEGION-1/task-state-set"}`, 1, true, "waits for a Dispatch that serves the route"},
+		{"bare 404", 404, `404 page not found`, 1, true, "404 page not found"},
+		{"superseded", 200, `{"plan_generation":2,"seq":1,"superseded":true}`, 0, false, ""},
+		{"missing acknowledgement", 200, `{}`, 1, false, ""},
+		{"wrong acknowledgement then exact retry", 200, `{"plan_generation":1,"seq":1,"superseded":false}`, 1, true, ""},
+		{"retryable server failure", 503, `{"error":"try again"}`, 1, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -61,11 +62,11 @@ func TestTaskStatesSettleOnMissingRouteOrAcknowledgement(t *testing.T) {
 					t.Errorf("snapshot = generation %d seq %d tasks %s, errors %v and %v", body.Generation, body.Seq, body.Tasks, err, tasksErr)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
 				if tc.retry && attempt == 2 {
 					fmt.Fprintf(w, `{"plan_generation":1,"seq":%d,"superseded":false}`, rowID)
 					return
 				}
+				w.WriteHeader(tc.status)
 				fmt.Fprint(w, tc.body)
 			}))
 			t.Cleanup(server.Close)
@@ -90,7 +91,7 @@ func TestTaskStatesSettleOnMissingRouteOrAcknowledgement(t *testing.T) {
 			if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = $1", string(kind)).Scan(&pending); err != nil {
 				t.Fatal(err)
 			}
-			if n := requests.Load(); pending != tc.wantPending || n != 1 || tc.status == 404 && !strings.Contains(logs.String(), "404") {
+			if n := requests.Load(); pending != tc.wantPending || n != 1 || tc.wantLog != "" && !strings.Contains(logs.String(), tc.wantLog) {
 				t.Fatalf("pending=%d (want %d), requests=%d (want 1), logs: %s", pending, tc.wantPending, n, logs.String())
 			}
 			if tc.retry {

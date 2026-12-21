@@ -73,6 +73,9 @@ func (d *gatePublishDispatch) PutStepExperiment(context.Context, string, string,
 func (d *gatePublishDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
+func (*gatePublishDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+	panic("unexpected task-state write")
+}
 
 func (d *gatePublishDispatch) PutDesignGates(_ context.Context, key string, gates []dispatch.DesignGateDocument, open *bool) error {
 	d.puts = append(d.puts, gatePublished{Issue: key, Gates: append(make([]dispatch.DesignGateDocument, 0, len(gates)), gates...), Open: open})

@@ -865,6 +865,11 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 				planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
 			records := f.engine.store.(*record.Postgres)
 			records.PublishTaskStates(records.Enqueue, time.Now)
+			// Publish the existing passed task as a daemon at boot would, so the
+			// negative control cannot pass on a missing snapshot.
+			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return records.QueueCurrentTaskStates(ctx, tx, f.issue.Project, time.Now())
+			})
 			stepRecords := func() int {
 				t.Helper()
 				var count int
@@ -944,7 +949,7 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 					}
 				}
 			}
-			if tc.contains && latestState != record.TaskDone || !tc.contains && latestState != "" && latestState != record.TaskPassed {
+			if latestState != want {
 				t.Fatalf("the latest task-state snapshot showed C as %q (attested=%t)", latestState, tc.contains)
 			}
 		})

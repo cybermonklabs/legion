@@ -86,6 +86,10 @@ func (d *stepRecordDispatch) putStep(ctx context.Context, put stepPut) error {
 	return recordPutAnswer(ctx, n, answer, hold)
 }
 
+func (*stepRecordDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+	panic("unexpected task-state write")
+}
+
 func (d *stepRecordDispatch) PutPlan(ctx context.Context, key, id string, plan dispatch.PlanWrite) error {
 	d.mu.Lock()
 	d.plans = append(d.plans, planPut{Issue: key, ID: id, Plan: plan})

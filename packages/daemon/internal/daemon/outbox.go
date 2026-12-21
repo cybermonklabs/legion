@@ -1410,7 +1410,7 @@ func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
 func waitsForTheRoute(kind record.OutboxKind) bool {
 	return record.LaneOf(kind) == record.LaneRecord ||
 		kind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish ||
-		kind == record.OutboxKindCoreOutage
+		kind == record.OutboxKindCoreOutage || kind == record.OutboxKindTaskStates
 }
 
 // coreOutage carries a composed-core outage obligation to the project's one outage issue through
@@ -2721,20 +2721,10 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 }
 
 func (r *outbox) publishTaskStates(ctx context.Context, row record.OutboxRow, payload record.TaskStates) error {
-	client, ok := r.dispatch.(interface {
-		PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error
-	})
-	if !ok {
+	if r.dispatch == nil {
 		return errors.New("task-state executor has no Dispatch writer")
 	}
-	err := client.PutTaskStates(ctx, row.Issue, payload.Generation, row.ID, payload.Tasks)
-	var refusal *dispatch.Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
-		(refusal.Code == "" || dispatch.NoRouteAtV2(err) || dispatch.NoRoute(err)) {
-		r.log.Warn("Dispatch has no task-state route; dropping snapshot", "row", row.ID, "issue", row.Issue, "status", refusal.Status, "error", err)
-		return nil
-	}
-	return err
+	return r.dispatch.PutTaskStates(ctx, row.Issue, payload.Generation, row.ID, payload.Tasks)
 }
 
 // recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant

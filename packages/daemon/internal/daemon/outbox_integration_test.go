@@ -338,6 +338,9 @@ func (d *blockingDispatch) PutStepExperiment(context.Context, string, string, di
 func (d *blockingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
+func (*blockingDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+	panic("unexpected task-state write")
+}
 func (d *blockingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
@@ -561,6 +564,9 @@ func (d *refusingDispatch) PutStepExperiment(context.Context, string, string, di
 func (d *refusingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
+func (*refusingDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+	panic("unexpected task-state write")
+}
 func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
@@ -650,6 +656,9 @@ func (d *boardDispatch) PutStepExperiment(context.Context, string, string, dispa
 }
 func (d *boardDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
+}
+func (*boardDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+	panic("unexpected task-state write")
 }
 func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil

@@ -671,7 +671,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.recordStore = record.NewStore()
 	records := projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
-	w.recordStore.PublishTaskStates(records.Enqueue, time.Now)
+	w.recordStore.PublishTaskStates(records.Enqueue, clock)
 	w.records = records
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
@@ -779,8 +779,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if err := w.queueRoleHoldersPublish(ctx); err != nil {
 		return nil, err
 	}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.recordStore.QueueCurrentTaskStates(ctx, tx, w.dispatchProject)
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		return w.recordStore.QueueCurrentTaskStates(ctx, tx, w.dispatchProject, clock())
 	}); err != nil {
 		return nil, fmt.Errorf("queue task states of %s at boot: %w", w.dispatchProject, err)
 	}
