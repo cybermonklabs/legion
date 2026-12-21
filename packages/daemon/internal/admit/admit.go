@@ -2870,7 +2870,7 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 	}
 	wrote := false
 	for _, parent := range parents {
-		if parent.Project != a.project || !record.InWorkflow(parent) || held(parent.Key) {
+		if parent.Project != a.project || !record.WantsAgents(parent) || held(parent.Key) {
 			continue
 		}
 		if _, runs := running[parent.Tree]; !runs {
@@ -4118,7 +4118,7 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 // (workflow's sessionStatusWrite). A root in todo without the label is not one: taking the label
 // off is a pause the label ends.
 func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, waits map[string]record.ChildWait) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.WantsAgents(issue) || issue.AwaitingPerson() {
 		return false
 	}
 	// An issue whose close waits in verifying, and one whose next change runs, wait by design:
@@ -4188,7 +4188,7 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 // this root may come back at all, which its label and its Dispatch claim decide, and the root
 // keeps its row through the whole wait either way (record.KeepsSlot).
 func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.WantsAgents(issue) || !issue.AwaitingPerson() {
 		return "", false, nil
 	}
 	reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
@@ -5126,7 +5126,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		}
 	}
 	for _, issue := range issues {
-		if !facts.InSlotlessPhase(issue) || !record.InWorkflow(issue) {
+		if !facts.InSlotlessPhase(issue) || !record.WantsAgents(issue) {
 			continue
 		}
 		root, rooted := byKey[issue.Tree]
@@ -5136,7 +5136,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		take(issue, time.Time{})
 	}
 	for _, issue := range issues {
-		if issue.ReleasedForWaitAt == nil || !record.InWorkflow(issue) {
+		if issue.ReleasedForWaitAt == nil || !record.WantsAgents(issue) {
 			continue
 		}
 		if _, already := seen[issue.Key]; already {

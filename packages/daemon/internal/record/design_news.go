@@ -562,7 +562,7 @@ func untold(member Issue, runs []Run, merged, heldBack, owes, other bool) Untold
 		return UntoldMerged
 	case member.Phase == phase.Done:
 		return UntoldDone
-	case !InWorkflow(member):
+	case !WantsAgents(member):
 		return UntoldOutOfWorkflow
 	case member.Phase == phase.Admitted:
 		return UntoldAdmitted

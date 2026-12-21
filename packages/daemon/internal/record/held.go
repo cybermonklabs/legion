@@ -452,7 +452,7 @@ func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssu
 	}
 	rows := make([]HeldIssue, 0, len(issues))
 	for _, issue := range issues {
-		if !InWorkflow(issue) {
+		if !WantsAgents(issue) {
 			continue
 		}
 		if _, stands := placed[issue.Key]; stands {

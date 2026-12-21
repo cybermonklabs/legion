@@ -406,7 +406,7 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 		if len(only) != 0 && issue.Key != only[0] {
 			continue
 		}
-		if len(OpenStepsOf(issue)) == 0 || !record.InWorkflow(issue) || issue.BacklogAt != nil {
+		if len(OpenStepsOf(issue)) == 0 || !record.WantsAgents(issue) || issue.BacklogAt != nil {
 			continue
 		}
 		root, ok := byKey[issue.Tree]

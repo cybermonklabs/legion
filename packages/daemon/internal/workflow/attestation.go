@@ -647,7 +647,7 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 		if err != nil {
 			return err
 		}
-		if issue == nil || !record.InWorkflow(*issue) {
+		if issue == nil || !record.WantsAgents(*issue) {
 			continue
 		}
 		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
@@ -758,7 +758,7 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 // sent back: it stands as merged (inputDone).
 func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+	if err != nil || issue == nil || !record.WantsAgents(*issue) {
 		return err
 	}
 	stored, err := e.store.Plan(ctx, tx, key, issue.Generation)

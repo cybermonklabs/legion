@@ -95,7 +95,7 @@ type TreeQuiet struct {
 // must be made of exactly the issues whose stillness was measured, which is what one predicate
 // gives.
 func TreeMember(issue Issue) bool {
-	return claim.IsTreeRoot(issue.Key, issue.Tree) || InWorkflow(issue)
+	return claim.IsTreeRoot(issue.Key, issue.Tree) || WantsAgents(issue)
 }
 
 // QuietTrees measures, for every tree the given records name, how long that tree has been still

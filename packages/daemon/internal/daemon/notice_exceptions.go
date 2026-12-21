@@ -309,7 +309,7 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 		return nil
 	}
 	held := r.supervisedClaim(architect)
-	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
+	if held.State != supervise.StateQueued || held.Session == "" || !record.WantsAgents(root) || root.Lingers() {
 		return nil
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

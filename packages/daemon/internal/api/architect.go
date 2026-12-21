@@ -2527,7 +2527,7 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 		s.log.Error("api: an acceptance's fact did not take, and the record could not be read to write its status back", "issue", a.issue, "act", a.act, "error", err)
 		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since its record could not be read to write %s back: %v", a.issue, a.status, shown.Status, err)
 	}
-	if recorded == nil || !record.InWorkflow(*recorded) {
+	if recorded == nil || !record.WantsAgents(*recorded) {
 		return ""
 	}
 	if record.Accepted(*recorded) {

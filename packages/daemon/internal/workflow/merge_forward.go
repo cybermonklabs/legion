@@ -399,7 +399,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // (record.OpenMergeForward). The caller supplies its canonical task scope and stored claim.
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token, runs []record.Run) error {
 	issue := s.issue
-	if !record.InWorkflow(issue) {
+	if !record.WantsAgents(issue) {
 		return nil
 	}
 	runs, err := latestRunsOrRead(ctx, e.store, tx, issue.Key, runs)
@@ -456,7 +456,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // queuedRow).
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	launch uint64, now time.Time, runs []record.Run) (*record.PullRequest, error) {
-	if launch == 0 || !record.InWorkflow(issue) {
+	if launch == 0 || !record.WantsAgents(issue) {
 		return nil, nil
 	}
 	task, run, ran, err := agentRun(ctx, store, tx, issue, stored, role, token)
@@ -552,7 +552,7 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 		return err
 	}
 	asked, owed := record.OwedMergeForward(pr, issue, runs, s.standsAt())
-	if !owed || !record.MergeForwardReaches(record.MergeForwardAsk, asked.Asked()) || !record.InWorkflow(issue) {
+	if !owed || !record.MergeForwardReaches(record.MergeForwardAsk, asked.Asked()) || !record.WantsAgents(issue) {
 		return nil
 	}
 	token, err := mergeForwardAskedWorker(s, asked.Asked(), runs)

@@ -2233,7 +2233,7 @@ func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, pa
 		if err != nil {
 			return false, fmt.Errorf("judge the status write of %s: %w", row.Issue, err)
 		}
-		left = issue != nil && (!workflow.InWorkflow(*issue) || issue.WantsBacklogStop() || issue.BacklogAt != nil)
+		left = issue != nil && (!record.WantsAgents(*issue) || issue.BacklogAt != nil)
 	}
 	if left {
 		r.log.Info("outbox status write finished without writing: its issue left the workflow while the write was on its way",
@@ -2905,7 +2905,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		// every notice has, it ends when a newer one supersedes it (catchUpSuperseded, above), when
 		// its architect stopped with its finished tree (stoppedWithTree, below), or when no session
 		// holds its role and its claim will not hold it again (noticeAnswered's architectEnded).
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.InWorkflow(issue) {
+		if !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.WantsAgents(issue) {
 			r.log.Info("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
 				"status", issue.Status, "phase", issue.Phase, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
 			return nil

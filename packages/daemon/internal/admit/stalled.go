@@ -606,7 +606,7 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 		words:   make(map[string]record.HeldReason, len(dropped)), gates: facts.Gates, lifecycles: facts.Lifecycles,
 		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, inWorkflow: make(map[string]struct{}, len(issues))}
 	for _, issue := range issues {
-		if record.InWorkflow(issue) {
+		if record.WantsAgents(issue) {
 			holds.inWorkflow[issue.Key] = struct{}{}
 		}
 	}
@@ -671,7 +671,7 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 		return !entry.Holds
 	}
 	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key], h.gates[issue.Key])
-	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
+	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.WantsAgents(issue) {
 		return false
 	}
 	return silences(h.words[issue.Key])

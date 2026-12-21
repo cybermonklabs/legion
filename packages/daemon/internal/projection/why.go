@@ -113,7 +113,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	}
 	for _, issue := range own {
 		view, projected := state.Issues[issue.Key]
-		if !projected || !record.InWorkflow(issue) {
+		if !projected || !record.WantsAgents(issue) {
 			continue
 		}
 		_, waiting := inLine[issue.Key]

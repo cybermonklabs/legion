@@ -85,7 +85,10 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // attaches there (it reads the implementer in verifying as in its retro, as in merging), which is
 // recorded nowhere, and the issue stays in verifying. Each case is an issue of its own. The report
 // of a retro after a close, whose issue is done, is still refused RETRO_COMMIT_UNEXPECTED for a
-// commit, with nothing applied and the retro left open.
+// commit, with nothing applied and the retro left open. An issue in merging that a person parks in
+// Dispatch backlog while its retro beside the merge runs stays in the workflow (record.InWorkflow),
+// so a report that lands then, with the commit a plugin of the release before sends, is the report
+// of the retro beside the merge, taken as in merging, and no retro after a close.
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
@@ -93,6 +96,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		name    string
 		held    bool
 		merged  bool
+		parked  bool
 		commit  string
 		handoff bool
 	}{
@@ -103,6 +107,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
 		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
+		{name: "parked in Dispatch backlog in merging: the rating and the commit a plugin of the release before sends", parked: true, commit: headSHA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, engine, facts := newEntryHarness(t)
@@ -128,6 +133,18 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 					t.Fatalf("the record of %s run %d after its merge = %+v, want the retro beside the merge still open: this case proves nothing", key, run, retro)
 				}
 				stands = phase.Verifying
+			}
+			if tc.parked {
+				// What the workflow's backlog observation and the effect of its stop leave on the record
+				// (workflow's ObserveBacklog, the daemon's stopForBacklog): Dispatch shows backlog, the
+				// episode's writers stopped, and the record keeps the issue's phase and status.
+				if _, err := h.store.Pool().Exec(context.Background(), `update issues set dispatch_status = 'backlog',
+					backlog_at = now(), backlog_stopped = true where key = $1`, key); err != nil {
+					t.Fatalf("park %s in Dispatch backlog: %v", key, err)
+				}
+				if issue := readIssue(t, h, key); issue == nil || issue.Phase != phase.Merging || !issue.WantsBacklogStop() {
+					t.Fatalf("%s once parked = %+v, want it in merging and parked in backlog: this case proves nothing", key, issue)
+				}
 			}
 
 			req := retroReportBy(implementer.grant(t))

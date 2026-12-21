@@ -83,7 +83,7 @@ func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []Desig
 	for _, gate := range gates {
 		step := gate.Step.OrSpec()
 		issue, recorded := issues[gate.Issue]
-		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
+		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !WantsAgents(root) {
 			continue
 		}
 		added, err := EnqueueGateSeed(ctx, tx, store, gate.Issue,

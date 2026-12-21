@@ -245,7 +245,7 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // already merged pull request, and gives the implementation worker the retro as a task of no phase
 // (startMove).
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
-	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
+	if !record.HeldForChildren(parent) || !record.WantsAgents(parent) {
 		return false, nil
 	}
 	root, err := e.store.Issue(ctx, tx, parent.Tree)
