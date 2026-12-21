@@ -67,6 +67,26 @@ func TestAPodWithNoRunnerOffersNoAnswerLoopAndSaysItNeedsTheRunner(t *testing.T)
 	}
 }
 
+func TestStandaloneAnswerProbeDoesNotSpendTheBootRecordBudget(t *testing.T) {
+	// This test changes the package's boot budget, so it must not run in parallel.
+	previous := bootTimeout
+	t.Cleanup(func() { bootTimeout = previous })
+	bootTimeout = 8 * time.Second
+	cfg := testConfig(t)
+	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "key-command"), "")
+	cfg.Answers.RoutesFile = answerRoutesFile(t)
+	probe, _ := fakeAnswerSystemdRun(t, "echo max; exit")
+	omp := writeAnswerExecutable(t, t.TempDir(), "omp", "/bin/sleep 9\nprintf '%s\\n' "+shellprefix.Literal(fixtureOMPVersion)+"\n")
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.environ = append(answersEnvironment(t, cfg.StateDir), "PATH="+filepath.Dir(probe), "LEGION_OMP_PATH="+omp)
+
+	var logs testlog.Buffer
+	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
+	if !strings.Contains(logs.String(), "the daemon has no configured workflow for the answer loop") {
+		t.Fatalf("standalone daemon did not report the answer loop unavailable: %s", logs.String())
+	}
+}
+
 // TestTheBootLogsEveryAnswerLineConfigCheckPrints compares boot's structured records with each
 // line config check prints. The cases keep worker runtime independent of the daemon's location.
 func TestTheBootLogsEveryAnswerLineConfigCheckPrints(t *testing.T) {

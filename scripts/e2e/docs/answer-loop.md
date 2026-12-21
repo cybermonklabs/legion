@@ -1,21 +1,21 @@
 # answer-loop.sh
 
-- `answer-loop.sh`
+`answer-loop.sh` is a controlled integration proof, not a deployable tmux configuration.
+When the Dispatch token broker is enabled, the stock Legion daemon leaves answers off under tmux: tmux sessions have no broker pod registration.
+For each store, the rig runs the stock daemon and its `config check` on the same configuration the fixture uses, with both `answers` and `dispatch_token_broker` set.
+Both must report why delegation is unavailable, and neither may report a running answer engine.
 
-  stopped Oh My Pi agents answer on their own sessions under file and PostgreSQL stores.
+The rig builds a separate `legion-answer-fixture` binary with a Go overlay that disables only that configuration gate.
+The proof runs the checkout's real daemon, Envoy, Dispatch, secrets broker (`cipherd`) and Oh My Pi panes.
+A local OpenID Connect issuer provides signed fixture identities; the broker verifies them and registers the real session IDs.
+Dispatch records delegated answers as the stopped sessions, with the project's daemon as delegate.
+Only the panes and the test driver use the scratch Dispatch bearer.
+The fixture answers under file and PostgreSQL conversation stores using [`answer-loop/questions.json`](../answer-loop/questions.json).
+The PostgreSQL pass includes a session written by a pane that the stock base daemon launched.
 
-This proof runs the daemon, Envoy, Dispatch, a secrets broker and real Oh My Pi panes under tmux.
-The proof builds Dispatch and the broker from the same checkout and starts each with its own PostgreSQL database.
-The test issuer supplies signed project daemon and worker identities.
-The rig registers Legion's actual session IDs through the broker's pod-registration endpoint.
-The broker delegates Dispatch writes to the stopped session, with the project's daemon recorded as the delegate.
-Only the tmux panes and the test driver use the scratch Dispatch bearer.
-The daemon answers for stopped agents on their own sessions, under file and PostgreSQL stores.
-The PostgreSQL pass includes a session written by a pane that the base daemon launched.
-The rig asks the questions in [`answer-loop/questions.json`](../answer-loop/questions.json).
-
-Run the deployment repository's answer-loop proof workflow for the full proof.
-Use a branch head in `cybermonklabs/legion` and the `files postgres` store selection.
+Run the deployment repository's `answer-loop-proof` workflow for the full proof.
+Pass a branch head of `cybermonklabs/legion` as `ref` and keep `stores` at `files postgres`.
+To prove the old broker-off control, use `base_rev` to select a branch head with the old broker-off gate.
 The workflow supplies both Legion App key commands, a second repository owner and the gateway credential.
 The gateway URL must be the LiteLLM root, not its Anthropic pass-through.
 
@@ -27,7 +27,9 @@ The gateway URL must be the LiteLLM root, not its Anthropic pass-through.
 | `gemini-4-neon` | `POST /v1/chat/completions` |
 
 The workflow runs `bash scripts/e2e/answer-loop.sh` and keeps the `answer-loop-evidence` artifact.
-Read `summary.txt` for each store's verdicts, and `model-calls.jsonl` for provider requests and responses.
+Read `summary.txt` for each store's verdicts and `model-calls.jsonl` for provider requests and responses.
+`answer-loop-binaries.txt` identifies the stock and fixture builds, and `answer-broker-overlay.diff` shows their one-line source difference.
+`broker-registrations.jsonl` lists the session IDs the broker accepted, and `logs/stock-config-*.log` and `logs/stock-daemon-*.log` show the stock refusals.
 The files `model-calls.jsonl.<label>.started` list the ordinals the proxy assigned before it recorded the exchanges.
 The proxy redacts credential headers.
 Treat the conversation and request evidence as run data.
@@ -47,8 +49,8 @@ Before each retry, it suspends the claim and clears its recorded session.
 The rig then resumes the same claim and sends the task to the new session.
 A10 uses the first session with signed thinking.
 If none of the three sessions has signed thinking, bring-up fails with all three session IDs.
-Each reviewer the rig spawns, the pre-change reviewer and A19's, reviews a pull request that the rig opens on the smoke repository and closes at the end.
-The daemon launches a reviewer only on commits its record holds, so before the reviewer launches, the rig records the reviewer's issue, out of the workflow, and that pull request.
+In workflow mode, each reviewer reviews a pull request that the rig opens on the smoke repository and closes at the end.
+Before that launch, the rig records the reviewer's issue, out of the workflow, and the pull request so the daemon knows which commits to review.
 On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlier-returned reasoning item's encrypted content byte for byte.
 The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
@@ -65,6 +67,7 @@ Use `LEGION_E2E_ANSWER_LOOP_ONLY=A22 LEGION_E2E_ANSWER_LOOP_STORES='files postgr
 Also set `LEGION_E2E_A22_BASE_CONTROL=1` and `LEGION_E2E_BASE_REV` to the main commit before answer-loop wiring to test the base daemon.
 That run sends the late-comment question to a real stopped session while the base daemon is running with both the `answers` block and the broker enabled.
 It requires the base daemon's warning that the broker disables its answer loop.
+This is separate from the stock candidate's tmux-specific refusal, which the rig checks for either store regardless of the criteria selector.
 The base-control row checks that Dispatch recorded the question and applies the same reply read used by A22.
 A narrowed run or a key-file route serving only Anthropic does not prove the full matrix.
 Set `LEGION_E2E_ANSWER_LOOP_EVIDENCE_DIR` to retain the transcript, logs, session snapshots and table.

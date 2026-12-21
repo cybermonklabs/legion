@@ -43,9 +43,8 @@ var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 
 // Answers is the settled `answers` block: what the daemon's model loop needs to answer a question
 // to an agent that is not running, from that agent's own conversation. Config.Answers is nil when
-// the file sets none, or sets one that names no model provider (answersOffWithNoProvider) or no
-// connection to the conversation store its runtime.kubernetes.session_store reads through
-// (answersOff).
+// the file sets none, names no model provider or no conversation-store connection, or the broker
+// cannot delegate a tmux session's identity.
 type Answers struct {
 	// RoutesFile is `answers.routes_file`, the Oh My Pi model-routes file (models.yml) the
 	// deployment's agents read, an absolute path: an absolute one kept as written, and a relative
@@ -565,17 +564,9 @@ func readNumber(value *yaml.Node, key string) (*float64, error) {
 // directory too where the file was named by a relative path (a refusal naming the key where the
 // working directory cannot be read), the routes file read and every key of `answers.providers`
 // held to a provider it names (checkRoutesFile), and the conversation store the runtime's own
-// store needs (conversationStoreOf). A block that names no model provider, or no such store, or
-// that the file sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as
-// with no block, and adds one line to cfg.Warnings saying why: the broker line whatever else is
-// missing, since under the broker nothing the block names turns the loop on; else the provider
-// line when both are missing, since without a provider no store would turn the loop on. Every
-// other key of the block was already read and held to its rules, and a routes file that is set is
-// read and a conversation_store key the runtime does not use is refused before any line, so a
-// malformed block is refused, never turned off.
-//
-// It reads cfg.DispatchTokenBroker, so the order of resolve matters: resolve settles that field
-// (resolveDispatchTokenBroker) before it settles `answers`.
+// store needs (conversationStoreOf). Missing providers or store settings turn the loop off with
+// a warning. The broker also turns it off under tmux, whose sessions lack verified pod
+// registration. A malformed block is refused rather than reported as off.
 func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	read := file.Answers
 	if read == nil {
@@ -595,6 +586,10 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	store, off, err := conversationStoreOf(read, configDir, cfg.Runtime)
 	if err != nil {
 		return err
+	}
+	if cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux" {
+		cfg.Warnings = append(cfg.Warnings, answersOffUnderTmuxBroker)
+		return nil
 	}
 	if len(read.providers) == 0 {
 		// With no connection to the conversation store either, the line names both things to
@@ -773,3 +768,5 @@ const answersOffWithNoProvider = answersKey + " is set, but the answer loop is o
 // answersOffAndNoStore ends answersOffWithNoProvider for a Kubernetes file that names no
 // connection to the conversation store either.
 const answersOffAndNoStore = ", and " + conversationStoreKey + " to the daemon's connection to the conversation store as well"
+
+const answersOffUnderTmuxBroker = answersKey + " is set, but the answer loop is off: tmux sessions have no broker pod registration, so the daemon cannot get a delegation token; use the Kubernetes runtime for stopped-agent answers. Local memory probes still work without Dispatch."

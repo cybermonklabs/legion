@@ -126,6 +126,21 @@ answered_fault_is() {
 tools_line_in() { jq -c '[.[]? | select(.msg == "answers: tools")] | last // empty' <<<"${1:-null}"; }
 boot_tools_line() { tools_line_in "$(boot_listing)"; }
 
+# Both readers must report the stock configuration gate, not a failed engine startup.
+stock_tmux_broker_off() {
+  local warning='answers is set, but the answer loop is off: tmux sessions have no broker pod registration'
+  jq -e --arg warning "$warning" --arg check "$1" '
+    def refuses: startswith($warning) and contains("delegation token");
+    def no_answers: startswith("answers:") | not;
+    ($check | split("\n")) as $check_lines
+    | type == "array"
+      and any($check_lines[]; refuses)
+      and all($check_lines[]; no_answers)
+      and any(.[]; .level == "WARN" and ((.msg // "") | refuses))
+      and all(.[]; (.msg // "") | no_answers)
+  ' <<<"$2" >/dev/null
+}
+
 # boot_engine_dir prints the Oh My Pi engine directory reported at boot, or nothing if it is off.
 boot_engine_dir() {
   boot_log | jq -sr '

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -689,9 +690,9 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	var err error
 	switch origin.Kind {
 	case KindMessage:
-		err = l.replyDispatch(q.Session).ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+		err = l.dispatchReplyError(l.replyDispatch(q.Session).ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body))
 	case KindMention:
-		err = l.replyDispatch(q.Session).ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
+		err = l.dispatchReplyError(l.replyDispatch(q.Session).ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body))
 	case KindAskReply:
 		err = l.postOnAsk(ctx, q, origin, body)
 	case KindThreadReply:
@@ -872,7 +873,7 @@ func (l *Loop) postOnAsk(ctx context.Context, q store.AnswerQuestion, origin Ori
 	if l.holdsAnswer(q, ask.Replies, "the ask's thread") {
 		return nil
 	}
-	return l.replyDispatch(q.Session).ReplyOnAsk(ctx, origin.Issue, origin.AskID, q.Session, body)
+	return l.dispatchReplyError(l.replyDispatch(q.Session).ReplyOnAsk(ctx, origin.Issue, origin.AskID, q.Session, body))
 }
 
 // postInThread replies to the question in its comment thread, unless the thread already holds
@@ -886,7 +887,7 @@ func (l *Loop) postInThread(ctx context.Context, q store.AnswerQuestion, origin 
 	if l.holdsAnswer(q, thread.Replies, "the comment thread") {
 		return nil
 	}
-	return l.replyDispatch(q.Session).ReplyInThread(ctx, origin.Issue, origin.CommentID, q.Session, body)
+	return l.dispatchReplyError(l.replyDispatch(q.Session).ReplyInThread(ctx, origin.Issue, origin.CommentID, q.Session, body))
 }
 
 func (l *Loop) replyDispatch(session string) Dispatch {
@@ -894,6 +895,17 @@ func (l *Loop) replyDispatch(session string) Dispatch {
 		return l.cfg.ReplyDispatch(session)
 	}
 	return l.cfg.Dispatch
+}
+
+// dispatchReplyError classifies the backend's specific delegation policy refusal only on
+// writes through the dedicated reply client, never on reads or on the shared Dispatch client.
+func (l *Loop) dispatchReplyError(err error) error {
+	var refusal *dispatch.Error
+	if l.cfg.ReplyDispatch != nil && errors.As(err, &refusal) &&
+		refusal.Status == http.StatusForbidden && refusal.Code == "DELEGATION_ONLY_TOKEN" {
+		return fmt.Errorf("%w: %w", ErrDelegationRefused, err)
+	}
+	return err
 }
 
 // holdsAnswer is whether replies, those of where, hold the agent's reply carrying q's marker.
@@ -908,13 +920,17 @@ func (l *Loop) holdsAnswer(q store.AnswerQuestion, replies []dispatch.Comment, w
 	return false
 }
 
-// refusedForGood is whether err is a refusal a retry would meet again: Dispatch's own refusal of
-// the write, as the outbox reads one (dispatch.PermanentRefusal: a 4xx with Dispatch's code, but a
-// credential answer, a stale issue, a contended parent or an outage), or the listener's refusal
-// (notify.ErrRefused: its 4xx but an outage, a 408 or a 429 that something in front of it sent).
+// ErrDelegationRefused marks a broker or delegated reply policy refusal a retry would meet
+// again. It survives the HTTP clients' transport wrappers, which received no upstream response
+// when the broker refused a trade.
+var ErrDelegationRefused = errors.New("answer delegation refused by policy")
+
+// refusedForGood is whether a retry would meet the same refusal: an answer delegation policy
+// refusal, Dispatch's permanent write refusal (also used by the outbox), or the listener's
+// permanent message refusal.
 func refusedForGood(err error) bool {
 	_, permanent := dispatch.PermanentRefusal(err)
-	return permanent || errors.Is(err, notify.ErrRefused)
+	return permanent || errors.Is(err, ErrDelegationRefused) || errors.Is(err, notify.ErrRefused)
 }
 
 // drop ends q with nothing posted.

@@ -32,15 +32,18 @@ import (
 // Host is what every answer's calls run with. Dispatch is the dispatch command the daemon found at
 // boot, absolute, which may be a script: the worker image's is a /bin/sh shim that execs bun on
 // the bundled CLI. BunDir is bun's directory, the one directory beside /bin on a call's PATH. URL
-// is the daemon's dispatch_url. Transport, where set, supplies the session's delegated transport;
-// otherwise the CLI reads TokenFile, the standalone dispatch_token_file. StateDir is
-// the daemon's state directory, under whose answers/ each answer's directory lives. Bounds are
-// answers.bounds, whose gh_seconds, gh_output_chars and gh_calls bound each call as they bound a
-// gh call. Calls records each call (ghtool.CallRecorder), Log takes its line, Now is the clock.
+// is the daemon's dispatch_url. PublicURL, when set, is the dashboard URL printed by the CLI
+// under delegation, otherwise URL is used for links. Transport, where set, supplies the session's
+// delegated transport; otherwise the CLI reads TokenFile, the standalone dispatch_token_file.
+// StateDir is the daemon's state directory, under whose answers/ each answer's directory lives.
+// Bounds are answers.bounds, whose gh_seconds, gh_output_chars and gh_calls bound each call as
+// they bound a gh call. Calls records each call (ghtool.CallRecorder), Log takes its line, Now is
+// the clock.
 type Host struct {
 	Dispatch  string
 	BunDir    string
 	URL       string
+	PublicURL string
 	TokenFile string
 	Transport func(session string) http.RoundTripper
 	StateDir  string
@@ -184,7 +187,7 @@ func (a *Answer) env(endpoint, credential string) []string {
 	if path != "/bin" {
 		path += string(filepath.ListSeparator) + "/bin"
 	}
-	return []string{
+	env := []string{
 		"PATH=" + path,
 		"HOME=" + a.home,
 		"DISPATCH_HOST=omp",
@@ -193,6 +196,14 @@ func (a *Answer) env(endpoint, credential string) []string {
 		credential,
 		"DISPATCH_STATE_DIR=" + a.state,
 	}
+	if a.host.Transport != nil {
+		publicURL := strings.TrimSpace(a.host.PublicURL)
+		if publicURL == "" {
+			publicURL = a.host.URL
+		}
+		env = append(env, "DISPATCH_PUBLIC_URL="+publicURL)
+	}
+	return env
 }
 
 // runDispatch runs dispatch with argv under the call's environment, in the answer's empty HOME,

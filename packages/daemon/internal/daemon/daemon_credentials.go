@@ -33,10 +33,6 @@ type credentials struct {
 	answers  *answerDelegations
 }
 
-func (c credentials) answerTransport(session string) http.RoundTripper {
-	return c.answers.transport(session)
-}
-
 // settleCredentials settles, at boot and before anything opens (run), the credentials the daemon's
 // own calls present: the transport every Dispatch call goes through (dispatchCredential), and what
 // every call to the Envoy listener presents (listenerCredentialOf). envoyToken is the bearer

@@ -4327,6 +4327,134 @@ host.describe("the daemon's own record and state", () => {
   });
 });
 
+host.describe("the controlled tmux broker fixture", () => {
+  test("stock refusal requires the warning in the check and boot and no answer engine", () => {
+    const warning =
+      "answers is set, but the answer loop is off: tmux sessions have no broker pod registration, so the daemon cannot get a delegation token";
+    const boot = JSON.stringify([{ level: "WARN", msg: warning }]);
+    const fixtureBoot = JSON.stringify([
+      { level: "WARN", msg: warning },
+      { level: "INFO", msg: "answers: Oh My Pi" },
+    ]);
+    const verdict = (check: string, log: string) =>
+      run(`stock_tmux_broker_off ${shq(check)} ${shq(log)}`).code;
+    expect(verdict(warning, boot)).toBe(0);
+    expect(verdict("", boot)).not.toBe(0);
+    expect(verdict(warning, "[]")).not.toBe(0);
+    expect(verdict(warning, fixtureBoot)).not.toBe(0);
+    expect(verdict(`${warning}\nanswers: tools [gh]`, boot)).not.toBe(0);
+  });
+
+  test("the overlay changes exactly the tmux answer gate and refuses a missing or duplicate gate", () => {
+    const scratch = join(dir, "broker-overlay");
+    const source = join(scratch, "answers.go");
+    mkdirSync(scratch);
+    const gate = '\tif cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux" {';
+    const start = "package config\n\nfunc resolveAnswers(file fileConfig, configDir string, cfg *Config) error {\n";
+    const end =
+      "\n\t\tcfg.Warnings = append(cfg.Warnings, answersOffUnderTmuxBroker)\n\t\treturn nil\n\t}\n\treturn nil\n}\n";
+    const overlay = () => run(`
+      . ${shq(join(lib, "answer-loop-broker.sh"))}
+      answer_broker_overlay ${shq(source)} ${shq(scratch)}`);
+    writeFileSync(source, `${start}\tif cfg.DispatchTokenBroker {\n${end}`);
+    expect(overlay().err).toContain("expected exactly one tmux broker gate in resolveAnswers");
+    writeFileSync(source, `${start}${gate}\n\t}\n${gate}${end}`);
+    expect(overlay().err).toContain("expected exactly one tmux broker gate in resolveAnswers");
+    writeFileSync(source, `${start}${gate}${end}`);
+    const ok = overlay();
+    expect(ok.code, ok.err).toBe(0);
+    const spec = JSON.parse(readFileSync(join(scratch, "overlay.json"), "utf8"));
+    expect(Object.keys(spec.Replace)).toEqual([source]);
+    expect(readFileSync(spec.Replace[source], "utf8")).toBe(
+      `${start}\tif false && cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux" {${end}`
+    );
+    expect(readFileSync(source, "utf8")).toBe(`${start}${gate}${end}`);
+  });
+
+  test("broker startup must report enabled Kubernetes exchange and every working registrar", () => {
+    const log = join(dir, "broker-ready.log");
+    const broker = shq(join(lib, "answer-loop-broker.sh"));
+    const exchange = { msg: "token exchange", state: "on", kubernetes: true };
+    const registrars = { msg: "pod-session registrars", entries: 3 };
+    const rows = [
+      { entries: [], want: 1 },
+      { entries: [exchange], want: 1 },
+      { entries: [exchange, { ...registrars, entries: 2 }], want: 1 },
+      { entries: [{ ...exchange, kubernetes: false }, registrars], want: 1 },
+      { entries: [exchange, registrars, { msg: "pod-session registrar cannot log in" }], want: 1 },
+      { entries: [exchange, registrars], want: 0 },
+    ];
+    for (const { entries, want } of rows) {
+      writeFileSync(log, entries.map((entry) => JSON.stringify(entry)).join("\n"));
+      const result = run(`. ${broker}\nanswer_broker_ready ${shq(log)} 3`);
+      expect(result.code, result.err || JSON.stringify(entries)).toBe(want);
+    }
+  });
+
+  test("A6 registers the running architect's actual session before the decision leg", () => {
+    const result = run(`${rig("check_a6")}
+work=$evidence
+branch_home=home branch_profile=profile branch_daemon=legion
+criterion() { :; }
+decide_and_ask() { printf 'decision %s\\n' "$4"; }
+new_rig_issue() { printf 'ALF4242-1\\n'; }
+claim_token() { printf 'claim-architect\\n'; }
+claim_json() { printf '{"session":"session-actual-architect","sessionFile":"/conversation","state":"ready"}\\n'; }
+provision_workspace() { :; }
+write_prompt() { :; }
+claims_cmd() { :; }
+soft_wait() { :; }
+stop_daemon() { :; }
+record_tree_issue() { :; }
+open_tree_lifecycle() { :; }
+start_daemon() { :; }
+ask_instruction() { :; }
+spawn_agent() { :; }
+await_turn() { agent[files:a6_child.session]=session-child; }
+suspend_agent() { :; }
+record_result() { printf '%s %s\\n' "$1" "$2"; }
+answer_broker_register() { printf 'register %s\\n' "$1"; }
+check_a6`);
+    expect(result.code, result.err).toBe(0);
+    expect(result.out.trimEnd().split("\n")).toEqual([
+      "decision the controller",
+      "register session-actual-architect",
+      "decision a6_architect",
+      "A6 PASS",
+    ]);
+  });
+
+  test("claims-only launches the pre-change reviewer without opening a pull request", () => {
+    const result = run(`${rig("produce_pre_change")}
+mode=claims-only
+work=$evidence
+base_home=home base_profile=profile omp_bin=omp a22_run_base_control=0
+agent[files:pre_change.tree]=ALF4242-1
+agent[files:pre_change.issue]=ALF4242-2
+agent[files:pre_change.token]=claim-reviewer
+agent[files:pre_change.session]=session-reviewer
+claim_token() { printf 'claim-architect\\n'; }
+write_legion_config() { :; }
+review_pull_request() { printf 'unexpected GitHub call\\n' >&2; return 1; }
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+start_daemon() { :; }
+stop_daemon() { :; }
+provision_workspace() { :; }
+claims_cmd() { :; }
+write_prompt() { :; }
+spawn_agent() { printf 'spawn %s %s\\n' "$1" "$2"; }
+await_turn() { :; }
+conversation_holds_signed_thinking() { :; }
+conversation_holds() { :; }
+carry_pre_change_session() { :; }
+until_true() { :; }
+produce_pre_change`);
+    expect(result.code, result.err).toBe(0);
+    expect(result.out).toBe("spawn pre_change reviewer\n");
+    expect(result.err).not.toContain("unexpected GitHub call");
+  });
+});
+
 host.describe("A13: the branch's answer against the base commit's", () => {
   test("run_a13 executes the guide's rollback block for each base project before probing it", () => {
     const workspace = join(dir, "a13-guide");
@@ -4355,6 +4483,7 @@ root=${shq(workspace)}; evidence=${shq(a13)}
 work=$root; printf 'listener-key\\n' >"$work/envoy-token"
 stores="files postgres"; base_commit=base; stack=branch
 base_home=base; base_profile=base; branch_home=branch; branch_profile=branch
+branch_daemon=legion-answer-fixture
 agent[files:architect.session]=session-files
 agent[postgres:architect.session]=session-postgres
 agent[files:architect.token]=legion-filetoken-alf4242-1-architect

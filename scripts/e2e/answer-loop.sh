@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The answer loop's live proof (scripts/e2e/docs/answer-loop.md): the branch's
-# daemon, Envoy listener and Dispatch, run on this host with real Anthropic models and A10's
-# GPT-6.1 Sol, Kimi K3.1 Pro and Gemini 4 Neon legs, under both of a tmux daemon's
-# conversation stores (runtime.tmux.session_store files, then postgres), with stopped agents whose
-# real conversations hold the decisions scripts/e2e/answer-loop/questions.json names.
+# Controlled answer-loop integration fixture (scripts/e2e/docs/answer-loop.md), not a tmux
+# deployment. It checks that the unmodified branch daemon refuses brokered answers under tmux.
+# A separate fixture binary runs the answer loop, using real Dispatch, Envoy, cipherd, Oh My Pi
+# and model routes, with stopped agents in tmux's files and PostgreSQL conversation stores.
+# The agents' conversations hold the decisions scripts/e2e/answer-loop/questions.json names.
 # Every acceptance criterion of the plan's table (A1-A10, A12-A19), and the rows after it (A20: a
 # person's reply in a thread under a stopped agent's answer; A21: a role mention of a failed agent
 # on an issue still in the workflow; A22: the loop's dispatch tool; A23: its web_search tool;
@@ -238,6 +238,7 @@ port_daemon=
 store=
 # The daemon under test in the current step: its binary, config, log, HOME and profile.
 daemon_bin=
+branch_daemon=
 daemon_config=
 daemon_log=
 daemon_home=
@@ -667,16 +668,29 @@ SH
 
 build_branch() {
   mkdir -p "$work/branch"
-  (cd "$root/packages/daemon" && go build -o "$work/branch/legion" ./cmd/legion)
+  local stock=$work/branch/legion overlay=$work/answer-broker-overlay
+  local source=$root/packages/daemon/internal/config/answers.go
+  GOFLAGS= go -C "$root/packages/daemon" build -o "$stock" ./cmd/legion
+  branch_daemon=$stock
   (cd "$root/packages/envoy" && go build -o "$work/branch/envoy-listener" ./cmd/listener && go build -o "$work/branch/envoy-dispatch" ./cmd/dispatch &&
     go build -o "$work/branch/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-  local -a binaries=("$work/branch/legion" "$work/branch/envoy-listener" "$work/branch/envoy-dispatch")
+  local -a binaries=("$stock" "$work/branch/envoy-listener" "$work/branch/envoy-dispatch")
   if [ "$mode" = workflow ]; then
     go -C "$root/packages/envoy" build -o "$work/branch/envoy-broker" ./cmd/cipherd
+    mkdir -p "$overlay"
+    answer_broker_overlay "$source" "$overlay" || fail 'could not make the controlled tmux broker overlay'
+    local delta_status=0
+    diff -u --label stock/config/answers.go --label controlled-fixture/config/answers.go \
+      "$source" "$overlay/answers-fixture.go" >"$evidence/answer-broker-overlay.diff" || delta_status=$?
+    [ "$delta_status" = 1 ] || fail "expected a stock/fixture source diff, got diff exit $delta_status"
+    branch_daemon=$work/branch/legion-answer-fixture
+    GOFLAGS= go -C "$root/packages/daemon" build -overlay "$overlay/overlay.json" -o "$branch_daemon" ./cmd/legion
+    binaries+=("$branch_daemon")
     binaries+=("$work/branch/envoy-broker")
   fi
   built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "${binaries[@]}") ||
     fail "lib/built-from.sh could not say what the run built"
+  printf '%s\n' "$built" >"$evidence/answer-loop-binaries.txt"
   while IFS= read -r line; do note "branch $line"; done <<<"$built"
 }
 
@@ -1287,14 +1301,14 @@ start_daemon() {
   daemon_bin=$1 daemon_config=$2 daemon_log=$3 daemon_home=$4 daemon_profile=$5 daemon_omp=${6:-$omp_bin}
   local started=$SECONDS
   daemon_environment "$daemon_home" "$daemon_profile" "$daemon_omp"
-  printf '=== boot at %s (%s)\n' "$(date -u +%FT%TZ)" "$daemon_config" >>"$daemon_log"
+  printf '=== boot at %s (%s, %s)\n' "$(date -u +%FT%TZ)" "$daemon_config" "${daemon_bin##*/}" >>"$daemon_log"
   boot_offset=$(stat -c %s "$daemon_log")
   # The daemon leads a process group of its own with its start recorded (lib/rig.sh's
   # start_grouped, start_process's recipe): stop_pid stops it with SIGSTOP first, and a stopped
   # member of this shell's own group would have the kernel hang up this shell too.
   start_grouped daemon_pid "$daemon_log" python3 "$root/scripts/e2e/lib/held-port.py" exec --from "$work/daemon_keeper.sock" --fd-env LEGION_LISTEN_FD -- \
     env -i "${daemon_env[@]}" LEGION_LISTEN_FD=3 "$daemon_bin" start --config "$daemon_config"
-  note "waiting up to 300s for the daemon ($daemon_config) to answer /healthz"
+  note "waiting up to 300s for ${daemon_bin##*/} ($daemon_config) to answer /healthz"
   until curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz" >/dev/null 2>&1; do
     [ "$(proc_start "$daemon_pid")" = "${started_at[$daemon_pid]:-}" ] ||
       fail "the daemon exited at boot; its log $daemon_log says: $(tail -c +$((boot_offset + 1)) "$daemon_log" | grep -v '^{' | tail -3 | tr '\n' ' ')"
@@ -1311,7 +1325,7 @@ start_daemon() {
 # where it reads an `env -i` splice holding SHELL=/bin/bash as a command that may be a shell.
 config_check_tools() {
   local out
-  out=$(read_exec_env && exec_with_env "${daemon_env[@]}" -- "$work/branch/legion" config check --config "$1" 2>&1) ||
+  out=$(read_exec_env && exec_with_env "${daemon_env[@]}" -- "$daemon_bin" config check --config "$1" 2>&1) ||
     note "legion config check --config $1 refused it: $(tail -3 <<<"$out" | tr '\n' ' ')" >&2
   check_tools_line "$out"
 }
@@ -1320,6 +1334,21 @@ stop_daemon() {
   stop_pid "$daemon_pid"
   daemon_pid=
   [ -z "$tmux_bin" ] || kill_tmux_servers
+}
+
+# Run the unmodified candidate on the same file and daemon environment as the fixture.
+# The stock daemon must boot; a missing engine alone could just mean it failed to start.
+check_stock_tmux_broker() {
+  local file=$1 check_log=$evidence/logs/stock-config-$store.log
+  start_daemon "$work/branch/legion" "$file" "$evidence/logs/stock-daemon-$store.log" "$branch_home" "$branch_profile"
+  if read_exec_env &&
+    exec_with_env "${daemon_env[@]}" -- "$daemon_bin" config check --config "$file" >"$check_log" 2>&1 &&
+    stock_tmux_broker_off "$(cat "$check_log")" "$(boot_listing)"; then
+    record_result "stock tmux broker" PASS "stock config check and live boot warned that tmux sessions have no broker pod registration and left answers off"
+  else
+    record_result "stock tmux broker" FAIL "stock did not prove the tmux broker refusal; see $check_log and $daemon_log"
+  fi
+  stop_daemon
 }
 
 legion_cmd() { "$daemon_bin" "$@" --config "$daemon_config"; }
@@ -1384,7 +1413,7 @@ gpt_bound_leg() {
   shift
   stop_daemon
   write_legion_config "$file" yes "$bounds"
-  start_daemon "$work/branch/legion" "$file" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$file" "$daemon_log" "$branch_home" "$branch_profile"
   got=$(bun -e 'console.log(Bun.YAML.parse(await Bun.file(process.argv[1]).text()).answers.bounds.answer_seconds)' "$file")
   [ "$got" = "$gpt_answer_seconds" ] || fail "$file: read answer_seconds $got, expected $gpt_answer_seconds"
   gpt_bound_said="answers.bounds.answer_seconds $got in the daemon's configuration"
@@ -1392,7 +1421,7 @@ gpt_bound_leg() {
   status=0
   "$@" || status=$?
   stop_daemon
-  start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   return "$status"
 }
 
@@ -1684,12 +1713,14 @@ produce_pre_change() {
   write_legion_config "$work/base-$store.yaml" "$base_answers"
   architect=$(claim_token "$tree" architect)
   if [ "$store" = postgres ]; then base_omp=$work/base-omp-postgres; fi
-  review_pull_request "$issue" || fail "no pull request could be opened on $repo for the pre-change reviewer of $issue"
-  start_daemon "$work/base/legion" "$work/base-$store.yaml" "$evidence/logs/base-daemon-$store.log" "$base_home" "$base_profile" "$base_omp"
-  stop_daemon
-  record_reviewed_issue "$issue" "$tree" "$tree" "Answer loop proof child: before the change" "$review_pr_number" "$review_pr_head" ||
-    fail "the record of $issue and its pull request #$review_pr_number could not be written"
-  note "recorded $issue out of the workflow with its pull request #$review_pr_number at $review_pr_head: $(pg_sql "$daemon_db" "select i.status, i.phase, p.number, p.head_sha, p.state from issues i join pull_requests p on p.issue = i.key where i.key = '$issue'")"
+  if [ "$mode" = workflow ]; then
+    review_pull_request "$issue" || fail "no pull request could be opened on $repo for the pre-change reviewer of $issue"
+    start_daemon "$work/base/legion" "$work/base-$store.yaml" "$evidence/logs/base-daemon-$store.log" "$base_home" "$base_profile" "$base_omp"
+    stop_daemon
+    record_reviewed_issue "$issue" "$tree" "$tree" "Answer loop proof child: before the change" "$review_pr_number" "$review_pr_head" ||
+      fail "the record of $issue and its pull request #$review_pr_number could not be written"
+    note "recorded $issue out of the workflow with its pull request #$review_pr_number at $review_pr_head: $(pg_sql "$daemon_db" "select i.status, i.phase, p.number, p.head_sha, p.state from issues i join pull_requests p on p.issue = i.key where i.key = '$issue'")"
+  fi
   start_daemon "$work/base/legion" "$work/base-$store.yaml" "$evidence/logs/base-daemon-$store.log" "$base_home" "$base_profile" "$base_omp"
   provision_workspace "$tree"
   claims_cmd spawn --json --tree "$tree" --issue "$tree" --role architect --prompt-file "$(write_prompt architect "$tree")" >/dev/null
@@ -2026,6 +2057,10 @@ if [ -n "$roles" ]; then
   fi
 fi
 note "mode: $mode$([ "$mode" = workflow ] || printf ' (%s is unset: the daemon runs without dispatch_url and github_apps, so its workflow, and the answer loop with it, is off)' "$(app_keys_missing_names)")"
+if [ "$mode" = workflow ]; then
+  note "controlled tmux fixture, not a deployable tmux answer loop; the stock daemon is checked separately"
+fi
+note "proof selection: criteria ${LEGION_E2E_ANSWER_LOOP_ONLY:-all}; stores $stores"
 pass
 
 begin provision
@@ -3007,7 +3042,7 @@ a6_nothing_posted() {
 # can only fail. Each leg's question gets its own answer on the ask's thread.
 check_a6() {
   criterion A6 "a decision on a parked tree's child and on a parked child of a running tree reaches the controller or architect once, and its question is answered" || return 0
-  local root6 child6 architect ok1=0 ok2=0 why=
+  local root6 child6 architect registration ok1=0 ok2=0 why=
   decide_and_ask "parked tree's child tester" tester a6-tester-decision "the controller" && ok1=1
   root6=$(new_rig_issue "Answer loop proof: a running tree (A6, $store)")
   child6=$(new_rig_issue "Answer loop proof child: parked under a running tree (A6)" "$root6")
@@ -3022,18 +3057,23 @@ check_a6() {
   record_tree_issue "$child6" "$root6" "$root6" implementing "A6 $child6"
   open_tree_lifecycle "$root6"
   note "recorded the running tree $root6 and its child $child6 in the daemon's issues table, with $root6's tree lifecycle open under the workflow's own authority"
-  start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   if ! soft_wait 600 "the running tree's architect to hold its role again" claim_is "$architect" '.state | IN("ready", "idle")'; then
     why="the running tree's architect $architect did not hold its role after the restart: $(claim_json "$architect" | jq -c '{state, session}' || true)"
   elif ! soft_wait 300 "the daemon to keep the seeded tree $root6 live, in implementing or in awaiting_children" tree_is_live "$root6" implementing awaiting_children; then
     why="the seeded tree $root6 was not live in implementing or in awaiting_children in the daemon's own state ($(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'))"
   fi
   note "the seeded tree in the daemon's own state: $(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'), its architect $(claim_json "$architect" | jq -c '{state, session}' || true); its admission lines this boot: $(boot_log | jq -s -c --arg root "$root6" '[.[] | select(.issue == $root and ((.msg // "") | startswith("admission:"))) | .msg]')"
-  agent["$store:a6_architect.session"]=$(claim_json "$architect" | jq -r .session || true)
-  agent["$store:a6_architect.file"]=$(claim_json "$architect" | jq -r .sessionFile || true)
+  registration=$(claim_json "$architect") || registration='{}'
+  agent["$store:a6_architect.session"]=$(jq -r '.session // empty' <<<"$registration")
+  agent["$store:a6_architect.file"]=$(jq -r '.sessionFile // empty' <<<"$registration")
+  if [ -z "$why" ] && [ -z "${agent["$store:a6_architect.session"]}" ]; then
+    why="the running tree's architect $architect has no session to register"
+  fi
   if [ -n "$why" ]; then
     note "the second leg is not run: $why"
   else
+    answer_broker_register "${agent["$store:a6_architect.session"]}"
     spawn_agent a6_child tester "$root6" "$child6" \
       "$(jq -r .agents.a6_child.task "$questions_file") $(ask_instruction "$child6" "to quarantine TestGarnetFalcon")"
     await_turn a6_child
@@ -3453,7 +3493,7 @@ check_a8() {
   freeze_if "$daemon_pid" "${started_at[$daemon_pid]:-}" KILL || note "the daemon $daemon_pid was already gone before the kill"
   daemon_pid=
   note "killed the daemon $(inbox_replies "$event3") reply after its post; the question's last state before the kill: $(boot_log | jq -s -c --arg s "$planner" '[.[] | select(.msg == "answers: question" and .session == $s) | .state] | last')"
-  start_daemon "$work/branch/legion" "$daemon_config" "$daemon_log" "$daemon_home" "$daemon_profile"
+  start_daemon "$branch_daemon" "$daemon_config" "$daemon_log" "$branch_home" "$branch_profile"
   envoy_ask session "$planner" unanswerable "$key3" >/dev/null
   sleep 60
   note "after the kill and restart: this boot's lines for the planner: $(boot_log | jq -s -c --arg s "$planner" '[.[] | select((.msg | startswith("answers:")) and .session == $s) | {msg, state}]')"
@@ -3842,7 +3882,7 @@ a10_start_chat() {
   local with_answers=$1
   stop_daemon
   write_legion_config "$work/chat-$store.yaml" "$with_answers" "" yes chat
-  start_daemon "$work/branch/legion" "$work/chat-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/chat-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
 }
 
 a10_chat_spawn() {
@@ -3904,7 +3944,7 @@ check_a10() {
   done
   if [ "$daemon_config" = "$work/chat-$store.yaml" ]; then
     stop_daemon
-    start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   fi
   resume_agent architect || true
   compact_claim "${agent["$store:architect.token"]}" || true
@@ -4015,7 +4055,7 @@ check_a12() {
     stop_daemon
     write_legion_config "$work/a12-$store.yaml" yes "$bounds"
     a12_stand_in "$fault"
-    start_daemon "$work/branch/legion" "$work/a12-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/a12-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
     marker=$(question_suffix repository-file "$run_tag" "A12-$fault")
     sent=$(envoy_ask_text session "${agent["$store:planner.session"]}" "$(question_text repository-file) $marker" "a12-$fault-$run_tag")
     event=${sent#* }
@@ -4042,7 +4082,7 @@ check_a12() {
     a12_stand_in none
   done
   stop_daemon
-  start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   if [ "$passed" = 6 ] && [ "$ok_calls" = 1 ]; then
     record_result A12 PASS "no_reply, model_calls, answer_seconds, length, malformed and over_limit each passed: the daemon named the fault, the controller received the question and no model reply posted. The last allowed model call attempted gh ($said)"
   else
@@ -4669,12 +4709,12 @@ check_a19() {
   # first read of the round finds it so; a pull request GitHub never reads mergeable fails the row
   # naming the state GitHub last gave.
   if ! a19_pr_mergeable "$number" 600; then
-    start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
     record_result A19 FAIL "GitHub still read $repo#$number's mergeable_state as ${a19_merge_state:-never read} 600 s after it opened, so no review could end its round"
     return 0
   fi
   note "GitHub reads $repo#$number's mergeable_state as $a19_merge_state; the daemon boots on the round"
-  start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   note "the daemon keeps the round's tree live: $(legion_cmd state --json | jq -c --arg i "$issue" '{trees: .admission.trees, phase: .issues[$i].phase}')"
   # The control's footer names the pull request's head, as the reviewer's own approval will, so the
   # session is the one thing that differs: a footer naming no head decides nothing whoever submits
@@ -4809,7 +4849,7 @@ check_a21() {
   open_tree_lifecycle "$issue"
   pg_sql "$daemon_db" "update claims set state = 'failed', suspended_by = '', failure = 'deaths with work outstanding ran out', failure_cause = 'died', failed_at = now(), locator = null where token = '$token'" >/dev/null
   note "recorded $issue in implementing, its tree's lifecycle open under the workflow, and its implementer $token (session $session) failed: $(pg_sql "$daemon_db" "select state, suspended_by, failure_cause, failure from claims where token = '$token'")"
-  start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   a21_entry() { envoy "$(listener_url "/v1/legion/agents/sessions/$session")" 2>/dev/null || true; }
   a21_registered() { registry_entry_of "$(a21_entry)" "$session" "$token"; }
   a21_tree_live() { tree_is_live "$issue" implementing || tree_is_held_from "$issue" implementing; }
@@ -5218,14 +5258,14 @@ check_a22() {
     keep=$daemon_dispatch
     stop_daemon
     daemon_dispatch=
-    start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
     absent_tools=$(boot_tools_line)
     absent_check=$(config_check_tools "$work/answers-$store.yaml")
     agent["$store:a22.absent_tools"]=$absent_tools
     agent["$store:a22.absent_check"]=$absent_check
     stop_daemon
     daemon_dispatch=$keep
-    start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   fi
   a22_tools_leg "$tools" "$check" "$absent_tools" "$absent_check" && ok_tools=1
   note "$read_said"
@@ -5353,7 +5393,7 @@ check_a23() {
   stop_daemon
   write_legion_config "$work/a23-$store.yaml" yes "{ model_calls: 2 }"
   a12_stand_in four_searches
-  start_daemon "$work/branch/legion" "$work/a23-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/a23-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   sent=$(envoy_ask session "${agent["$store:planner.session"]}" a23-fourth-search "a23-fourth-$run_tag-$store")
   event=${sent#* }
   # shellcheck disable=SC2015 # true cannot fail; it keeps either wait's timeout from ending the run
@@ -5365,13 +5405,13 @@ check_a23() {
   # A daemon whose answers set no web_search.
   stop_daemon
   write_legion_config "$work/a23-off-$store.yaml" yes "" no
-  start_daemon "$work/branch/legion" "$work/a23-off-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/a23-off-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   off_tools=$(boot_tools_line)
   off_check=$(config_check_tools "$work/a23-off-$store.yaml")
   agent["$store:a23.off_tools"]=$off_tools
   agent["$store:a23.off_check"]=$off_check
   stop_daemon
-  start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   a23_tools_leg "$tools" "$check" "$off_tools" "$off_check" && ok_tools=1
   note "$read_said"
   said+="the tools: $read_said"
@@ -6024,7 +6064,7 @@ control_window_a10() {
     control_park "$name"
   done
   stop_daemon
-  start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/plain-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
 }
 
 # This control drives the malformed reply with answers removed. The bound-specific boots only
@@ -6611,12 +6651,18 @@ for store in $stores; do
   produce_pre_change
   write_legion_config "$work/answers-$store.yaml" yes
   write_legion_config "$work/plain-$store.yaml" no
+  if [ "$mode" = workflow ]; then
+    check_stock_tmux_broker "$work/answers-$store.yaml"
+  fi
   # The pass's answers are those its daemon log first names from here on (read_pass_answers), under
   # criterion's rule whatever row was opened last.
   answers_taken=
   answers_named=
   answers_pass_from=$(log_lines "$evidence/logs/daemon-$store.log") || answers_pass_from=0
-  start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+  start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+  if [ "$mode" = workflow ] && [ -z "$(boot_engine_dir)" ]; then
+    fail "controlled tmux fixture did not start the answer engine; see $daemon_log"
+  fi
   register_controller_stand_in
   produce_agents
   save_conversations
@@ -6658,7 +6704,7 @@ for store in $stores; do
   read_pass_answers "$evidence/logs/daemon-$store.log"
   # A narrowed A22 run still needs the same per-row mute-daemon control as the full matrix.
   if wanted A22 && ! wanted A13 && [[ " ${rows_ran[$store]:-} " == *" A22 "* ]]; then
-    start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
     run_controls
     stop_daemon
   fi
@@ -6733,7 +6779,7 @@ run_a13() {
     # again for the new NATS port.
     write_legion_config "$work/plain-$store.yaml" no
     write_legion_config "$work/answers-$store.yaml" yes
-    start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
     sleep 65
     a13_quiet[$store]=0
     check_boot_without_answers || a13_quiet[$store]=1
@@ -6769,11 +6815,11 @@ run_a13() {
     project=${project^^}
     daemon_db=legion_${store}_$run_tag
     state=$work/state-$store
-    start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
     run_controls
     stop_daemon
     control_from=$(log_lines "$evidence/logs/daemon-$store.log") || control_from=
-    start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    start_daemon "$branch_daemon" "$work/answers-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
     sleep 65
     await_reaper_pass "$live_window" "$reap_period"
     a13_probe control "$store" "${architect_registry[$store]}"

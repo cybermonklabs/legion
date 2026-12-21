@@ -72,6 +72,9 @@ func TestDelegatedToolKeepsCredentialInProcessAndReturnsRefusal(t *testing.T) {
 	if requests.Load() != 3 || redirects.Load() != 0 {
 		t.Errorf("upstream requests = %d, redirects followed = %d; want 3 and 0", requests.Load(), redirects.Load())
 	}
+	if !strings.Contains(got.Output, "dashboard="+dispatch.URL+"/issues/EXAMPLE-1\n") {
+		t.Error("tool did not print the upstream dashboard link with no public URL configured")
+	}
 	var localURL, capability string
 	for _, item := range strings.Split(f.file("environ"), "\x00") {
 		switch name, value, _ := strings.Cut(item, "="); name {
@@ -100,6 +103,32 @@ func TestDelegatedToolKeepsCredentialInProcessAndReturnsRefusal(t *testing.T) {
 	}
 }
 
+func TestDelegatedToolUsesConfiguredPublicDashboard(t *testing.T) {
+	f := newFixture(t, `printf 'dashboard=%s/issues/EXAMPLE-1\n' "${DISPATCH_PUBLIC_URL:-$DISPATCH_URL}"`)
+	if err := f.answer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	host := reflect.ValueOf(&f.host).Elem()
+	if field := host.FieldByName("Transport"); field.IsValid() {
+		field.Set(reflect.ValueOf(func(string) http.RoundTripper { return http.DefaultTransport }))
+		f.host.TokenFile = ""
+	}
+	const public = "https://dispatch.public.example"
+	if field := host.FieldByName("PublicURL"); field.IsValid() {
+		field.SetString(public)
+	}
+	a, err := Open(f.host, session, question, Place{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	f.answer = a
+	got := f.run(1, "", "read", "--ref", "EXAMPLE-1")
+	if !got.Ran || got.Exit != 0 || !strings.Contains(got.Output, "dashboard="+public+"/issues/EXAMPLE-1\n") {
+		t.Fatalf("tool output = %q; want the configured dashboard link", got.Output)
+	}
+}
+
 // The stand-in CLI is a child process, so it can only read the environment that the real tool
 // would receive. It follows redirects so the parent test detects any redirect it was allowed.
 func TestDelegatedDispatchHTTPFixture(t *testing.T) {
@@ -107,6 +136,11 @@ func TestDelegatedDispatchHTTPFixture(t *testing.T) {
 		return
 	}
 	client := http.Client{Timeout: 2 * time.Second}
+	base := os.Getenv("DISPATCH_PUBLIC_URL")
+	if base == "" {
+		base = os.Getenv("DISPATCH_URL")
+	}
+	fmt.Printf("dashboard=%s/issues/EXAMPLE-1\n", base)
 	capability := os.Getenv("DISPATCH_TOKEN")
 	const send = "/api/v1/agents/ses_other/messages"
 	for i, path := range []string{send, "/api/v1/redirect", "/api/v1/comments", send} {

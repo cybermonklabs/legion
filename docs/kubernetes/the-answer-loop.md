@@ -88,10 +88,16 @@ answers:
   When that provider is configured, `prices` must price the search model as well.
 
 The loop stays off if `answers` is absent, if the block has no providers, or if the Kubernetes store has no connection setting.
-With `dispatch_token_broker: true`, the daemon trades for a short-lived delegation token of the stopped session it registered.
+On Kubernetes with `dispatch_token_broker: true`, the daemon trades for a short-lived delegation token of the stopped session it registered.
 Dispatch records the stopped session as the actor and the daemon as the delegate that made the request.
 A refused trade posts no reply; the daemon logs the session and the refusal without trying another credential.
 An Envoy reply uses that delegated identity unless the deployment specifies `envoy_token_file`.
+When the daemon uses broker credentials for Envoy, upgrade the listener before enabling answers.
+It must accept project-scoped registry writes from the daemon so it can route questions to that daemon.
+
+The tmux runtime does not register sessions with verified pod accounts, so the broker cannot delegate their identity.
+With the broker and an `answers` block set under tmux, boot and `legion config check` warn and leave the loop off.
+Local memory probes can still run without configuring Dispatch.
 In a Kubernetes pod, the loop also stays off if `runner_socket` is absent.
 For a block that leaves the loop off, the loader reports why.
 `legion config check` prints the same warning.
@@ -115,8 +121,8 @@ For a file session it receives the session file's directory through `--session-d
 | --- | --- |
 | Kubernetes, `postgres` | PostgreSQL URL in the file that `answers.conversation_store.dsn_file` names |
 | Kubernetes, `cloudsql-iam` | Daemon's Cloud SQL proxy, with `answers.conversation_store.user` as its IAM database login |
-| tmux, `postgres` | `runtime.tmux.session_dsn_file` names the file the panes and the answer engine use. |
-| tmux, `files` (default) | The directory of the session file recorded for the stopped agent. |
+| Controlled tmux proof, `postgres` | PostgreSQL URL in the file `runtime.tmux.session_dsn_file` names |
+| Controlled tmux proof, `files` | Directory of the stopped agent's recorded session file |
 
 Under `postgres`, the daemon reads the DSN file at boot for backfill, and the answer loop reads it again at each session lookup.
 Under `cloudsql-iam`, the daemon writes a private `conv-*/session-dsn` beside its own proxy socket for Oh My Pi.
@@ -182,10 +188,10 @@ A daemon in a Kubernetes pod needs `runner_socket` to offer the answer loop.
 Without it, the daemon starts no Oh My Pi for answers and reports `answers: off` with the reason.
 The daemon detects a pod by `KUBERNETES_SERVICE_HOST`, not by the agents' `runtime` setting.
 
-A daemon on a host can answer without a runner.
-It probes a `systemd-run --user --scope` with `MemoryMax=2G` and `MemorySwapMax=0` (`probeAnswerMemory`).
-It uses that scope for each process only if the probe reads `2147483648` from `memory.max`.
-Otherwise it starts Oh My Pi directly and reports `answers: each answer's Oh My Pi shares the daemon's memory`, with the probe's reason.
+The host memory probe can run without Dispatch or an answer runner.
+It runs `systemd-run --user --scope` with `MemoryMax=2G` and `MemorySwapMax=0` (`probeAnswerMemory`).
+It chooses the scope only if it reads `2147483648` from `memory.max`.
+Otherwise it reports `answers: each answer's Oh My Pi shares the daemon's memory` and the reason.
 
 ## Check the release and tools
 
@@ -238,7 +244,7 @@ For messages that can ask nothing, the engine can accept `none`.
 
 A model call that the provider refuses moves the answer to the next model of the asking agent's fallback chain, as the agent's own run moves.
 At each question the daemon reads that agent's configured `retry.fallbackChains` and complete raw merged `modelRoles` in one `omp config list --json` run, started the way the answer is (in the runner, or in the memory scope), under the agent's whole `PI_CONFIG_FILES` (`answerWithChains` and `answerchains.Read`).
-Under tmux, and where the agent's pod is not live, that list is the configured one that a new pane or pod gets: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into.
+Where the agent's pod is not live, the list contains the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into.
 While the agent's pod is live, the list is the one that a launch keeping that pod gives the role (`LaunchOverlays`, and "What a role started in a kept pod is told" in [Operator configuration](operator-configuration.md#operator-configuration)); where the pod's settings overlays record holds the role, paths configured since the pod was made are not in it.
 Each read runs in an `answer-*` directory of its own under the engine's `work/`, which holds its `TMPDIR`.
 The daemon removes that directory when the read ends, and a runner that starts the read also removes it once the command and its process group end.

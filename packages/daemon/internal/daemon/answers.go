@@ -466,8 +466,9 @@ func (t ghTool) Close() error { return t.Answer.Close() }
 
 // answersDispatchTools is the answer loop's dispatch tool where boot found the dispatch command
 // (answersDispatch). It runs the command against Dispatch under each answer's own delegation
-// transport, or with dispatch_token_file in standalone mode. Where boot found no command the
-// loop offers no dispatch tool.
+// transport, or with dispatch_token_file in standalone mode. Delegated calls use the active
+// runtime's pane dashboard for links, never the bridge the command sends its requests through.
+// Where boot found no command the loop offers no dispatch tool.
 func answersDispatchTools(cfg config.Config, found dispatchFound, delegations *answerDelegations, st *store.Store, log *slog.Logger) answerloop.DispatchTools {
 	if found.dispatch == "" {
 		return nil
@@ -478,6 +479,11 @@ func answersDispatchTools(cfg config.Config, found dispatchFound, delegations *a
 	}
 	if cfg.DispatchTokenBroker {
 		host.Transport = delegations.transport
+		if k := cfg.Runtime.Kubernetes; k != nil {
+			host.PublicURL = k.Pod.Env["DISPATCH_PUBLIC_URL"]
+		} else if t := cfg.Runtime.Tmux; t != nil {
+			host.PublicURL = t.PaneEnv["DISPATCH_PUBLIC_URL"]
+		}
 	}
 	return dispatchTools{host: host}
 }

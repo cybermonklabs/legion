@@ -1,6 +1,7 @@
 kind: Added
 body: |-
-  With `dispatch_token_broker: true`, the answer loop posts as the stopped session using its short-lived delegation token. Dispatch records which daemon posted on its behalf. If the broker refuses the trade, the daemon logs the reason and posts nothing for that session.
+  On Kubernetes, the answer loop posts as the stopped session using its short-lived delegation token. Dispatch records which daemon posted on its behalf. If the broker refuses the trade, the daemon logs the reason and posts nothing for that session.
+  Under tmux with `dispatch_token_broker: true`, the daemon warns and leaves the answer loop off because panes have no broker pod registration.
 time: 2026-12-21T06:34:06Z
 custom:
     Issue: INFRA-7881

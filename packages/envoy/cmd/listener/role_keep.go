@@ -1244,7 +1244,7 @@ func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // stream does not capture the role's kept lane, no read of its subjects made for the keep
 // confirmed that (keptLaneRefusal), and the listener held its NATS connection, or got it back,
 // within the keep's window (roleKeepPublishWindow), so the publish went through JetStream
-// (bus.Client.PublishStoredAckKeptFor). No send went out unanswered (mayHaveStored) and no earlier
+// (bus.Client.PublishStoredAckWithHeader). No send went out unanswered (mayHaveStored) and no earlier
 // publish under its message id was in process (earlierAttemptInProcess), so the lane holds nothing
 // of it. A keep with no connection for the whole window fails while waiting for a reconnect,
 // which this does not report. The two give-up paths that answer a sender, the publish route's

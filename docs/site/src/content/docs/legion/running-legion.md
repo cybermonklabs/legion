@@ -1440,7 +1440,7 @@ What each part is for:
   role its model route yourself, as you do Oh My Pi's: `ANTHROPIC_API_KEY` through `provider_keys`,
   and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
   `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes.md` cover the rest.
-- **`answers`** (optional) lets the daemon answer a question for a stopped Oh My Pi agent.
+- **`answers`** (optional) lets the Kubernetes daemon answer a question for a stopped Oh My Pi agent.
   It starts Oh My Pi in RPC mode on the agent's own session and posts the reply in that agent's name.
   It does not answer for Claude Code or Codex phase workers.
   Set `routes_file` to the agents' `models.yml`.
@@ -1449,15 +1449,15 @@ What each part is for:
   A model without a price cannot answer.
 
   Under Kubernetes, set `conversation_store.dsn_file` for `postgres`, or `conversation_store.user` for `cloudsql-iam`.
-  Under tmux, the daemon uses the pane's session store instead.
+  Under tmux with the Dispatch broker enabled, the answer loop is off because panes have no broker pod registration.
   With `answers.runner_socket` set, the daemon starts each answer's Oh My Pi in the runner through that absolute Unix socket path.
   A daemon in a Kubernetes pod without `answers.runner_socket` reports `answers: off` and does not start Oh My Pi for answers.
-  A daemon on a host without a runner uses a 2 GiB systemd user scope when its probe confirms that limit.
-  If the probe fails, it starts Oh My Pi directly and reports that each answer shares the daemon's memory.
+  Without Dispatch, a local memory probe can still confirm a 2 GiB systemd user scope.
+  If the probe fails, it reports that the answering process would share the daemon's memory and says why.
 
   An answer takes the asking agent's model fallback chains.
   At each question the daemon reads the configured `retry.fallbackChains` and complete raw merged `modelRoles` together, in one `omp config list --json` run of the answering Oh My Pi, started the way the answer is (in the runner, or in the memory scope), under that agent's whole `PI_CONFIG_FILES`.
-  Under tmux, and where the agent's pod is not live, that list is the configured one that a new pane or pod gets: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into, in that order.
+  Where the agent's pod is not live, the list contains the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into, in that order.
   While the agent's pod is live, the list is the one that a launch keeping that pod gives the role; where the pod recorded its overlays for the role, paths configured since the pod was made are not in it.
   Each read runs in an `answer-*` directory of its own under the engine's `work/`, which holds its `TMPDIR`.
   The daemon removes that directory when the read ends, and a runner that starts the read also removes it once the command and its process group end.
@@ -1474,7 +1474,7 @@ What each part is for:
   `web_search` configures the optional search tool.
 
   The loop stays off without providers or without a configured Kubernetes conversation store.
-  With `dispatch_token_broker: true`, the daemon posts Dispatch answers using a short-lived delegation token of the stopped session it registered.
+  On Kubernetes with `dispatch_token_broker: true`, the daemon posts Dispatch answers using a short-lived delegation token of the stopped session it registered.
   If the broker refuses the trade, the daemon posts no answer for that session and logs the refusal.
   `legion config check` reports the configured tools, where Oh My Pi runs, and the release when it can read it.
   Boot logs the same answer lines.

@@ -1438,15 +1438,22 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 // the question as post_refused.
 func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		kept   bool
+		name      string
+		status    int
+		body      string
+		kept      bool
+		delegated bool
 	}{
-		{"an expired token", http.StatusUnauthorized, `{"code":"UNAUTHORIZED","error":"the token expired"}`, true},
-		{"an issue changed since it was read", http.StatusConflict, `{"code":"ISSUE_CHANGED","error":"the issue changed"}`, true},
-		{"a 400 with no code", http.StatusBadRequest, `<html>Bad Request</html>`, true},
-		{"an issue Dispatch does not know", http.StatusNotFound, `{"code":"ISSUE_NOT_FOUND","error":"no issue LEGION-9"}`, false},
+		{"an expired token", http.StatusUnauthorized, `{"code":"UNAUTHORIZED","error":"the token expired"}`, true, false},
+		{"an issue changed since it was read", http.StatusConflict, `{"code":"ISSUE_CHANGED","error":"the issue changed"}`, true, false},
+		{"a 400 with no code", http.StatusBadRequest, `<html>Bad Request</html>`, true, false},
+		{"an issue Dispatch does not know", http.StatusNotFound, `{"code":"ISSUE_NOT_FOUND","error":"no issue LEGION-9"}`, false, false},
+		{"delegated reply outside policy", http.StatusForbidden, `{"code":"DELEGATION_ONLY_TOKEN","error":"the reply is out of scope"}`, false, true},
+		{"same policy answer on the standalone client", http.StatusForbidden, `{"code":"DELEGATION_ONLY_TOKEN","error":"the reply is out of scope"}`, true, false},
+		{"delegated client during auth rollout", http.StatusForbidden, `{"code":"FORBIDDEN","error":"the proxy does not recognize the token"}`, true, true},
+		{"delegated client times out", http.StatusRequestTimeout, `{"code":"DELEGATION_ONLY_TOKEN"}`, true, true},
+		{"delegated client throttled", http.StatusTooManyRequests, `{"code":"DELEGATION_ONLY_TOKEN"}`, true, true},
+		{"delegated client server error", http.StatusServiceUnavailable, `{"code":"DELEGATION_ONLY_TOKEN"}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
@@ -1464,6 +1471,9 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 				_, _ = w.Write([]byte(`{"id":"reply"}`))
 			})
 			r.cfg.Dispatch = dispatch.New(stand.URL, dispatch.BearerTransport("dispatch-token", nil))
+			if tc.delegated {
+				r.cfg.ReplyDispatch = func(string) Dispatch { return r.cfg.Dispatch }
+			}
 			r.restart()
 			r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 			r.drain()
@@ -1487,6 +1497,59 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 		})
 	}
 }
+
+func TestAnswerDelegationRefusalPassesOrWakes(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		name := "passes and advances the queue"
+		if wake {
+			name = "wakes a released agent"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			const session, question = "ses_tester", "Why plum?"
+			r.conversation(session, testerToken, 0)
+			var firstAttempts atomic.Int64
+			r.cfg.ReplyDispatch = func(string) Dispatch {
+				return dispatch.New(r.dispatch.URL, refusedDelegationFixture(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path != "/api/v1/messages/m-1/reply" {
+						return http.DefaultTransport.RoundTrip(req)
+					}
+					firstAttempts.Add(1)
+					if wake {
+						r.gate.set(r.gate.released, session, true)
+					}
+					return nil, fmt.Errorf("trade failed: %w", ErrDelegationRefused)
+				}))
+			}
+			r.restart()
+			r.receive(messageHandoff(session, "m-1", 1, question))
+			if !wake {
+				r.receive(messageHandoff(session, "m-2", 1, "Which other fruit?"))
+			}
+			r.drain()
+			questions := r.questions()
+			first := questions[QuestionID(project, "dispatch:m-1", string(testerToken))]
+			if firstAttempts.Load() != 1 || first.PassReason != string(ReasonPostRefused) {
+				t.Fatalf("refused question state=%s, pass_reason=%q after %d attempts; want one attempt and post_refused", first.State, first.PassReason, firstAttempts.Load())
+			}
+			if wake {
+				if first.State != store.QuestionWoken || len(r.rec.passed) != 0 || len(r.rec.wakes) != 1 ||
+					r.rec.wakes[0].Key != first.ID || !strings.Contains(r.rec.wakes[0].Text, question) {
+					t.Fatalf("question=%s, wakes=%+v, passes=%+v; want one wake carrying the original question", first.State, r.rec.wakes, r.rec.passed)
+				}
+				return
+			}
+			second := questions[QuestionID(project, "dispatch:m-2", string(testerToken))]
+			if first.State != store.QuestionDropped || len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(ReasonPostRefused) || second.State != store.QuestionPosted {
+				t.Fatalf("first=%s, second=%s, passes=%+v; want first passed on and second posted", first.State, second.State, r.rec.passed)
+			}
+		})
+	}
+}
+
+type refusedDelegationFixture func(*http.Request) (*http.Response, error)
+
+func (f refusedDelegationFixture) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // A reply posted on Dispatch is cut, where it must be, so that its body with the question's
 // marker fits whole in the Dispatch event of it (dispatchtool.EventBodyMax units), where the

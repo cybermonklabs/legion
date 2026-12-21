@@ -762,6 +762,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			why = errors.New("the daemon has no configured workflow for the answer loop")
 		}
 		status.logOff(log, why)
+		// The probe has its own bounds. Do not spend the remaining boot-record budget on it.
+		var cancelAfterAnswerProbe context.CancelFunc
+		boot, cancelAfterAnswerProbe = bootBudget(ctx)
+		defer cancelAfterAnswerProbe()
 	}
 	defer stopProxy()
 	history = newConversationHistory(cfg, plan, st, environ, workflow != nil && workflow.answers != nil, log)

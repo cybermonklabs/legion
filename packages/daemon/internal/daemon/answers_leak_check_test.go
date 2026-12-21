@@ -17,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -29,8 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -358,63 +354,37 @@ func TestTheAnswerLoopsGhToolRunsThePrivateNameRulesEveryLaunchCarries(t *testin
 	}
 }
 
-// The answer loop's gh tool builds a stopped agent's bundle as a tmux pane's is built
-// (daemon_tmux.go's GitHubBundles): over the repositories the daemon records for the agent's claim
-// (claimRepositoriesOf). An architect's claim works its whole tree, so an answer for LEGION-1's
-// architect, asked on LEGION-1's own repository, holds a directory for the owner of the repository
-// its tree's other issue works, globex, and an answer for that child's implementer holds none for
-// the root's owner, acme, beyond its own repository's. Without the reader the architect's bundle
-// names only the repository the call asked for.
-func TestTheAnswerLoopsGhBundleNamesTheRepositoriesItsAgentsClaimWorks(t *testing.T) {
+// A stopped agent's answer uses the same App installation routing as a live agent. The issue's
+// repository selects the default owner without removing other owners of the role's App.
+func TestTheAnswerLoopsGhBundleUsesTheRolesAppInstallations(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	cfg := testConfig(t)
-	cfg.Answers = &config.Answers{}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	root, child := cfg.Project+"-1", cfg.Project+"-2"
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, issue := range []record.Issue{
-			{Key: root, Tree: root, Project: cfg.Project, Phase: phase.Implementing, Status: "in_progress", Generation: 1,
-				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "the root"},
-			{Key: child, Tree: root, Project: cfg.Project, Phase: phase.Implementing, Status: "in_progress", Generation: 1,
-				Repo: "globex/gadgets", GitHubRepo: "globex/gadgets", DefaultBranch: "main", Title: "the child"},
-		} {
-			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("record the tree of %s: %v", root, err)
-	}
-	w := &workflowRuntime{log: quietLogger(), apps: bothApps("acme", "globex")}
+	cfg := config.Config{Project: "LEGION", StateDir: t.TempDir(), Answers: &config.Answers{}}
+	apps := appOwnersSource{installed: map[appauth.AppRole][]string{
+		appauth.Implement: {"acme", "globex"},
+		appauth.Review:    {"globex", "review-only"},
+	}}
+	w := &workflowRuntime{log: quietLogger(), apps: apps}
 	p := plan{repositories: newRepositories(cfg.Project, ghrepo.Renames{}), answers: answersReads{leakCheck: filepath.Join(t.TempDir(), "public-leak-check.sh")}}
-	tools, stop, err := w.answersTools(ctx, cfg, p, nil, st, os.Environ())
+	tools, stop, err := w.answersTools(ctx, cfg, p, nil, nil, os.Environ())
 	if err != nil {
 		t.Fatalf("answersTools: %v", err)
 	}
 	defer stop()
-	owners := func(issue string, role claim.Role, repo string) []string {
-		t.Helper()
-		bundle, err := tools.host.Credential(ctx, issue, role, ghrepo.MustParse(repo))
+	for _, tc := range []struct {
+		role   claim.Role
+		owners []string
+	}{
+		{claim.RoleImplementer, []string{"acme", "globex"}},
+		{claim.RoleReviewer, []string{"globex", "review-only"}},
+	} {
+		bundle, err := tools.host.Credential(ctx, "LEGION-2", tc.role, ghrepo.MustParse("globex/gadgets"))
 		if err != nil {
-			t.Fatalf("the %s's bundle on %s for %s: %v", role, issue, repo, err)
+			t.Fatalf("the %s's bundle: %v", tc.role, err)
 		}
-		return slices.Sorted(maps.Keys(bundle.Dirs))
-	}
-	if got, want := owners(root, claim.RoleArchitect, "acme/widgets"), []string{"acme", "globex"}; !slices.Equal(got, want) {
-		t.Errorf("the architect's bundle on %s holds the owner directories %q, want %q: its claim works its tree's repositories", root, got, want)
-	}
-	if got, want := owners(child, claim.RoleImplementer, "globex/gadgets"), []string{"globex"}; !slices.Equal(got, want) {
-		t.Errorf("the implementer's bundle on %s holds the owner directories %q, want %q: its claim works its own issue alone", child, got, want)
+		if got := slices.Sorted(maps.Keys(bundle.Dirs)); !slices.Equal(got, tc.owners) || bundle.Default != "globex" {
+			t.Errorf("the %s's bundle has owners %q and default %q; want %q and globex", tc.role, got, bundle.Default, tc.owners)
+		}
 	}
 }
 
