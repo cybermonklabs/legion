@@ -54,10 +54,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -2290,14 +2288,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	var present bool
 	pr := strconv.Itoa(number)
 	askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
-		// The pass's deadline alone would let a silent broker spend the whole pass
-		// on one attempt. Give each read the bus's own request allowance.
-		read, cancel := r.clock.WithTimeout(asked, bus.RequestTimeout)
-		defer cancel()
-		state, present, err = r.ci.Head(read, repo.owner, repo.name, pr, head)
-		if errors.Is(err, nats.ErrTimeout) {
-			return nil, 0, nil, context.DeadlineExceeded
-		}
+		state, present, err = r.ci.Head(asked, repo.owner, repo.name, pr, head)
 		return nil, 0, nil, err
 	})
 	if err == nil && present {

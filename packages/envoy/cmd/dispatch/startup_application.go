@@ -123,7 +123,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = ciInstance
 	startup.reconciler = reconciler
-	startup.windowRecords = windowRecords
+	startup.windowRecords = windowRecords.BoundedHeadReads()
 	returned = true
 	return closeWatch, true
 }

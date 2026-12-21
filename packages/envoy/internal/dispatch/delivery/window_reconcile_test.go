@@ -538,8 +538,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	return r, state
 }
 
-// callPastPageRetries moves the fake clock only after call arms each listed wait. A call that
-// returns before a wait can report its actual error rather than hanging a regression test.
+// callPastPageRetries moves the fake clock only after call arms each listed wait.
 func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, spans ...time.Duration) error {
 	t.Helper()
 	waits, ok := r.clock.(*clocktest.Fake)
@@ -563,7 +562,7 @@ func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, sp
 			}
 		})
 		if finished {
-			return err
+			t.Fatalf("call returned %v before arming retry wait %d of %d (%s)", err, i+1, len(spans), span)
 		}
 		waits.Set(at)
 	}
@@ -1806,7 +1805,7 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		}
 	}
 	check("main", []string{"ci-ok"}, false, page{reply: `"old"`, body: `[` + rule + `]`, status: 200})
-	check("main", nil, true, page{sent: `"old"`, body: `{"message":"temporarily unavailable"}`, status: 502})
+	check("main", nil, true, page{sent: `"old"`, body: `{"message":"temporarily unavailable"}`, status: http.StatusServiceUnavailable})
 	check("main", nil, false, page{sent: `"old"`, reply: `"removed"`, body: `[]`, status: 200})
 	check("trunk", []string{"ci-ok"}, false, page{reply: `"other"`, body: `[` + rule + `]`, status: 200})
 	check("trunk", []string{"CodeQL", "ci-ok"}, false,
