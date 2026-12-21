@@ -37,23 +37,19 @@ const agent = {
 test.use({ screenshot: "off" });
 
 // SLOW(>=2s): opens the synchronized decision editor at three widths.
-test(
-  "row 13: the Inbox decision draws the byline above the live editor's question @phone",
-  ({ page }, info) => checkLiveDecision(page, info)
-);
+test("row 13: the Inbox decision draws the byline above the live editor's question @phone", ({
+  page,
+}, info) => checkLiveDecision(page, info));
 
 const layout = cardHeadLayoutChecks();
 test.describe("card head layout in documents", () => {
   // Control: move priority to the right end of the issue line.
-  test(
-    "row 3: priority and urgency stand side by side in the margin and ask block @phone",
-    ({ page }, info) => layout.documentPriority(page, info)
-  );
+  test("row 3: priority and urgency stand side by side in the margin and ask block @phone", ({
+    page,
+  }, info) => layout.documentPriority(page, info));
   // Control: repeat the kind in the byline.
-  test(
-    "row 13: the document margin and ask block draw their kind once @phone",
-    ({ page }, info) => layout.documentKinds(page, info)
-  );
+  test("row 13: the document margin and ask block draw their kind once @phone", ({ page }, info) =>
+    layout.documentKinds(page, info));
 });
 
 const detail = cardHeadDetailLiveChecks();
