@@ -34,7 +34,7 @@ test:
 time_limit: 48h0m0s
 claim: At most one client of the fixture's lock holds it, in every reachable state of the model.
 procedure_text:
-  - The deep run proves the property with Apalache's inductive check of mutexInductive, at the model's instance, and runs the property's planted fault.
+  - The deep run proves the property with Apalache's inductive check of the model's inductive invariant, at the model's instance, and runs the property's planted fault.
   - The proof must pass, and the planted fault must break the invariant and, by simulation or TLC, the property.
 failing_example:
   - The planted fault acquire-without-guard-proved, which lets a second client acquire the lock while the first holds it.
