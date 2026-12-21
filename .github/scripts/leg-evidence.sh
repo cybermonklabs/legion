@@ -26,6 +26,8 @@
 #                       testlogs/ and ci-leg.sh's configs.json they are the run's invocation
 #                       directory, which the leg's results step reports target by target
 #                       (.github/actions/dispatch-results, bazel-results);
+#                       Go tests outside a Go module still have named target cases; they have no
+#                       module import path for the separate Go ledger and spec reports.
 #   action-stderr/<name>
 #                       the stderr file of each action the BEP's ActionExecuted events name (Bazel
 #                       posts one for each failed action), by its own base name, copied before the
@@ -368,7 +370,6 @@ else
         *) module= ;;
       esac
     done
-    [ -n "$module" ] || continue
     log=${uri#file://}
     if [ "$log" = "$uri" ] || [ ! -f "$log" ]; then
       if [ "$execution" = reused ]; then
@@ -387,10 +388,12 @@ else
       echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log needs the Go SDK's test2json, and $test2json_record names no executable (it $held; ci-leg.sh prepare builds //bazel/go:test2json and writes it, and its log says why it did not)" >&2
       exit 1
     fi
-    path=$(awk '$1 == "module" { print $2; exit }' "$root/$module/go.mod")
-    # An executed result's events go to its own file, which the report then copies; a reused
-    # result's to a scratch file, so a failed conversion leaves no part of a result in the report.
-    if [ "$execution" = executed ]; then
+    package_args=()
+    if [ -n "$module" ]; then
+      path=$(awk '$1 == "module" { print $2; exit }' "$root/$module/go.mod")
+      package_args=(-p "$path${package#"$module"}")
+    fi
+    if [ "$execution" = executed ] && [ -n "$module" ]; then
       file="bazel-$job-$leg-${package//\//-}-$name-$bazel_run-$shard-$attempt.jsonl"
       mkdir -p "$out/go-test-events/bazel/$job-$leg"
       converted=$out/go-test-events/$file
@@ -398,7 +401,7 @@ else
       [ -n "$scratch" ] || scratch=$(mktemp "$temp/leg-evidence.XXXXXX")
       converted=$scratch
     fi
-    if ! "$test2json" -t -p "$path${package#"$module"}" < "$log" |
+    if ! "$test2json" -t "${package_args[@]}" < "$log" |
       jq -c --argjson elapsed "$elapsed" '
         del(.Time) |
         if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
@@ -414,6 +417,7 @@ else
     mkdir -p "$out/cases"
     cp -- "$converted" "$out/cases/$cases"
     jq -nc --argjson id "$id" --arg events "$cases" '{id: $id, events: $events}' >> "$out/go-cases.jsonl"
+    [ -n "$module" ] || continue
     if [ "$execution" = executed ]; then
       jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
         >> "$out/go-test-events/bazel/$job-$leg/executed.jsonl"

@@ -161,6 +161,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("the job envoy-go (alone) writes its own check and none of envoy-go / envoy-go", s.writesTheAloneJobsCheck)
 	t.Run("a pull request's leg writes at its check run's head_sha, from the spec files there", s.writesAPullRequestsLegAtItsHead)
 	t.Run("a pull request into another branch asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAPullRequestIntoAnotherBranch)
+	t.Run("unadmitted pull requests with a token still write nothing", s.stopsUnadmittedPullRequestsWithAToken)
 	t.Run("a pull request review's run asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAPullRequestReviewRun)
 	t.Run("a commit with no spec files builds nothing, writes nothing and never reaches the join", s.stopsACommitWithNoSpecFiles)
 	t.Run("a job no check names writes nothing and never reaches the join", s.stopsAJobNoCheckNames)

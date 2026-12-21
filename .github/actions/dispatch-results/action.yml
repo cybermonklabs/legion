@@ -239,6 +239,14 @@ runs:
             printf '::add-mask::%s\n' "$(command_text "$masked_url")"
           fi
         fi
+        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          if [ "$(jq -r '.pull_request.head.repo.full_name // empty' "$GITHUB_EVENT_PATH")" != "$GITHUB_REPOSITORY" ]; then
+            stop "the pull request head is not from this repository, so nothing is written"
+          fi
+          if [ "$(jq -r '.pull_request.draft' "$GITHUB_EVENT_PATH")" != false ]; then
+            stop "the pull request is not ready for review, so nothing is written"
+          fi
+        fi
         work=$RUNNER_TEMP/dispatch-results
         rm -rf "$work"
         mkdir -p "$work/spec-tree"

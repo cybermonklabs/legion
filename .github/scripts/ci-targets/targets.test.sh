@@ -2417,9 +2417,8 @@ class BuildLegs(unittest.TestCase):
 class SelectionSnapshot(unittest.TestCase):
     """selection-snapshot.json, the snapshot ci.yaml's selection-report job sends Dispatch: on a pull
     request's run that selected a test, every test of the whole graph, those the run runs, and the
-    rest as not selected, a group-only test the change reaches among them, so Dispatch reads such a
-    target at the base and never leaves it at no result; none on any other route, on a run that
-    selected nothing, or where the job cannot name its own check run."""
+    rest as not selected, including any group-only test the change reaches. No other route,
+    empty selection, or job that cannot name its own check run writes a snapshot."""
 
     PRODUCER = {"GITHUB_JOB": "targets", "CHECK_RUN_ID": "97"}
 
@@ -2455,10 +2454,22 @@ class SelectionSnapshot(unittest.TestCase):
                           snapshot["configuration"]), ("", SHA, graph.base, "", ""))
         self.assertEqual(snapshot["producer"], {"job": "targets", "check_run_id": 97, "run_id": 46000000001, "run_attempt": 2})
 
+    def test_a_pull_request_that_selected_every_test_still_has_one_run_snapshot(self):
+        graph = Graph(graph={"//a:arm_test": {"kind": "go_test"}})
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"], extra=self.PRODUCER).returncode,
+                         0, graph.stderr)
+        snapshots = self.snapshot(graph)
+        self.assertEqual(len(snapshots), 1, snapshots)
+        snapshot = snapshots[0]
+        self.assertEqual(snapshot["reached"], ["//a:arm_test"])
+        self.assertEqual(snapshot["not_selected"], [])
+        self.assertEqual(snapshot["tested_tree"], SHA)
+        self.assertEqual(snapshot["producer"], {"job": "targets", "check_run_id": 97, "run_id": 46000000001, "run_attempt": 2})
+
     def test_a_widened_pull_request_still_names_its_group_only_tests(self):
         # A change to what a run of ci.yaml executes selects every test a pull request runs, and the
         # tests only a group runs (the external test and the listener image's readers) are still not
-        # selected, so they read at the base.
+        # selected.
         graph = Graph()
         graph.change(EXECUTED[0])
         self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"], extra=self.PRODUCER).returncode, 0,

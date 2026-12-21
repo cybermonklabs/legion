@@ -1281,11 +1281,10 @@ def select(args):
 
 
 def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
-    """selection-snapshot.json: on a pull request's run that selected a test, the one selection
-    snapshot ci.yaml's selection-report job sends Dispatch (POST
-    /api/v2/projects/{key}/ci-selections, through .github/actions/dispatch-results'
-    bazel-selection), so a check that names a test target this run did not run reads that target's
-    result at the run's base, and never stands at no result for it (INFRA-8642 R1, R3).
+    """selection-snapshot.json: the one snapshot for a pull request's run that selected a test.
+    Dispatch must distinguish a target the pull request did not select, which the merge group
+    must prove, from a selected target that sent no result. The base identifies the comparison
+    used for selection; its test results do not prove the pull request's checks.
 
     It is a JSON array of one snapshot, of the declared configuration set every leg runs with
     (`configuration` "", ci-leg.sh's `configs`, --config=ci alone): `tested_tree` the merge commit
@@ -1299,9 +1298,8 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     job and stores the snapshot only from this job of the relay's own run and attempt. `commit` is
     left empty: ci-report sets it to the check run's head.
 
-    Any other route selects every test a group needs, so it makes no nonselection claim and writes
-    none; so does a run that selected nothing. A run that cannot name its own check run writes
-    none and warns: Dispatch then reads no result for a target it did not run, never a pass."""
+    Other routes do not report this pull-request partition, and no test selected means no
+    snapshot. A run that cannot name its own check run writes none and warns."""
     if args.route != "pull_request":
         return
     reached = sorted({label for labels in chosen.values() for label in labels}

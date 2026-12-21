@@ -56,6 +56,26 @@ func (s *resultsActionSuite) stopsAPullRequestIntoAnotherBranch(t *testing.T) {
 	}
 }
 
+func (s *resultsActionSuite) stopsUnadmittedPullRequestsWithAToken(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		variant resultsActionVariant
+	}{
+		{name: "fork", variant: resultsActionVariant{fork: true}},
+		{name: "draft", variant: resultsActionVariant{draft: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, served := s.newRig(t)
+			run := s.runAction(t, rig, s.repo.checkout(t, "pull"), "pull_request", s.pullRunInto(resultsActionDefaultBranch),
+				s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true, tc.variant)
+			s.stoppedInPlan(t, rig, run)
+			if len(run.built) != 0 || run.tokens != 0 {
+				t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
+			}
+		})
+	}
+}
+
 // R5 takes no result of a pull request review's run: the action stops on that event before it
 // asks GitHub for a token or reads config.
 func (s *resultsActionSuite) stopsAPullRequestReviewRun(t *testing.T) {

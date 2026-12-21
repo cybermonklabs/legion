@@ -54,6 +54,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -501,7 +502,7 @@ class Routes(unittest.TestCase):
                              Evaluator({"inputs": {**inputs, "bazel-diff": given}}))["WITH_BAZEL_DIFF"] == "true"
 
     @staticmethod
-    def selection_calls(document, case):
+    def selection_calls(document, case, *, fault=None):
         """The commands targets' select step runs on this case's route, each with its arguments
         (printf %q): the step's own script, run with stand-ins for bazel, impacted.sh and targets.py
         that record their arguments, over a base of b's. $RUNNER_TEMP and $GITHUB_WORKSPACE stand
@@ -520,6 +521,13 @@ class Routes(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n')
                 path.chmod(0o755)
+            select = (SCRIPTS / "ci-targets/select.sh").read_text()
+            if fault is not None:
+                broken = select.replace(*fault, 1)
+                if broken == select:
+                    raise AssertionError("the control did not change the selection script")
+                select = broken
+            (workspace / ".github/scripts/ci-targets/select.sh").write_text(select)
             # The select step names its own check run, job.check_run_id, which the shared evaluator
             # does not model, as the selection snapshot's producer: a stand-in number here.
             own = {**step, "env": {name: value for name, value in step["env"].items() if name != "CHECK_RUN_ID"}}
@@ -571,8 +579,8 @@ class Routes(unittest.TestCase):
         pull = next(case for case in CASES if case.name == "pull request")
         self.assertFalse(self.bazel_diff(mutate(("bazel-diff: ${{ github.event_name == 'pull_request' }}",
                                                  "bazel-diff: ${{ github.event_name == 'merge_group' }}")), pull))
-        skipped = mutate(('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then'))
-        self.assertEqual(self.selection_calls(skipped, pull),
+        fault = ('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then')
+        self.assertEqual(self.selection_calls(document, pull, fault=fault),
                          [impacted[1], f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
                                        f"--out {out}"])
 
@@ -945,7 +953,7 @@ def quality_kind(job, step):
     action = str(step.get("uses", "")).split("@")[0]
     if "pr-title-check.sh" in command:
         return "title"
-    if "quality/quality report" in command:
+    if "quality-report-start.sh" in command:
         return "producer"
     if "harness-pool/quality" in command and " wait " in command:
         return "wait"
@@ -1205,11 +1213,11 @@ class QualityGoCache(unittest.TestCase):
         self.assertEqual(name, "pr-title")
         steps = job["steps"]
         active = []
-        for index, _, step in walked_steps(document, case, name)[0]:
+        for index, kind, step in walked_steps(document, case, name)[0]:
             action = str(step.get("uses", "")).split("@")[0]
             if action == "actions/cache/restore":
                 active.append(("restore", index, step))
-            elif re.search(r"(?m)^\s*go\s", str(step.get("run", ""))):
+            elif kind == "producer" or re.search(r"(?m)^\s*go\s", str(step.get("run", ""))):
                 active.append(("go", index, step))
         report = case.event == "pull_request"
         self.assertEqual([kind for kind, _, _ in active], ["restore", "go"] if report else [], case.name)
@@ -1221,7 +1229,7 @@ class QualityGoCache(unittest.TestCase):
             self.assertIn(setup_index, [index for index, _, _ in walked_steps(document, case, name)[0]])
             self.assertEqual(restore_index, setup_index + 1)
             self.assertLess(restore_index, go_index)
-            self.assertIn("go -C tools/quality/cmd/quality build .", build["run"])
+            self.assertIn("go -C tools/quality/cmd/quality build .", (REPO / shlex.split(build["run"])[1]).read_text())
 
     def test_only_pull_requests_restore_before_the_first_quality_go_build(self):
         document = load(CI_TEXT)
@@ -1257,7 +1265,7 @@ class QualityGoCache(unittest.TestCase):
                 if mutation == "after build":
                     steps.remove(restore)
                     build_index = next(index for index, step in enumerate(steps)
-                                       if "go -C tools/quality/cmd/quality build ." in str(step.get("run", "")))
+                                       if quality_kind("pr-title", step) == "producer")
                     steps.insert(build_index + 1, restore)
                 elif mutation == "disabled on PR":
                     restore["if"] = "github.event_name != 'pull_request'"
@@ -1525,7 +1533,7 @@ class Shape(unittest.TestCase):
         (leg, exit status, Bazel's arguments with $RUNNER_TEMP for its directory or None where the
         step ran no Bazel, the step's output)."""
         job = document["jobs"]["build"]
-        step = next(step for step in job["steps"] if "--target_pattern_file" in str(step.get("run", "")))
+        step = next(step for step in job["steps"] if "ci-targets/build-part.sh" in str(step.get("run", "")))
         context = {"needs": {"targets": {"result": "success", "outputs": {"build-legs": json.dumps(legs)}}}}
         calls = []
         for row in job_rows(job, context, "build"):
@@ -1539,7 +1547,7 @@ class Shape(unittest.TestCase):
                 (root / "bin/bazel").chmod(0o755)
                 ran = subprocess.run(["bash", "-eo", "pipefail", "-c", interpolate(step["run"], Evaluator({"matrix": row}))],
                                      env={"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "RUNNER_TEMP": str(root),
-                                          "CALLS": str(root / "calls")}, capture_output=True, text=True)
+                                          "CALLS": str(root / "calls")}, cwd=REPO, capture_output=True, text=True)
                 bazel = (root / "calls").read_text().strip().replace(str(root), "$RUNNER_TEMP") if (root / "calls").exists() else None
                 calls.append((row["leg"], ran.returncode, bazel, ran.stdout + ran.stderr))
         return calls
@@ -1558,8 +1566,8 @@ class Shape(unittest.TestCase):
             (3, 0, None), (4, 1, None)])
         self.assertIn("::error::the selection holds no", built[3][3])
         # The control: a step that reads one part for every leg builds leg 1's part on each.
-        broken = mutate(("list=$RUNNER_TEMP/ci-targets/build-parts/${{ matrix.leg }}.txt",
-                         "list=$RUNNER_TEMP/ci-targets/build-parts/1.txt"))
+        broken = mutate(('run: bash .github/scripts/ci-targets/build-part.sh "${{ matrix.leg }}"',
+                         'run: bash .github/scripts/ci-targets/build-part.sh 1'))
         self.assertEqual({bazel for _, _, bazel, _ in self.build_calls(broken, [1, 2], parts)},
                          {f"{flags}$RUNNER_TEMP/ci-targets/build-parts/1.txt"})
 

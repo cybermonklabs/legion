@@ -44,13 +44,12 @@ It writes nothing, and succeeds, in these cases:
   Dispatch takes results of these runs alone: a staging push tests the group the bot stages, as a merge group's run tests the queue's.
   The action prints a notice and stops before it reads `config`.
 
-- **The pull request is into another branch than the repository's default branch.**
-  Its run tests the pull request's head merged into code the default branch does not hold, and Dispatch takes no result of such a run.
-  On `pull_request`, the action compares the base that the event's payload names (`.pull_request.base.ref` of the file at `GITHUB_EVENT_PATH`) with the default branch it names (`.repository.default_branch`).
-  It prints a notice that names both branches, and stops before it asks for the token and before it reads `config`.
+- **The pull request is a draft, comes from a fork, or targets a branch other than the repository's default branch.**
+  The action stops before asking GitHub for a token.
+  On a pull request into a different branch, the tested merge includes a base the default branch does not hold.
 
 - **The runner gives the job no token.**
-  A fork's pull request gets no token and no secret.
+  A runner without `id-token: write` cannot report.
   The action prints a notice and stops before it reads `config`.
 
 - **The report matches no file.**
@@ -121,6 +120,7 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
 - `bazel-results`: the job's Bazel test invocation directories, one a line, with `unit`, the job's id.
   Each holds the run's `bep.json`, `test-results.jsonl`, `testlogs/`, `configs.json` (the `--config` names the run declared) and, for its Go results, `go-cases.jsonl` and `cases/`, which `.github/scripts/ci-leg.sh` and `.github/scripts/leg-evidence.sh` write.
   `ci-report` sends each target's result, read from Bazel's build events: its status, whether Bazel ran it or reused it from its local or remote cache, its tags (`external` among them) and its test cases, as one or more batches to `POST /api/v2/projects/{key}/ci-targets`.
+  A harness that runs several Go packages may write `test.outputs/go-test.jsonl`; the reporter uses the package and test name together so two packages cannot supply the same case.
   An invocation with no build events, or partial or contradictory ones, is reported as UNKNOWN and sends nothing: never a pass.
   A target Bazel never ran (an aborted result) is left out and named on standard error, and the run's summary line counts it.
 
@@ -140,7 +140,8 @@ It names the run's base, the merge commit the run tested, the configuration ever
 `ci-ok` does not need that job: a report never blocks a merge (INFRA-6586 R4), and the job could fail outside its write, at its checkout, its Go setup or its time limit.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
-A check that names a target this run did not select then reads that target's result at the base, and a target the run selected but did not report has no result: a missing report is never read as a nonselection.
+A target the pull request did not select must be proved by the merge group's run, not by a result at the base.
+A selected target whose job did not report has no result; a missing report is not a nonselection.
 
 ## How a job calls it
 

@@ -107,12 +107,10 @@ shift
 exec "$RESULTS_ACTION_BUN" "$RESULTS_ACTION_DISPATCH" "$@"
 `
 
-// resultsActionVariant is what one run changes of the runner it runs on: its tailnet join fails,
-// its Bun setup fails, or its dispatch command is the script dispatch, run under sh in place of
-// this tree's.
 type resultsActionVariant struct {
 	joinFails, bunFails bool
 	dispatch            string
+	fork, draft         bool
 }
 
 // resultsActionPatternChars are the characters bash reads as part of a pattern of the input
@@ -252,8 +250,19 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 	payload := filepath.Join(t.TempDir(), "event.json")
 	eventPayload := map[string]any{"repository": map[string]any{"full_name": actionsRepository, "default_branch": resultsActionDefaultBranch}}
 	pullRequestEvent := event == "pull_request"
+	headRepository, draft := actionsRepository, false
+	for _, variant := range variants {
+		if variant.fork {
+			headRepository = "example-fork/legion"
+		}
+		draft = draft || variant.draft
+	}
 	if pullRequestEvent {
-		eventPayload["pull_request"] = map[string]any{"base": map[string]any{"ref": pullBase}}
+		eventPayload["pull_request"] = map[string]any{
+			"base":  map[string]any{"ref": pullBase},
+			"head":  map[string]any{"repo": map[string]any{"full_name": headRepository}},
+			"draft": draft,
+		}
 	}
 	encoded, _ := json.Marshal(eventPayload) // a map of maps and strings always encodes
 	if err := os.WriteFile(payload, encoded, 0o644); err != nil {

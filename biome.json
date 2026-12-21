@@ -35,6 +35,8 @@
       "!!packages/envoy/internal/dispatch/pmdoc/testdata",
       "!!packages/envoy/internal/dispatch/text/testdata",
       "!!packages/envoy/cmd/dispatch-modules/testdata/golangci",
+      "!!packages/envoy/cmd/ci-report/testdata/playwright-projects/report.json",
+      "!!packages/envoy/cmd/ci-report/testdata/recorded-bep/ordinary/bep.json",
       "!!packages/contracts/src/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/text/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/api/testdata/golden_delivery",

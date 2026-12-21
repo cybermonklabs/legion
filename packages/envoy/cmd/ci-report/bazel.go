@@ -315,7 +315,7 @@ func capturedOutput(directory, uri string) ([]byte, error) {
 
 func (c *bazelCases) read(kind string, event bazelEvent) ([]citarget.Case, error) {
 	directory := c.directory
-	var xmlData, logData, playwright []byte
+	var xmlData, logData, playwright, harnessGo []byte
 	for _, output := range event.Result.Outputs {
 		var into *[]byte
 		switch output.Name {
@@ -325,6 +325,8 @@ func (c *bazelCases) read(kind string, event bazelEvent) ([]citarget.Case, error
 			into = &logData
 		case "test.outputs/playwright-report.json":
 			into = &playwright
+		case "test.outputs/go-test.jsonl":
+			into = &harnessGo
 		default:
 			continue
 		}
@@ -352,10 +354,13 @@ func (c *bazelCases) read(kind string, event bazelEvent) ([]citarget.Case, error
 		if err != nil {
 			return nil, err
 		}
-		return goCases(data)
+		return goCases(data, false)
 	}
 	if kind == "go_test rule" {
 		return nil, fmt.Errorf("no case stream for this Go TestResult identity")
+	}
+	if len(harnessGo) > 0 {
+		return goCases(harnessGo, true)
 	}
 	if len(xmlData) > 0 {
 		cases, wrapper, err := junitCases(xmlData)
@@ -433,13 +438,14 @@ func readGoAssociations(path string) (map[citarget.ResultID]string, error) {
 	}
 }
 
-func goCases(data []byte) ([]citarget.Case, error) {
+func goCases(data []byte, qualify bool) ([]citarget.Case, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	states := map[string]string{}
 	for {
 		var event struct {
-			Action string
-			Test   string
+			Action  string
+			Test    string
+			Package string
 		}
 		err := decoder.Decode(&event)
 		if err == io.EOF {
@@ -454,11 +460,18 @@ func goCases(data []byte) ([]citarget.Case, error) {
 		if event.Test == "" {
 			continue
 		}
+		name := event.Test
+		if qualify {
+			if event.Package == "" {
+				return nil, fmt.Errorf("Go harness event for %s has no package", name)
+			}
+			name = event.Package + " / " + name
+		}
 		switch event.Action {
 		case "run":
-			states[event.Test] = "unfinished"
+			states[name] = "unfinished"
 		case "pass", "fail", "skip":
-			states[event.Test] = event.Action
+			states[name] = event.Action
 		case "output", "pause", "cont", "bench", "attr", "artifacts":
 		default:
 			return nil, fmt.Errorf("unknown Go test action %q", event.Action)
@@ -641,10 +654,8 @@ func playwrightCases(data []byte) ([]citarget.Case, error) {
 	return cases, nil
 }
 
-// readSelectionFile accepts only a nonempty array of complete snapshots, one
-// per declared configuration set, each naming the job that wrote it by its check run
-// (citarget.SelectionProducer), which it sends unchanged. An unreadable file authorizes no base
-// reuse.
+// readSelectionFile binds each complete snapshot to the check run's head. Its
+// explicit partition and producer identify selections, not test outcomes.
 func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, error) {
 	file, err := os.Open(path)
 	if err != nil {

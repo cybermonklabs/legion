@@ -202,16 +202,7 @@ jobs:
           CI_JOB: ${{ inputs.job }}
           CHECK_RUN_ID: ${{ job.check_run_id }} # the selection snapshot's producer
           CI_LEG_FRESH: ${{ inputs.fresh }}
-        run: |
-          route=$(cat "$RUNNER_TEMP/route")
-          impacted=()
-          if [ "$route" = pull_request ]; then
-            base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
-            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
-            impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
-          fi
-          bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
-          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+        run: bash .github/scripts/ci-targets/select.sh
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
@@ -385,14 +376,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           QUALITY_REPORT: ${{ vars.QUALITY_REPORT }}
-        run: |
-          if [ "$QUALITY_REPORT" = off ]; then echo "The repository variable QUALITY_REPORT is off: no report"; exit 0; fi
-          go -C tools/quality/cmd/quality build .
-          git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
-          BASE=$(cat "$RUNNER_TEMP/base.txt")
-          export BASE
-          # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
-          HARNESS_POOL_DIR="$RUNNER_TEMP/harness-pool/quality" .github/scripts/harness-pool.sh start --minutes 15 quality-report bash -c 'tools/quality/cmd/quality/quality report --repo "$RUNNER_TEMP/quality-head" --base "$BASE" --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"'
+        run: bash .github/scripts/quality-report-start.sh
 
       - name: Wait for the quality report and judge it
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -486,15 +470,8 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
-      # --keep_going names every target that fails, not only the first; a target incompatible with
-      # this runner's platform (an x86_64-only image) is skipped, not failed.
       - name: Build this leg's part of the targets the change reaches
-        run: |
-          list=$RUNNER_TEMP/ci-targets/build-parts/${{ matrix.leg }}.txt
-          [ -f "$list" ] || { echo "::error::the selection holds no $list, so what the change reaches is unknown"; exit 1; }
-          if [ ! -s "$list" ]; then echo "build: leg ${{ matrix.leg }} holds no target to build"; exit 0; fi
-          echo "build: leg ${{ matrix.leg }}, $(wc -l < "$list") target(s) from the selection"
-          bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="$list"
+        run: bash .github/scripts/ci-targets/build-part.sh "${{ matrix.leg }}"
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 }}

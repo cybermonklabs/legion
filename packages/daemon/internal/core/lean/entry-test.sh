@@ -160,6 +160,11 @@ for index in "${!binaries[@]}"; do
   fi
 done
 
+# Preserve the package boundaries that the interleaved text log cannot prove.
+if [ -s "$all" ]; then
+  cp "$all" "$outputs/go-test.jsonl"
+fi
+
 if [ "$mode" = entry ] || [ "$mode" = fuzz ]; then
   if [ -z "$fuzz_index" ]; then
     echo "FAIL: entry $id fuzzes $fuzz_target in $fuzz_package, and its target runs no binary of that package" >&2

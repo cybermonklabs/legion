@@ -1033,7 +1033,7 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 func TestGoCasesKeepTheirOwnNestedTerminalEvents(t *testing.T) {
 	t.Parallel()
 	data := readFixture(t, "testdata/capture-go/events.jsonl")
-	cases, err := goCases(data)
+	cases, err := goCases(data, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1042,11 +1042,11 @@ func TestGoCasesKeepTheirOwnNestedTerminalEvents(t *testing.T) {
 			t.Fatalf("captured Go event missing: %+v, got %+v", want, cases)
 		}
 	}
-	if _, err := goCases(append(slices.Clone(data), []byte(`{"Action":`)...)); err == nil {
+	if _, err := goCases(append(slices.Clone(data), []byte(`{"Action":`)...), false); err == nil {
 		t.Fatal("partial Go event stream became successful empty data")
 	}
 	t.Run("Go metadata does not discard terminal cases", func(t *testing.T) {
-		cases, err := goCases([]byte("{\"Action\":\"attr\",\"Test\":\"TestA\",\"Key\":\"owner\",\"Value\":\"checks\"}\n{\"Action\":\"artifacts\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Test\":\"TestA\"}\n"))
+		cases, err := goCases([]byte("{\"Action\":\"attr\",\"Test\":\"TestA\",\"Key\":\"owner\",\"Value\":\"checks\"}\n{\"Action\":\"artifacts\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Test\":\"TestA\"}\n"), false)
 		if err != nil || !slices.Equal(cases, []citarget.Case{{Name: "TestA", Status: "pass"}}) {
 			t.Fatalf("metadata-bearing test2json stream gave %+v, %v", cases, err)
 		}
@@ -1070,6 +1070,34 @@ func TestCaseBearingLogsNeedStructuredReports(t *testing.T) {
 	reader := bazelCases{directory: directory}
 	if cases, err := reader.read("sh_test rule", event); err == nil || !strings.Contains(err.Error(), "case-bearing runner") {
 		t.Fatalf("Playwright log without its report gave %+v, %v", cases, err)
+	}
+}
+
+func TestGoHarnessKeepsCasesFromSeparatePackages(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	const output = "test.outputs/go-test.jsonl"
+	relative := filepath.Join("checks", output)
+	if err := os.MkdirAll(filepath.Join(directory, "testlogs", "checks", "test.outputs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := "{\"Package\":\"example/one\",\"Test\":\"TestRoundTrip\",\"Action\":\"pass\"}\n" +
+		"{\"Package\":\"example/two\",\"Test\":\"TestRoundTrip\",\"Action\":\"fail\"}\n"
+	writeFile(t, filepath.Join(directory, "testlogs", relative), payload)
+	var event bazelEvent
+	event.ID.Result = &citarget.ResultID{Label: "//example:checks"}
+	event.Result.Outputs = append(event.Result.Outputs, struct {
+		Name string `json:"name"`
+		URI  string `json:"uri"`
+	}{Name: output, URI: "file:///captured/testlogs/" + relative})
+	reader := bazelCases{directory: directory}
+	got, err := reader.read("sh_test rule", event)
+	want := []citarget.Case{
+		{Name: "example/one / TestRoundTrip", Status: "pass"},
+		{Name: "example/two / TestRoundTrip", Status: "fail"},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("harness cases = %+v, %v; want %+v", got, err, want)
 	}
 }
 
