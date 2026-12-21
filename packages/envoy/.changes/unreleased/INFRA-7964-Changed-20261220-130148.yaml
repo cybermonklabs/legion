@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   Every Dispatch process's GitHub GraphQL queries with the App's installation tokens now share one
   budget of the App's GraphQL processing time: each query's response time is recorded in
-  `github_graphql_time` (migration `20261220123425`), and a query waits only while the queries of the
+  `github_graphql_time` (migration `20261221023617`), and a query waits only while the queries of the
   trailing minute took 50 seconds together, of the 60 GitHub's secondary limit allows. The merge
   window no longer waits twice each query's time after it, and logs a wait for that budget apart from
   GitHub's own time. A secondary limit any query meets now holds every process's queries, with any
