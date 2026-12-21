@@ -79,6 +79,7 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	}
 
 	for run := 1; run <= 2; run++ {
+		execAll(t, store, signOffHeadWayBack(t))
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	}

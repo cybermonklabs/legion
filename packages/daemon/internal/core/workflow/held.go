@@ -19,20 +19,52 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
-	if !found || standing(s.Tasks[ti]) != Implementing {
+	if !found {
 		return st.s, nil
 	}
 	t := s.Tasks[ti]
-	// A passed task whose own pull request merged to main stands as on main: its own pull request's
-	// event moves nothing, since no step changes such a task except to close it.
-	if onMain(t) && stepsPassed(t) {
-		return st.s, nil
+	if t.State == TaskRunning && grouped(t) {
+		if !s.Lingers {
+			st.releaseGroupImplementation(ti, p.Tells, s.AgentWaiters)
+		}
+	} else if standing(t) == Implementing && !(onMain(t) && stepsPassed(t)) {
+		st.releaseImplementation(ti, p.Tells)
 	}
+	return st.s, st.effects
+}
+
+func (st *stepping) releaseGroupImplementation(ti int, tells bool, inputWaiters []AgentWaiter) {
+	t := st.s.Tasks[ti]
+	if t.Wait == "" {
+		for _, place := range groupOf(t) {
+			step := t.Line[place-1]
+			if step.Phase != Implementing || tookReport(t, place) {
+				continue
+			}
+			row := rowAt(st.s.Rows, t.ID, place, step.Role)
+			if row.Completed == 0 {
+				continue
+			}
+			st.s.Tasks = putTask(st.s.Tasks, ti, memberView(st.s.Tasks[ti], place))
+			take := groupTake{place: place}
+			st.group = &take
+			st.releaseImplementation(ti, tells)
+			st.afterMemberReport(ti, t.At, inputWaiters)
+			if take.reported {
+				return
+			}
+		}
+	}
+	st.settleGroup(ti, inputWaiters)
+}
+
+func (st *stepping) releaseImplementation(ti int, tells bool) {
+	s, t := st.s, st.s.Tasks[ti]
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Implementer), Implementer)
 	if row.Commit == "" && row.Record == "" {
-		return st.s, nil
+		return
 	}
-	pr := p.PullRequest
+	pr := s.PullRequest
 	switch {
 	// A pull request that can change no more holds no completion: one closed without merging, or
 	// merged at another head, ends the hold as the refusal the completion would have had then. Where
@@ -47,7 +79,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			if onMain(t) || mergedToMain(pr) {
 				word, _ := handoffOf(Implementing)
-				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+				st.applyOnMain(st.at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
 			} else {
 				st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
@@ -56,16 +88,15 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	case row.Commit == pr.Head:
 		if !s.Lingers && appliesImplementation(pr) {
 			word, _ := handoffOf(Implementing)
-			st.s.MovedAt = at
+			st.s.MovedAt = st.at
 			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 		}
-	case p.Tells && pr.State == PullRequestOpen:
+	case tells && pr.State == PullRequestOpen:
 		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
 	}
-	return st.s, st.effects
 }
 
 // endHold ends the hold of the task at ti, not on main, whose held completion's pull request can
@@ -76,11 +107,16 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 // the held run worked ends failed, returned to that place.
 func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	t := st.s.Tasks[ti]
+	worked.Result, worked.ReturnedTo = ResultFailed, t.At
+	if st.group != nil {
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		st.enterMember(t, t.At, true, Handoff{}, reason, Notice{}, false, FailedInput{})
+		return
+	}
 	t.Wait = ""
 	t.Pass++
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.enter(t, true, Handoff{}, reason, Notice{})
-	worked.Result, worked.ReturnedTo = ResultFailed, t.At
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 

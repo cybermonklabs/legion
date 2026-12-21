@@ -253,9 +253,10 @@ def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
 /-- Go's `awaitChildren`: `t`'s start held at its place on the issue's wait on its open children. The wait's reason
 names what the held start was for (`heldCause`, the move's notice words first); the await_children effect carries the
 move's own `reason` (`Owe.reason`), which the held task names, and that cause (`Notice.why`), which names the record's
-wait. -/
-def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
-    (reason : String := "") («open» : List OpenChild := st.s.openChildren) : Stepping := Id.run do
+wait. The held start also keeps every report of a group (`Stepping.carry`) the move would start with
+(`Owe.groupReports`). -/
+def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String)
+    (ended : Notice) («open» : List OpenChild := st.s.openChildren) : Stepping := Id.run do
   let s := st.s
   let mut st := st
   let step := (stepAt t t.«at»).1
@@ -278,7 +279,7 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
     kind := EffectAwaitChildren
     owe := { (default : Owe) with
       claim := claimOf st.s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
-      movedBack, report := carried, reason }
+      movedBack, report := carried, reason, groupReports := st.carry }
     notice := { (default : Notice) with why := cause } }).2
   st := (emit st { (default : Effect) with
     kind := EffectNotice
@@ -293,18 +294,19 @@ def completionChildren (s : State) : List OpenChild :=
     if kids.any (fun child => child.key == key) then kids
     else kids ++ [{ (default : OpenChild) with key }]) s.openChildren
 
-/-- Go's `holdsStart`: whether the move that put `t` at its place holds the start there rather than entering it, and
-that hold; `reason` is the move's reason and `ended` its notice of the step it ended. -/
-def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
-    (reason : String := "") : Bool × Stepping := Id.run do
+/-- Go's `holdsStart` (`tree.go`): whether the move that put `t` at its place holds the start there rather than
+entering it, and makes that hold; `carried` and `reason` are the report and the reason the move would start the step
+with, and `ended` is the move's notice of the step it ended. -/
+def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
+    Bool × Stepping := Id.run do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (hold, ok) := retroHoldOf st.s t
   if ok then
     return (true, if hold.code == signOffRestingRoot then
         holdRetro st ti { t with retroHeldMovedBack := movedBack } hold ended
-      else awaitChildren (tellEnded st ended) ti t movedBack carried ended reason (completionChildren st.s))
+      else awaitChildren (tellEnded st ended) ti t movedBack carried reason ended (completionChildren st.s))
   if childrenHold st t ended.phase then
-    return (true, awaitChildren st ti t movedBack carried ended reason)
+    return (true, awaitChildren st ti t movedBack carried reason ended)
   let mut st := st
   if (heldBefore t).2 && t.retroHeldTold != [] then
     st := { st with s.tasks := putTask st.s.tasks ti { t with retroHeldTold := [] } }

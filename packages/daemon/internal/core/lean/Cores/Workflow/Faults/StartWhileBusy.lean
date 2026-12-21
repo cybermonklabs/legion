@@ -64,7 +64,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart step := by
   obtain ⟨-, -, -, -, -, g, hgm, -, -, -, -, hgk, -⟩ :=
     h busy handOff rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (busy.tasks.headD default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (step busy handOff).2, x.kind ≠ EffectAwaitAgent := by decide +kernel
   exact hno g hgm hgk
 

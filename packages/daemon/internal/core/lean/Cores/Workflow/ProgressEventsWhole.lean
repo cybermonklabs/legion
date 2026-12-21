@@ -27,7 +27,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     (_hh : (heldHold st i).1 = false) : ProgressEntry.Keeps P (releaseFree st i) := by
   rcases hb with hb | hi
   · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (ProgressEntry.grows_holdsStart _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
+    exact ((grows_released st i).trans (ProgressEntry.grows_holdsStart _ _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
   have hF := releaseFacts hi hval hready
   have K1 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) _ :=
     (emit_keeps (ProgressEntry.Keeps.start hi) { (default : Effect) with

@@ -928,6 +928,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeldForever": [
         "Cores.Workflow.HeldCompletion",
     ],
+    "Cores.Workflow.Faults.HeldGroupReport": [
+        "Cores.Workflow.ProofsBase",
+    ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
     ],
@@ -954,6 +957,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
+    ],
+    "Cores.Workflow.Faults.MemberRunEnd": [
+        "Cores.Workflow.SettleRules",
     ],
     "Cores.Workflow.Faults.MergeTakenOffMain": [
         "Cores.Workflow.MergeDoneStep",
@@ -1250,16 +1256,25 @@ MODULES = {
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.HandGroupFacts": [
+        "Cores.Workflow.Rows.EnterExact",
+    ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
     ],
     "Cores.Workflow.HeldCompletion": [
+        "Cores.Workflow.Fact",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.HeldRelease": [
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.StartAgentRelease",
+    ],
+    "Cores.Workflow.JoinRules": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.LackingOnce": [
         "Cores.Workflow.DoneOnlyWalk",
@@ -1553,6 +1568,7 @@ MODULES = {
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.ReportTaken",
         "Cores.Workflow.RoundRules",
     ],
     "Cores.Workflow.ProofsAttest": [
@@ -1586,6 +1602,10 @@ MODULES = {
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleFixpoint",
+    ],
+    "Cores.Workflow.ReportTaken": [
+        "Cores.Workflow.C5Reach",
+        "Cores.Workflow.Faults.HeldGroupReport",
     ],
     "Cores.Workflow.RequestWords": [
         "Cores.Workflow.Tree",
@@ -1673,6 +1693,7 @@ MODULES = {
     ],
     "Cores.Workflow.SettleAttest": [
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.HandGroupFacts",
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.SettleDetermined": [
@@ -1748,9 +1769,12 @@ MODULES = {
     ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
+        "Cores.Workflow.Fact",
+        "Cores.Workflow.HandGroupFacts",
         "Cores.Workflow.StartOneDecider",
     ],
     "Cores.Workflow.StartAgentMove": [
+        "Cores.Workflow.ProgressEntryMoves",
         "Cores.Workflow.StartAgentStep",
     ],
     "Cores.Workflow.StartAgentRelease": [
@@ -1766,6 +1790,7 @@ MODULES = {
         "Cores.Workflow.StartAgentMove",
     ],
     "Cores.Workflow.StartAgentStep": [
+        "Cores.Workflow.Fact",
         "Cores.Workflow.StartAgentExclusive",
     ],
     "Cores.Workflow.StartAgentWhole": [
@@ -1776,7 +1801,12 @@ MODULES = {
     "Cores.Workflow.StartHandedOff": [
         "Cores.Workflow.AwaitAgentRepeat",
     ],
+    "Cores.Workflow.StartMemberNotLost": [
+        "Cores.Workflow.HandGroupFacts",
+        "Cores.Workflow.StartOneDecider",
+    ],
     "Cores.Workflow.StartOneDecider": [
+        "Cores.Workflow.HandGroupFacts",
         "Cores.Workflow.StartHandedOff",
     ],
     "Cores.Workflow.StartRunFrame": [
@@ -1787,6 +1817,7 @@ MODULES = {
     ],
     "Cores.Workflow.StartRunOnce": [
         "Cores.Workflow.Rows.StartsExact",
+        "Cores.Workflow.StartMemberNotLost",
         "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.Step": [
@@ -2021,7 +2052,9 @@ ENTRIES = {
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.HeldGroupReport",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.MemberRunEnd",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
@@ -2048,7 +2081,9 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.HandGroupFacts",
             "Cores.Workflow.HeldRelease",
+            "Cores.Workflow.JoinRules",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
             "Cores.Workflow.Progress",
@@ -2096,6 +2131,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressWhole",
             "Cores.Workflow.ProgressWrites",
             "Cores.Workflow.RejoinRound",
+            "Cores.Workflow.ReportTaken",
             "Cores.Workflow.RequestWords",
             "Cores.Workflow.RetroHeldMove",
             "Cores.Workflow.S6Bound",
@@ -2114,6 +2150,7 @@ ENTRIES = {
             "Cores.Workflow.StartAgentStep",
             "Cores.Workflow.StartAgentWhole",
             "Cores.Workflow.StartHandedOff",
+            "Cores.Workflow.StartMemberNotLost",
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",

@@ -164,7 +164,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	// the legacy reviewer runs', which deletes its version row alone, then those of the owner of a
 	// wait on open children and of the waits on step runs, which go back before the step runs do,
 	// then the step runs'.
-	wayBacks := []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	wayBacks := []int{migrations.SignOffHead, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {

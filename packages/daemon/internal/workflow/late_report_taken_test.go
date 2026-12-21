@@ -23,9 +23,8 @@ import (
 )
 
 // reviewApprovedNow ends key's review round with an approval, as the review's settlement moves it
-// (settleRound raises TriggerReviewApproved with the reviewer's row as it stands), or as the join
-// of the default steps moves on the approval and the tester's pass (settleJoin, which raises the
-// same trigger out of testing): the reviewer has not completed.
+// (settleRound), or after the default join takes both the approval and the tester's pass.
+// In either case the reviewer has not completed.
 func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

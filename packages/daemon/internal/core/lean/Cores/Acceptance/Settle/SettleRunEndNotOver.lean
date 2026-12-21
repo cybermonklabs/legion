@@ -99,7 +99,7 @@ theorem moot_only : MootOnlyAtWithdrawal broken := by
       · simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
         rcases hx with rfl | rfl
         · exact Or.inl ⟨bOwed, Or.inl facts.2.2.2.2.2.1, rfl,
-            Or.inr (Or.inl ⟨rfl, by unfold RunEnded; decide +kernel⟩)⟩
+            Or.inr (Or.inl ⟨rfl, by unfold RunEnded RunEndEvent; decide +kernel⟩)⟩
         · exact absurd hk (by decide)
     · rw [facts.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1] at hf ⊢
       refine ⟨by unfold Withdrawing; decide, ?_⟩
@@ -108,7 +108,7 @@ theorem moot_only : MootOnlyAtWithdrawal broken := by
       · simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
         rcases hx with rfl | rfl
         · exact Or.inl ⟨bOwed, Or.inl facts.2.2.2.2.2.1, rfl,
-            Or.inr (Or.inl ⟨rfl, by unfold RunEnded; decide +kernel⟩)⟩
+            Or.inr (Or.inl ⟨rfl, by unfold RunEnded RunEndEvent; decide +kernel⟩)⟩
         · exact absurd hk (by decide)
   · rw [broken_other h] at hf ⊢
     exact moot_only_at_withdrawal s e f hf hk

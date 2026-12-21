@@ -1503,9 +1503,10 @@ theorem Keeps.discharge {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 /-! ## No hold under `NoHolds` -/
 
 /-- Under `NoHolds`, `holdsStart` holds nothing: it at most clears the task's told retro holds. -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
+   
     (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    holdsStart st t mb c n reason =
+    holdsStart st t mb c r n =
       (false, if ((heldBefore t).2 && t.retroHeldTold != []) = true then
         { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }
         else st) := by
@@ -1514,11 +1515,12 @@ theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n 
     Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
   cases h1 : (heldBefore t).2 <;> by_cases h2 : t.retroHeldTold = [] <;> simp [h1, h2]
 
-theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
+theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
+    {reason : String}
     (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = [])
     (hv : view t = view (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
-    (holdsStart st t mb c n reason).1 = false ∧ Fr st (holdsStart st t mb c n reason).2 := by
-  rw [holdsStart_free st t mb c n (reason := reason) hb hr hc]
+    (holdsStart st t mb c r n).1 = false ∧ Fr st (holdsStart st t mb c r n).2 := by
+  rw [holdsStart_free st t mb c r n (reason := reason) hb hr hc]
   refine ⟨rfl, ?_⟩
   dsimp only
   split

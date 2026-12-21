@@ -64,7 +64,7 @@ theorem putTask_getD {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (
 theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String}
     (k : Nat) (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length)
     (hget : st.s.tasks.getD k default = t) :
-    ((holdsStart st t mb c ended reason).2.s.tasks.getD k default).wait = t.wait := by
+    ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = t.wait := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, hkk]
   split
@@ -114,7 +114,7 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
     (by rw [Rows.forgetRunningAgent_tasks]; exact hget)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at hf hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]

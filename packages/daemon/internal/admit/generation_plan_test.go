@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,11 +14,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -27,10 +31,30 @@ const (
 
 // todaysDefaultRoles is the roles of the steps of a project that names no default_steps, in their
 // order: today's line up to the owner's acceptance. todaysDefaultWords is those steps as the plan
-// writes them (plan.Written), with the tester before the reviewer.
+// writes them (plan.Written), the tester and the reviewer joined, which run together (R25).
 var todaysDefaultRoles = []string{"planner", "implementer", "tester", "reviewer", "acceptance"}
 
-var todaysDefaultWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+var todaysDefaultWords = []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}
+
+// serialDefaultWords is the default steps before the tester and the reviewer were joined: a
+// project that names them as its default_steps runs them one after the other.
+var serialDefaultWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+
+// newAdmissionOnDefaultSteps is newAdmission on a project whose default_steps are words
+// (workflow.Config.DefaultSteps, config.Project.RunsByDefault).
+func newAdmissionOnDefaultSteps(t *testing.T, cap int, words []string) *Admission {
+	t.Helper()
+	defaults, err := plan.ParseSteps(strings.Join(words, " "))
+	if err != nil {
+		t.Fatalf("parse the default steps %q: %v", words, err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGate("").Steps(), DefaultSteps: defaults, Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
+	admission := New(record.NewStore(), engine, cap, testProject, log)
+	admission.now = func() time.Time { return fixedNow }
+	return admission
+}
 
 // architectClaim is the claim of the architect of the tree of root, the owner who gives every plan
 // of these tests (record.ArchitectOfTree).
@@ -126,8 +150,8 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 	return storedPlanAt(t, pool, key, generation)
 }
 
-// seedDefaultPlan records the plan of the default steps that key's run at generation took at its
-// first step, its one task default done: a run of this release whose owner gave no plan.
+// seedDefaultPlan records the plan of the serial default steps (serialDefaultWords) that key's run
+// at generation took at its first step, its one task default done: a run whose owner gave no plan.
 func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: fixedNow.Add(-time.Hour)}
@@ -218,8 +242,14 @@ func assertTakesOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, g
 
 // assertTakesDefaultSteps fails unless key's run at generation stands at planning on the project's
 // default steps, stored at its first step, and the one worker start queued is the planner's
-// of that generation: today's line.
+// of that generation: today's line, the tester and the reviewer joined.
 func assertTakesDefaultSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	assertTakesSteps(t, pool, key, generation, todaysDefaultWords)
+}
+
+// assertTakesSteps is assertTakesDefaultSteps on a project whose default steps are written words.
+func assertTakesSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words []string) {
 	t.Helper()
 	if got := issue(t, pool, key); got.Generation != generation || got.Phase != phase.Planning || got.Hold != nil {
 		t.Fatalf("%s = generation %d in %s (hold %+v), want generation %d planning, the first of the default steps",
@@ -234,8 +264,8 @@ func assertTakesDefaultSteps(t *testing.T, pool *pgxpool.Pool, key string, gener
 	if got := stepRoles(stored, "default"); !reflect.DeepEqual(got, todaysDefaultRoles) {
 		t.Fatalf("the default steps of %s = %v, want %v", key, got, todaysDefaultRoles)
 	}
-	if got := plan.Written(record.NamedSteps(stored.Steps["default"])); !reflect.DeepEqual(got, todaysDefaultWords) {
-		t.Fatalf("the default steps of %s are written %q, want %q", key, got, todaysDefaultWords)
+	if got := plan.Written(record.NamedSteps(stored.Steps["default"])); !reflect.DeepEqual(got, words) {
+		t.Fatalf("the default steps of %s are written %q, want %q", key, got, words)
 	}
 	if got, want := workerStarts(t, pool, key), []string{fmt.Sprintf("planner/planning@%d", generation)}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the worker starts of %s = %v, want %v", key, got, want)
@@ -482,9 +512,12 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
 	})
 
-	t.Run("a new generation takes serial defaults and leaves the stored joined generation unchanged", func(t *testing.T) {
+	// The earlier generation stored the tester and the reviewer joined; the project's default_steps
+	// name them serial, so the new generation shows it takes its project's default steps, never
+	// the earlier generation's stored steps.
+	t.Run("a new generation takes its project's serial defaults and leaves the stored joined generation unchanged", func(t *testing.T) {
 		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		admission := newAdmissionOnDefaultSteps(t, 1, serialDefaultWords)
 		lingeringRoot(t, pool)
 		seedDefaultPlan(t, pool, pathsRoot, 1)
 		if _, err := pool.Exec(t.Context(), `update plan_steps set together = true
@@ -495,7 +528,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 
 		readmitAndOpen(t, pool, admission)
 
-		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
+		assertTakesSteps(t, pool, pathsRoot, 2, serialDefaultWords)
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
 	})
 

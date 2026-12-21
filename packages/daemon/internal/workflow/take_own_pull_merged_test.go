@@ -55,7 +55,7 @@ func TestAMoveIntoTheMergeAfterTheMovingTasksOwnPullRequestMergedTakesThatMerge(
 			return err
 		}
 		row, _ := stored.TaskOf("m")
-		if err := record.NewStore().MarkSignedOff(ctx, tx, row.ID, stepPlace(2), stepClock); err != nil {
+		if err := record.NewStore().MarkSignedOff(ctx, tx, row.ID, stepPlace(2), stepClock, ""); err != nil {
 			return err
 		}
 		since := stepClock

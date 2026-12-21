@@ -31,7 +31,7 @@ def holdStepping : Stepping := { s := holdState, effects := [], «at» := 0 }
 /-- A new terminal wait keeps the told record and existing obligations, and saves the start
 after telling the ended phase. -/
 theorem live_hold_keeps_record_and_obligations :
-    let out := holdsStart holdStepping holdTask false default { (default : Notice) with kind := "phase-finished" }
+    let out := holdsStart holdStepping holdTask false default "" { (default : Notice) with kind := "phase-finished" }
     out.1 = true ∧
     (out.2.s.tasks.getD 0 default).retroHeldTold = ["SIGNOFF_CHILD_OPEN"] ∧
     out.2.s.owed = holdState.owed ∧ (out.2.s.tasks.getD 0 default).state = TaskAwaitingChildren ∧

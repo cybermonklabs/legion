@@ -41,7 +41,7 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 		must(t, store.PutHandover(ctx, tx, Handover{Issue: keys[2], Tree: keys[2], Generation: 1}))
 		must(t, store.DeleteHandover(ctx, tx, keys[3]))
 		must(t, store.DeleteHandoverAt(ctx, tx, keys[4], keys[4], 1))
-		must(t, store.MarkSignedOff(ctx, tx, runTask(t, tx, keys[5], 1, "default"), acceptance, signedAt))
+		must(t, store.MarkSignedOff(ctx, tx, runTask(t, tx, keys[5], 1, "default"), acceptance, signedAt, ""))
 		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 	}
 	inTx(t, st, func(tx pgx.Tx) {

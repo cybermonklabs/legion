@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    Plans can join steps with `+`, and the default steps join the tester and the reviewer:
+    `planner implementer tester+reviewer acceptance:owner`. The workflow core runs a join as one
+    group: each step starts on one head, a step whose agent another step or task holds waits for it
+    in the agent queue at its own place, and the task moves once, when each step has reported on
+    that head — on past the join where each passed, or back once to the earliest step a failed
+    report names, carrying every step's report. Work merged to main is not sent back: its failure
+    is the failure of main. A report of another head runs that step again. A
+    step's report sent after its group decided serves no run and is refused `HANDOFF_NO_RUN`. Two
+    joined steps that name one key are one agent, which runs them in turn. Plan intake no longer
+    refuses a join of any roles or two joined steps that name one key.
+time: 2026-12-20T07:19:55Z
+custom:
+    Issue: INFRA-3570

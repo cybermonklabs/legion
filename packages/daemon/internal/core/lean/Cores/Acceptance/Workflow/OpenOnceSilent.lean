@@ -39,6 +39,7 @@ theorem spend_only_rejected_c5 : ¬ Transport.AllC5 spendOnly := by
     (by unfold C5Frames.DistinctTasks; decide +kernel)
     (C5Witness.busyAt2.tasks.getD 0 default) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
     (by show ∀ w ∈ C5Witness.busyAt2.agentWaiters, _; decide +kernel) (by decide +kernel)).1
   have hnil : (spendOnly C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart)).2 = [] := by
     unfold spendOnly; split <;> rfl

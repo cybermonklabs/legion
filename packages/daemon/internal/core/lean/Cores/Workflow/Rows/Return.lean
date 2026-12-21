@@ -221,9 +221,9 @@ theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P
   · exact mootOwed_tasks _ _ _
   · rfl
 
-/-- `returnWork` past a return of inputs that does not apply, with a place to return to. -/
+/-- `returnWork` outside a member's report, past a return of inputs that does not apply, with a place to return to. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
-    (ended : Notice) (worked : StepRecord)
+    (ended : Notice) (worked : StepRecord) (hg : st.group = none)
     (hret : returnAttested st ti c = (false, st))
     (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
     returnWork st ti rt c reason ended worked =
@@ -233,7 +233,7 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
         { worked with result := ResultFailed, returnedTo := P } := by
   have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
   unfold returnWork tailOf
-  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run_bind, hg, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

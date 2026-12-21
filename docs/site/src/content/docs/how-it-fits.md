@@ -71,9 +71,10 @@ token does not reach, and passes no message on. A problem that needs a decision 
 in a Dispatch ask.
 
 Each admitted issue gets an **architect**, which owns the issue's tree. It writes the spec, splits
-large work into child issues, and runs each change through the phase workers its plan names, in the
-order it names them — in the default steps a **planner**, an **implementer**, a **tester** and a
-**reviewer** — then a **merger**. The phase workers of an issue share its one workspace, and the
+large work into child issues, and runs each change through the steps its plan names.
+By default a **planner** and an **implementer** work in order, then a **tester** and a **reviewer** work together on the same head.
+The **merger** starts after the plan's steps pass.
+The phase workers of an issue share its one workspace, and the
 planner, the implementer, the tester and the reviewer each record a structured handoff on the issue
 in Dispatch, which the next role reads and a restarted agent recovers from. The coordinator writes
 the issue's status back to Dispatch as the work moves (In Progress, Testing, Needs Review, Retro).
@@ -144,14 +145,14 @@ business.
 3. The coordinator admits it and starts its architect, which writes the spec.
 4. The architect requests approval. The request reaches the approver's Inbox, they approve that
    version, and Dispatch publishes the approval on Envoy. The coordinator opens the design gate.
-5. The steps of the architect's plan take the change in the order it names them: in the default
-   steps, the planner, implementer, tester and reviewer. A review that requests changes sends it
-   back to the implementer, and through the steps after it again.
-6. Where the plan has the architect's acceptance step (in the default steps, once the reviewer
-   approves), the architect reads the evidence and accepts the change (or sends it back); once the
-   plan's last step passes, the retrospective runs. The merger then reads the pull request and merges it
-   itself, at the head it read, under a message it writes rather than GitHub's default; it lands
-   under the repository's own rules. The merge closes nothing by itself: the issue waits for its
+5. The steps of the architect's plan run in order, except steps the plan joins run together.
+   By default, the planner and implementer run in order, then the tester and reviewer work together on one head.
+   If either fails, the task returns once after both report on that head.
+6. The architect's acceptance, when the plan calls for it, starts after the preceding step passes or every step of the preceding join passes the same head.
+   The architect reads the evidence and accepts the change or sends it back.
+   After the plan's last step passes, the retrospective and merger start together.
+   The merger reads the pull request and merges it at that head under the repository's own rules.
+   The merge closes nothing by itself: the issue waits for its
    checks, with the status Testing.
 7. After the merge, the role `projects.<KEY>.production_check` names — the tester, by default —
    drives the change in production and records what it observed, as results of the issue's checks

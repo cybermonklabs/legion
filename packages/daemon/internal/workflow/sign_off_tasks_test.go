@@ -2,13 +2,16 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -170,4 +173,80 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		mustRefuse(t, "a sign-off outside accepting naming a", apply("sign-off-outside-a", outside),
 			"TASK_NOT_AT_PHASE", "task a of LEGION-208 stands at testing, not at accepting.")
 	})
+}
+
+func TestAnOwnersSignOffReportsItsJoinedAcceptance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		named, lead bool
+		pushed      bool
+	}{
+		{name: "unnamed task"},
+		{name: "named task", named: true},
+		{name: "acceptance leads", lead: true},
+		{name: "the head changes after sign-off", pushed: true},
+		{name: "the head changes when acceptance leads", lead: true, pushed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testerPlace, acceptancePlace := 3, 4
+			if tc.lead {
+				acceptancePlace, testerPlace = 3, 4
+			}
+			pool, engine, root := joinRootWith(t, func(pool *pgxpool.Pool, key string, generation uint64) {
+				version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: stepClock}
+				task := record.PlanTask{Issue: key, Generation: generation, Task: plan.DefaultTask, StepsByDefault: true, State: record.TaskWaiting}
+				steps := reviewJoinSteps(key, generation, task.Task, false)
+				steps[3] = steps[4]
+				if tc.lead {
+					steps[2], steps[3] = steps[3], steps[2]
+				}
+				steps[2].Position, steps[2].Together = 3, false
+				steps[3].Position, steps[3].Together = 4, true
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps[:4])
+				})
+			})
+			implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+			initial := noticesOf(t, pool, root.Key, record.OwnerStepNotice)
+			if len(initial) != 1 || initial[0].OwnerStep == nil || initial[0].OwnerStep.Place != acceptancePlace {
+				t.Fatalf("joined acceptance at place %d has owner notices %+v; want one owner-step notice at that place", acceptancePlace, initial)
+			}
+			fact := rootsSignOff(t, pool, engine, root.Key)
+			if tc.named {
+				fact.Task = plan.DefaultTask
+			}
+			if err := pgx.BeginTxFunc(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+				refusal, accepts, err := engine.SignOffRefusal(t.Context(), tx, fact)
+				if err == nil && (refusal != nil || accepts) {
+					t.Errorf("sign-off judgement = %+v, accepts %v; want no refusal and no issue acceptance before the tester reports", refusal, accepts)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			applyRefusingNothing(t, pool, engine, fact)
+			if task := taskOf(t, pool, engine, root.Key); task.Place != stepPlace(3) || !slices.Equal(task.JoinReported, []int{acceptancePlace}) {
+				t.Fatalf("after sign-off, task is at %+v with joined reports %v; want place 3 and only the acceptance report at %d", task.Place, task.JoinReported, acceptancePlace)
+			}
+			if tc.pushed {
+				seedPR(t, pool, joinPullRequest(root.Key, headTwo))
+				testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
+				if task := taskOf(t, pool, engine, root.Key); task.Place != stepPlace(3) || !slices.Equal(task.JoinReported, []int{testerPlace}) {
+					t.Fatalf("after passing on the new head, task is at %+v with joined reports %v; want only the tester's report at %d, pending a new sign-off", task.Place, task.JoinReported, testerPlace)
+				}
+				if notices := noticesOf(t, pool, root.Key, record.OwnerStepNotice); len(notices) != 2 || notices[1].OwnerStep == nil ||
+					notices[1].OwnerStep.Place != acceptancePlace || notices[1].OwnerStep.Starts <= initial[0].OwnerStep.Starts {
+					t.Fatalf("joined acceptance on the new head has notices %+v; want a new owner-step run at place %d", notices, acceptancePlace)
+				}
+				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, root.Key))
+			} else {
+				testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+			}
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Merging {
+				t.Fatalf("after both reports, %s stands at %s; want merging", root.Key, got.Phase)
+			}
+		})
+	}
 }

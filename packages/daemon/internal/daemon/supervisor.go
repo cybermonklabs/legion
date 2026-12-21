@@ -351,27 +351,16 @@ func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
 }
 
-// wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine
-// has recorded that end: a claim holding a task it would not adopt the shared working copy for
-// can send it now (supervise's IssueTurnEnded). It is posted after the machine's decision rather
-// than beside it, because a claim woken before that decision published its end would read the
-// turn as still running and hold the task until the next sweep. The end is the agent's own
-// agent_end, or its answer to the sweep's question that it is in no prompt, which ends a turn a
-// busy answer recorded or a restored claim's turn an earlier daemon saw start (supervise's
-// askTurnOver): the feed (add) posts this for every decision that recorded an end, which the
-// machine counts (supervise.Machine.TurnsEnded).
+// wakeIssue asks the issue's other claims to retry adoption after a turn ends or its working
+// copy becomes known. The calling machine must publish the change first. The send's own
+// goroutine also calls this, so like releaseAdoption it must not wait on the supervisor's lock.
 func (s *supervisor) wakeIssue(token claim.Token) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.stopped {
-		return
-	}
-	ended, ok := s.supervisedMember(token)
-	if !ok || ended.issue == "" {
+	source, ok := s.supervisedMember(token)
+	if !ok || source.issue == "" {
 		return
 	}
 	for other, m := range s.everyMember {
-		if other != token && m.issue == ended.issue {
+		if other != token && m.issue == source.issue {
 			m.inbox.put(supervise.IssueTurnEnded{Claim: other})
 		}
 	}
@@ -1117,6 +1106,10 @@ func newInbox() *inbox { return &inbox{wake: make(chan struct{}, 1)} }
 
 func (b *inbox) put(ev supervise.Event) {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
 	b.items = append(b.items, inboxItem{ev: ev})
 	b.mu.Unlock()
 	b.signal()
