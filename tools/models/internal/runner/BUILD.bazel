@@ -44,6 +44,7 @@ go_test(
         "apalache_test.go",
         "build_test.go",
         "cpus_test.go",
+        "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
         "fuzz_serial_test.go",
