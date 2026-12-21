@@ -89,12 +89,9 @@ func RepoScope(ciRepo string) (string, bool) {
 	if trimmed == "" {
 		return "", true
 	}
-	if _, _, err := refs.SplitGitHubRepo(trimmed); err != nil {
+	owner, name, err := refs.SplitGitHubRepo(trimmed)
+	if err != nil {
 		return strings.ToLower(trimmed), false
 	}
-	repo, ok := refs.ParseExternalRepo(trimmed)
-	if !ok {
-		repo = trimmed
-	}
-	return strings.ToLower(repo), true
+	return refs.ExternalRepo(owner, name), true
 }

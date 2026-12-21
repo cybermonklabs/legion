@@ -1049,10 +1049,11 @@ func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
-	if _, valid := checkapply.RepoScope(check.CIRepo); !valid {
+	scope, valid := checkapply.RepoScope(check.CIRepo)
+	if !valid {
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 	}
-	if scope := ciRepoScope(check); scope != "" {
+	if scope != "" {
 		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
 		if repo == "" {
 			own, answered := c.repositoryOf(ctx, check.IssueKey)
