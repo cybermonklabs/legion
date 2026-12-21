@@ -51,6 +51,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-45", wtobV3TestWB45)
 	t.Run("WB-48", wtobV3TestWB48)
 	t.Run("WB-49", wtobV3TestWB49)
+	t.Run("WB-50", wtobV3TestWB50)
 }
 
 func wtobV3TestWB1(t *testing.T) {
@@ -2388,4 +2389,69 @@ func wtobV3TestWB44(t *testing.T) {
 			})
 		}
 	})
+}
+
+// wtobV3TestWB50 holds the agreement write W has no route for to W's router 404, as the pairing
+// census's r02-put-1 shard recorded refusal-build's r02-put-api-v1-asks-id-agreement-q-session-*
+// (run 20261221T110313Z-eff2cf14f2d7-5fd8): W's exact 404 with no row, event or call passes beside
+// any B answer and its effects, which this entry does not judge.
+func wtobV3TestWB50(t *testing.T) {
+	const path = "/api/v1/asks/325fdf3b-2f82-4893-b9ee-5ca20842c94e/agreement"
+	sent := &identifierSentRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, Credential: credBrokerPerson}
+	routerBody := `{"code":"NOT_FOUND","error":"no route for PUT ` + path + `","hint":"GET /api/v1 lists every route"}` + "\n"
+	routerHeader := func() http.Header {
+		return http.Header{"Content-Type": {"application/json"}, "Link": {wtobLinkV1Index}}
+	}
+	// Both stacks capture the same call logs, so W's holds the broker's introspection log with no
+	// call, as the census recorded it.
+	wDelta := func(tables map[string][]r4TableRow, calls map[string][]map[string]any) *identifierRequestEffectDelta {
+		if tables == nil {
+			tables = map[string][]r4TableRow{"answer_agreements": {}, "dpop_proofs": {}}
+		}
+		if calls == nil {
+			calls = map[string][]map[string]any{"broker-introspection": {}}
+		}
+		return wtobFxDelta(wtobFxLWin, tables, calls, nil)
+	}
+	bDelta := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{
+		"answer_agreements": {wtobFxRow("login=alice,ask_id=a-1", "added", nil, map[string]any{"login": "alice", "ask_id": "a-1", "answer_event_id": wtobFxNum(37)})},
+		"dpop_proofs":       {wtobFxRow("jti=j-1", "added", nil, map[string]any{"jti": "j-1"})},
+	}, map[string][]map[string]any{"broker-introspection": {{"escaped_path": "/v1/oauth/introspect"}}}, nil)
+	build := func(wStatus int, wBody string, wHeader http.Header, w *identifierRequestEffectDelta, bStatus int, bBody string) identifierWToBCase {
+		return identifierWToBCase{Mode: compareWToB, CaseID: "TestIdentifierRefusalsLive/refusal-build/r02-put-api-v1-asks-id-agreement-q-session-broker-own-session/crlf", Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, Credential: credBrokerPerson},
+			W:       wtobFxAnswer(http.MethodPut, wStatus, wBody, wHeader, w, sent),
+			B:       wtobFxAnswer(http.MethodPut, bStatus, bBody, http.Header{"Content-Type": {"application/json"}, "Vary": {"Accept-Encoding", "Dispatch-Trees"}}, bDelta, sent)}
+	}
+	agreed := `{"ask_id":"325fdf3b-2f82-4893-b9ee-5ca20842c94e","answer_event_id":37,"agreed":true,"agreed_at":"2026-12-21T11:38:47.209991Z",` +
+		`"through_token":{"session":"0195d1a0-3242-7000-8000-00000000e2e2"},"write_recipients":{"known":true,"items":[],"event_ids":[]}}` + "\n"
+	mismatch := `{"code":"ACTOR_SESSION_MISMATCH","error":"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session"}` + "\n"
+	recorded := build(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusOK, agreed)
+	wtobFxExpect(t, "W's router 404 beside B's agreement", true, wtobFxAnswers(compareWToB, recorded, wtobWB50Answer))
+	wtobFxExpect(t, "W's router 404 beside B's session refusal", true,
+		wtobFxAnswers(compareWToB, build(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusForbidden, mismatch), wtobWB50Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB50Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	withVary := routerHeader()
+	withVary.Set("Vary", "Accept-Encoding")
+	withoutLink := routerHeader()
+	withoutLink.Del("Link")
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"W answering other than the router's 404": {build(http.StatusForbidden, mismatch, routerHeader(), wDelta(nil, nil), http.StatusOK, agreed), "not the router's 404"},
+		"W's 404 naming another route":            {build(http.StatusNotFound, strings.Replace(routerBody, "/agreement", "/agreements", 1), routerHeader(), wDelta(nil, nil), http.StatusOK, agreed), "not the router's 404"},
+		"W's 404 with Vary":                       {build(http.StatusNotFound, routerBody, withVary, wDelta(nil, nil), http.StatusOK, agreed), "carries Vary"},
+		"W's 404 without the index Link":          {build(http.StatusNotFound, routerBody, withoutLink, wDelta(nil, nil), http.StatusOK, agreed), "not the index's"},
+		"a row on W": {build(http.StatusNotFound, routerBody, routerHeader(), wDelta(map[string][]r4TableRow{
+			"answer_agreements": {wtobFxRow("login=alice,ask_id=a-1", "added", nil, map[string]any{"login": "alice"})}}, nil), http.StatusOK, agreed), "W's router 404 changed answer_agreements row"},
+		"a call on W": {build(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, map[string][]map[string]any{"broker-introspection": {{"escaped_path": "/v1/oauth/introspect"}}}), http.StatusOK, agreed),
+			"W's router 404 made 1 broker-introspection calls"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB50Answer))
+	}
+	other := build(http.StatusNotFound, strings.Replace(routerBody, "/agreement", "/answers", 1), routerHeader(), wDelta(nil, nil), http.StatusOK, agreed)
+	other.Request.Pattern, other.Request.Path = "/api/v1/asks/{id}/answers", strings.Replace(path, "/agreement", "/answers", 1)
+	wtobFxExpect(t, "another route", false, wtobFxAnswers(compareWToB, other, wtobWB50Answer))
 }

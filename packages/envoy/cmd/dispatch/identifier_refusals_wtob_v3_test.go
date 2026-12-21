@@ -2234,3 +2234,100 @@ func wtobWB49Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB49Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-50: the agreement write W has no route for ----
+
+// wtobWB50Pattern is the route B's 119e7ee128 (#7417) adds and W's router does not mount.
+const wtobWB50Pattern = "/api/v1/asks/{id}/agreement"
+
+// wtobWB50Answer holds W's answer of PUT /api/v1/asks/{id}/agreement to exactly the router's 404:
+// its body (identifierWToBRouterNotFound), Content-Type application/json, the index Link, no Vary,
+// and no row, event, call or counter. B's side of the route is judged by the B-to-H comparison
+// and the inventory, not by this entry, so its answer, rows, calls and counters are taken out
+// whole. Anything else on W is an error naming it.
+func wtobWB50Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodPut, wtobWB50Pattern) {
+		return nil
+	}
+	w, b := c.W.RequestEffects, c.B.RequestEffects
+	switch {
+	case !identifierWToBRouterNotFound(c.W):
+		return fmt.Errorf("WB-50: W's answer is %d %s, not the router's 404", c.W.Status, c.W.Body)
+	case !slices.Equal(c.W.Header.Values("Content-Type"), []string{"application/json"}):
+		return fmt.Errorf("WB-50: W's router 404 has Content-Type %q", c.W.Header.Values("Content-Type"))
+	case len(c.W.Header.Values("Vary")) > 0:
+		return fmt.Errorf("WB-50: W's router 404 carries Vary %q", c.W.Header.Values("Vary"))
+	case !slices.Equal(c.W.Header.Values("Link"), []string{wtobLinkV1Index}):
+		return fmt.Errorf("WB-50: W's router 404 carries Link %q, not the index's", c.W.Header.Values("Link"))
+	case !identifierRequestEffectsObserved(w) || !identifierRequestEffectsObserved(b):
+		return errors.New("WB-50: a side's request effects were not observed")
+	}
+	for _, table := range slices.Sorted(maps.Keys(w.Tables)) {
+		if rows := w.Tables[table]; len(rows) > 0 {
+			return fmt.Errorf("WB-50: W's router 404 changed %s row %s", table, rows[0].Key)
+		}
+	}
+	for _, log := range slices.Sorted(maps.Keys(w.Calls)) {
+		if n := len(w.Calls[log]); n > 0 {
+			return fmt.Errorf("WB-50: W's router 404 made %d %s calls", n, log)
+		}
+	}
+	for _, probe := range slices.Sorted(maps.Keys(w.Probes)) {
+		if n := w.Probes[probe]; n != 0 {
+			return fmt.Errorf("WB-50: W's router 404 moved counter %s by %d", probe, n)
+		}
+	}
+	const source = "B's side of a route W has no route for"
+	for _, table := range slices.Sorted(maps.Keys(b.Tables)) {
+		take := identifierWToBTakeOut{Entry: "WB-50", Source: source, Side: 1, Table: table}
+		if _, wHas := w.Tables[table]; !wHas {
+			take.WholeTable = true
+		} else {
+			for _, row := range b.Tables[table] {
+				take.Rows = append(take.Rows, row.Key)
+			}
+		}
+		if take.WholeTable || len(take.Rows) > 0 {
+			out.TakeOuts = append(out.TakeOuts, take)
+		}
+	}
+	for _, log := range slices.Sorted(maps.Keys(b.Calls)) {
+		if n := len(b.Calls[log]); n > 0 {
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: source, Side: 1, Log: log, Calls: wtobFxIndexes(n)})
+		}
+	}
+	probes := map[string]int64{}
+	for probe, n := range b.Probes {
+		if n > 0 {
+			probes[probe] = n
+		}
+	}
+	if len(probes) > 0 {
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: source, Side: 1, Probes: probes})
+	}
+	rule := wtobRule("WB-50")
+	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: c.B.Status}
+	rule.UnwrapBody = func(_, _ any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-50"})
+		return nil, nil, true, nil
+	}
+	for _, header := range sortedMapKeys(map[string][]string(c.W.Header), map[string][]string(c.B.Header)) {
+		rule.HeaderChecks[header] = func(_ []string, _ bool, _ []string, _ bool, res *identifierComparisonResult) bool {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "header:" + header, Kind: "compat", Source: "WB-50"})
+			return true
+		}
+	}
+	out.Answer = append(out.Answer, rule)
+	return nil
+}
+
+func wtobWB50Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobFxIndexes is 0 to n-1, every call of a log of n.
+func wtobFxIndexes(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i
+	}
+	return out
+}
