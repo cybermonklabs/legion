@@ -81,6 +81,8 @@
 # both values (bazel/sh/defs.bzl's DOCKER_ENV), so both are in its key: each is the same on every
 # runner of one image (its $RUNNER_TEMP, and the cgroup its steps run in).
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-command.sh"
 
 root="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/legion-test-docker"
 socket="$root/docker.sock"
@@ -129,19 +131,23 @@ rules() {
 # answers: whether this daemon answers on its socket.
 answers() { DOCKER_HOST="unix://$socket" docker version > /dev/null 2>&1; }
 
-# wait_for <what> <log> <command...>: run the command every half second until it succeeds, for at
-# most 60 s, and fail naming what did not answer, with the end of its log.
-wait_for() {
-  local what=$1 log=$2 deadline=$((SECONDS + 60))
-  shift 2
+wait_until() {
+  local deadline=$((SECONDS + 60))
   until "$@"; do
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "::error::setup-bazel: $what did not answer within 60 s" >&2
-      tail -n 20 "$log" >&2 || true
-      return 1
-    fi
+    [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.5
   done
+}
+
+wait_for() {
+  local what=$1 log=$2
+  shift 2
+  if wait_until "$@"; then
+    return 0
+  fi
+  printf 'setup-bazel: %s did not answer within 60 s' "$what" | ci_log_command error || return "$?"
+  tail -n 20 "$log" >&2 || true
+  return 1
 }
 
 launch() {
@@ -169,13 +175,13 @@ launch() {
   # takes the machine's, whose image store holds whatever the job pulled, and then an image no
   # target declared would start.
   script="set -euo pipefail
-    $(declare -f wait_for)
+    $(declare -f wait_until)
     echo \$\$ > '$dir/dockerd/cgroup.procs'
     if [ -e '/run/docker.sock' ]; then mount --bind /dev/null '/run/docker.sock'; fi
     if [ -d '/run/containerd' ]; then mount -t tmpfs -o mode=0711 tmpfs '/run/containerd'; fi
     containerd --config '$root/containerd.toml' --root '$root/containerd/root' \
       --state '$root/containerd/state' --address '$root/containerd.sock' >> '$root/containerd.log' 2>&1 &
-    wait_for 'the containerd of the test Docker' '$root/containerd.log' test -S '$root/containerd.sock'
+    wait_until test -S '$root/containerd.sock'
     exec dockerd --config-file '$root/daemon.json' --containerd '$root/containerd.sock' \
       --data-root '$root/data' --exec-root '$root/exec' --host 'unix://$socket' \
       --pidfile '$root/dockerd.pid' --group '$(id -g)' --bridge '$bridge' \

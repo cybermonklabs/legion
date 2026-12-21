@@ -6,15 +6,16 @@
 # bazel-remote has queued, and counts the job's remote hits and the bytes it downloaded from the
 # bucket. stop ends the process start owns: it is start's cleanup when a start fails, and the tests
 # call it as a verb; no workflow step runs it.
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 usage() {
-  echo "::error::usage: remote-cache.sh decide | start <bazel-remote> <version> | drain | stop" >&2
+  { printf '%s' 'usage: remote-cache.sh decide | start <bazel-remote> <version> | drain | stop' | ci_log_command error || exit "$?"; }
   exit 2
 }
 
 fail() {
-  echo "::error::setup-bazel: $1" >&2
+  { printf '%s' "setup-bazel: $1" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -22,7 +23,7 @@ require() {
   local name
   for name in "$@"; do
     if [ -z "${!name:-}" ]; then
-      echo "::error::setup-bazel: remote-cache.sh $verb needs $name, which is empty" >&2
+      { printf '%s' "setup-bazel: remote-cache.sh $verb needs $name, which is empty" | ci_log_command error || exit "$?"; }
       exit 2
     fi
   done
@@ -60,7 +61,7 @@ decide() {
       return
       ;;
     4) echo "setup-bazel: no remote cache: the four R2 settings are empty" ;;
-    *) echo "::warning::setup-bazel: the R2 cache needs ${empty[*]} as well, so this job does not use it" ;;
+    *) { printf '%s' "setup-bazel: the R2 cache needs ${empty[*]} as well, so this job does not use it" | ci_log_command warning || exit "$?"; } ;;
   esac
   echo "use=false" >> "$GITHUB_OUTPUT"
 }
@@ -109,12 +110,12 @@ stop_one() {
     kill -TERM "$pid" 2>/dev/null || true
     if ! wait_gone "$pid" "$stamp" "$seconds"; then
       kill -KILL "$pid" 2>/dev/null || true
-      echo "::warning::setup-bazel: $name did not stop within $seconds s" >&2
+      { printf '%s' "setup-bazel: $name did not stop within $seconds s" | ci_log_command warning || exit "$?"; }
       status=1
       # KILL requests exit; it does not wait for sockets and the process identity to disappear.
       # Keep the PID state if even forced termination cannot be observed within another 5 s.
       if ! wait_gone "$pid" "$stamp" 5; then
-        echo "::error::setup-bazel: $name still runs after KILL; keeping its process state" >&2
+        { printf '%s' "setup-bazel: $name still runs after KILL; keeping its process state" | ci_log_command error || exit "$?"; }
         return 1
       fi
     fi
@@ -428,7 +429,7 @@ drain() {
     sleep 0.2
   done
   if [ "$pending" -gt 0 ] || [ "$failed" -gt 0 ] || [ "$dropped" -gt 0 ]; then
-    echo "::warning::setup-bazel: remote cache drain ended with $pending upload(s) not shown finished within ${seconds}s, $failed failed and $dropped dropped (queue full)"
+    { printf '%s' "setup-bazel: remote cache drain ended with $pending upload(s) not shown finished within ${seconds}s, $failed failed and $dropped dropped (queue full)" | ci_log_command warning || exit "$?"; }
   elif [ "$waited" = true ]; then
     echo "setup-bazel: remote cache drain: every queued upload is stored"
   fi

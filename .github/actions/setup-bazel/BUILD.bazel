@@ -46,6 +46,7 @@ harness_test(
     data = [
         "go-version.sh",
         "host-go.sh",
+        "//.github/scripts:ci-file-command.sh",
         "//.github/scripts:ci_log_command",
         "//.github/scripts:test-lib.sh",
     ],

@@ -22,10 +22,15 @@
 # The SDK must be the Go go.work names (go-version.sh reads it): a repository map that names no
 # repository it should, a defs.bzl that names no SDK, an SDK whose bin/go is no executable go, or a
 # go of another version fails the step, naming what it found.
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-guard.sh"
+# shellcheck source=.github/scripts/ci-file-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-file-command.sh"
 
 fail() {
-  echo "::error::setup-bazel host-go: $*" >&2
+  { printf '%s' "setup-bazel host-go: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -40,7 +45,7 @@ unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 # The map is one JSON object of names to canonical names, neither of which holds a quote.
 mapped() {
   local map
-  map=$(bazel mod --lockfile_mode=error dump_repo_mapping "$1") ||
+  map=$(ci_log_guard_stderr bazel mod --lockfile_mode=error dump_repo_mapping "$1") ||
     fail "bazel mod dump_repo_mapping '$1' failed (its output is above)"
   [[ $map =~ \"$2\":\"([^\"]+)\" ]] ||
     fail "the repository map of '${1:-the main repository}' names no $2"
@@ -48,7 +53,7 @@ mapped() {
 }
 
 fetch() {
-  bazel fetch --config=ci --repo="@@$1" ||
+  ci_log_guard bazel fetch --config=ci --repo="@@$1" ||
     fail "bazel fetch --repo=@@$1 failed (its output is above)"
 }
 
@@ -74,13 +79,9 @@ gopath=$(GOTOOLCHAIN=local "$go" env GOPATH)
 [ -n "$gopath" ] || fail "$go env GOPATH is empty"
 mkdir -p "$gopath/bin"
 
-{
-  echo "GOTOOLCHAIN=local"
-  echo "GOROOT=$goroot"
-} >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"
-{
-  echo "$goroot/bin"
-  echo "$gopath/bin"
-} >>"${GITHUB_PATH:?GITHUB_PATH must name the path file of the runner}"
+ci_file_env GOTOOLCHAIN local
+ci_file_env GOROOT "$goroot"
+ci_file_path "$goroot/bin"
+ci_file_path "$gopath/bin"
 elapsed_ms=$((($(date +%s%N) - started) / 1000000))
 echo "setup-bazel: host go $have from Bazel's Go SDK at $goroot (GOROOT), GOTOOLCHAIN=local, in $elapsed_ms ms"

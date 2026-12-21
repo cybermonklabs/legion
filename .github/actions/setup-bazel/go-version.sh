@@ -9,10 +9,11 @@
 # name, and setup-go would report the patch release it installed, not the line's text.
 #
 # Usage: go-version.sh [--output] [go.work]   (default: $GITHUB_WORKSPACE/go.work)
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 fail() {
-  echo "::error::go-version: $*" >&2
+  { printf '%s' "go-version: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

@@ -134,6 +134,15 @@ run() {
 GOWORK=$'go 1.27.3\n\nuse (\n\t./packages/daemon\n)\n'
 calls() { grep -v '^oidc=' "$dir/calls"; }
 written() { cat "$dir/env" "$dir/path"; }
+# env_records: $dir/env's NAME<<delimiter records (.github/scripts/ci-file-command.sh) as NAME=value
+# lines. A line outside a record prints as `unframed: <line>`, so a plain write fails each check.
+env_records() {
+  awk 'd == "" && /^[A-Za-z_][A-Za-z0-9_]*<<ghadelimiter_[0-9a-f]+$/ {
+         i = index($0, "<<"); n = substr($0, 1, i - 1); d = substr($0, i + 2); v = ""; c = 0; next }
+       d != "" && $0 == d { print n "=" v; d = ""; next }
+       d != "" { v = c++ ? v "\n" $0 : $0; next }
+       { print "unframed: " $0 }' "$dir/env"
+}
 
 echo "case: the fetched host-compatible SDK of go.work's version becomes the host go"
 dir="$work/good"
@@ -141,7 +150,7 @@ sdk "$dir/base" go1.27.3
 run good "$GOWORK"
 check "it passes" "$(is "$status" 0)"
 check "GOTOOLCHAIN=local and the SDK's repository path as GOROOT are the job's" \
-  "$(is "$(cat "$dir/env")" "GOTOOLCHAIN=local"$'\n'"GOROOT=$dir/base/external/$SDK_REPO")"
+  "$(is "$(env_records)" "GOTOOLCHAIN=local"$'\n'"GOROOT=$dir/base/external/$SDK_REPO")"
 check "the SDK's bin, then the GOPATH bin, go onto PATH" \
   "$(is "$(cat "$dir/path")" "$dir/base/external/$SDK_REPO/bin"$'\n'"$dir/base/gopath/bin")"
 check "the GOPATH bin exists" "$([ -d "$dir/base/gopath/bin" ] && echo true || echo false)"
@@ -155,7 +164,7 @@ sdk "$dir/base" go1.27.3
 run contents "$GOWORK" STUB_CONTENTS_CACHE="$work/contents/cache"
 check "it passes" "$(is "$status" 0)"
 check "GOROOT is the repository's path under the output base, not the cache entry it resolves to" \
-  "$(contains "$(cat "$dir/env")" "^GOROOT=$dir/base/external/$SDK_REPO\$")"
+  "$(contains "$(env_records)" "^GOROOT=$dir/base/external/$SDK_REPO\$")"
 check "and so is the PATH entry" "$(contains "$(cat "$dir/path")" "^$dir/base/external/$SDK_REPO/bin\$")"
 
 echo "case: go.work's toolchain line wins over its go line, as rules_go reads it"
