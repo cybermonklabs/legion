@@ -73,8 +73,8 @@ func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
 	const appID = 4242
 	pool := storetest.Open(t).Pool
 	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
-		(repo,default_branch,base_sha,required_checks,merge_queue,github_readiness_complete_at)
-		values($1,'main','base','{merge-window}',true,clock_timestamp())`, repo); err != nil {
+		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{merge-window}',true,clock_timestamp(),clock_timestamp())`, repo); err != nil {
 		t.Fatal(err)
 	}
 	var reads atomic.Int64
