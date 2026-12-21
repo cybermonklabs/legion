@@ -125,7 +125,7 @@ check "docker runs buildx build --load --provenance=false --tag, both bases' con
     --build-context "$registry@$go_digest=docker-image://$go_tag" \
     --build-context "$registry@$run_digest=docker-image://$run_tag" "${args[@]}")")" \
   "docker got $(tr '\n' ' ' <<<"$log")"
-check "says it read two bases from loaded tags" "$(holds "$out" "built app:test from docker/app.Dockerfile")" "stdout $out"
+check "says it read two bases from loaded tags" "$(holds "$out" "built app:test from docker/app.Dockerfile, with 2 base image(s) read from loaded tags")" "stdout $out"
 
 echo "case 2: a named context from the runfiles"
 mkdir -p "$work/runfiles/mods" "$work/real/mods" "$work/runfiles/plain"

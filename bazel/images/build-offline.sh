@@ -149,4 +149,4 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$dockerfile"
 
 docker buildx build --load --provenance=false --tag "$tag" "${bases[@]}" "${args[@]}"
-echo "$name: built $tag from $dockerfile, with ${#bases[@]} base image(s) read from loaded tags ($((${#bases[@]} / 2)) FROM line(s))"
+echo "$name: built $tag from $dockerfile, with $((${#bases[@]} / 2)) base image(s) read from loaded tags"
