@@ -182,9 +182,10 @@ export async function processStartTimes(): Promise<string> {
   );
 }
 
-/** The block type the store can stage: blocks.json creates `plan_role` from this build's version,
- *  the migrations that ship blocks.json write that number on its type node, and a write of a later
- *  one there has a server of this build read the type and refuse a write that adds one. */
+/** The block type the store can stage: blocks.json creates `plan_role` from a version at or below
+ *  this build's, the migrations that ship blocks.json write that number on its type node, and a
+ *  write of a later one there has a server of this build read the type and refuse a write that
+ *  adds one. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
@@ -221,10 +222,10 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
 }
 
 /** Has the store create `plan_role` only from the version after this build's
- *  (`newerSchemaVersion`), where it ships creatable from this build's own: the server then reads
- *  the type and refuses a write that adds one, as a build reads a type the next release creates. A
- *  caller then waits for the server to serve it so (`servedStagedCreatableSince`), and puts it
- *  back with `restoreStagedType`. */
+ *  (`newerSchemaVersion`), where it ships creatable from this build's version or an earlier one:
+ *  the server then reads the type and refuses a write that adds one, as a build reads a type the
+ *  next release creates. A caller then waits for the server to serve it so
+ *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
 export async function stageType(): Promise<void> {
   await writeStagedCreatableSince(newerSchemaVersion);
 }

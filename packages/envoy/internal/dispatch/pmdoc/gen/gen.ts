@@ -34,8 +34,8 @@ import {
 } from "./engine.ts";
 import {
   LIVE_ALIGNMENT_POLICY,
-  LIVE_SCHEMA_DEFAULT_POLICY,
   liveFixtures,
+  liveSchemaDefaults,
   MAIN,
   mainReadings,
   taskFormInputs,
@@ -126,15 +126,14 @@ for (const fixture of nearFixtures) {
 const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
-// MAIN's raw capture stays unchanged. The head schema supplies plan_task's absent size/skills/docs
-// (#8725, c45f34c8) and issue (#8196, d32f68c9), and check's absent branches (#6335, aa8dc2d4), as
-// null; the existing alignment rule supplies "none" for null-aligned cells and headers (#8501,
-// 48cd1b3b8). liveFixtures refuses any other difference.
+const defaults = liveSchemaDefaults(blockSchema);
+// MAIN's raw capture stays unchanged. Derive the absent attributes from the current schema as
+// null, and supply "none" for null-aligned cells and headers. liveFixtures refuses other changes.
 function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
   return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
 }
 const liveTrees = await withLiveReader(blockSchema, (read) =>
-  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree)
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree, defaults)
 );
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
@@ -150,7 +149,7 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
@@ -158,7 +157,7 @@ const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
 const taskFormPaste = {
   schema: "pmdoc/task-form-paste/v1",
   main: MAIN,
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: pastes,
 };

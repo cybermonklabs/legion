@@ -254,7 +254,7 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 });
 
 /** The version from which an editor creates a task's size, which also creates plan_role, a task's
- *  issue and a check's ci_repo and branches: this manifest's. */
+ * issue and a check's ci_repo and branches. */
 const sizeCreatableSince = 19;
 
 /** This manifest as the version before it declares it: its editor reads each element created
@@ -272,8 +272,9 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     since: 16,
     creatable_since: sizeCreatableSince,
   });
-  expect(manifest.version).toBe(sizeCreatableSince);
-  const reader = await createHeadlessProof({ blockSchema: manifest });
+  const reader = await createHeadlessProof({
+    blockSchema: { ...manifest, version: sizeCreatableSince },
+  });
   for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
       `:::plan_task{#task size="${written}" skills="[&#x22;developing-ci&#x22;]" docs="[&#x22;README.md&#x22;]"}\nBody.\n:::`
@@ -430,6 +431,25 @@ test("this manifest's editor creates plan_role, a task's issue and a check's ci_
       }
     },
     { blockSchema: beforeSizeManifest }
+  );
+});
+
+test("the editor keeps a stored task workspace on a prose edit but cannot add one", async () => {
+  const markdown =
+    'Original prose.\n\n:::plan_task{#placed workspace="worktree"}\nBuild it.\n:::\n\n' +
+    ":::plan_task{#other}\nReview it.\n:::\n";
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.workspace).toBe("worktree");
+      view.dispatch(view.state.tr.insertText(" (edited)", "Original prose.".length + 1));
+      expect(handle.getMarkdown()).toContain("Original prose. (edited)");
+      expect(handle.getMarkdown()).toContain('workspace="worktree"');
+      expect(() => handle.setBlockAttributes("other", { workspace: "pod" })).toThrow(
+        'this editor cannot write "pod" into typed block "plan_task" attribute "workspace" yet'
+      );
+    },
+    { blockSchema: manifest }
   );
 });
 

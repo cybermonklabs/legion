@@ -55,10 +55,10 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-// R is the newest `since` among elements this page may create, not the manifest's version. At 19
+// R is the newest `since` among elements this page may create, not the manifest's version. At 20
 // it is 18, check's branches; the task's issue, size, plan_role and ci_repo, read from earlier
-// versions, are created from 19 too. Removing the newest element the page creates drops R to the
-// next one's `since`.
+// versions, are created from 19 too, and the task's workspace, read from 20, is created from 22.
+// Removing the newest element the page creates drops R to the next one's `since`.
 test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -72,7 +72,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(19);
+  expect(version).toBe(20);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -122,8 +122,8 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   expect(versionsOf(planRole)).toEqual({ creatable: 19, since: 13 });
   expect(versionsOf(ciRepo)).toEqual({ creatable: 19, since: 14 });
   expect(versionsOf(branches)).toEqual({ creatable: 19, since: 18 });
-  // The manifest stages nothing: no node, mark, type, attribute or choice is created only after
-  // this version.
+  // The manifest stages one element, the task's workspace: no other node, mark, type, attribute or
+  // choice is created only after this version.
   const creatableVersions = [
     ...(compiledBlockSchema.nodes ?? []),
     ...(compiledBlockSchema.marks ?? []),
@@ -135,7 +135,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
       ]),
     ]),
   ].map((element) => versionsOf(element).creatable);
-  expect(Math.max(...creatableVersions)).toBe(version);
+  expect(creatableVersions.filter((creates) => creates > version)).toEqual([22]);
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -237,13 +237,13 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     versionsOf(merges).since
   );
 
-  // At 19, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
+  // At 20, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
   // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
   // then plan_role, then the decision group, in their reader order. A version above, which
   // creates nothing more, keeps that R.
   expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(version - 1);
-  expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(version - 1);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);
   expect(schemaCreatable(withoutBranches(compiledBlockSchema))).toBe(17);
   expect(schemaCreatable(withoutTaskIssue(withoutBranches(compiledBlockSchema)))).toBe(16);
   expect(
@@ -258,6 +258,19 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(
     schemaCreatable(compiledBlockSchema)
   );
+});
+
+test("a task's workspace does not raise the page's creation version until schema 22", () => {
+  const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
+  expect(task?.attributes.workspace).toEqual({
+    kind: "enum",
+    choices: ["issue", "worktree", "pod"],
+    since: 20,
+    creatable_since: 22,
+  });
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 21 })).toBe(18);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 22 })).toBe(20);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
