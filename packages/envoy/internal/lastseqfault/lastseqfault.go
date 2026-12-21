@@ -249,10 +249,10 @@ type Outcome struct {
 	Interpreted string `json:"interpreted"`
 }
 
-// Run runs c under every fault, each placement and each variant (Runs), each in a subtest of its
-// own on servers of its own. A subtest of Envoy's code fails when its run shows harm, and a
-// subtest of a control fails when its run shows none; the transient fault's subtest also fails
-// unless the faulted call was the check, and its FaultedRead control fails unless it was not.
+// Run runs c in every trial (Trials), each in a subtest of its own on servers of its own. A
+// subtest of Envoy's code fails when its run shows harm, and a subtest of a control fails when its
+// run shows none; the transient fault's subtest also fails unless the faulted call was the check,
+// and its FaultedRead control fails unless it was not.
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	for _, run := range Trials() {
