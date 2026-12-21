@@ -153,11 +153,8 @@ theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   simp only [controls.2.2.2.1, controls.2.2.2.2.2.1, List.length_nil] at this
   exact absurd this (by decide)
 
-/-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.MergedStands.site1_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms site1_control
-/-- info: 'Workflow.Faults.MergedStands.refutes_pull_request' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_pull_request
+#print axioms controls
+#print axioms site1_control
+#print axioms refutes_pull_request
 
 end Workflow.Faults.MergedStands

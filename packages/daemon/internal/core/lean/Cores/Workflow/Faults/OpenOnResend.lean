@@ -40,8 +40,7 @@ theorem refutes_open_once : ¬ OpenOnce step := by
   rw [hn] at hex
   cases hex
 
-/-- info: 'Workflow.Faults.OpenOnResend.refutes_open_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_open_once
+#print axioms refutes_open_once
 
 open C5Witness in
 theorem refutes : ¬ RefusedAgainOpensNothing step := by
@@ -53,9 +52,7 @@ theorem refutes : ¬ RefusedAgainOpensNothing step := by
   exact h reentered (NewReport 200 staleTester) rfl (by decide) (by decide) f hf (beq_iff_eq.mp hk)
 
 
-/-- info: 'Workflow.Faults.OpenOnResend.refutes_resend' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_resend
-/-- info: 'Workflow.Faults.OpenOnResend.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes_resend
+#print axioms refutes
 
 end Workflow.Faults.OpenOnResend

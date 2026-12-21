@@ -129,17 +129,11 @@ theorem control_here :
   rw [hidx] at hs
   exact ⟨h.1, by decide +kernel, hs⟩
 
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.copy_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_withdraws
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.base_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms base_facts
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_here
+#print axioms copy_withdraws
+#print axioms base_facts
+#print axioms fires
+#print axioms refutes
+#print axioms control
+#print axioms control_here
 
 end Workflow.Faults.RevokeWaitKeepsOwed

@@ -88,7 +88,7 @@ func TestLean_StartHandedOff_line_claim_starts(t *testing.T) {
 var startOneDecider = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartOneDecider",
 	"Workflow.no_double_start", "Workflow.no_double_start_alone", "Workflow.no_lost_start",
 	"Workflow.owed_start_not_checked_again", "Workflow.owed_group_not_checked_again", "Workflow.owed_start_covers",
-	"Workflow.old_no_double_start_refuted", "Workflow.old_no_lost_start_refuted",
+	"Workflow.await_agent_starts_at", "Workflow.old_no_double_start_refuted", "Workflow.old_no_lost_start_refuted",
 	"Workflow.old_owed_start_not_checked_again_refuted", "Workflow.controls_by_theorem",
 	"Workflow.S2Witness.double_start_witness", "Workflow.S2Witness.double_start_control",
 	"Workflow.S2Witness.lost_start_witness", "Workflow.S2Witness.lost_start_control",
@@ -106,6 +106,7 @@ func TestLean_owed_group_not_checked_again(t *testing.T) {
 	startOneDecider.Check(t, "Workflow.owed_group_not_checked_again")
 }
 func TestLean_owed_start_covers(t *testing.T) { startOneDecider.Check(t, "Workflow.owed_start_covers") }
+func TestLean_await_agent_starts_at(t *testing.T) { startOneDecider.Check(t, "Workflow.await_agent_starts_at") }
 func TestLean_old_no_double_start_refuted(t *testing.T) {
 	startOneDecider.Check(t, "Workflow.old_no_double_start_refuted")
 }
@@ -159,7 +160,14 @@ var startAgentExclusive = leanlink.NewTheorems("../../lean", "Cores.Workflow.Sta
 	"Workflow.handoff_decides_one_live_start", "Workflow.handoff_keeps_one_live_start", "Workflow.oneLiveStart_of",
 	"Workflow.SnapshotFault.snapshot_with_y_holds", "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
 	"Workflow.SnapshotFault.snapshot_without_y_breaks", "Workflow.MergerHandOff.two_starts_owed",
-	"Workflow.MergerHandOff.two_starts_by_theorem", "Workflow.MergerHandOff.owed_beside_live_start")
+	"Workflow.MergerHandOff.two_starts_by_theorem", "Workflow.MergerHandOff.owed_beside_live_start",
+	"Workflow.snapshot_old_of", "Workflow.apart_iff_old", "Workflow.inv_old_of",
+	"Workflow.invalidAgentWait_waits", "Workflow.liveTask_iff_old_of_ungrouped", "Workflow.handoff_answer_iff_of_ungrouped",
+	"Workflow.liveTask_iff_before_reported_head_of_ungrouped",
+	"Workflow.StartAgent.group_keeps", "Workflow.MemberWaitsOnOther.witness", "Workflow.MemberWaitsOnOther.control",
+	"Workflow.GroupHandoffAnswer.witness", "Workflow.GroupHandoffAnswer.control",
+	"Workflow.GroupFirstWaits.witness", "Workflow.GroupFirstWaits.control",
+	"Workflow.GroupStoredClaim.waits", "Workflow.GroupStoredClaim.control")
 
 func TestLean_handoff_decides_one_live_start(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.handoff_decides_one_live_start")
@@ -185,6 +193,54 @@ func TestLean_MergerHandOff_two_starts_by_theorem(t *testing.T) {
 }
 func TestLean_MergerHandOff_owed_beside_live_start(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.MergerHandOff.owed_beside_live_start")
+}
+func TestLean_snapshot_old_of(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.snapshot_old_of")
+}
+func TestLean_apart_iff_old(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.apart_iff_old")
+}
+func TestLean_inv_old_of(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.inv_old_of")
+}
+func TestLean_invalidAgentWait_waits(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.invalidAgentWait_waits")
+}
+func TestLean_liveTask_iff_old_of_ungrouped(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.liveTask_iff_old_of_ungrouped")
+}
+func TestLean_liveTask_iff_before_reported_head_of_ungrouped(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.liveTask_iff_before_reported_head_of_ungrouped")
+}
+func TestLean_handoff_answer_iff_of_ungrouped(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.handoff_answer_iff_of_ungrouped")
+}
+func TestLean_StartAgent_group_keeps(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.StartAgent.group_keeps")
+}
+func TestLean_MemberWaitsOnOther_witness(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.MemberWaitsOnOther.witness")
+}
+func TestLean_MemberWaitsOnOther_control(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.MemberWaitsOnOther.control")
+}
+func TestLean_GroupHandoffAnswer_witness(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.GroupHandoffAnswer.witness")
+}
+func TestLean_GroupHandoffAnswer_control(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.GroupHandoffAnswer.control")
+}
+func TestLean_GroupFirstWaits_witness(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.GroupFirstWaits.witness")
+}
+func TestLean_GroupFirstWaits_control(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.GroupFirstWaits.control")
+}
+func TestLean_GroupStoredClaim_waits(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.GroupStoredClaim.waits")
+}
+func TestLean_GroupStoredClaim_control(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.GroupStoredClaim.control")
 }
 
 var startAgentStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentStep",
@@ -371,7 +427,15 @@ func TestLean_Faults_ReleaseKeepsOwed_unchanged(t *testing.T) {
 
 var awaitAgentRepeat = leanlink.NewTheorems("../../lean", "Cores.Workflow.AwaitAgentRepeat",
 	"Workflow.await_agent_again_changes_nothing", "Workflow.await_agent_again_takes_at_episode0",
-	"Workflow.await_agent_twice_coverage")
+	"Workflow.await_agent_twice_coverage",
+	"Workflow.GroupEpisode0.witness", "Workflow.GroupEpisode0.control",
+	"Workflow.GroupIdsBelow.witness", "Workflow.GroupIdsBelow.control",
+	"Workflow.GroupAcceptanceReplay.witness", "Workflow.GroupAcceptanceReplay.control",
+	"Workflow.GroupAcceptanceReplay.ordered_control",
+	"Workflow.AwaitAgentRepeat.answers_at_of_ungrouped", "Workflow.AwaitAgentRepeat.awaitAgent_cases_of_ungrouped",
+	"Workflow.AwaitAgentRepeat.handGroup_tasks", "Workflow.AwaitAgentRepeat.awaitAgent_group",
+	"Workflow.AwaitAgentRepeat.putRun_ordered", "Workflow.AwaitAgentRepeat.handGroup_answers",
+	"Workflow.AwaitAgentRepeat.handGroup_mint_bound")
 
 func TestLean_await_agent_again_changes_nothing(t *testing.T) {
 	awaitAgentRepeat.Check(t, "Workflow.await_agent_again_changes_nothing")
@@ -381,6 +445,48 @@ func TestLean_await_agent_again_takes_at_episode0(t *testing.T) {
 }
 func TestLean_await_agent_twice_coverage(t *testing.T) {
 	awaitAgentRepeat.Check(t, "Workflow.await_agent_twice_coverage")
+}
+func TestLean_GroupEpisode0_witness(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.GroupEpisode0.witness")
+}
+func TestLean_GroupEpisode0_control(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.GroupEpisode0.control")
+}
+func TestLean_GroupIdsBelow_witness(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.GroupIdsBelow.witness")
+}
+func TestLean_GroupIdsBelow_control(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.GroupIdsBelow.control")
+}
+func TestLean_GroupAcceptanceReplay_witness(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.GroupAcceptanceReplay.witness")
+}
+func TestLean_GroupAcceptanceReplay_control(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.GroupAcceptanceReplay.control")
+}
+func TestLean_GroupAcceptanceReplay_ordered_control(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.GroupAcceptanceReplay.ordered_control")
+}
+func TestLean_AwaitAgentRepeat_answers_at_of_ungrouped(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.AwaitAgentRepeat.answers_at_of_ungrouped")
+}
+func TestLean_AwaitAgentRepeat_awaitAgent_cases_of_ungrouped(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.AwaitAgentRepeat.awaitAgent_cases_of_ungrouped")
+}
+func TestLean_AwaitAgentRepeat_handGroup_tasks(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.AwaitAgentRepeat.handGroup_tasks")
+}
+func TestLean_AwaitAgentRepeat_awaitAgent_group(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.AwaitAgentRepeat.awaitAgent_group")
+}
+func TestLean_AwaitAgentRepeat_putRun_ordered(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.AwaitAgentRepeat.putRun_ordered")
+}
+func TestLean_AwaitAgentRepeat_handGroup_answers(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.AwaitAgentRepeat.handGroup_answers")
+}
+func TestLean_AwaitAgentRepeat_handGroup_mint_bound(t *testing.T) {
+	awaitAgentRepeat.Check(t, "Workflow.AwaitAgentRepeat.handGroup_mint_bound")
 }
 
 var awaitAgentRetakes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitAgentRetakes",
@@ -393,7 +499,10 @@ func TestLean_Faults_AwaitAgentRetakes_refutes(t *testing.T) {
 var settleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAttest",
 	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage", "Workflow.SettleAttest.settle_chain",
 	"Workflow.SettleAttest.chain_left", "Workflow.SettleAttest.gateOpensAt_iff", "Workflow.SettleAttest.moveOn_other",
-	"Workflow.SettleAttest.before_first_step_not_rejoined", "Workflow.SettleAttest.step_before_first_step")
+	"Workflow.SettleAttest.before_first_step_not_rejoined", "Workflow.SettleAttest.step_before_first_step",
+	"Workflow.SettleAttest.settleAt_no_take", "Workflow.SettleAttest.settleAttestations_no_take",
+	"Workflow.SettleAttest.MemberMoveTrace.witness", "Workflow.SettleAttest.MemberMoveTrace.control",
+	"Workflow.SettleAttest.MemberMoveTrace.group_distinguishes", "Workflow.SettleAttest.MemberMoveTrace.carry_distinguishes")
 
 func TestLean_SettleAttest_settle_chain(t *testing.T) {
 	settleAttest.Check(t, "Workflow.SettleAttest.settle_chain")
@@ -431,6 +540,30 @@ func TestLean_Faults_FirstStartRejoin_control(t *testing.T) {
 func TestLean_settle_moves(t *testing.T) { settleAttest.Check(t, "Workflow.settle_moves") }
 func TestLean_settle_moves_rule_coverage(t *testing.T) {
 	settleAttest.Check(t, "Workflow.settle_moves_rule_coverage")
+}
+
+func TestLean_SettleAttest_settleAt_no_take(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.settleAt_no_take")
+}
+
+func TestLean_SettleAttest_settleAttestations_no_take(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.settleAttestations_no_take")
+}
+
+func TestLean_SettleAttest_MemberMoveTrace_witness(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.MemberMoveTrace.witness")
+}
+
+func TestLean_SettleAttest_MemberMoveTrace_control(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.MemberMoveTrace.control")
+}
+
+func TestLean_SettleAttest_MemberMoveTrace_group_distinguishes(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.MemberMoveTrace.group_distinguishes")
+}
+
+func TestLean_SettleAttest_MemberMoveTrace_carry_distinguishes(t *testing.T) {
+	settleAttest.Check(t, "Workflow.SettleAttest.MemberMoveTrace.carry_distinguishes")
 }
 
 var settlePassesIdentity = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
@@ -619,7 +752,7 @@ func TestLean_settleStart_keeps(t *testing.T) {
 }
 
 var saStartAgentRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentRelease",
-	"Workflow.delivered_keeps", "Workflow.agentAvailable_keeps", "Workflow.pullRequest_keeps")
+	"Workflow.delivered_keeps", "Workflow.agentAvailable_keeps")
 
 func TestLean_delivered_keeps(t *testing.T) {
 	saStartAgentRelease.Check(t, "Workflow.delivered_keeps")
@@ -630,14 +763,64 @@ func TestLean_agentAvailable_keeps(t *testing.T) {
 }
 
 func TestLean_pullRequest_keeps(t *testing.T) {
-	saStartAgentRelease.Check(t, "Workflow.pullRequest_keeps")
+	saStartAgentGroup.Check(t, "Workflow.pullRequest_keeps")
 }
 
-var saStartAgentReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentReport",
-	"Workflow.report_keeps")
-
 func TestLean_report_keeps(t *testing.T) {
-	saStartAgentReport.Check(t, "Workflow.report_keeps")
+	saStartAgentGroup.Check(t, "Workflow.report_keeps")
+}
+
+func TestLean_settleGroup_keeps(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.StartAgentGroup.settleGroup_keeps")
+}
+
+func TestLean_endHold_group_keeps(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.StartAgentGroup.endHold_group_keeps")
+}
+
+func TestLean_releaseMemberEpisode_witness(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReleaseMemberEpisode.witness")
+}
+
+func TestLean_releaseMemberEpisode_control(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReleaseMemberEpisode.control")
+}
+
+func TestLean_releaseMemberEpisode_minted_control(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReleaseMemberEpisode.minted_control")
+}
+
+var saStartAgentGroup = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentGroup",
+	"Workflow.pullRequest_keeps", "Workflow.report_keeps", "Workflow.StartAgentGroup.settleGroup_keeps",
+	"Workflow.StartAgentGroup.endHold_group_keeps",
+	"Workflow.ReleaseMemberEpisode.witness", "Workflow.ReleaseMemberEpisode.control",
+	"Workflow.ReleaseMemberEpisode.minted_control",
+	"Workflow.ReportedGroupHead.witness", "Workflow.ReportedGroupHead.control",
+	"Workflow.ReportedGroupHead.blocked_member", "Workflow.ReportedGroupHead.blocked_no_settle",
+	"Workflow.ReportedGroupHead.missing_member", "Workflow.ReportedGroupHead.missing_no_settle")
+
+func TestLean_reportedGroupHead_witness(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.witness")
+}
+
+func TestLean_reportedGroupHead_control(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.control")
+}
+
+func TestLean_reportedGroupHead_blocked_member(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.blocked_member")
+}
+
+func TestLean_reportedGroupHead_blocked_no_settle(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.blocked_no_settle")
+}
+
+func TestLean_reportedGroupHead_missing_member(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.missing_member")
+}
+
+func TestLean_reportedGroupHead_missing_no_settle(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.missing_no_settle")
 }
 
 var saStartAgentWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentWhole",
@@ -813,6 +996,33 @@ func TestLean_Faults_RerunWithdrawsOwe_control_here(t *testing.T) {
 	saRerunWithdrawsOwe.Check(t, "Workflow.Faults.RerunWithdrawsOwe.control_here")
 }
 
+var saJoinedGroupOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedNeverBack",
+	"Workflow.MergedNeverBack.JoinedGroupOnMain.contract", "Workflow.MergedNeverBack.JoinedGroupOnMain.failed_keeps",
+	"Workflow.MergedNeverBack.JoinedGroupOnMain.passing_moves")
+
+func TestLean_JoinedGroupOnMain_contract(t *testing.T) {
+	saJoinedGroupOnMain.Check(t, "Workflow.MergedNeverBack.JoinedGroupOnMain.contract")
+}
+
+func TestLean_JoinedGroupOnMain_failed_keeps(t *testing.T) {
+	saJoinedGroupOnMain.Check(t, "Workflow.MergedNeverBack.JoinedGroupOnMain.failed_keeps")
+}
+
+func TestLean_JoinedGroupOnMain_passing_moves(t *testing.T) {
+	saJoinedGroupOnMain.Check(t, "Workflow.MergedNeverBack.JoinedGroupOnMain.passing_moves")
+}
+
+var saMergedNeverBackWalk = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedNeverBackWalk",
+	"Workflow.KeepsMerged.ofMemberFrame", "Workflow.KeepsMerged.settleGroup")
+
+func TestLean_KeepsMerged_ofMemberFrame(t *testing.T) {
+	saMergedNeverBackWalk.Check(t, "Workflow.KeepsMerged.ofMemberFrame")
+}
+
+func TestLean_KeepsMerged_settleGroup(t *testing.T) {
+	saMergedNeverBackWalk.Check(t, "Workflow.KeepsMerged.settleGroup")
+}
+
 var saMergedNeverBackStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedNeverBackStep",
 	"Workflow.step_merged_never_back", "Workflow.run_merged_never_back",
 	"Workflow.step_flag_at_loaded_head", "Workflow.run_flag_at_loaded_head", "Workflow.run_merged_stays")
@@ -956,7 +1166,10 @@ func TestLean_Faults_LateReportTaken_refutes(t *testing.T) {
 var heldRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldRelease",
 	"Workflow.HeldRelease.agent_available_none_ready", "Workflow.HeldRelease.close_releases_held",
 	"Workflow.HeldRelease.close_starts_earliest", "Workflow.HeldRelease.fixed_starts_a",
-	"Workflow.HeldRelease.fixed_releases")
+	"Workflow.HeldRelease.fixed_releases",
+	"Workflow.HeldRelease.GroupOccupantReplaced.witness", "Workflow.HeldRelease.GroupOccupantReplaced.control",
+	"Workflow.HeldRelease.UnsortedMemberOccupants.witness", "Workflow.HeldRelease.UnsortedMemberOccupants.control",
+	"Workflow.HeldRelease.MemberOwedAndWaiting.witness", "Workflow.HeldRelease.MemberOwedAndWaiting.control")
 
 func TestLean_HeldRelease_agent_available_none_ready(t *testing.T) {
 	heldRelease.Check(t, "Workflow.HeldRelease.agent_available_none_ready")
@@ -972,6 +1185,62 @@ func TestLean_HeldRelease_fixed_starts_a(t *testing.T) {
 }
 func TestLean_HeldRelease_fixed_releases(t *testing.T) {
 	heldRelease.Check(t, "Workflow.HeldRelease.fixed_releases")
+}
+
+func TestLean_HeldRelease_GroupOccupantReplaced_witness(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.GroupOccupantReplaced.witness")
+}
+func TestLean_HeldRelease_GroupOccupantReplaced_control(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.GroupOccupantReplaced.control")
+}
+func TestLean_HeldRelease_UnsortedMemberOccupants_witness(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.UnsortedMemberOccupants.witness")
+}
+func TestLean_HeldRelease_UnsortedMemberOccupants_control(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.UnsortedMemberOccupants.control")
+}
+func TestLean_HeldRelease_MemberOwedAndWaiting_witness(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.MemberOwedAndWaiting.witness")
+}
+func TestLean_HeldRelease_MemberOwedAndWaiting_control(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.MemberOwedAndWaiting.control")
+}
+
+var memberClausesKeep = leanlink.NewTheorems("../../lean", "Cores.Workflow.MemberClausesKeep",
+	"Workflow.HeldRelease.DuplicateMemberWait.duplicate_member_wait_refutes",
+	"Workflow.HeldRelease.DuplicateMemberWait.duplicate_member_wait_control",
+	"Workflow.HeldRelease.DuplicateMemberWait.ordinary_wait_at_group_refutes",
+	"Workflow.HeldRelease.DuplicateMemberWait.ordinary_wait_at_group_control",
+	"Workflow.HeldRelease.DuplicateMemberWait.last_member_stale_reowe_refused",
+	"Workflow.HeldRelease.DuplicateMemberWait.last_member_stale_reowe_control",
+	"Workflow.HeldRelease.step_keeps_member_clauses")
+
+func TestLean_duplicate_member_wait_refutes(t *testing.T) {
+	memberClausesKeep.Check(t, "Workflow.HeldRelease.DuplicateMemberWait.duplicate_member_wait_refutes")
+}
+
+func TestLean_duplicate_member_wait_control(t *testing.T) {
+	memberClausesKeep.Check(t, "Workflow.HeldRelease.DuplicateMemberWait.duplicate_member_wait_control")
+}
+
+func TestLean_ordinary_wait_at_group_refutes(t *testing.T) {
+	memberClausesKeep.Check(t, "Workflow.HeldRelease.DuplicateMemberWait.ordinary_wait_at_group_refutes")
+}
+
+func TestLean_ordinary_wait_at_group_control(t *testing.T) {
+	memberClausesKeep.Check(t, "Workflow.HeldRelease.DuplicateMemberWait.ordinary_wait_at_group_control")
+}
+
+func TestLean_last_member_stale_reowe_refused(t *testing.T) {
+	memberClausesKeep.Check(t, "Workflow.HeldRelease.DuplicateMemberWait.last_member_stale_reowe_refused")
+}
+
+func TestLean_last_member_stale_reowe_control(t *testing.T) {
+	memberClausesKeep.Check(t, "Workflow.HeldRelease.DuplicateMemberWait.last_member_stale_reowe_control")
+}
+
+func TestLean_step_keeps_member_clauses(t *testing.T) {
+	memberClausesKeep.Check(t, "Workflow.HeldRelease.step_keeps_member_clauses")
 }
 
 var heldReleaseEarly = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldReleaseEarly",

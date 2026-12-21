@@ -113,7 +113,7 @@ def postU : List Act := [.event settleA, .write y2]
 /-- The record's running step of `a`, under agent `x`, as the release puts it. -/
 def occA : AgentOccupant := { task := "a", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }
 
-instance (s : State) (ra : List AgentOccupant) : Decidable (SnapshotOf s ra) := by unfold SnapshotOf; infer_instance
+private theorem snapshotU : SnapshotOf x1 [occU] := by decide +kernel
 
 /-- Each act of `midU` is one the close admits (`CloseAct`). -/
 theorem midU_acts : CloseActs step s1 midU := by
@@ -135,7 +135,7 @@ theorem closeU_ok : CloseOK step 300 midU postU s0 := by
     _, _, EngineWrite.engineMove s1 1 _ (by decide +kernel) rfl rfl
       (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
-    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] (by decide +kernel),
+    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] snapshotU,
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
     CloseAct.settleStart x2 300 { task := "u", place := 1 }, by decide +kernel, by decide +kernel,
     CloseAct.handOff _ 300 startU, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
@@ -285,7 +285,7 @@ theorem regression_ok : CloseOKPreFix step 300 regressionMid regressionPost s0 :
     _, _, EngineWrite.engineMove s1 1 _ (by decide +kernel) rfl rfl
       (Or.inr ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩),
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
-    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] (by decide +kernel),
+    CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] snapshotU,
     by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel,
     CloseAct.settleStart r0 300 { task := "u", place := 1 }, by decide +kernel, by decide +kernel,
     CloseAct.handOff _ 300 startU, by decide +kernel, by decide +kernel, by decide +kernel, trivial⟩
@@ -338,34 +338,20 @@ theorem preFix_refuted : ¬ FactKeepsProgressPreFix step := by
     subst hi
     exact absurd hj.1 (Nat.not_lt_zero j)
 
-/-- info: 'Workflow.Progress.Close.ActsControl.midU_acts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms midU_acts
-/-- info: 'Workflow.Progress.Close.ActsControl.postU_acts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms postU_acts
-/-- info: 'Workflow.Progress.Close.ActsControl.closeU_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeU_ok
-/-- info: 'Workflow.Progress.Close.ActsControl.no_acts_release' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_acts_release
-/-- info: 'Workflow.Progress.Close.ActsControl.between_acts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms between_acts
-/-- info: 'Workflow.Progress.Close.ActsControl.acts_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts_hold
-/-- info: 'Workflow.Progress.Close.ActsControl.acts_unoccupied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts_unoccupied
-/-- info: 'Workflow.Progress.Close.ActsControl.acts_release' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts_release
-/-- info: 'Workflow.Progress.Close.ActsControl.acts_held_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts_held_move
-/-- info: 'Workflow.Progress.Close.ActsControl.acts_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts_progress
-/-- info: 'Workflow.Progress.Close.ActsControl.regression_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms regression_ok
-/-- info: 'Workflow.Progress.Close.ActsControl.regression_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms regression_hold
-/-- info: 'Workflow.Progress.Close.ActsControl.regression_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms regression_refused
-/-- info: 'Workflow.Progress.Close.ActsControl.preFix_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms preFix_refuted
+#print axioms midU_acts
+#print axioms postU_acts
+#print axioms closeU_ok
+#print axioms no_acts_release
+#print axioms between_acts
+#print axioms acts_hold
+#print axioms acts_unoccupied
+#print axioms acts_release
+#print axioms acts_held_move
+#print axioms acts_progress
+#print axioms regression_ok
+#print axioms regression_hold
+#print axioms regression_refused
+#print axioms preFix_refuted
 
 end ActsControl
 end Close

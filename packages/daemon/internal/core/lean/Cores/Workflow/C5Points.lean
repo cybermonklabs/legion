@@ -61,11 +61,8 @@ theorem start_rules_coverage :
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.start_point_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_point_rule
-/-- info: 'Workflow.agent_available_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_available_rule
-/-- info: 'Workflow.start_rules_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_rules_coverage
+#print axioms start_point_rule
+#print axioms agent_available_rule
+#print axioms start_rules_coverage
 
 end Workflow

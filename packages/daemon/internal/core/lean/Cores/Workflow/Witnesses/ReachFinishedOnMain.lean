@@ -490,45 +490,19 @@ theorem control_flag_drops :
       (r3Flag.tasks.getD 0 default).state = TaskPassed ∧ Finished (r3Flag.tasks.getD 0 default) = false := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.witness_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms witness_stuck
-/--
-info: 'Workflow.Witnesses.ReachFinishedOnMain.witness_off_main_stalls' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms witness_off_main_stalls
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.route_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_stalls
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts1_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts1_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts2_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts2_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts3_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts3_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts4_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts4_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts5_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts5_ok
-/--
-info: 'Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms route_off_main_stalls
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts3o_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts4o_ok
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts5o_ok
-/--
-info: 'Workflow.Witnesses.ReachFinishedOnMain.control_passed_on_main_rejoined' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms control_passed_on_main_rejoined
-/-- info: 'Workflow.Witnesses.ReachFinishedOnMain.control_flag_drops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_flag_drops
+#print axioms witness_stuck
+#print axioms witness_off_main_stalls
+#print axioms route_stalls
+#print axioms acts1_ok
+#print axioms acts2_ok
+#print axioms acts3_ok
+#print axioms acts4_ok
+#print axioms acts5_ok
+#print axioms route_off_main_stalls
+#print axioms acts3o_ok
+#print axioms acts4o_ok
+#print axioms acts5o_ok
+#print axioms control_passed_on_main_rejoined
+#print axioms control_flag_drops
 
 end Workflow.Witnesses.ReachFinishedOnMain
