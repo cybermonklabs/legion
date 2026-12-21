@@ -955,7 +955,12 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+  -- The return enters the task running (Go 3b377c07), so it is entered as no done task (`EnterOK.notDone`), which
+  -- `kd_step` may already close, leaving the stepping the return starts from (`hr`).
+  all_goals first
+    | exact hr
+    | exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+    | exact EnterOK.notDone (KeepsDone.fresh_at hr hti') rfl (by dsimp only; decide)
 
 theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)
     (hti : ti < x.s.tasks.length) : KeepsDone a (endHold x ti reason w) := by

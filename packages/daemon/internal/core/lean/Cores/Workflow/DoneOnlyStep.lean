@@ -587,10 +587,13 @@ theorem din_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {re
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
+    -- The returned task is written running (Go 3b377c07), so it is done nowhere (`DoneIn.notDone`).
     all_goals repeat' (first
       | with_reducible exact h
       | with_reducible refine din_enter ?_ (DoneIn.fields (h.getD ti) rfl id)
       | with_reducible refine AllDoneIn.set ?_ (DoneIn.fields (h.getD ti) rfl id)
+      | with_reducible refine din_enter ?_ (DoneIn.notDone (by dsimp only; decide))
+      | with_reducible refine AllDoneIn.set ?_ (DoneIn.notDone (by dsimp only; decide))
       | rw [(SettleFrame.same_leftFrom _ _ _).1]
       | simp only [emit_tasks, putTask])
   · simp only [↓reduceIte]

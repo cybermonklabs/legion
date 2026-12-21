@@ -441,12 +441,13 @@ theorem return_exact : ReturnExact returnWork := by
   let P := returnPlace T rt
   obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P
   have heq' : returnWork st ti rt c reason ended worked =
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+      tailOf (leftFrom st T P) ti { T with wait := "", state := TaskRunning, «at» := P, pass := T.pass + 1 } c reason
+        ended
         { worked with result := ResultFailed, returnedTo := P } := heq
   rw [hL] at heq'
   let L : Stepping := leftShape st ow M
   have hLs : L.s = { st.s with owed := ow, lastEffect := st.s.lastEffect + Int64.ofNat M.length } := rfl
-  let T2 : Task := { T with wait := "", «at» := P, pass := T.pass + 1 }
+  let T2 : Task := { T with wait := "", state := TaskRunning, «at» := P, pass := T.pass + 1 }
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let st1 : Stepping := { L with s.tasks := putTask L.s.tasks ti T2 }
   let E := enter st1 T2 true c reason ended

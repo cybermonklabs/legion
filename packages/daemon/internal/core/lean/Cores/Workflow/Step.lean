@@ -543,9 +543,12 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
     let target := returnTarget t
     if target != 0 then target else t.«at»
 
-/-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
-is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
-own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
+/-- Go's `returnWork` (`core/workflow/step.go:367-395` at CoreDeletions-2's c4ff4dda). A return to another place than
+the task's leaves its place: each start still owed to it there is mooted, no longer wanted, before the return writes it
+(`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its own place, the step run again, leaves nothing, and its entry
+withdraws the start owed there as any entry does. The return leaves its step's wait behind and sets the task running
+(Go 3b377c07, `step.go:389`): a passed task off main that a request for changes returns runs again at the place it
+reaches. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -560,7 +563,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   if target == 0 then
     return st
   st := leftFrom st t target
-  t := { t with wait := "" }
+  t := { t with wait := "", state := TaskRunning }
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
@@ -964,16 +967,18 @@ def answerSkew : Int64 := 10000
 
 def HeadChecksConcluded : String := "concluded"
 
-/-- Go's `rerunDelivered`: the start of `t`'s step at `place` was delivered: the run of that step's role there of the
-highest entry stands, `s` no longer owes it, and no start of `t` waits for its agent at that place (a held start raises
-no entry, so the highest run is an earlier one). -/
+/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
+`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
+that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
+highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
+has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
 def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
   else
     let (run, ran) := entryRun s.runs t.id place step.role
     ran && run.given &&
-      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && o.entry == run.entry)
+      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
 
 /-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
 (`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the

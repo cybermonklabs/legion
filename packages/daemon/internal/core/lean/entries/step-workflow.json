@@ -88,6 +88,7 @@
       "Cores.Workflow.Faults.RoundEndedWaits",
       "Cores.Workflow.ResetRerun",
       "Cores.Workflow.Faults.ResetReruns",
+      "Cores.Workflow.Faults.SupersededRunDelivered",
       "Cores.Workflow.Faults.ResetWithdrawsHeld",
       "Cores.Workflow.Faults.RerunRunEnds",
       "Cores.Workflow.Faults.RoundMergedReturns",
@@ -193,6 +194,7 @@
       "Cores.Workflow.Witnesses.ClearedEntryReview",
       "Cores.Workflow.Faults.ClearedEntryMoves",
       "Cores.Workflow.Faults.RoundOnlyGate",
+      "Cores.Workflow.Faults.ReturnKeepsState",
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
@@ -6946,6 +6948,21 @@
       "test": "TestLean_Faults_ResetReruns_control_readAfterHeld_here"
     },
     {
+      "name": "Workflow.Faults.SupersededRunDelivered.copy_is",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "test": "TestLean_Faults_SupersededRunDelivered_copy_is"
+    },
+    {
+      "name": "Workflow.Faults.SupersededRunDelivered.fires",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "test": "TestLean_Faults_SupersededRunDelivered_fires"
+    },
+    {
+      "name": "Workflow.Faults.SupersededRunDelivered.control_here",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "test": "TestLean_Faults_SupersededRunDelivered_control_here"
+    },
+    {
       "name": "Workflow.Faults.ResetWithdrawsHeld.fires_episodeZero",
       "module": "Cores.Workflow.Faults.ResetWithdrawsHeld",
       "test": "TestLean_Faults_ResetWithdrawsHeld_fires_episodeZero"
@@ -8309,6 +8326,26 @@
       "name": "Workflow.Faults.RoundOnlyGate.control_here",
       "module": "Cores.Workflow.Faults.RoundOnlyGate",
       "test": "TestLean_Faults_RoundOnlyGate_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.fires",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_fires"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.refutes",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.control",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_control"
+    },
+    {
+      "name": "Workflow.Faults.ReturnKeepsState.control_here",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "test": "TestLean_Faults_ReturnKeepsState_control_here"
     },
     {
       "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
@@ -12377,6 +12414,16 @@
       "valid_test": "TestLean_Faults_RoundOnlyGate_control"
     },
     {
+      "id": "return-keeps-passed-state",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReturnKeepsState",
+      "refutes": "Workflow.Rows.returnWork_eq",
+      "witness": "Workflow.Faults.ReturnKeepsState.refutes",
+      "test": "TestLean_Faults_ReturnKeepsState_refutes",
+      "valid": "Workflow.Faults.ReturnKeepsState.control",
+      "valid_test": "TestLean_Faults_ReturnKeepsState_control"
+    },
+    {
       "id": "merged-passed-pull-request-moves",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.MergedStands",
@@ -12575,6 +12622,16 @@
       "test": "TestLean_Faults_ResetReruns_refutes_readAfterHeld",
       "valid": "Workflow.Faults.ResetReruns.control_readAfterHeld",
       "valid_test": "TestLean_Faults_ResetReruns_control_readAfterHeld"
+    },
+    {
+      "id": "superseded-run-reads-delivered",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SupersededRunDelivered",
+      "refutes": "Workflow.ResetRerun.ResetOwesUndelivered",
+      "witness": "Workflow.Faults.SupersededRunDelivered.refutes",
+      "test": "TestLean_Faults_SupersededRunDelivered_refutes",
+      "valid": "Workflow.Faults.SupersededRunDelivered.control",
+      "valid_test": "TestLean_Faults_SupersededRunDelivered_control"
     },
     {
       "id": "reset-withdraws-no-episode-start",

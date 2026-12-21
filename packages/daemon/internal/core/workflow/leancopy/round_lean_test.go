@@ -1137,6 +1137,33 @@ func TestLean_Faults_ResetReruns_control_readAfterHeld_here(t *testing.T) {
 	resetFaultReruns.Check(t, "Workflow.Faults.ResetReruns.control_readAfterHeld_here")
 }
 
+var faultsSupersededRunDelivered = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SupersededRunDelivered",
+	"Workflow.Faults.SupersededRunDelivered.copy_is",
+	"Workflow.Faults.SupersededRunDelivered.fires",
+	"Workflow.Faults.SupersededRunDelivered.refutes",
+	"Workflow.Faults.SupersededRunDelivered.control",
+	"Workflow.Faults.SupersededRunDelivered.control_here")
+
+func TestLean_Faults_SupersededRunDelivered_copy_is(t *testing.T) {
+	faultsSupersededRunDelivered.Check(t, "Workflow.Faults.SupersededRunDelivered.copy_is")
+}
+
+func TestLean_Faults_SupersededRunDelivered_fires(t *testing.T) {
+	faultsSupersededRunDelivered.Check(t, "Workflow.Faults.SupersededRunDelivered.fires")
+}
+
+func TestLean_Faults_SupersededRunDelivered_refutes(t *testing.T) {
+	faultsSupersededRunDelivered.Check(t, "Workflow.Faults.SupersededRunDelivered.refutes")
+}
+
+func TestLean_Faults_SupersededRunDelivered_control(t *testing.T) {
+	faultsSupersededRunDelivered.Check(t, "Workflow.Faults.SupersededRunDelivered.control")
+}
+
+func TestLean_Faults_SupersededRunDelivered_control_here(t *testing.T) {
+	faultsSupersededRunDelivered.Check(t, "Workflow.Faults.SupersededRunDelivered.control_here")
+}
+
 var resetFaultWithdrawsHeld = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ResetWithdrawsHeld",
 	"Workflow.Faults.ResetWithdrawsHeld.fires_episodeZero",
 	"Workflow.Faults.ResetWithdrawsHeld.refutes_episodeZero",

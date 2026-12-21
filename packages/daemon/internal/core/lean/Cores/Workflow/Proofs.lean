@@ -1199,16 +1199,18 @@ def reconciled (s : State) (at_ : Core.Time) : Stepping :=
       lastEffect := s.lastEffect + Int64.ofNat ms.length },
     effects := ms, «at» := at_ }
 
-/-- Clause 8's outcome: the return of a valid failed report (doc.go "To return"): `T`, its wait cleared (at a review its
-round cleared, INFRA-6532 spec R7 revised 2026-12-19: `roundTask`), returns to its place (`target`), its pass count
-raised, and the place entered moved back, from the taken step once `T` left its place for another (`LeavesFor`, LEGION
-2026-12-19 04:37:14Z); after the run's end, at a review, the round's wait on GitHub in the state the return leaves
-(`waitRead`, R3). -/
+/-- Clause 8's outcome: the return of a valid failed report (doc.go "To return"): `T`, its wait cleared and running (Go
+3b377c07: a passed task off main that a request for changes returns runs again; at a review its round cleared,
+INFRA-6532 spec R7 revised 2026-12-19: `roundTask`), returns to its place (`target`), its pass count raised, and the
+place entered moved back, from the taken step once `T` left its place for another (`LeavesFor`, LEGION 2026-12-19
+04:37:14Z); after the run's end, at a review, the round's wait on GitHub in the state the return leaves (`waitRead`,
+R3). Restated for Go 3b377c07 (old form: the entered task `{ T with wait := "", «at» := n, pass := T.pass + 1 }`). -/
 def Returns (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := roundTask s r
   let n := target s r
   let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s r s'
-  EntersFrom (LeavesFor (takenR s t r) T n) s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true
+  EntersFrom (LeavesFor (takenR s t r) T n) s t r s' effs
+    { T with wait := "", state := TaskRunning, «at» := n, pass := T.pass + 1 } true
     (returnReason s t r) tail
 
 /-- What every taken report does (rule 17): the key applied with its body, and `movedAt` the time. -/
@@ -2804,14 +2806,15 @@ theorem returnPlace_eq (t : Task) (rt : Int64) : returnPlace t rt = targetOf t r
 theorem LeavesFor_tasks (B : Stepping) (T : Task) (d : Int64) : (LeavesFor B T d).s.tasks = B.s.tasks := by
   unfold LeavesFor; split <;> rfl
 
-/-- A fail whose inputs return nothing returns the task, its wait cleared, to its place (doc.go "To return"), from the
-stepping it leaves its place in (`LeavesFor`). -/
+/-- A fail whose inputs return nothing returns the task, its wait cleared and running (Go 3b377c07), to its place
+(doc.go "To return"), from the stepping it leaves its place in (`LeavesFor`). Restated for Go 3b377c07 (old form: `T₂`
+without `state := TaskRunning`). -/
 theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
     (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
     let T := st.s.tasks.getD ti default
     let n' := targetOf T rt
-    let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
+    let T₂ := { T with wait := "", state := TaskRunning, «at» := n', pass := T.pass + 1 }
     returnWork st ti rt c reason n w =
       (emit (enter { LeavesFor st T n' with s.tasks := st.s.tasks.set ti T₂ } T₂ true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
@@ -4309,10 +4312,10 @@ theorem target_ne (hf : Failed s t r) : target s r ≠ 0 := by
   refine targetOf_ne _ (at_ne_zero_of_stepAt (stepAt_ok_of_standing (X := Case.stands s r) rfl ?_ ?_ ?_ ?_ ?_))
   all_goals rcases hf with ⟨h | h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> decide
 
-/-- The task a return puts at its target, its wait cleared and its pass count raised (at a review its round cleared,
-`roundTask`). -/
+/-- The task a return puts at its target, its wait cleared, running (Go 3b377c07) and its pass count raised (at a review
+its round cleared, `roundTask`). -/
 def returned (s : State) (r : Report) : Task :=
-  { roundTask s r with wait := "", «at» := target s r, pass := (roundTask s r).pass + 1 }
+  { roundTask s r with wait := "", state := TaskRunning, «at» := target s r, pass := (roundTask s r).pass + 1 }
 
 /-- `LeavesFor` is `B` itself, or `B` with `T` gone from its place, as the destination says. -/
 theorem leavesFor_cases (B : Stepping) (T : Task) (d : Int64) :
@@ -9099,7 +9102,8 @@ def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (reason : String) (s : Sta
   let T := B.s.tasks.getD i default
   let n := targetOf T rt
   let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s r s'
-  EntersFrom (LeavesFor B T n) s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true reason tail
+  EntersFrom (LeavesFor B T n) s t r s' effs { T with wait := "", state := TaskRunning, «at» := n, pass := T.pass + 1 }
+    true reason tail
 
 /-- On an attesting plan, a valid fail: a test or step fail, or a review round the reviewer rejects whose rejection of
 its inputs holds (`rejectedAttestation`). -/
@@ -9633,13 +9637,13 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
   rcases leavesFor_cases B T (targetOf T rt) with hB | hB
   · rw [hB]
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (T' := { T with wait := "", state := TaskRunning, «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt }) hB0
     unfold preSettle at he
     exact he
   · rw [hB]
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves B T.id T.«at»)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (T' := { T with wait := "", state := TaskRunning, «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt }) hB0
     unfold preSettle at he
     exact he

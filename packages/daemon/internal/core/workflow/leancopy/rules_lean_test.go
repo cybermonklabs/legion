@@ -2683,6 +2683,28 @@ func TestLean_Faults_RoundOnlyGate_control_here(t *testing.T) {
 	faultsRoundOnlyGate.Check(t, "Workflow.Faults.RoundOnlyGate.control_here")
 }
 
+var faultsReturnKeepsState = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReturnKeepsState",
+	"Workflow.Faults.ReturnKeepsState.fires",
+	"Workflow.Faults.ReturnKeepsState.refutes",
+	"Workflow.Faults.ReturnKeepsState.control",
+	"Workflow.Faults.ReturnKeepsState.control_here")
+
+func TestLean_Faults_ReturnKeepsState_fires(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.fires")
+}
+
+func TestLean_Faults_ReturnKeepsState_refutes(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.refutes")
+}
+
+func TestLean_Faults_ReturnKeepsState_control(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.control")
+}
+
+func TestLean_Faults_ReturnKeepsState_control_here(t *testing.T) {
+	faultsReturnKeepsState.Check(t, "Workflow.Faults.ReturnKeepsState.control_here")
+}
+
 var faultsNoPullRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.NoPullRefused",
 	"Workflow.Faults.NoPullRefused.facts",
 	"Workflow.Faults.NoPullRefused.controls",
