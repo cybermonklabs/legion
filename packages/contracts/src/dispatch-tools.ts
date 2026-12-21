@@ -3180,6 +3180,22 @@ export const dispatchToolSpecs = [
     },
   },
   {
+    name: "dispatch_ci_targets",
+    example: {
+      project: "ACME",
+      commit: "4086481cc79380029ef5fc9c399356917316a22e",
+      target: "//example:checks_test",
+    },
+    description:
+      "Read the stored CI reports for one Bazel target at a commit of a project's default repository. Prints JSON with the newest reports first.",
+    arguments: (z) => ({
+      project: z.string().describe("The project key, such as ACME."),
+      commit: z.string().describe("The tested commit, 40 lowercase hexadecimal characters."),
+      target: z.string().describe("The Bazel target label, such as //example:checks_test."),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_merge_bot_shadow",
     example: { repo: "cybermonklabs/legion", day: "2026-12-07" },
     description:

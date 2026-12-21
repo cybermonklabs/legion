@@ -24,6 +24,7 @@ go_library(
         "dispatch_tool_dispatch_artifact_rename_generated.go",
         "dispatch_tool_dispatch_artifact_restore_generated.go",
         "dispatch_tool_dispatch_ask_generated.go",
+        "dispatch_tool_dispatch_ci_targets_generated.go",
         "dispatch_tool_dispatch_claim_generated.go",
         "dispatch_tool_dispatch_comment_generated.go",
         "dispatch_tool_dispatch_constraint_generated.go",

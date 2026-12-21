@@ -24,3 +24,12 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":citarget"],
 )
+
+filegroup(
+    name = "report_request_fixtures",
+    srcs = [
+        "testdata/selection-report.json",
+        "testdata/target-report.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)

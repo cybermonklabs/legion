@@ -391,6 +391,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
+  "ci-targets": SESSION_COMMAND,
   "merge-bot-shadow": SESSION_COMMAND,
   "merge-bot-staging": SESSION_COMMAND,
   message: SESSION_COMMAND,

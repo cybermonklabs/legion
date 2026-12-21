@@ -222,6 +222,25 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 	})
 }
 
+// ActionsJob reads the job GitHub associates with a selection producer's check run.
+func (c *Reads) ActionsJob(ctx context.Context, reader *Repository, id int64) (githubapp.ActionsJob, error) {
+	token, err := reader.installationToken(ctx)
+	if err != nil {
+		return githubapp.ActionsJob{}, err
+	}
+	return reader.github.ActionsJobOfCheckRun(ctx, token, reader.owner, reader.name, id)
+}
+
+// ActionsPullRequestHead reads the head repository from the authenticated attempt, not the
+// token's repository claim, which names the base repository even for a fork.
+func (c *Reads) ActionsPullRequestHead(ctx context.Context, reader *Repository, run, attempt int64) (githubapp.ActionsPullRequestHead, error) {
+	token, err := reader.installationToken(ctx)
+	if err != nil {
+		return githubapp.ActionsPullRequestHead{}, err
+	}
+	return reader.github.ActionsRunPullRequestHead(ctx, token, reader.owner, reader.name, run, attempt)
+}
+
 // DefaultBranch is the name of the default branch of reader's repository: the process's answer
 // cached within this defaultBranchWindow, or GitHub's (githubapp.Client.DefaultBranch, whose 403
 // or 404 is githubapp.ErrRepositoryUnreadable, which the caller judges). Each answer is kept under

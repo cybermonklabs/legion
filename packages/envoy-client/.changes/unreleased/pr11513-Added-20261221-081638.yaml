@@ -1,0 +1,5 @@
+kind: Added
+body: Read stored Bazel target observations with dispatch ci-targets.
+time: 2026-12-21T08:16:38.601023579Z
+custom:
+    Issue: pr11513

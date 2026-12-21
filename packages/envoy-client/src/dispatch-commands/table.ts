@@ -50,6 +50,7 @@ import {
   relatedCommand,
   searchCommand,
 } from "./issues";
+import { ciTargetsCommand } from "./ci-targets";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
 import { nextIssueCommand } from "./next-issue";
@@ -232,6 +233,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_results: reading(resultsCommand),
   dispatch_deploy: acting(deployCommand),
   dispatch_deploys: acting(deploysCommand),
+  dispatch_ci_targets: onSession(ciTargetsCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
   // `content` is the text `dispatch artifact` stores as a Markdown document, and `path` names the

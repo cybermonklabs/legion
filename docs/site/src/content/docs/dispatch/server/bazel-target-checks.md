@@ -31,6 +31,19 @@ A target batch that observes a target otherwise than its invocation's stored rep
 Each stored report or overflow mark marks owed, in its own transaction, the check states of every open pull request whose head, or a former head, is that commit (`check_states_owe_pull_request`), so the check states settler derives that head again.
 The index `pull_request_former_heads_repo_head` serves that read of the former heads ([migration `20261221021156`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221021156_pull_request_former_heads_repo_head.up.sql)).
 
+## The report routes
+
+CI writes target observations to `POST /api/v2/projects/{key}/ci-targets` and a selection snapshot to `POST /api/v2/projects/{key}/ci-selections`.
+The job sends its GitHub Actions token as a bearer. Dispatch verifies the token, checks that the run is for the project's default repository, and reads the check run's identity from GitHub.
+A pull request run must target the default branch and its head must be in the same repository. Merge-group runs, scheduled runs and staging pushes under `refs/heads/automation/merge-bot/` report at the commit the token names.
+
+Only ci.yaml's `selection-report` job can relay a snapshot, and the snapshot must name the `targets` job of that same run and attempt at the same head.
+A write returns `201` with the report ID. A report that would go past the storage bound returns `400 CAP_EXCEEDED` and stores an overflow mark instead.
+
+`dispatch ci-targets --project ACME --commit 4086481cc79380029ef5fc9c399356917316a22e --target //example:checks_test` lists the stored reports as JSON without needing an existing check.
+It calls `GET /api/v2/projects/{key}/ci-targets?commit=<commit>&target=<label>` with the caller's normal project read credential.
+Each report shows its job, run, attempt, check run, unit, Bazel configuration, recording time and target observations. The newest report comes first; no matching report gives `{"reports":[]}`.
+
 ## The answer at one commit
 
 `citarget.DeriveAt` reads the rows stored at the one commit, and no other commit's.
