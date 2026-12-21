@@ -646,7 +646,6 @@ sh_binary(
     srcs = ["//bazel/go:gofmt-check.sh"],
     data = glob(["scripts/skill-scenarios/**/*.go"]) + [
         "//:bazel_pins",
-        "//:go_work",
     ],
 )
 

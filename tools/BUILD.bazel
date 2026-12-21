@@ -137,7 +137,6 @@ sh_binary(
     data = [
         ":gofmt_files",
         "//:bazel_pins",
-        "//:go_work",
     ],
 )
 
