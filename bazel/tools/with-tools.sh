@@ -125,6 +125,10 @@ fi
 # --test_env's variables) and its working directory, so the wrapped test runs as Bazel would run it.
 wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
 if [ -n "${LEGION_RACE_MEMORY:-}" ]; then
-  exec python3 -B "$(resolve "$LEGION_RACE_MEMORY")" "$wrapped" "$@"
+  # The runfile resolves into the checkout's bazel/tools, which no target declares and which python3
+  # would put first on sys.path. -I drops the script's directory, the user site and python3's
+  # reading of PYTHON* variables, and -S the site directories, so the sampler imports only the
+  # standard library; the test it runs still gets this whole environment.
+  exec python3 -I -S -B "$(resolve "$LEGION_RACE_MEMORY")" "$wrapped" "$@"
 fi
 exec "$wrapped" "$@"
