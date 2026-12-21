@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -605,28 +606,31 @@ func TestAQuietDaemonMessageNamesEveryCallerKindWithNoCalls(t *testing.T) {
 
 // The daemon's github_rate pass outlives serving: serve calls the stop startRateEvents returns only
 // once the API's drain and the workflow's loops are over, so a call counted after serving ended,
-// as a request the API drains makes, is in the none scope's last message. For 2 s after serving
-// ends no message says leaving; the stop then sends the leaving message, carrying the call.
+// as a request the API drains makes, is in the none scope's last message. The pass never watches
+// serve's context for its end (watchedContext), and no message says leaving before the stop; the
+// stop then sends the leaving message, carrying the call.
 func TestTheDaemonsRatePassStopsAfterServingNotWithIt(t *testing.T) {
 	t.Parallel()
 	conn, streams := rateNotifications(t)
 	counter := githubrate.NewCounter()
 	w := &workflowRuntime{rateEvents: newRateEvents(counter, nil, config.GitHubApps{}, "ACME", nil, quietLogger())}
 	w.conn.Store(conn)
-	serving, endServing := context.WithCancel(t.Context())
+	base, endServing := context.WithCancel(t.Context())
+	serving := &watchedContext{Context: base}
 	stop := w.startRateEvents(serving, func() time.Time { return time.Now().Add(stopBudget) })
 	endServing()
-	for ending := time.Now(); time.Since(ending) < 2*time.Second; time.Sleep(100 * time.Millisecond) {
-		for _, stored := range storedRates(t, streams) {
-			if stored.payload.Leaving {
-				t.Fatalf("%s's leaving message, seq %d, was stored once serving ended, before the stop: the pass stopped with serving, before the drain's calls",
-					stored.subject, stored.payload.Seq)
-			}
-		}
-	}
 	counter.Accumulator().Record(githubrate.Call{Installation: githubrate.None, Resource: githubrate.Core, Caller: githubrate.Other,
 		StatusClass: "2xx", Status: http.StatusOK})
+	for _, stored := range storedRates(t, streams) {
+		if stored.payload.Leaving {
+			t.Fatalf("%s's leaving message, seq %d, was stored once serving ended, before the stop: the pass stopped with serving, before the drain's calls",
+				stored.subject, stored.payload.Seq)
+		}
+	}
 	stop()
+	if serving.watched.Load() {
+		t.Fatal("the pass read serve's Done channel, so it ends with serving, before the drain's calls; it must run on a context serving's end does not cancel")
+	}
 	const noneSubject = "notifications.envoy.github_rate._none.legion-daemon"
 	none := onSubject(storedRates(t, streams), noneSubject)
 	if len(none) == 0 {
@@ -637,6 +641,20 @@ func TestTheDaemonsRatePassStopsAfterServingNotWithIt(t *testing.T) {
 		t.Fatalf("the none scope's last message is %+v (calls %v), want leaving true with the one call under %s counted after serving ended",
 			last, callsBy(last), githubrate.Other)
 	}
+}
+
+// watchedContext is serve's context as startRateEvents takes it, recording each read of its Done
+// channel. A context made to end with it reads that channel as it is made (context.WithCancel
+// registers with its parent), so a pass that ends with serving shows here at once, with no wait on
+// the real clock, while one made from context.WithoutCancel never reads it.
+type watchedContext struct {
+	context.Context
+	watched atomic.Bool
+}
+
+func (c *watchedContext) Done() <-chan struct{} {
+	c.watched.Store(true)
+	return c.Context.Done()
 }
 
 // A booted daemon stores its github_rate messages through its own workflow's wiring: the workflow
