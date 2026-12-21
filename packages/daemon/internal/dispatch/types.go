@@ -258,6 +258,9 @@ type StepWrite struct {
 	Result     *string    `json:"result,omitempty"`
 	ReturnedTo *int       `json:"returned_to,omitempty"`
 	Report     *string    `json:"report,omitempty"`
+	// PlanID alone identifies a known default plan with no document. Omit both when unknown.
+	PlanID       string        `json:"plan_id,omitempty"`
+	PlanDocument *PlanDocument `json:"plan_document,omitempty"`
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a

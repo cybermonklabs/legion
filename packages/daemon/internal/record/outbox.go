@@ -809,6 +809,9 @@ type OutboxRow struct {
 	CreatedAt  time.Time
 	LeaseToken string
 	LeaseUntil *time.Time
+	// StepPlan is stored outside Payload: releases that strictly decode the step_record JSON
+	// do not read this column and can still deliver the row.
+	StepPlan *StepPlan
 	// HeldByPause is the id of the project pause that held the row, and 0 for a row no pause
 	// held. The resume writes it, in its own transaction, on every row the pause it ends holds
 	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it:
@@ -834,11 +837,18 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
 	}
+	row := OutboxRow{Kind: payload.OutboxKind(), Issue: issue, NextAt: nextAt}
+	if step, ok := payload.(StepRecord); ok {
+		if row.StepPlan = step.takePlan(); row.StepPlan != nil {
+			payload = step
+		}
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
 	}
-	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
+	row.Payload = encoded
+	return row, nil
 }
 
 // DecodeOutboxPayload strictly decodes a row's typed payload.
@@ -1108,6 +1118,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
+		value.restorePlan(row.StepPlan)
 		payload = value
 	case OutboxKindPlanRecord:
 		value := PlanRecord{}

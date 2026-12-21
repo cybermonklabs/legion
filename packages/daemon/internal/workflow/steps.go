@@ -339,7 +339,10 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // start (markRunStartedAtRetro), and the retro's start is the retro's alone. agent is never empty:
 // the store refuses a run with no claim, and a merge GitHub made, which no agent runs, starts no
 // run and writes its record whole (recordMadeMerge).
-func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry, pull taskPull) error {
+// provenance is the starting scope's plan or the kept plan of a run restarted without a scope.
+func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token,
+	entry record.RunEntry, pull taskPull, provenance record.StepPlan,
+) error {
 	issue := s.issue
 	if err := e.settleStart(ctx, tx, issue.Key, s.taskID.String(), step.place.TaskPlace(), entry.Entry, string(step.role)); err != nil {
 		return err
@@ -369,6 +372,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
 		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
+			write.PlanID, write.PlanDocument = provenance.PlanID, provenance.PlanDocument
 			write.StartedAt = new(now)
 			if head != "" {
 				write.StartCommit = new(head)
@@ -429,8 +433,8 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // now, end's fields, the commit it ends at — the one end names (a review decision's head, else the
 // ending completion's commit), else the head of the pull request the run names (runHead), none
 // where it names none — and the session and the model of one read of the run's claim now, the only
-// write that names either (startStep). It also carries the role profile, set model and answers
-// of the run's own launches (writeCounts).
+// write that names either (startStep). It carries plan provenance only from the kept start, and
+// the role profile, set model and answers of the run's own launches (writeCounts).
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
 	if endCommit == "" {
@@ -445,6 +449,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 		return false, err
 	}
 	write := identity(ended)
+	write.PlanID, write.PlanDocument = ended.Kept.PlanID, ended.Kept.PlanDocument
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)
 	}
@@ -699,7 +704,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 				return err
 			}
 		}
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head)
+		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, head, head, s.stepPlan())
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -707,7 +712,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 			return err
 		}
 	}
-	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
+	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull, s.stepPlan())
 }
 
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
@@ -722,7 +727,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 // opened name a merge's commits; and so does the boot for such a merge the release before left in
 // merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
 func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
-	startCommit, endCommit string,
+	startCommit, endCommit string, provenance record.StepPlan,
 ) error {
 	starts := int64(1)
 	if ran {
@@ -733,6 +738,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	start := stepWrite(issue, drawn, step.place, step.role, step.typ, "", starts)
+	start.PlanID, start.PlanDocument = provenance.PlanID, provenance.PlanDocument
 	start.StartedAt = new(e.now().Truncate(time.Microsecond))
 	end := start
 	end.EndedAt, end.Result = new(e.now()), new(string(ResultPassed))
@@ -770,7 +776,8 @@ func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", head)
+	// The boot can recover the merge, but not the exact plan at its original start.
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran, "", head, record.StepPlan{})
 }
 
 // stepClaim is the claim token of role on key, in issue's project.
@@ -1059,7 +1066,8 @@ func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue
 	// A retro can outlive the plan's standing. The run supplies its own typed task identity.
 	s := TaskScope{issue: issue, taskID: run.Ref.Task(), run: run.Ref}
 	step := runStanding(run)
-	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull)); err != nil {
+	provenance := record.StepPlan{PlanID: run.Kept.PlanID, PlanDocument: run.Kept.PlanDocument}
+	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull), provenance); err != nil {
 		return record.StepRef{}, err
 	}
 	return s.run, nil

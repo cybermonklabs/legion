@@ -323,7 +323,8 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The run keeps the
 	// entry this start raised (record.RunEntry), the one record of it.
-	if err := e.startStep(ctx, tx, s, step, token, record.RunEntry{Entry: entry, Task: sent, Given: work, GivenPull: pull.snapshot(), From: from, MovedBack: movedBack}, pull); err != nil {
+	entryOfRun := record.RunEntry{Entry: entry, Task: sent, Given: work, GivenPull: pull.snapshot(), From: from, MovedBack: movedBack}
+	if err := e.startStep(ctx, tx, s, step, token, entryOfRun, pull, s.stepPlan()); err != nil {
 		return 0, "", err
 	}
 	if token != before && e.cfg.PublishRoleHolders != nil {

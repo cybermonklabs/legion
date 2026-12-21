@@ -3,6 +3,7 @@
 package record
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -134,6 +135,79 @@ func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStepPlanStaysOutsideTheLegacyOutboxPayload(t *testing.T) {
+	type legacyStep struct {
+		ID         string    `json:"id"`
+		Task       string    `json:"task"`
+		Step       int       `json:"step"`
+		Kind       string    `json:"kind"`
+		Role       string    `json:"role"`
+		Type       string    `json:"type"`
+		Agent      string    `json:"agent"`
+		Generation uint64    `json:"generation"`
+		StartedAt  time.Time `json:"started_at"`
+	}
+	decodeLegacy := func(payload []byte) (legacyStep, error) {
+		var step legacyStep
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.DisallowUnknownFields()
+		err := decoder.Decode(&step)
+		return step, err
+	}
+	// The previous release selected payload without step_plan and refused unknown keys.
+	// Prove that the decoder rejects the field that must stay out of the payload.
+	if _, err := decodeLegacy([]byte(`{"plan_id":"7fd5bf7c-f556-5d89-93a5-0c70ea1594ba"}`)); err == nil {
+		t.Fatal("the legacy decoder accepted plan_id")
+	}
+	started := time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
+	legacy := legacyStep{stepRecordID, "a", 1, "step", "implementer", "implementation", "legion-leg-leg-1-implementer", 1, started}
+	olderPayload, err := json.Marshal(legacy)
+	must(t, err)
+	step := StepRecord{ID: legacy.ID, Task: legacy.Task, Step: legacy.Step, Kind: legacy.Kind, Role: legacy.Role,
+		Type: legacy.Type, Agent: legacy.Agent, Generation: legacy.Generation, StartedAt: &started,
+		PlanID:       "7fd5bf7c-f556-5d89-93a5-0c70ea1594ba",
+		PlanDocument: &PlanDocument{ArtifactID: "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 3}}
+	row, err := NewOutboxRow("LEG-1", step, started)
+	must(t, err)
+	st := migratedStore(t)
+	ctx := t.Context()
+	inTx(t, st, func(tx pgx.Tx) {
+		records := NewStore()
+		id, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		var payload []byte
+		must(t, tx.QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload))
+		if got, err := decodeLegacy(payload); err != nil || got != legacy {
+			t.Fatalf("legacy decode of the stored payload = %+v, %v; want %+v", got, err, legacy)
+		}
+		// Use the old INSERT's column list, which has no step_plan.
+		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('step_record', 'LEG-1', $1, 0, $2, '')`, olderPayload, started)
+		must(t, err)
+		rows, err := records.DueRows(ctx, tx, "LEG", "LEG-1", []OutboxKind{OutboxKindStepRecord}, started)
+		must(t, err)
+		if len(rows) != 2 || rows[0].ID != id {
+			t.Fatalf("due rows = %+v, want new row %d followed by the legacy row", rows, id)
+		}
+		for i, want := range []StepRecord{step, {
+			ID: legacy.ID, Task: legacy.Task, Step: legacy.Step, Kind: legacy.Kind, Role: legacy.Role, Type: legacy.Type,
+			Agent: legacy.Agent, Generation: legacy.Generation, StartedAt: &started,
+		}} {
+			got, err := DecodeOutboxPayload(rows[i])
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("decode row %d = %+v, %v; want %+v", i, got, err, want)
+			}
+		}
+		claimed, ok, err := records.ClaimRow(ctx, tx, id, started, time.Minute)
+		if err != nil || !ok {
+			t.Fatalf("claim row %d: claimed = %t, %v", id, ok, err)
+		}
+		if got, err := DecodeOutboxPayload(claimed); err != nil || !reflect.DeepEqual(got, step) {
+			t.Errorf("decode claimed row %d = %+v, %v; want %+v", id, got, err, step)
+		}
+	})
 }
 
 // stepRecordFields is a record with each pointer read through, nil written as <absent>, so two

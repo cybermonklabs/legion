@@ -78,6 +78,11 @@ func TestAnIssueWithNoPlanStoresTheDefaultSteps(t *testing.T) {
 		if planners := roleStartsOf(t, pool, root.Key, claim.RolePlanner); len(planners) != 1 {
 			t.Fatalf("the planner's starts = %+v, want one", planners)
 		}
+		plans := planWrites(t, pool, root.Key)
+		start, _ := runOf(stepWrites(t, pool, root.Key), record.PlaceStep, 1)
+		if len(plans) != 1 || start.PlanID == "" || start.PlanID != plans[0].ID || start.PlanDocument != nil {
+			t.Fatalf("default step start = %+v, queued plans = %+v; want the queued plan's ID and no document on the start", start, plans)
+		}
 	})
 
 	t.Run("default_steps implementer reviewer starts implementing, and no planner", func(t *testing.T) {
@@ -152,6 +157,26 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 		}
 		if implementers := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(implementers) != 1 || implementers[0].Phase != phase.Implementing {
 			t.Fatalf("the implementer's starts = %+v, want one, of implementing", implementers)
+		}
+		// Both writes are still queued locally: the start cannot learn its identity from Dispatch.
+		plans := planWrites(t, pool, root.Key)
+		start, _ := runOf(stepWrites(t, pool, root.Key), record.PlaceStep, 1)
+		want := record.PlanDocument{ArtifactID: planArtifact, Version: 1}
+		if len(plans) != 1 || start.PlanID == "" || start.PlanID != plans[0].ID || start.PlanDocument == nil || *start.PlanDocument != want {
+			t.Fatalf("first step start = %+v, queued plans = %+v; want the queued plan's ID and document %+v on the start", start, plans, want)
+		}
+		kept := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Kept
+		if kept.ID != start.ID || kept.PlanID != start.PlanID || kept.PlanDocument == nil || *kept.PlanDocument != want {
+			t.Fatalf("kept start = %+v; want the same run and plan as the queued start %+v", kept, start)
+		}
+		// The historical roll-forward migration can copy this JSON into a legacy outbox row.
+		var leaked bool
+		if err := pool.QueryRow(t.Context(), `select record ? 'plan_id' or record ? 'plan_document'
+			from step_starts where issue = $1 and record->>'id' = $2`, root.Key, start.ID).Scan(&leaked); err != nil {
+			t.Fatal(err)
+		}
+		if leaked {
+			t.Fatal("the kept start's legacy JSON contains plan provenance")
 		}
 	})
 

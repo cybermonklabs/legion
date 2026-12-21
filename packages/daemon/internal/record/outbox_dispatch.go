@@ -185,6 +185,10 @@ type StepRecord struct {
 	Result     *string       `json:"result,omitempty"`
 	ReturnedTo *int          `json:"returned_to,omitempty"`
 	Report     *string       `json:"report,omitempty"`
+	// PlanID and PlanDocument name the plan the run started on. Both are stored separately from
+	// the kept start and the queued payload JSON so older daemons can still read either.
+	PlanID       string        `json:"plan_id,omitempty"`
+	PlanDocument *PlanDocument `json:"plan_document,omitempty"`
 	// StartCommit and EndCommit are the commits the run of the step started and ended at. Each is
 	// nil where the write does not name it. The release before decodes strictly, so the way back
 	// of 20261208143936_step_commits takes the two off each queued record.
@@ -234,6 +238,29 @@ type StepExperiment struct {
 }
 
 func (StepRecord) OutboxKind() OutboxKind { return OutboxKindStepRecord }
+
+// StepPlan is a run's optional plan identity, stored in the step_plan columns of step_starts
+// and outbox. A known default plan without a document has an ID alone; unknown provenance is nil.
+type StepPlan struct {
+	PlanID       string        `json:"plan_id"`
+	PlanDocument *PlanDocument `json:"plan_document,omitempty"`
+}
+
+// takePlan separates provenance from the JSON used by both the kept start and the outbox.
+func (r *StepRecord) takePlan() *StepPlan {
+	if r.PlanID == "" && r.PlanDocument == nil {
+		return nil
+	}
+	plan := &StepPlan{PlanID: r.PlanID, PlanDocument: r.PlanDocument}
+	r.PlanID, r.PlanDocument = "", nil
+	return plan
+}
+
+func (r *StepRecord) restorePlan(plan *StepPlan) {
+	if plan != nil {
+		r.PlanID, r.PlanDocument = plan.PlanID, plan.PlanDocument
+	}
+}
 
 // PlanRecord is the plan one run of an issue carries out, written onto Dispatch (PUT
 // /api/v1/issues/{key}/plans/{id}) when the run's work starts and again at each later version of

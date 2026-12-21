@@ -215,6 +215,19 @@ func heldAsWritten(written record.Issue) bool {
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
 
+// stepPlan names the plan this scope walks, not a plan re-read when the step write is sent.
+func (s *TaskScope) stepPlan() record.StepPlan {
+	version := &s.walk.Version
+	if !s.walk.Stored || version.Issue != s.issue.Key || version.Generation != s.issue.Generation {
+		return record.StepPlan{}
+	}
+	p := record.StepPlan{PlanID: PlanID(s.issue.Key, s.issue.Generation)}
+	if version.ArtifactID != "" && version.Version > 0 {
+		p.PlanDocument = &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
+	}
+	return p
+}
+
 // heldSummary is what a held notice of s's task says of the step it holds, so its owner reads which
 // of its tasks is held: `task <id>, step <i>`, or the task's retro or its merge, for every run with
 // plan rows, whatever the plan's count of tasks, and "" for a run with none, which has no task to

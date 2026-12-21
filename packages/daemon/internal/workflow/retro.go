@@ -250,13 +250,17 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		return nil
 	}
 	var rs TaskScope
+	var provenance record.StepPlan
 	if plan.handsTask() {
 		stood := retroStood(issue, plan.run)
 		var err error
 		if rs, err = e.retroScope(ctx, tx, stood); err != nil {
 			return err
 		}
-		if plan.kind == retroCloseOwed && !rs.walk.Stored {
+		if plan.kind == retroCloseOwed && rs.walk.Stored {
+			provenance = rs.stepPlan()
+		} else if plan.kind == retroCloseOwed {
+			// This default walk lets the retro start; it is not evidence of the run's plan.
 			if err := e.takeFirstPlan(ctx, tx, stood, nil, nil); err != nil {
 				return err
 			}
@@ -265,7 +269,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			}
 		}
 	}
-	return e.openRetroOn(ctx, tx, issue, plan, rs, pr)
+	return e.openRetroOn(ctx, tx, issue, plan, rs, pr, provenance)
 }
 
 // openRetroOn opens the retro plan names on issue's run, on rs, the scope of that run's retro
@@ -279,7 +283,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 // the bound ends it should nobody report it (retroBoundEnded). A retro owed or queued is handed its
 // task (handRetroTask). A running retro gets no task: its turn goes on, and its completion is taken
 // on its entry.
-func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
+func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest, provenance record.StepPlan) error {
 	w := rs.walk
 	retroStart := plan.retroStart
 	if plan.kind == retroCloseOwed {
@@ -297,7 +301,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			}
 		}
 		pr = pull.row
-		if err := e.startStep(ctx, tx, &rs, step, plan.agent, record.RunEntry{}, pull); err != nil {
+		if err := e.startStep(ctx, tx, &rs, step, plan.agent, record.RunEntry{}, pull, provenance); err != nil {
 			return err
 		}
 		// The step's start marked the run's retro started at the moment the step row holds
@@ -449,7 +453,7 @@ func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScop
 	// the task's retro place (Walk.PlaceOf), as retroScope reads it at a close.
 	rs := s
 	rs.issue = retroStood(issue, issue.Generation)
-	return e.openRetroOn(ctx, tx, issue, plan, rs, pr)
+	return e.openRetroOn(ctx, tx, issue, plan, rs, pr, rs.stepPlan())
 }
 
 // taskPullRequest is the row of the pull request of issue's task that merges, nil for none, where

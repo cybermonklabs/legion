@@ -316,6 +316,9 @@ func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	if len(ends) != 1 || ends[0].ID != id || ends[0].Agent != agent {
 		t.Fatalf("the retro's completion wrote the retro ends %+v, want one, of the run counted 0 (%s) under the implementer's agent %s", ends, id, agent)
 	}
+	if ends[0].PlanID != "" || ends[0].PlanDocument != nil {
+		t.Fatalf("the retro reconstructed at boot has %+v; want no provenance for its unknown start", ends[0])
+	}
 	want := record.StepRecord{ID: id, Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "", Agent: agent, Generation: 1,
 		PlanRating: &record.PlanRating{Rating: 3, Reason: "The plan split the work where the review could see it."}}
 	if len(rated) != 1 || !reflect.DeepEqual(rated[0], want) {

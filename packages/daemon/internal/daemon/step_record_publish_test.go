@@ -594,15 +594,15 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 // of the daemon's. A field added to both types and left out of the copy compiles and drops that
 // field from every write. So the record's fields but its rating, its commits and its experiment
 // are held to the step write's, each under the same JSON name, and each of the same type but the
-// answers, which are of their mirror's type. Three are held to a mirror the copy converts to, each
-// struct of the same fields of the same types under the same JSON names:
+// answers and plan document, which are of their mirror's type. Four are held to a mirror the
+// copy converts to, each struct of the same fields of the same types under the same JSON names:
 // the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its rating
 // (record.PlanRating) to the rating route's own argument (dispatch.PlanRating,
-// Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
-// (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
-// stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
-// write either: they go to Dispatch on a route of their own. The fixtures are the writes
-// production makes, to a value in every field between them, which a new field must get in the
+// Client.PutStepRating), its experiment (record.StepExperiment) to the experiment route's
+// (dispatch.StepExperiment, Client.PutStepExperiment), and its plan document to dispatch.PlanDocument.
+// A field added to only one type fails here or stops the build. The record's two commits
+// (StartCommit, EndCommit) go to a route of their own. The fixtures are the writes production
+// makes, to a value in every field between them, which a new field must get in the
 // write that carries it: the end of a step carries every field but the rating, and the retro's
 // rating (workflow's rateRetro) carries the step's identity and the rating. A third fixture is the
 // end of a step with no call, whose empty list of answers must reach the write as an empty list,
@@ -625,12 +625,13 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
 			len(recordFields), writeType.NumField())
 	}
-	// The record's answers reach the write as dispatch's mirror of them, which the copy converts.
 	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
+	documentType, writeDocumentType := reflect.TypeFor[*record.PlanDocument](), reflect.TypeFor[*dispatch.PlanDocument]()
 	for i := range writeType.NumField() {
 		field := writeType.Field(i)
 		mirror, ok := recordFields[field.Name]
-		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType)
+		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType ||
+			mirror.Type == documentType && field.Type == writeDocumentType)
 		if !sameType || mirror.Tag.Get("json") != field.Tag.Get("json") {
 			t.Errorf("dispatch.StepWrite's %s is %s %q; record.StepRecord's is %s %q (present: %t)", field.Name,
 				field.Type, field.Tag.Get("json"), mirror.Type, mirror.Tag.Get("json"), ok)
@@ -640,6 +641,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		{reflect.TypeFor[record.ModelCalls](), reflect.TypeFor[dispatch.ModelCalls]()},
 		{reflect.TypeFor[record.PlanRating](), reflect.TypeFor[dispatch.PlanRating]()},
 		{reflect.TypeFor[record.StepExperiment](), reflect.TypeFor[dispatch.StepExperiment]()},
+		{reflect.TypeFor[record.PlanDocument](), reflect.TypeFor[dispatch.PlanDocument]()},
 	} {
 		if mirrored.record.NumField() != mirrored.write.NumField() {
 			t.Errorf("%s has %d fields, %s %d", mirrored.record, mirrored.record.NumField(), mirrored.write, mirrored.write.NumField())
@@ -656,6 +658,8 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	// The end of a step with no call states an empty list of answers, which Dispatch keeps apart
 	// from not knowing them: the write must carry the empty list, never nil.
 	end, noCall, rating := stepRecordOf(), stepRecordOf(), ratingRecordOf()
+	end.PlanID = "7fd5bf7c-f556-5d89-93a5-0c70ea1594ba"
+	end.PlanDocument = &record.PlanDocument{ArtifactID: "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 3}
 	noCall.Answers = &[]record.ModelCalls{}
 	end.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	noCall.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
@@ -720,8 +724,11 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 				for i := range writeType.NumField() {
 					field := writeType.Field(i)
 					got, want := written.Field(i), value.FieldByName(field.Name)
-					if field.Name == "Answers" {
+					switch field.Name {
+					case "Answers":
 						want = reflect.ValueOf(dispatchAnswersOf(rec.Answers))
+					case "PlanDocument":
+						want = reflect.ValueOf((*dispatch.PlanDocument)(rec.PlanDocument))
 					}
 					if !reflect.DeepEqual(got.Interface(), want.Interface()) {
 						t.Errorf("the write to %s has %s = %v, want the record's %v", sent.route, field.Name, shown(got), shown(want))
@@ -735,6 +742,71 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 				}
 			}
 		})
+	}
+	t.Run("the wire distinguishes a document, a known default and an older row", assertStepPlanPUT)
+}
+
+func assertStepPlanPUT(t *testing.T) {
+	const planID = "7fd5bf7c-f556-5d89-93a5-0c70ea1594ba"
+	const artifactID = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
+	const started = "2026-11-16T23:00:00Z"
+	route := "/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID
+	requests := make(chan map[string]json.RawMessage, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPut || req.URL.Path != route {
+			t.Errorf("request = %s %s, want only PUT %s", req.Method, req.URL.Path, route)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Errorf("decode the PUT body: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests <- body
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	runner := &outbox{dispatch: dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil)), log: quietLogger(), now: time.Now}
+	const legacy = `{"id":"` + stepRecordID + `","task":"a","step":1,"kind":"step","role":"implementer","type":"implementation",` +
+		`"agent":"legion-legion-legion-1-implementer","generation":1,"started_at":"` + started + `"}`
+	at, err := time.Parse(time.RFC3339, started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := record.StepRecord{ID: stepRecordID, Task: "a", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
+		Agent: "legion-legion-legion-1-implementer", Generation: 1, StartedAt: &at, PlanID: planID}
+	withDocument := step
+	withDocument.PlanDocument = &record.PlanDocument{ArtifactID: artifactID, Version: 3}
+	for _, tc := range []struct {
+		row  record.OutboxRow
+		plan map[string]string
+	}{
+		{mustOutboxRow(t, stepIssue, withDocument, at), map[string]string{
+			"plan_id": `"` + planID + `"`, "plan_document": `{"artifact_id":"` + artifactID + `","version":3}`}},
+		{mustOutboxRow(t, stepIssue, step, at), map[string]string{"plan_id": `"` + planID + `"`}},
+		{record.OutboxRow{Kind: record.OutboxKindStepRecord, Issue: stepIssue, Payload: json.RawMessage(legacy)}, nil},
+	} {
+		if err := runner.run(t.Context(), tc.row); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case body := <-requests:
+			want := map[string]string{"task": `"a"`, "step": "1", "kind": `"step"`, "role": `"implementer"`, "type": `"implementation"`,
+				"agent": `"legion-legion-legion-1-implementer"`, "generation": "1", "started_at": `"` + started + `"`,
+				"actor": `{"kind":"session","id":"legion-daemon:LEGION"}`}
+			maps.Copy(want, tc.plan)
+			got := make(map[string]string, len(body))
+			for key, value := range body {
+				got[key] = string(value)
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("PUT body = %v, want %v", got, want)
+			}
+		default:
+			t.Fatal("the outbox did not send its step PUT")
+		}
 	}
 }
 

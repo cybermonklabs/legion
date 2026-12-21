@@ -201,13 +201,25 @@ func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger 
 // stepWrites is every step record row issue's outbox holds, in the order they were written.
 func stepWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StepRecord {
 	t.Helper()
+	rows, err := pool.Query(t.Context(), `select id, payload, step_plan from outbox where issue = $1 and kind = $2 order by id`, issue, record.OutboxKindStepRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
 	var got []record.StepRecord
-	for _, row := range issueOutboxOf(t, pool, issue, string(record.OutboxKindStepRecord)) {
-		var write record.StepRecord
-		if err := json.Unmarshal(row.payload, &write); err != nil {
+	for rows.Next() {
+		row := record.OutboxRow{Kind: record.OutboxKindStepRecord, Issue: issue}
+		if err := rows.Scan(&row.ID, &row.Payload, &row.StepPlan); err != nil {
+			t.Fatal(err)
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
 			t.Fatalf("decode a step record row of %s: %v", issue, err)
 		}
-		got = append(got, write)
+		got = append(got, payload.(record.StepRecord))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return got
 }
@@ -810,6 +822,10 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 		// merge (stepClock less 48 hours), since no merger started for this one.
 		if end.ID != start.ID || end.Agent != "" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
 			t.Fatalf("the merge's end = %+v, want the start's id %s, no agent and the start's moment %v", end, start.ID, start.StartedAt)
+		}
+		planID := PlanID("LEGION-208", 1)
+		if start.PlanID != planID || end.PlanID != planID || start.PlanDocument != nil || end.PlanDocument != nil {
+			t.Fatalf("merge start and end = %+v and %+v; want both to name the default plan %s with no document", start, end, planID)
 		}
 		if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
 			t.Fatalf("LEGION-208 stands at %s, want verifying: its close waits for its checks", got)

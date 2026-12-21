@@ -106,6 +106,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 				drawnRead = true
 			}
 			place := step.place.TaskPlace()
+			// A reconstructed start has no saved plan provenance. Do not give it the plan in force at boot.
 			first, err := e.store.OpenUncountedStep(ctx, tx, s.taskID, place, record.RunStart{Claim: agent,
 				StartedAt: startedAt, Record: func(ref record.StepRef) record.StepRecord {
 					write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())

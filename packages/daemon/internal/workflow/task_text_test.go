@@ -885,6 +885,24 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	if sent := WithTaskText(started.Entry.Task, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
 		t.Fatalf("the send's rewrite of the implementer's stored start task = %q, want version 2's text and not version 1's", sent)
 	}
+
+	// Starting the same step again for a role-profile split has no current plan scope. It keeps
+	// the old run's provenance, even though a different version is now in force.
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := engine.startAgainAt(ctx, tx, *kept.issue, started, StepEnd{Result: ResultStopped})
+		return err
+	})
+	runs := writesAt(stepWrites(t, pool, key), record.PlaceStep, 1)
+	if len(runs) != 3 || !isStart(runs[0]) || !isEnd(runs[1]) || !isStart(runs[2]) || runs[0].ID != runs[1].ID || runs[0].ID == runs[2].ID {
+		t.Fatalf("step 1 writes after the split = %+v, want the first run's start and end and a new start", runs)
+	}
+	wantPlan := PlanID(key, gen)
+	wantDocument := record.PlanDocument{ArtifactID: planArtifact, Version: 1}
+	for _, write := range runs {
+		if write.PlanID != wantPlan || write.PlanDocument == nil || *write.PlanDocument != wantDocument {
+			t.Errorf("run write %+v, want plan %s, document %+v from the original start", write, wantPlan, wantDocument)
+		}
+	}
 }
 
 // Check c-text-parent, its table test. A start task the daemon sends ends with the owner's part
