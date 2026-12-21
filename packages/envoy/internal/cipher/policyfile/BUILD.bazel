@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "policyfile",
+    srcs = ["policyfile.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/policyfile",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/policyrev",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "policyfile_test",
+    srcs = ["policyfile_test.go"],
+    embed = [":policyfile"],
+)
