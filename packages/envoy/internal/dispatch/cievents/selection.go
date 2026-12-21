@@ -80,9 +80,19 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		}
 		return input, writtenOnly
 	}
-	apps := make(map[int64]int64, len(h.Suites))
+	// The App of each suite the record can name: its row's, and, for a suite the record holds no row
+	// of, the App of the runs that name it, since a check suite is of one App. A suite of neither
+	// has no App here, and its gap touches every name, because nothing says what it could hide.
+	apps := make(map[int64]int64, len(h.Suites)+len(h.Runs))
+	for _, run := range h.Runs {
+		if run.CheckSuiteID != 0 && run.AppID != 0 {
+			apps[run.CheckSuiteID] = run.AppID
+		}
+	}
 	for _, suite := range h.Suites {
-		apps[suite.ID] = suite.AppID
+		if suite.AppID != 0 {
+			apps[suite.ID] = suite.AppID
+		}
 	}
 	input.Unread = func(name string, app int64) (string, bool) {
 		for _, gap := range read.Touching(name) {

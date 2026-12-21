@@ -217,6 +217,22 @@ func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
 	if reason, touched := none.Unread("lint", actions); !touched || !strings.Contains(reason, "7009") {
 		t.Errorf("lint reads touched %t for %q beside a gap of the unknown suite 7009; want it unread", touched, reason)
 	}
+	// A suite the record holds no row of still has the App of the runs that name it: a delivery of a
+	// run alone leaves such a suite, and its gap hides only names of that App.
+	named := Head{Known: true,
+		Runs: []cievidence.CheckRun{
+			{ID: 41, AppID: actions, Name: "lint", Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 7005},
+			{ID: 42, AppID: reviewer, Name: "review", Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 7006},
+		},
+		Missing: []Gap{{SuiteID: 7005, Reason: GapSuiteRunning}},
+	}
+	byRuns, _ := SelectionInput(named, DispatchChecks{})
+	if reason, touched := byRuns.Unread("deploy", reviewer); touched {
+		t.Errorf("a name of App %d reads touched by suite 7005, whose runs are App %d's, for %q; want it decided", reviewer, actions, reason)
+	}
+	if reason, touched := byRuns.Unread("deploy", actions); !touched || !strings.Contains(reason, "7005") {
+		t.Errorf("a GitHub Actions name reads touched %t for %q beside suite 7005, whose runs are its App's; want it unread", touched, reason)
+	}
 	if answer := cichecks.Select(input, []string{"lint"})["lint"]; answer.Case != cichecks.CaseAbsent {
 		t.Errorf("the selection reads lint %q (%s) beside the queued suite of App %d; want %q", answer.Case, answer.Detail, reviewer, cichecks.CaseAbsent)
 	}
