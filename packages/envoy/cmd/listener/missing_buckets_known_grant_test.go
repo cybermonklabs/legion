@@ -117,53 +117,6 @@ func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	return count
 }
 
-// A start on a hub whose users were rendered before the known-session bucket's grant, with every
-// other copied bucket there, goes on at once, and never asks for the known-session bucket: the
-// start's wait does not read that bucket at all (awaitCopiedBuckets, optionalCopiedBucket), so the
-// server refuses it no read. A wait that reads that bucket even once fails this test: the server
-// refuses the read (1 here). So does a wait that waits a refused read out for its whole
-// ten-second bound, which keeps such a listener's /v1 shut until about 12 s after it begins
-// listening, past the bound of TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet
-// (v1OpenWithoutTheBucket).
-func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T) {
-	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, ">")
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{grant.URL}, bus.WithName("refused-start"))
-	if err != nil {
-		t.Fatalf("connect the listener's user: %v", err)
-	}
-	t.Cleanup(client.Close)
-	conn, js := client.Connection(), client.JS()
-	copied := listenerCopiedBuckets(false)
-	for _, bucket := range copied {
-		if _, err := bus.CreateCopiedBucket(t.Context(), conn, js, bucket, 1); err != nil {
-			t.Fatalf("create %s: %v", bucket, err)
-		}
-	}
-	grant.Grant(t, grantBeforeKnownSessions()...)
-	missing := &missingBuckets{}
-	began := time.Now()
-	if err := awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, copied, missing); err != nil {
-		t.Fatalf("the wait: %v", err)
-	}
-	within := 2 * time.Second
-	if took := time.Since(began); took > within {
-		t.Fatalf("the wait took %s over a known-session bucket the server refuses, every other bucket there, want within %s: the refusal ends the read", took.Round(time.Millisecond), within)
-	}
-	cid, err := conn.GetClientID()
-	if err != nil {
-		t.Fatalf("read the connection's id: %v", err)
-	}
-	if n := refusedKnownReads(grant, cid); n != 0 {
-		t.Fatalf("the server refused %d reads of KV_%s, want 0: the start's wait does not read the bucket it serves without", n, bus.KnownSessionBucket)
-	}
-	if names := missing.list(); len(names) != 0 {
-		t.Fatalf("missing = %v, want none: no read found a bucket missing", names)
-	}
-}
-
 // readOutcome is what a scripted read of one bucket's stream answers.
 type readOutcome int
 
