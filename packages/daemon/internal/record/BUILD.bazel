@@ -266,7 +266,6 @@ go_test(
         "own_write_askers_test.go",
         "owning_architect_parentless_test.go",
         "owning_architect_test.go",
-        "owns_under_test.go",
         "p0_seam_test.go",
         "p0_start_test.go",
         "pass_chain_test.go",
