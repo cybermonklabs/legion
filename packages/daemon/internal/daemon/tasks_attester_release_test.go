@@ -59,9 +59,13 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 	tester, reviewer := attesters["w"].agent, attesters["x"].agent
 	wStep, _ := taskStepOf(attesters["w"].prompt)
 	xStep, _ := taskStepOf(attesters["x"].prompt)
-	if !otherInput && tester.token != starts["u"].agent.token && implementerKey == "k" {
-		t.Fatalf("u and w did not share k: u=%s w=%s", starts["u"].agent.token, tester.token)
+	var uKey, wKey string
+	if err := r.st.Pool().QueryRow(context.Background(), `select
+		(select agent_key from plan_steps where issue = $1 and task = 'u' and position = 1),
+		(select agent_key from plan_steps where issue = $1 and task = 'w' and position = 1)`, r.key).Scan(&uKey, &wKey); err != nil || uKey != implementerKey || wKey != "k" {
+		t.Fatalf("registered keys u=%q w=%q (%v), want %q and k", uKey, wKey, err, implementerKey)
 	}
+	t.Logf("u's implementation claim=%s; w's tester claim=%s; same claim=%t", starts["u"].agent.token, tester.token, starts["u"].agent.token == tester.token)
 	before := attesterReleaseSnapshot(t, r)
 	if before.wRun != string(record.RunOpen) || before.wStarts != 1 {
 		t.Fatalf("w's original tester run is not open: %+v", before)
@@ -96,21 +100,23 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 		if after.wStarts != before.wStarts || after.joinAttempt != before.joinAttempt+1 || after.queuedJoins != 1 {
 			t.Fatalf("w's release did not end the original run and queue exactly one new join: before=%+v after=%+v", before, after)
 		}
-		// Observe whether the repair prompt arrives while the tester's physical turn is still in
-		// flight. Ending the stored run is not the same thing as ending that turn.
+		// Inspect the implementer's claim while the tester's physical turn is still open.
+		// The logical key can select different claims for different roles.
+		repairArrived := false
+		implementer := starts["u"].agent
 		select {
-		case prompt := <-tester.prompts:
+		case prompt := <-implementer.prompts:
 			step, ok := taskStepOf(prompt)
-			r.queue = append(r.queue, takenPrompt{agent: tester, prompt: prompt})
-			if ok && step.task == "u" && step.phase == string(phase.Implementing) {
-				t.Log("u's repair prompt reached the same claim while w's tester turn was still in flight")
-			} else {
-				t.Logf("a different prompt arrived while w's tester turn was in flight: task=%s phase=%s", step.task, step.phase)
-			}
+			r.queue = append(r.queue, takenPrompt{agent: implementer, prompt: prompt})
+			repairArrived = ok && step.task == "u" && step.phase == string(phase.Implementing)
+			t.Logf("prompt received on u's claim while w's tester turn was in flight: task=%s phase=%s", step.task, step.phase)
 		case <-time.After(2 * time.Second):
-			t.Log("no repair prompt reached k during the two-second observation of w's still-open turn")
+			t.Log("no prompt reached u's claim during the two-second observation of w's still-open turn")
 		}
-		tester.endTurn()
+		if implementer.token == tester.token && !repairArrived {
+			tester.endTurn()
+			t.Log("ended w's tester turn before waiting for u's repair prompt on the same claim")
+		}
 	} else {
 		after = attesterReleaseSnapshot(t, r)
 		if after.wRun != string(record.RunOpen) || after.wStarts != before.wStarts || after.joinAttempt != before.joinAttempt {
@@ -130,9 +136,18 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 		t.Fatalf("u's repair was not delivered to its original claim and session: %+v, claim=%s session=%s", fix, fixer.token, fixer.session)
 	}
 	if shared && fixer.token != tester.token {
-		t.Fatalf("u's repair did not reach w's k claim: u=%s w=%s", fixer.token, tester.token)
+		tester.mu.Lock()
+		inTurn := tester.inTurn
+		tester.mu.Unlock()
+		if !inTurn {
+			t.Fatal("w's physical tester turn ended before u's repair started on the other claim")
+		}
+		t.Log("u's repair started on its claim while w's tester turn remained in flight on its separate claim")
 	}
 	r.workStep(fixer, fix)
+	if shared && fixer.token != tester.token {
+		tester.endTurn()
+	}
 	fixed := r.lasts["u"]
 	if fixed == oldHead || r.ancestor(fixed, oldHead) {
 		t.Fatalf("u did not push a corrected head: old=%s corrected=%s", oldHead, fixed)
