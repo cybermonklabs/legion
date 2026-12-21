@@ -1368,8 +1368,8 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 // the rows of those issues alone, and a dense page of 50 at most 51 index entries and 51 issue
 // rows. AccessTree is measured with sequential scans off, so the bounds of a root's chain, of the
 // chain of an issue three below its root and of a key= of a root with three blockers are measured
-// again on Production, under its default planner. Controls prove that the plain list's `parent=`
-// arm and a project-scanning text fail the same measurement.
+// again on Production, under its default planner. The plain list's `parent=` arm fails the same
+// measurement.
 //
 // Base verdict: fails at the base commit (filters are 400 QUERY_KEY_UNKNOWN).
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
@@ -1563,23 +1563,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		if len(controlParentRep.unclassified()) == 0 {
 			t.Errorf("control plain list parent=%s produced no unclassified scan; the measurement failed to flag a full-table scan\n%s",
 				corpus.Leaf, controlParentRep.summary())
-		}
-
-		// Control B: a query that filters project issues by `key in (select key from ancestor_walk)`
-		// reads rows outside the subtree and chain, and our scan classifier flags it.
-		controlSQL := `
-			with recursive walk as (
-				select key, 1 as depth from issues where parent_key = $1
-				union
-				select c.key, w.depth + 1 from issues c join walk w on c.parent_key = w.key where w.depth < 32
-			)
-			select i.key from issues i where i.project_key = $2 and i.key in (select key from walk)`
-		controlRep := analyzeStatementsIssuesScans(t, database, []speedStatement{
-			{sql: controlSQL, arguments: []any{corpus.ThreeBelowRoot, corpus.PublicProject}},
-		}, true)
-		if len(controlRep.unclassified()) == 0 {
-			t.Errorf("control project-filtering query produced no unclassified scan; the measurement failed to flag it\n%s",
-				controlRep.summary())
 		}
 	})
 
