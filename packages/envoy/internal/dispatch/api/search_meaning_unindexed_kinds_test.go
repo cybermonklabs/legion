@@ -843,18 +843,30 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		case presentMeaningSeveralUntil:
 			return arguments(set, "", []string{fixture.project, "OPS"}, &until)
 		}
-		// The related-item check's six, bound as relatedSearch binds them over this fixture:
+		// The related-item check's, bound as relatedMeaningRead binds them over this fixture:
 		// search's eight with the check's own depth, the meaning stage's three, the chosen lexemes
-		// and their idf, the owners an excluding statement leaves out, and the acting credential.
-		project := ""
-		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
-			project = fixture.project
+		// and their idf, the owners an excluding statement leaves out, and the acting credential;
+		// each scope's walks what they name of the plain shape, and the second statement the
+		// scoped walks' rows after its own.
+		project := fixture.project
+		if binding == presentMeaningRelatedWalks {
+			project = ""
 		}
 		_, bound := fixture.relatedArgumentsFor(project)
-		if binding == presentMeaningRelatedExcluding || binding == presentMeaningRelatedScopedExcluding {
-			bound = append(bound, []string{"issue:" + fixture.issueKey})
+		plain := slices.Concat(bound, documentSearchSeen())
+		switch binding {
+		case presentMeaningRelatedWalks:
+			return relatedOverPostIndex.meaningEvery.walks.arguments(plain)
+		case presentMeaningRelatedScopedWalks:
+			return relatedOverPostIndex.meaningScoped.walks.arguments(plain)
+		case presentMeaningRelatedJoinedWalks:
+			return relatedOverPostIndex.meaningJoined.walks.arguments(plain)
 		}
-		return append(bound, documentSearchSeen()...)
+		walked := relatedWalked(t, context.Background(), fixture.database.Pool, relatedOverPostIndex.meaningScoped.walks, plain)
+		if binding == presentMeaningRelatedExcluding {
+			return slices.Concat(bound, []any{[]string{"issue:" + fixture.issueKey}}, documentSearchSeen(), []any{walked})
+		}
+		return append(plain, walked)
 	}
 	// boundFor is argumentsFor read once for each binding of each set: the forms that share a
 	// binding (meaningScoped and meaningJoined, their several forms, the related-item check's
@@ -947,9 +959,10 @@ const (
 	presentMeaningOneUntil
 	presentMeaningSeveralUntil
 	presentMeaningRelated
-	presentMeaningRelatedScoped
 	presentMeaningRelatedExcluding
-	presentMeaningRelatedScopedExcluding
+	presentMeaningRelatedWalks
+	presentMeaningRelatedScopedWalks
+	presentMeaningRelatedJoinedWalks
 )
 
 // presentMeaningStatement is one meaning statement of the present: its name, its text, the set of
@@ -996,17 +1009,18 @@ func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 			add(presentMeaningStatement{searchSetStatementName(set, form.field), form.text, set, set.candidateKinds(), form.binding})
 		}
 	}
+	// The related-item check's walks rank no comment and no document, so they read no window
+	// through its owner; its second statement, which every scope shares, reads the own windows.
 	for _, related := range []presentMeaningStatement{
 		{"relatedMeaningQuery", relatedMeaningQuery, 0, 0, presentMeaningRelated},
-		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, 0, 0, presentMeaningRelatedScoped},
-		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, 0, 0, presentMeaningRelatedScoped},
 		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, 0, 0, presentMeaningRelatedExcluding},
-		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
-		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
+		{"relatedMeaningWalksQuery", relatedMeaningWalksQuery, 0, searchMeaningUnindexedKinds, presentMeaningRelatedWalks},
+		{"relatedMeaningScopedWalksQuery", relatedMeaningScopedWalksQuery, 0, searchMeaningUnindexedKinds, presentMeaningRelatedScopedWalks},
+		{"relatedMeaningJoinedWalksQuery", relatedMeaningJoinedWalksQuery, 0, searchMeaningUnindexedKinds, presentMeaningRelatedJoinedWalks},
 	} {
 		add(related)
 	}
-	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 6; len(statements) != want {
+	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 5; len(statements) != want {
 		t.Fatalf("the present has %d distinct meaning statements, want %d: two forms share a text, or a form is missing", len(statements), want)
 	}
 	return statements

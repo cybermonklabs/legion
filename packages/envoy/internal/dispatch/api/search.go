@@ -1761,6 +1761,26 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	})
 }
 
+// queryLeft runs statement on tx, a search transaction (beginSearchScan), under a
+// statement_timeout of what is left until deadline, the end of the transaction's bound that read
+// is given (searchRead), and hands its rows to read. The transaction's settings bound each
+// statement to the whole bound, so a second long statement would otherwise run that much past the
+// first's; under what is left, the statements of a transaction end within its bound together.
+func queryLeft(ctx context.Context, tx pgx.Tx, deadline time.Time, read func(pgx.Rows) error, statement string, arguments ...any) error {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if err := read(rows); err != nil {
+		return err
+	}
+	return rows.Err()
+}
+
 // searchQueryMeaningBody extends searchQueryBody with a second list per kind, ranked by cosine distance
 // to the query's own embedding ($9, a pgvector literal) against embeddings.embedding
 // (0072_embeddings_core.up.sql), rather than ts_rank_cd. Each kind's meaning candidates are their
@@ -1976,7 +1996,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 // says: searchMeaningWalkOfThePresent in a statement of the present, searchMeaningWalkOfTheCheck in
 // the related-item check's.
 func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, walk searchMeaningWalk) string {
-	issue := searchMeaningIssueArm(scope, window, seen, walk.bounded)
+	issue := searchMeaningIssueArm(scope, window, seen, walk)
 	document := `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, ds.created_at) as updated_at,
@@ -2036,7 +2056,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 		label+"\n     and "+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 			searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window))
 	ask := searchMeaningCandidates("meaning_ask", askSelection, askCount,
-		"e.embedding <=> $9::vector", strconv.Itoa(walk.windows), walk.bounded) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
+		"e.embedding <=> $9::vector", strconv.Itoa(walk.windows), walk) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
 	messageSelection, messageCount := windowCount(`
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
@@ -2048,18 +2068,21 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 		label+"\n     and "+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
 			searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window))
 	message := searchMeaningCandidates("meaning_message", messageSelection, messageCount,
-		"e.embedding <=> $9::vector", strconv.Itoa(walk.windows), walk.bounded) + searchMeaningMessageProjection
+		"e.embedding <=> $9::vector", strconv.Itoa(walk.windows), walk) + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
 }
 
 // searchMeaningWalk is how the per-kind arms of a meaning statement walk: how many windows an ask
-// or a message arm takes, and whether a short walk's exact sort is held to searchMeaningExactScope
-// (searchMeaningCandidates). A statement of the present walks under searchMeaningWalkScan's bound
-// and holds its exact sorts to that scope too, so no read of it grows with the corpus; the
-// related-item check walks searchWindowCandidates windows under searchMeaningScan alone.
+// or a message arm takes, whether a short walk's exact sort is held to searchMeaningExactScope
+// (searchMeaningCandidates), and the gate, by candidate name, that a walk's start must pass. A
+// statement of the present walks under searchMeaningWalkScan's bound and holds its exact sorts to
+// that scope too, so no read of it grows with the corpus; the related-item check walks
+// searchWindowCandidates windows under searchMeaningScan alone, behind its own gates
+// (relatedMeaningWalk).
 type searchMeaningWalk struct {
 	windows int
 	bounded bool
+	gates   map[string]string
 }
 
 var (
@@ -2090,14 +2113,33 @@ const searchMeaningExactScope = 1000
 // vector from disk cold. count is the selection that bounded count reads, empty for selection
 // itself: a window arm's leaves out a test the walk and the exact sort both still apply
 // (searchMeaningArms' windowCount).
-func searchMeaningCandidates(name, selection, count, distance, depth string, bounded bool) string {
-	walk, full := name+"_walk", name+"_walk_full"
+func searchMeaningCandidates(name, selection, count, distance, depth string, walk searchMeaningWalk) string {
+	walked, full := name+"_walk", name+"_walk_full"
+	scan := selection + `
+   order by ` + distance + `
+   limit ` + depth
+	opener, shut := "", ""
+	// A gate is a one-row CTE the walk joins laterally and tests inside the scan's own select: a
+	// shut gate leaves the scan's gating Result false, so the index is never called, and the
+	// check of a short walk reads the walk as complete rather than sort the scope exactly.
+	if gate := walk.gates[name]; gate != "" {
+		opener = walked + `_gate as materialized (
+  select ` + gate + ` as open
+),
+`
+		scan = `
+  select walked.* from ` + walked + `_gate gate cross join lateral (` + selection + `
+     and gate.open
+   order by ` + distance + `
+   limit ` + depth + `) walked`
+		shut = ` or not (select open from ` + walked + `_gate)`
+	}
 	check := `n = (
     select count(*) from (` + selection + `
      limit walked.n + 1
     ) exact_scope
   )`
-	if bounded {
+	if walk.bounded {
 		if count == "" {
 			count = selection
 		}
@@ -2112,16 +2154,14 @@ func searchMeaningCandidates(name, selection, count, distance, depth string, bou
     ) counted
   )`
 	}
-	return walk + ` as materialized (` + selection + `
-   order by ` + distance + `
-   limit ` + depth + `
+	return opener + walked + ` as materialized (` + scan + `
 ),
 ` + full + ` as materialized (
-  select case when n = ` + depth + ` then true else ` + check + ` end as complete
-    from (select count(*) as n from ` + walk + `) walked
+  select case when n = ` + depth + shut + ` then true else ` + check + ` end as complete
+    from (select count(*) as n from ` + walked + `) walked
 ),
 ` + name + `_candidates as (
-  select * from ` + walk + ` where (select complete from ` + full + `)
+  select * from ` + walked + ` where (select complete from ` + full + `)
   union all
 (select scored.* from (` + selection + `
      and not (select complete from ` + full + `)
@@ -2516,9 +2556,9 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
 // filter runs the joined statement in any case (meaningStatementFor); this branch is for a caller
 // that runs an unjoined statement with one, which answers as it did before the walk
 // (TestSearchAnswersMainsRowsOrderTotalAndReachable).
-func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int, bounded bool) string {
+func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int, walk searchMeaningWalk) string {
 	if scope.joined() {
-		return searchMeaningIssueArmJoined(scope, window, seen, bounded)
+		return searchMeaningIssueArmJoined(scope, window, seen, walk)
 	}
 	unfiltered := searchUnfiltered(window)
 	return searchMeaningCandidates("meaning_issue", `
@@ -2527,7 +2567,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
      and `+searchLabelReadable("e.project_key", false)+`
      and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
-     and (select `+unfiltered+` from q)`, "", "e.embedding <=> $9::vector", "$7", bounded) +
+     and (select `+unfiltered+` from q)`, "", "e.embedding <=> $9::vector", "$7", walk) +
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
@@ -2558,7 +2598,7 @@ meaning_issue_nearest as (
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
-     and (select not (`+unfiltered+`) from q)`, "", "e.embedding <=> $9::vector", "$7", bounded) +
+     and (select not (`+unfiltered+`) from q)`, "", "e.embedding <=> $9::vector", "$7", walk) +
 		`meaning_issue as (
   select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -2590,7 +2630,7 @@ func searchUnfiltered(window searchWindow) string {
 
 // searchMeaningIssueArmJoined is the issue arm that joins issues inside its candidate limit, where
 // the joined scopes read the project off the issue and apply q's three filters.
-func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int, bounded bool) string {
+func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int, walk searchMeaningWalk) string {
 	return searchMeaningCandidates("meaning_issue", `
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
@@ -2600,7 +2640,7 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
-		"", "e.embedding <=> $9::vector", "$7", bounded) + searchMeaningIssueProjection
+		"", "e.embedding <=> $9::vector", "$7", walk) + searchMeaningIssueProjection
 }
 
 // searchMeaningCommentArm is searchQueryMeaningBody's comment arm. It is two arms, not one,

@@ -2,7 +2,12 @@ package api
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,10 +81,34 @@ var relatedTieLimit = relatedTieBound{rows: 32, bytes: 1 << 20}
 // relatedStatement is one of the check's two searches in both its shapes: the statement itself,
 // and the same statement with the exclusion filter over one further parameter. A check that
 // leaves nothing out runs the plain one, so a read with nothing to exclude never tests every
-// candidate row the arms match against an empty list.
+// candidate row the arms match against an empty list. A meaning search is two statements, its
+// walks and then plain or excluding over the walks' rows (relatedMeaningRead), and walks is the
+// first of them; a keyword search has none.
 type relatedStatement struct {
 	plain     string
 	excluding string
+	walks     relatedWalks
+}
+
+// relatedWalks is a meaning search's first statement: search's meaning arms over q alone, which
+// answer their rows as one jsonb array for the second statement to read (relatedWalkedArms). Its
+// text numbers its parameters from $1, and of holds, in their order, the number each has in the
+// plain shape of the meaning statement: Postgres types each parameter from the text that names it
+// and refuses a statement whose text leaves a number below its last unnamed, and the arms name
+// nine of the seventeen.
+type relatedWalks struct {
+	text string
+	of   []int
+}
+
+// arguments is what the walks bind of plain, the arguments of the plain shape of their meaning
+// statement.
+func (w relatedWalks) arguments(plain []any) []any {
+	arguments := make([]any, len(w.of))
+	for index, number := range w.of {
+		arguments[index] = plain[number-1]
+	}
+	return arguments
 }
 
 // relatedStatements is the check's four statements in one form: the keyword statement
@@ -87,7 +116,7 @@ type relatedStatement struct {
 // `e.project_key = $2`, scoped on the owner each meaning arm joins, and unscoped, with no project
 // predicate in any arm (relatedMeaningStatementFor, meaningProjectScope).
 type relatedStatements struct {
-	keyword, meaning, meaningScoped, meaningJoined relatedStatement
+	keyword, meaningEvery, meaningScoped, meaningJoined relatedStatement
 }
 
 // newRelatedStatements is the four statements, whose comment, ask and message arms read
@@ -101,34 +130,34 @@ type relatedStatements struct {
 // the credential to $12, the viewer to $13 and searchOriginLateral's two to $14 and $15.
 //
 // A meaning statement is stage 2: search's meaning arms fused with the same keyword legs, over the
-// same lexemes and the text's embedding. Parameters: searchQueryMeaningBody's $1-$11, then $12 the
-// lexemes, $13 their idf, $14 the acting credential, $15 the caller's viewer, and
-// searchOriginLateral's two at $16 and $17; its excluding shape takes $14 the owners, which moves
-// the credential to $15, the viewer to $16 and searchOriginLateral's two to $17 and $18.
+// same lexemes and the text's embedding, as two statements in one transaction (relatedMeaningRead):
+// the arms' walks first (relatedWalks), then the keyword CTEs and the page over the walks' rows.
+// Parameters of the second: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf,
+// $14 the acting credential, $15 the caller's viewer, searchOriginLateral's two at $16 and $17, and
+// the walks' rows at $18; its excluding shape takes $14 the owners, which moves the credential to
+// $15, the viewer to $16, searchOriginLateral's two to $17 and $18 and the walks' rows to $19.
 func newRelatedStatements(posts bool, bound relatedTieBound) relatedStatements {
-	keyword := relatedStatement{plain: relatedKeywordText(posts, bound, false), excluding: relatedKeywordText(posts, bound, true)}
+	page := relatedStatement{plain: relatedMeaningText(posts, false), excluding: relatedMeaningText(posts, true)}
 	meaning := func(scope meaningProjectScope) relatedStatement {
-		return relatedStatement{plain: relatedMeaningText(posts, scope, false), excluding: relatedMeaningText(posts, scope, true)}
+		page.walks = relatedMeaningWalks(scope)
+		return page
 	}
-	return relatedStatements{keyword: keyword, meaning: meaning(meaningEveryProject), meaningScoped: meaning(meaningOneProject),
-		meaningJoined: meaning(meaningOneProjectJoined)}
+	// Assigned, not keyed in a literal, as searchStatements.build assigns its own: the only code
+	// that then names a meaning field is the code that reads it for a meaning search, which is the
+	// evidence the meaning catalog takes that its statements run only there.
+	var statements relatedStatements
+	statements.keyword = relatedStatement{plain: relatedKeywordText(posts, bound, false), excluding: relatedKeywordText(posts, bound, true)}
+	statements.meaningEvery = meaning(meaningEveryProject)
+	statements.meaningScoped = meaning(meaningOneProject)
+	statements.meaningJoined = meaning(meaningOneProjectJoined)
+	return statements
 }
 
+// relatedOverPostIndex is the form a check runs once search_items is filled and its post index is
+// valid (relatedPostsIndexed), and relatedOverLiveTables the form it runs until then.
 var (
-	// relatedOverPostIndex is the form a check runs once search_items is filled and its post index
-	// is valid (relatedPostsIndexed), and relatedOverLiveTables the form it runs until then.
 	relatedOverPostIndex  = newRelatedStatements(true, relatedTieLimit)
 	relatedOverLiveTables = newRelatedStatements(false, relatedTieLimit)
-
-	// The texts of relatedOverPostIndex by the names the plan, access and timing tests give them.
-	relatedKeywordQuery                = relatedOverPostIndex.keyword.plain
-	relatedKeywordExcludingQuery       = relatedOverPostIndex.keyword.excluding
-	relatedMeaningQuery                = relatedOverPostIndex.meaning.plain
-	relatedMeaningExcludingQuery       = relatedOverPostIndex.meaning.excluding
-	relatedMeaningScopedQuery          = relatedOverPostIndex.meaningScoped.plain
-	relatedMeaningScopedExcludingQuery = relatedOverPostIndex.meaningScoped.excluding
-	relatedMeaningJoinedQuery          = relatedOverPostIndex.meaningJoined.plain
-	relatedMeaningJoinedExcludingQuery = relatedOverPostIndex.meaningJoined.excluding
 )
 
 // relatedStatementsFor is the form a check runs, posts being what relatedPostsIndexed answered.
@@ -151,20 +180,123 @@ func relatedKeywordText(posts bool, bound relatedTieBound, excluding bool) strin
 			relatedCappedSQL(posts))
 }
 
-// relatedMeaningText is the meaning statement of newRelatedStatements' form over scope: search's
-// meaning arms and own-window legs (buildSearchMeaningBody's) over the same CTEs the keyword
+// relatedMeaningText is the second statement of a meaning search of newRelatedStatements' form:
+// search's own-window legs and page (buildSearchMeaningBody's) over the same CTEs the keyword
 // statement reads, with each kind's band cut at relatedMeaningDepth and every tied row ranked by
-// its vector (relatedTieBound), so its answer is never capped.
-func relatedMeaningText(posts bool, scope meaningProjectScope, excluding bool) string {
+// its vector (relatedTieBound), so its answer is never capped, and over the meaning arms' rows the
+// walks answered (relatedWalkedArms) in place of the arms. Every scope's walks answer the arms'
+// rows in one shape, so the three scopes share it.
+func relatedMeaningText(posts, excluding bool) string {
 	seen, exclude := relatedMeaningSeen, ""
 	if excluding {
 		seen, exclude = relatedMeaningExcludingSeen, relatedExcludedOwners(14)
 	}
 	arms := searchMeaningUnindexedKinds
 	return relatedQOpener(seen) + relatedTermWeights(12) + relatedCoordination(relatedMeaningDepth, exclude, posts, nil) +
-		searchMeaningArms(seen, scope, searchSince, arms, searchMeaningWalkOfTheCheck) +
+		relatedWalkedArms(seen+4, arms) +
 		searchMeaningRankedPageOf(relatedKindsCTE(searchMeaningKindArms(relatedKeywordLegs(posts), arms), exclude, seen), relatedFusedSQL,
 			searchPresentTexts, "", seen, searchOwnWindowLegs(0, seen), "false")
+}
+
+// relatedMeaningWalks is the first statement of a meaning search over scope (relatedWalks):
+// search's meaning arms, their walks, the checks of a short walk and the exact sorts after one,
+// over q alone, and none of the keyword CTEs, behind the walks' gates (relatedMeaningWalk). It
+// answers the arms' rows and whether every gate was open. pgvector runs a walk's first call, and
+// each call that resumes it, as one call that checks for no interrupt. Run after the keyword
+// CTEs, the meaning deadline can fall inside that call, and the transaction then ends that long
+// past it; run first, the walks end that call long before the deadline, and a cancel at the
+// deadline lands in a read that checks for it.
+func relatedMeaningWalks(scope meaningProjectScope) relatedWalks {
+	arms := searchMeaningUnindexedKinds
+	gates := make([]string, 0, len(relatedWalkFirstCalls))
+	for _, name := range slices.Sorted(maps.Keys(relatedWalkFirstCalls)) {
+		gates = append(gates, `select open from `+name+`_walk_gate`)
+	}
+	return relatedNumbered(relatedQOpener(relatedMeaningSeen) +
+		searchMeaningArms(relatedMeaningSeen, scope, searchSince, arms, relatedMeaningWalk) + `meaning_walked as (
+  ` + strings.TrimPrefix(searchMeaningKindArms("", arms), "\n  union all ") + `
+)
+select coalesce(jsonb_agg(meaning_walked), '[]'::jsonb),
+       (select bool_and(open) from (` + strings.Join(gates, " union all ") + `) gates)
+  from meaning_walked`)
+}
+
+// relatedWalkFirstCalls bounds the cold first call of each walk the check gates, by its candidates'
+// name (searchMeaningCandidates): the longest cold first call of the walk's HNSW scan on the
+// recipe's fixture, times 2.4, the largest ratio of production's sizes to the fixture's. The issue
+// walk on embeddings_cosine_issue (16,424 pages, 15,083 tuples) took 1,232 to 1,797 ms to its first
+// row, so 4.31 s; the message walk on embeddings_cosine_message_block (34,552 pages, 32,771
+// tuples) 1,009 to 1,199 ms, so 2.88 s; on a node of 1.341 ms a read, nine inputs. The ask walk
+// read no HNSW index on any input and takes no gate.
+var relatedWalkFirstCalls = map[string]time.Duration{
+	"meaning_issue":   4310 * time.Millisecond,
+	"meaning_message": 2880 * time.Millisecond,
+}
+
+// relatedTransactionEnd is how long after its start the check's meaning transaction is held to end,
+// the 5 s within which the server ends each of its transactions, and relatedWalkGateMargin what a
+// gate keeps of it besides a walk's first call: the cancel that call delays and the rollback
+// after it, which ended the transaction 4 to 8 ms after the call returned on the fixture.
+const (
+	relatedTransactionEnd = 5 * time.Second
+	relatedWalkGateMargin = 100 * time.Millisecond
+)
+
+// relatedMeaningWalk is how the check's meaning arms walk: searchMeaningWalkOfTheCheck's windows,
+// each walk of relatedWalkFirstCalls behind a gate that opens only while its first call, at its
+// bound, can end before relatedTransactionEnd less relatedWalkGateMargin, on Postgres's clock
+// from the transaction's start. A shut gate makes no call of the index (searchMeaningCandidates),
+// and relatedMeaningRead answers errRelatedWalkGateShut for the walks it shut.
+var relatedMeaningWalk = func() searchMeaningWalk {
+	walk := searchMeaningWalkOfTheCheck
+	walk.gates = map[string]string{}
+	for name, firstCall := range relatedWalkFirstCalls {
+		walk.gates[name] = `clock_timestamp() < transaction_timestamp() + interval '` +
+			strconv.FormatInt((relatedTransactionEnd-relatedWalkGateMargin-firstCall).Milliseconds(), 10) + ` milliseconds'`
+	}
+	return walk
+}()
+
+var relatedPlaceholder = regexp.MustCompile(`\$[0-9]+`)
+
+// relatedNumbered is text as relatedWalks holds it: each parameter it names numbered from $1 in
+// the order of the numbers text gives them, and those numbers.
+func relatedNumbered(text string) relatedWalks {
+	var of []int
+	number := func(placeholder string) int {
+		n, _ := strconv.Atoi(placeholder[1:])
+		return n
+	}
+	for _, placeholder := range relatedPlaceholder.FindAllString(text, -1) {
+		if n := number(placeholder); !slices.Contains(of, n) {
+			of = append(of, n)
+		}
+	}
+	slices.Sort(of)
+	return relatedWalks{of: of, text: relatedPlaceholder.ReplaceAllStringFunc(text, func(placeholder string) string {
+		return "$" + strconv.Itoa(slices.Index(of, number(placeholder))+1)
+	})}
+}
+
+// relatedWalkedArms is the second statement's meaning_<kind> CTE of each kind kinds leaves in, in
+// the arms' own columns (searchMeaningArms), read from the walks' rows bound at param: the arms'
+// rows by value, read in the walks' snapshot, the transaction's. Each r reads back as the float8
+// the walks answered: jsonb holds float8out's text of it, the shortest that reads back so.
+func relatedWalkedArms(param int, kinds searchKinds) string {
+	var sql strings.Builder
+	sql.WriteString(`meaning_walked as materialized (
+  select * from jsonb_to_recordset($` + strconv.Itoa(param) + `::jsonb) as walked(kind text, list text, issue_key text,
+         owner_artifact_id uuid, artifact_id uuid, id text, block_id text, window_id text, covers text[], issue_title text,
+         issue_status text, owner_project text, owner_slug text, owner_name text, updated_at timestamptz, own boolean, r float8)
+),
+`)
+	for index, kind := range searchIndexedKinds {
+		if kinds&(1<<index) == 0 {
+			sql.WriteString(`meaning_` + kind + ` as (select * from meaning_walked where kind = '` + kind + `'),
+`)
+		}
+	}
+	return sql.String()
 }
 
 // relatedKindsCTE is the check's kinds CTE: search's (searchKindsCTEOver), with the visibility

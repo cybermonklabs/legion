@@ -201,7 +201,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return statement
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
-	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
+	checkArguments := func(project string, meaning, excluding bool) []any {
 		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 		if meaning {
 			arguments = append(arguments, embed.Literal(queryVector()), searchMeaningFloor, identity)
@@ -211,7 +211,20 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
 		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false)}
+		return appendSearchOrigins(t.Context(), arguments, false)
+	}
+	// A meaning statement of the check is its second, over the rows the scoped walks answer, as the
+	// check runs it for a project (relatedMeaningRead).
+	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
+		arguments := checkArguments(project, meaning, excluding)
+		if meaning {
+			arguments = append(arguments, relatedWalked(t, t.Context(), f.database.Pool, relatedOverPostIndex.meaningScoped.walks,
+				checkArguments(project, true, false)))
+		}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
+	}
+	walks := func(name string, of relatedWalks, project string) planCorpusStatement {
+		return planCorpusStatement{name: name, sql: of.text, arguments: of.arguments(checkArguments(project, true, false))}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))
@@ -253,12 +266,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true, true),
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
-		related("relatedMeaning", relatedMeaningQuery, "", true, false),
-		related("relatedMeaningScoped", relatedMeaningScopedQuery, "OPEN", true, false),
-		related("relatedMeaningJoined", relatedMeaningJoinedQuery, "OPEN", true, false),
-		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
-		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
-		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
+		related("relatedMeaning", relatedMeaningQuery, "OPEN", true, false),
+		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "OPEN", true, true),
+		walks("relatedMeaningWalks", relatedOverPostIndex.meaningEvery.walks, ""),
+		walks("relatedMeaningScopedWalks", relatedOverPostIndex.meaningScoped.walks, "OPEN"),
+		walks("relatedMeaningJoinedWalks", relatedOverPostIndex.meaningJoined.walks, "OPEN"),
 		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {

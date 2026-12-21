@@ -527,7 +527,10 @@ It searches the write's own project in two stages started together:
   The query's keyword arms are ranked by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words, so an item holding three of the text's rare words outranks one repeating one of them (`relatedCoordinationRank`).
   The check keeps each kind's best `contracts.SearchKindDepth` (100) of each list, as search does, and fuses its lists by reciprocal rank, as a search of the present fuses its own (`relatedFusedSQL`).
 
-- Stage 2, when an embedder is configured, embeds the text and runs a meaning statement that fuses the same keyword arms with the nearest vectors (`searchQueryMeaningBody`).
+- Stage 2, when an embedder is configured, embeds the text and runs a meaning search that fuses the same keyword arms with the nearest vectors, as two statements in one REPEATABLE READ transaction (`relatedMeaningRead`): first the meaning arms' walks of the vector indexes (`relatedMeaningWalks`), then the keyword arms and the page over the rows the walks answered, carried in as one jsonb value (`relatedWalkedArms`).
+  The two read one snapshot, so neither reads a write made between them, and each runs under what is left of the transaction's bound, not under a bound of its own.
+  pgvector runs a walk's first call, and each call that resumes it, as one call that checks for no interrupt: cold on the recipe's fixture the issue walk's first call took 1.2 to 1.8 s.
+  Run after the keyword arms, the 3 s meaning deadline below fell inside that call, and the transaction ended up to 1.6 s past it; run first, the walks end that call long before the deadline, and the cancel lands in a read that checks for it (3,004 to 3,008 ms on all nine of the fixture's inputs, cold).
   If it answers within 3 s of the check's start, its result is the check's (searched by meaning and keywords);
   otherwise stage 1's is (searched by keywords only, with the reason).
   If stage 1 has not answered when the 5 s end, the check was not made, for time (reason `timeout`);
