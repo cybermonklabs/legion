@@ -211,12 +211,12 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	})
 	write("/steps/"+id+"/commit-set", map[string]any{"end_commit": headCommit})
 
-	step, found, err := workflowstore.AcceptanceForPR(t.Context(), rig.database.Pool, issue, repo, number)
+	step, found, err := workflowstore.AcceptanceForPR(t.Context(), rig.database.Pool, issue, repo, number, "")
 	commit, accepted := workflowstore.AcceptedCommit(step)
 	if err != nil || !found || step.ID != id || !accepted || commit != headCommit {
 		t.Fatalf("per-pull-request acceptance: step=%+v, found=%t, err=%v; want run %s to accept %s", step, found, err, id, headCommit)
 	}
-	required, passed, err := NewGateReader(rig.deps, nil).acceptanceAt(t.Context(), issue, headCommit, repo, "", number)
+	required, passed, err := NewGateReader(rig.deps, nil).acceptanceAt(t.Context(), issue, headCommit, repo, "", number, nil)
 	if err != nil || !required || !passed {
 		t.Fatalf("gate acceptance: required=%t, passed=%t, err=%v; want both readers to accept the planned run by the INFRA daemon", required, passed, err)
 	}

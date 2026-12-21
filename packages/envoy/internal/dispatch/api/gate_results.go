@@ -48,8 +48,8 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // CI checks use the window snapshot rather than a GitHub check-run listing. CIHeads counts the
 // heads a listing read would have selected, including when a later read fails.
 // The newest plan's acceptance:owner steps require passed daemon runs. An assignee's acceptance
-// can satisfy them if no daemon step names the pull request. An acceptance at an earlier head
-// carries only across merges of the base.
+// can satisfy them on a non-Legion pull request, as judged from its stored branch and daemon runs.
+// An acceptance at an earlier head carries only across merges of the base.
 // A failed read returns an error, which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
@@ -76,25 +76,17 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var applicable []string
 	known := false
+	var headBranch *string
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return check.When == docs.CheckWhenBeforeMerge }) {
-		heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
-		if err == nil {
-			err = g.faults["stored heads"]
-		}
+		row, err := g.storedGateHead(ctx, issueKey, repo, number)
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
-		index := slices.IndexFunc(heads, func(row delivery.AttributedHead) bool {
-			return row.Number == number && strings.EqualFold(row.Repo, repo)
-		})
-		if index < 0 {
-			return mergebot.IssueResults{}, fmt.Errorf("read the stored head of %s#%d: %s holds no open or merged head of it", repo, number, issueKey)
-		}
-		row := heads[index]
+		headBranch = &row.HeadRef
 		known = row.Open && strings.EqualFold(row.HeadSHA, head)
 		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.HeadRef)
 	}
-	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base, number)
+	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base, number, headBranch)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -103,7 +95,24 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	return results, nil
 }
 
-func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int) (bool, bool, error) {
+func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int) (delivery.AttributedHead, error) {
+	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
+	if err == nil {
+		err = g.faults["stored heads"]
+	}
+	if err != nil {
+		return delivery.AttributedHead{}, err
+	}
+	for i := range heads {
+		row := &heads[i]
+		if row.Number == number && strings.EqualFold(row.Repo, repo) {
+			return *row, nil
+		}
+	}
+	return delivery.AttributedHead{}, fmt.Errorf("read the stored head of %s#%d: %s holds no open or merged head of it", repo, number, issueKey)
+}
+
+func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int, headBranch *string) (bool, bool, error) {
 	q := g.s.deps.Store.Pool
 	steps, err := workflowstore.AcceptanceSteps(ctx, q, issueKey)
 	if err != nil || len(steps) == 0 {
@@ -113,7 +122,14 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if daemonPassed {
 		return true, true, nil
 	}
-	step, found, err := workflowstore.AcceptanceForPR(ctx, q, issueKey, repo, number)
+	if headBranch == nil {
+		row, err := g.storedGateHead(ctx, issueKey, repo, number)
+		if err != nil {
+			return true, false, errors.Join(daemonErr, err)
+		}
+		headBranch = &row.HeadRef
+	}
+	step, found, err := workflowstore.AcceptanceForPR(ctx, q, issueKey, repo, number, *headBranch)
 	// AcceptanceForPR selects the right kind for this pull request. A single daemon run does
 	// not replace the plan's full set of required runs.
 	if err != nil || !found || step.MadeByDaemon() {
