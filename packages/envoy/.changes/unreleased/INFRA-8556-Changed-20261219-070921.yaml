@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  A search of the present whose query writes an operator (a quoted phrase, an `OR`, a `-word`) and
+  whose conditions leave out every item the search keeps now drops those conditions and answers by
+  its words, marked `query.broadened: true`, instead of nothing. `websearch_to_tsquery` requires every word
+  written beside an operator, so a pasted paragraph that quotes a phrase no item holds matched no
+  item at all. When the bm25 read of such a query answers no candidate of any kind, it runs once
+  more over the query's words as plain words, any of them matching and BM25 ranking them, with no
+  phrase, `OR` or exclusion holding an item back: pasted text writes dashes that are no exclusion
+  (a list's bullets, a command's flags), and an excluded word ranks nothing. The second read runs
+  in the same transaction, with the same filters and visibility, on the path its reading chooses,
+  inside a savepoint, under half of what the first read left of the search's one bound; the
+  meaning half, the count and the page read the query as that read did, and the snippets are cut
+  by its words, any of them, so no snippet marks an excluded word as a match. A second read that
+  finds nothing leaves the answer as it was, `broadened: false`, total 0. A second read Postgres
+  ends at its bound is rolled back to the savepoint and the search answers the first read's empty
+  result, not broadened, rather than `503 SEARCH_TIMEOUT`; the savepoint is released on both
+  paths. The search's record stores `broadened` from the answer. A query whose conditions some
+  item meets, a query of plain words and a query of conditions alone (`the -ferry`) run the one
+  read they ran before, and answer as before. A search at a past time is unchanged and answers
+  `broadened: false`: its keyword legs require each word of every query. The search bar marks no
+  operator form in use on a broadened answer and says under its hits that no item met the
+  conditions, so they were dropped. A second read Postgres ends at its bound writes one warning,
+  `dispatch search: broadened read ended at its bound`, naming the search's record and the timeout
+  the read had, and none of the query's words.
+time: 2026-12-19T07:09:22Z
+custom:
+  Issue: INFRA-8556

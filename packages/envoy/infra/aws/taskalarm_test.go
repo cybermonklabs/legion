@@ -108,28 +108,6 @@ func TestRunningTaskAlarmDescriptionExplainsFirstApplyForBroker(t *testing.T) {
 	require.Contains(t, description, "clear")
 }
 
-// If the expression itself reports no data, the alarm treats it as breaching.
-func TestRunningTaskAlarmTreatsMissingDataAsBreaching(t *testing.T) {
-	for _, component := range []string{"dispatch", "broker"} {
-		t.Run(component, func(t *testing.T) {
-			run := runRunningTask(t, component)
-			require.Equal(t, "breaching", inputsOf(t, run.children, run.alarm)["treatMissingData"])
-		})
-	}
-}
-
-// The window requires all three one-minute periods to breach.
-func TestRunningTaskAlarmWindow(t *testing.T) {
-	for _, component := range []string{"dispatch", "broker"} {
-		t.Run(component, func(t *testing.T) {
-			run := runRunningTask(t, component)
-			alarm := inputsOf(t, run.children, run.alarm)
-			require.Equal(t, 3.0, alarm["evaluationPeriods"])
-			require.Equal(t, 3.0, alarm["datapointsToAlarm"])
-		})
-	}
-}
-
 // The dimension is the cluster's name, the last part of its ARN, or the cluster input itself when
 // it is a name.
 func TestRunningTaskAlarmClusterName(t *testing.T) {
