@@ -1,10 +1,10 @@
 # Dispatch results
 
 This composite action writes a CI job's results to Dispatch, with the job's own GitHub Actions OIDC token.
-It is the one action that does so.
 It writes two kinds of result.
-For the checks of `.dispatch/spec`, one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec).
-For the job's Bazel tests, Bazel's own record of each test target each of its Bazel runs ran (INFRA-8642 R1 and R2), and for a pull request's run, the selection's snapshot of the targets it did not run (R3).
+For the checks of `.dispatch/spec`, it writes one result for each check whose `test.job` is the job that the check run maps to (`checkrunjob.JobOf`).
+For Bazel tests, it writes Bazel's own record of each reported test target and the pull request's selection snapshot.
+Catching up a missing report requires another CI run; Dispatch does not pull these results from GitHub.
 The legs of `ci.yaml`'s Bazel test jobs `test-arm64`, `test-x86_64` and `test-browser` run it as their last step, and `ci.yaml`'s `selection-report` job sends the snapshot.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
@@ -16,10 +16,12 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 The action asks GitHub for a token of the job with GitHub's default audience, since it reads only the token's claims, and reads the job's check run.
 It reads the workflow file at the token's `job_workflow_sha`, and where the check run's `head_sha` holds `.dispatch/spec`, the spec files there, then lists the checks of the job with `packages/envoy/cmd/spec-check`.
+The workflow and check-run commit IDs can be 40 lowercase hexadecimal digits (SHA-1) or 64 (SHA-256).
 Dispatch accepts a result only for that mapped job and that check run's `head_sha`.
 It also holds the token to the project's default repository by the GitHub ids of the repository and its owner, the token's `repository_id` and `repository_owner_id`.
 Dispatch records those ids when the default repository is set.
-For a project that holds none, as every project does after the release that adds them, Dispatch's fill reads them through its own GitHub App at boot and every 10 minutes after, never at a job's write, and checks them against the ids Dispatch recorded for that name before: every one its pull requests' stored texts hold, and the latest one its visibility record holds.
+When a project has no recorded IDs, Dispatch's fill reads them through its GitHub App at boot and every 10 minutes, never at a job's write.
+It checks them against the IDs in the project's stored pull requests and its latest visibility record.
 Where one disagrees, as after another account registered the name, the fill records a refusal with its reason and no ids, and each write is refused with `DEFAULT_REPOSITORY_IDS_NOT_RECORDED`, as it is where Dispatch has no App; only a person's set of the default repository replaces that refusal.
 Until the fill has read them, as while GitHub does not answer or refuses the App the repository (an App not installed there, or suspended), each write is refused with `REPOSITORY_IDS_UNREADABLE`, and the job's next write passes once the fill has: the fill repeats so that a GitHub failure at boot, or an App installed later, does not hold the writes until Dispatch restarts.
 Once they are recorded, a repository another account registers under the same name writes nothing; a name Dispatch never recorded an id for is taken as GitHub names it at the fill.
@@ -29,12 +31,14 @@ With an App, a set of the same default repository while GitHub answers records t
 dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'
 ```
 
-The action then checks `config`, installs Bun and the workspace with `--ignore-scripts`, since the dispatch command needs no lifecycle script's output, tries to join the tailnet, asks GitHub for a new token of the job for `config`'s `audience`, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command with that token.
+For a spec check, the action uses Bun to run the dispatch command.
+When Bazel reports are also due, it reuses Bun if the version on `PATH` matches `.bun-version`; otherwise it runs `setup-bun`.
+The workspace install disables lifecycle scripts because the dispatch command needs none of their output.
 A token lives five minutes, and a job's calls can outlast it, so the action gives `ci-report` `config`'s `audience` in `DISPATCH_RESULTS_AUDIENCE`.
 Before each call that the token it holds would not outlast by a call's bound and a margin, `ci-report` asks GitHub's token endpoint for a new token of that audience and writes `::add-mask::<token>` on its standard error before any call presents it, since the runner reads a workflow command on either stream, as it read the action's own mask of the first token.
 Where that request fails, the check gets no call, its line has `stored` `false` and a `why` that names the token request, and a later check's call asks again.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
-If Bun's setup or the workspace's install fails, the action still tries the join and runs `ci-report` for each Bazel report, writes no spec check, prints one error annotation that says why, and fails the step.
+If spec planning, Bun setup, the workspace install or the spec reporter fails, the action still sends the Bazel reports and fails the step.
 It prints one JSON line for each check, and an error annotation, with the check and the line's `why`, for each line whose `stored` is `false`: a write that Dispatch refused, one that failed, a call that printed no stored result, one not made because a new token could not be had, or one whose test two report files hold, whose names say which target, run, shard or attempt each holds.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
@@ -71,7 +75,8 @@ It writes nothing, and succeeds, in these cases:
   A leg whose part held no test runs no Bazel, so its step names no invocation, and the action prints a notice and stops.
 
 - **The selection job wrote no snapshot.**
-  A run that selected nothing, or any run but a pull request's, makes no nonselection claim, and `selection-report` stops with a notice.
+  A draft or a run with no selection step sends nothing.
+  A missing snapshot makes no claim about which targets were selected; a completed empty selection sends `reached: []`.
 
 A snapshot that is missing because its download failed is not such a case.
 `selection-report` gives the action its download step's outcome in the env `SELECTION_DOWNLOAD_OUTCOME`, and where that outcome is set and is not `success`, the action prints an error annotation that names the failed download, and fails the step.
@@ -122,6 +127,7 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
   `ci-report` sends each target's result, read from Bazel's build events: its status, whether Bazel ran it or reused it from its local or remote cache, its tags (`external` among them) and its test cases, as one or more batches to `POST /api/v2/projects/{key}/ci-targets`.
   A harness that runs several Go packages may write `test.outputs/go-test.jsonl`; the reporter uses the package and test name together so two packages cannot supply the same case.
   An invocation with no build events, or partial or contradictory ones, is reported as UNKNOWN and sends nothing: never a pass.
+  A target with missing or unreadable case evidence is named as UNKNOWN. The reporter omits that target's attempts and summaries and sends the other targets.
   A target Bazel never ran (an aborted result) is left out and named on standard error, and the run's summary line counts it.
 
 - `bazel-selection`: a selection snapshot file, which `ci-report` sends unchanged to `POST /api/v2/projects/{key}/ci-selections` (below).
@@ -134,10 +140,12 @@ Where Dispatch does not serve a report's route yet, its router answers `404 NO_R
 
 ## The selection report
 
-On a pull request's run that selected a test, `.github/scripts/ci-targets/targets.py` writes `selection-snapshot.json` into the `targets` job's `ci-targets` artifact: every test of the whole graph a route can run, with its tags; `reached`, the tests this run's legs run; and `not_selected`, the rest, both those the change does not reach and those it reaches that only a group runs.
+When the selection step runs on a ready pull request, `.github/scripts/ci-targets/targets.py` writes `selection-snapshot.json` into the `targets` job's `ci-targets` artifact.
+It names the full test universe with tags, the tests the run selected (`reached`), and the rest (`not_selected`).
+If the selection step selects no tests, it writes one snapshot with `reached: []` and every candidate in `not_selected`.
 It names the run's base, the merge commit the run tested, the configuration every leg declares (`""`, `--config=ci` alone), and its producer, the `targets` job, by its own check run.
 `ci.yaml`'s `selection-report` job, after `targets` in the same run and attempt, downloads it and sends it unchanged with `bazel-selection`.
-`ci-ok` does not need that job: a report never blocks a merge (INFRA-6586 R4), and the job could fail outside its write, at its checkout, its Go setup or its time limit.
+`ci-ok` does not wait for that job: a report failure never blocks a merge.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
 A target the pull request did not select must be proved by the merge group's run, not by a result at the base.
@@ -179,32 +187,34 @@ Each run that started Bazel sets its step's output `invoked`, and the step names
 - `timeout-minutes: 5`, the step's own bound ("The step's time bound", below).
   A job that reaches its own `timeout-minutes` fails whatever `continue-on-error` says, so without the step's bound a stalled step would fail the job.
 
-- The job grants `id-token: write` beside `checks: read`, which covers the read of the check run, and takes `config` from the repository secret `DISPATCH_RESULTS`.
+- The job grants `id-token: write` to every step, not just the results step, and uses `checks: read` to read the check run.
+  The results step takes `config` from the repository secret `DISPATCH_RESULTS`.
   A job of a workflow file that ci.yaml calls takes it as a secret the called file declares (`on.workflow_call.secrets.dispatch_results`, `required: false`), which the calling job passes by name, never as `secrets: inherit`.
 
-- The job checks out this repository and installs a Go at least as new as the `go` line of `packages/envoy/go.mod` before the step, since the action builds `spec-check` and `ci-report` with `.github/scripts/build-envoy-command.sh`, in `packages/envoy` alone, with the job's module and build caches and `GOTOOLCHAIN=local`.
-  A job that installs the Go of another module meets this while that module's `go` line is no older; an older Go fails the build by name.
-  The action installs Bun itself, and only when a check names the job.
+- The job checks out this repository.
+  The action uses the job's Go and caches by default; Bazel test legs can set `use-bazel-build` to build the reporting commands with Bazel instead.
 
 ## The step's time bound
 
-The step's `timeout-minutes` is its worst normal path for a job that one check names, added up:
+A step with both spec and Bazel reports uses one clock, starting when `plan.sh` starts.
+For a 5-minute step, the cumulative cutoffs are:
 
-- 1 minute for the GitHub reads, the fetch of the two commits and the builds of `spec-check` and `ci-report`.
-  The whole first step, with a build of `spec-check` from a cold cache, took 4 to 12 s in the jobs of run 49283526911.
+- **60 s:** spec preparation ends, including the Git fetch and `spec-check`.
 
-- 1 minute for Bun's setup and the frozen install, which took up to 20 s and 18 s in this repository's other jobs (`.github/ci-notes/dispatch-browser.md`, `.github/ci-notes/ci-job-dispatch-ui.md`).
+- **150 s:** the frozen workspace install ends.
 
-- 1.2 minutes for the join: Tailscale's download and the start of its daemon, under 30 s, and two tries of `tailscale up` at 20 s each with 2 s between them, the step's `timeout: 20s` and `retry: '2'`.
-  `tailscale/github-action`'s own defaults, five tries of two minutes each, take more than 10 minutes.
+- **225 s:** spec reporting ends, after time for the shared tailnet join and write-token request.
 
-- 1.75 minutes for the check's write: a new write token, which `ci-report` asks for within 30 s (`tokenRequestBound`), and the dispatch command's call, which `ci-report` ends at 75 s (`callBound`).
+- **285 s:** Bazel reporting ends.
+  It has 60 s between the spec cutoff and its own deadline.
 
-That is 4.95 minutes, so the step takes 5.
-Each further check that names the job adds 105 s, so the step of a job that two checks name takes 7.
-`TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) holds each step to at least 5 minutes, and the step of a job that checks name to the minutes those checks take, counting each check that a program runs, whose runner is `go` or `models`.
-A job that no check names stops in the first step, within its first minute.
-A step that reaches its bound ends as failed, and `continue-on-error` keeps its job going.
+- **300 s:** GitHub's step ends, leaving the last 15 s for result lines and annotations.
+
+These cutoffs bound the spec commands, not shared prerequisites such as building `ci-report`, joining the tailnet and requesting the write token, or GitHub's nested Bun setup if Bun was not installed.
+An overrun ends the command and its children; a partial or malformed spec line cannot stop Bazel reporting.
+On a spec-only step there is no inner spec cutoff.
+Allow at least 5 minutes for setup, the join and one spec check's write, then up to 105 s for each further check (the reporter's 30 s token request and 75 s call bounds).
+A failed results step does not fail the job when it has `continue-on-error: true`.
 Each leg's `timeout-minutes`, which `.github/scripts/ci-targets/targets.py` writes, takes the step's own minutes on top of the rest of the leg's limit (`RESULTS_JOBS`, `RESULTS_STEP_MINUTES`), still at most the 360 a hosted runner gives a job, so a leg near its limit is not cut while the step runs.
 `.github/scripts/ci-route.test.sh` holds those jobs and minutes to the step in `ci.yaml`.
 

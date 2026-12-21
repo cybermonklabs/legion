@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // resultsActionStep is one step of a composite action, as this test reads it.
@@ -38,13 +43,11 @@ type resultsAction struct {
 	} `yaml:"runs"`
 }
 
-// resultsActionJoin is the if: of the step report, which runs only for a job with something to
-// write, after a failed step too; resultsActionSpecDue the if: of Bun's setup and the workspace's
-// install, which run only for a job some spec check names; and resultsActionTailnetDue the if: of
-// the join, which runs only for a run whose event has a tailnet identity, after a failed step too.
+// After failure, the report and tailnet join still run if the plan asked for them.
 const (
 	resultsActionJoin       = "${{ steps.plan.outputs.join == 'true' && !cancelled() }}"
 	resultsActionSpecDue    = "steps.plan.outputs.spec == 'true'"
+	resultsActionBunDue     = "steps.plan.outputs.setup-bun == 'true'"
 	resultsActionTailnetDue = "${{ steps.plan.outputs.tailnet == 'true' && !cancelled() }}"
 )
 
@@ -89,12 +92,12 @@ echo "${5##*/}" >> "$RESULTS_ACTION_GO_LOG"
 exec cp "$built" "$4${5##*/}"
 `
 
-// resultsActionFakeBun stands in for bun on PATH: `bun install --frozen-lockfile
-// --ignore-scripts` logs install in RESULTS_ACTION_BUN_LOG and installs nothing, `bun
-// packages/envoy-client/bin/dispatch.ts <args>` runs RESULTS_ACTION_DISPATCH under
-// RESULTS_ACTION_BUN, this tree's dispatch command under the real bun unless the run gives a
-// stand-in (resultsActionVariant), and any other bun command exits 97.
+// The Bun stand-in reports the fixture revision and runs the real Dispatch command or its stand-in.
 const resultsActionFakeBun = `#!/bin/sh
+if [ "$1" = --revision ]; then
+  printf '%s\n' "$RESULTS_ACTION_BUN_REVISION"
+  exit 0
+fi
 if [ "$*" = "install --frozen-lockfile --ignore-scripts" ]; then
   echo install >> "$RESULTS_ACTION_BUN_LOG"
   exit 0
@@ -111,6 +114,8 @@ type resultsActionVariant struct {
 	joinFails, bunFails bool
 	dispatch            string
 	fork, draft         bool
+	elapsedBeforeReport time.Duration
+	bunRevision         string
 }
 
 // resultsActionPatternChars are the characters bash reads as part of a pattern of the input
@@ -269,9 +274,13 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		t.Fatal(err)
 	}
 	dispatchBun, dispatchCommand, joinFails, bunFails := s.bun, s.dispatchEntry, false, false
+	var bunRevision string
 	for _, variant := range variants {
 		joinFails = joinFails || variant.joinFails
 		bunFails = bunFails || variant.bunFails
+		if variant.bunRevision != "" {
+			bunRevision = variant.bunRevision
+		}
 		if variant.dispatch != "" {
 			dispatchBun, dispatchCommand = s.sh, variant.dispatch
 		}
@@ -286,6 +295,7 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		"RESULTS_ACTION_SPEC_CHECK=" + s.specCheck, "RESULTS_ACTION_CI_REPORT=" + s.ciReport,
 		"RESULTS_ACTION_GO_LOG=" + goLog, "RESULTS_ACTION_BUN_LOG=" + bunLog,
 		"RESULTS_ACTION_BUN=" + dispatchBun, "RESULTS_ACTION_DISPATCH=" + dispatchCommand,
+		"RESULTS_ACTION_BUN_REVISION=" + bunRevision,
 		// The calling step's own timeout-minutes, which a step that passes bazel-results gives.
 		"STEP_TIMEOUT_MINUTES=5",
 	}
@@ -373,6 +383,16 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		output := filepath.Join(t.TempDir(), "output")
 		if err := os.WriteFile(output, nil, 0o644); err != nil {
 			t.Fatal(err)
+		}
+		if step.ID == "report" {
+			for _, variant := range variants {
+				if variant.elapsedBeforeReport != 0 {
+					started := fmt.Sprint(time.Now().Add(-variant.elapsedBeforeReport).Unix())
+					if err := os.WriteFile(filepath.Join(runnerTemp, "dispatch-results", "started"), []byte(started), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 		}
 		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", script)
 		cmd.Dir = checkout
@@ -480,4 +500,141 @@ func (s *resultsActionSuite) runAction(t *testing.T, rig *actionsResultsRig, che
 		pullBase = resultsActionDefaultBranch
 	}
 	return s.runActionInto(t, rig, checkout, event, pullBase, claims, inputs, withToken, variants...)
+}
+
+func (s *resultsActionSuite) sendsBazelReportsPastASpecCheckRefusal(t *testing.T) {
+	checkout := s.repo.checkout(t, "queue")
+	probes := ".dispatch/spec/probes.yaml"
+	if err := os.WriteFile(filepath.Join(checkout, probes), []byte("[\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resultsActionGit(t, checkout, "add", probes)
+	resultsActionGit(t, checkout, "commit", "-q", "-m", "a spec file spec-check cannot parse")
+	commit := resultsActionGit(t, checkout, "rev-parse", "HEAD")
+	rig, _ := s.newRig(t)
+	rig.github.mu.Lock()
+	rig.github.checkRuns[resultsActionLegCheckRun] = specCheckRunAnswer{name: "envoy-go / envoy-go (leg 3)", headSHA: commit}
+	rig.github.mu.Unlock()
+	claims := []func(map[string]any){eventRun("merge_group", actionsQueueRef, commit, resultsActionLegCheckRun), workflowRefs(resultsActionCalledPath)}
+	wantError := "::error title=Dispatch results not written::spec-check could not list the checks of the check run envoy-go / envoy-go (leg 3) at " + commit
+
+	server := resultsActionBazelReceiver(t, rig)
+
+	t.Run("with Bazel results", func(t *testing.T) {
+		inputs := s.inputsOf(server.URL, actionsProject, resultsActionMixedInputs(t, s.report))
+		run := s.runAction(t, rig, checkout, "merge_group", claims, inputs, true)
+		if errs := run.annotations("::error"); !slices.Equal(errs, []string{wantError}) {
+			t.Errorf("the run printed the errors %q, want the one %q", errs, wantError)
+		}
+		if code, ran := run.codes["report"]; !ran || code != 1 {
+			t.Errorf("report ran=%t, exited %d, want it to run and exit 1\nplan:\n%s%s\nreport:\n%s%s",
+				ran, code, run.stdout["plan"], run.stderr["plan"], run.stdout["report"], run.stderr["report"])
+		}
+		if run.setUpBun || len(run.installed) != 0 {
+			t.Errorf("the run set up Bun (%t) or installed the workspace (%q) after spec-check refused", run.setUpBun, run.installed)
+		}
+		assertBothBazelReportsPosted(t, run)
+		rig.holds(t, 0)
+	})
+
+	t.Run("without Bazel results", func(t *testing.T) {
+		inputs := s.inputsOf(server.URL, actionsProject, map[string]string{"report": s.report})
+		run := s.runAction(t, rig, checkout, "merge_group", claims, inputs, true)
+		if errs := run.annotations("::error"); !slices.Equal(errs, []string{wantError}) {
+			t.Errorf("the run printed the errors %q, want the one %q", errs, wantError)
+		}
+		if _, ran := run.codes["report"]; ran || run.codes["plan"] != 1 || run.tokens != 1 {
+			t.Errorf("plan exited %d, report ran=%t and GitHub gave %d tokens, want exit 1, no report and only the read token",
+				run.codes["plan"], ran, run.tokens)
+		}
+		rig.holds(t, 0)
+	})
+}
+
+func resultsActionBazelReceiver(t *testing.T, rig *actionsResultsRig) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v2/projects/"+actionsProject+"/ci-targets", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"report-1"}`))
+	})
+	mux.Handle("/", rig.handler)
+	server := httptest.NewServer(mux)
+	testcleanup.Add(t, server.Close)
+	return server
+}
+
+func resultsActionMixedInputs(t *testing.T, report string) map[string]string {
+	t.Helper()
+	first, second := resultsActionInvocation(t), resultsActionInvocation(t)
+	other := filepath.Join(filepath.Dir(second), "other")
+	if err := os.Rename(second, other); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"report": report, "bazel-results": first + "\n" + other, "unit": "envoy-go"}
+}
+
+func assertBothBazelReportsPosted(t *testing.T, run resultsActionRun) {
+	t.Helper()
+	var reports []string
+	for line := range strings.Lines(run.stdout["report"]) {
+		var sent struct{ Check, Outcome string }
+		if json.Unmarshal([]byte(line), &sent) == nil && sent.Check != "" {
+			reports = append(reports, sent.Check+" "+sent.Outcome)
+		}
+	}
+	want := []string{"Bazel report 1 of ordinary reported", "Bazel report 1 of other reported"}
+	if !slices.Equal(reports, want) {
+		t.Errorf("the run printed report lines %q, want %q\nreport stderr:\n%s", reports, want, run.stderr["report"])
+	}
+}
+
+func (s *resultsActionSuite) sendsBazelReportsPastASpecReportOverrun(t *testing.T) {
+	s.runMixedWithSpecReporter(t, `trap '' TERM
+printf '{"stored":'
+sleep 8
+echo 'false,"check":"late","why":"not stopped"}'
+echo spec-reporter-finished >&2
+`, resultsActionVariant{elapsedBeforeReport: 220 * time.Second, bunRevision: "1.2.3+fixture"}, "spec reporting exceeded its time budget")
+}
+
+func (s *resultsActionSuite) sendsBazelReportsPastMalformedSpecOutput(t *testing.T) {
+	s.runMixedWithSpecReporter(t, `printf '{"stored":'`, resultsActionVariant{}, "ci-report wrote malformed spec results")
+}
+
+func (s *resultsActionSuite) runMixedWithSpecReporter(t *testing.T, script string, variant resultsActionVariant, wantError string) {
+	t.Helper()
+	rig, _ := s.newRig(t)
+	server := resultsActionBazelReceiver(t, rig)
+	fake := filepath.Join(t.TempDir(), "ci-report")
+	real := "'" + strings.ReplaceAll(s.ciReport, "'", "'\\''") + "'"
+	fixture := "#!/bin/sh\nif [ \"$1\" != --dir ]; then\n  exec " + real + " \"$@\"\nfi\n" + script
+	if err := os.WriteFile(fake, []byte(fixture), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	suite := *s
+	suite.ciReport = fake
+	checkout := s.repo.checkout(t, "queue")
+	if variant.bunRevision != "" {
+		if err := os.WriteFile(filepath.Join(checkout, ".bun-version"), []byte("1.2.3\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := suite.runAction(t, rig, checkout, "merge_group", s.queueRunOf(resultsActionLegCheckRun),
+		s.inputsOf(server.URL, actionsProject, resultsActionMixedInputs(t, s.report)), true, variant)
+	if variant.bunRevision != "" && (run.setUpBun || !slices.Equal(run.installed, []string{"install"})) {
+		t.Errorf("a pinned Bun on PATH should skip setup but still install the workspace: setup=%t install=%q", run.setUpBun, run.installed)
+	}
+	assertBothBazelReportsPosted(t, run)
+	if !strings.Contains(run.stdout["report"], `{"stored":`) {
+		t.Error("the spec reporter did not start writing its JSON line")
+	}
+	if code, ran := run.codes["report"]; !ran || code == 0 || !strings.Contains(strings.Join(run.annotations("::error"), "\n"), wantError) {
+		t.Errorf("report ran=%t, exited %d, want failure with %q; annotations: %q", ran, code, wantError, run.annotations("::error"))
+	}
+	if strings.Contains(run.stderr["report"], "spec-reporter-finished") {
+		t.Error("the spec reporter ran past its time budget")
+	}
+	rig.holds(t, 0)
 }

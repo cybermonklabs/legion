@@ -987,8 +987,8 @@ NORACE_COUNTED = [
 ]
 
 # The test of .github/actions/dispatch-results (dispatch_results_action_test.go), which reads the
-# workflow files and the action file it runs: in api_results_action_test, which alone holds them,
-# so an edit of a workflow or of the action reaches that part and not api_test.
+# workflow files and the action files it runs. Only api_results_action_test holds them, so an
+# edit of a workflow or of the action reaches that part and not api_test.
 RESULTS_ACTION = ["TestTheResultsActionWritesTheChecksOfItsCheckRunsJob"]
 
 # The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
@@ -1372,7 +1372,7 @@ go_test_part(
 )
 
 # The results action's test (RESULTS_ACTION) with what it reads and runs: the workflow files and
-# the action file, the build script the action runs, the report it gives the action, the
+# the action's YAML and scripts, the build script it runs, the report it gives the action, the
 # dispatch command it runs under Bun over the install with-tools.sh publishes, the sources of
 # the commands it builds with the host go, and the spec files, which its caller check holds each
 # check's job to.
@@ -1388,6 +1388,8 @@ go_test_part(
         ":results_action_go_srcs",
         "//:dispatch_spec",
         "//.github/actions/dispatch-results:action.yml",
+        "//.github/actions/dispatch-results:plan.sh",
+        "//.github/actions/dispatch-results:report.sh",
         "//.github/scripts:build-envoy-command.sh",
         "//:github_workflows",
         "//packages/envoy-client:dispatch_cli",

@@ -304,13 +304,9 @@ fill's build and needed the module cache made writable first.
 go-envoy-race holds the race test binaries of the packages its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
 ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets.
-Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
-that every leg's `.github/scripts/pg-connection-ceiling.sh` reads is one of them: the script runs
-`bazel run --config=ci //packages/envoy/internal/dispatch/store/cmd/connections`, which the remote
-cache serves. Before, it ran `go run` of that program, so the fill built the program too, and on a
-test-x86_64 leg, which restores no go-envoy-race, that run read go-daemon and go-envoy-test: with
-neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and module caches) on four
-CPUs of a dev box, against 2 s on a warm leg.
+Bazel's own caches hold the objects of the targets Bazel builds.
+The Arm and x86 test legs build `connections` with their other Bazel helper tools before the Docker canary.
+`.github/scripts/pg-connection-ceiling.sh` runs that executable to read the required connection count without keeping the live Postgres service waiting on another Bazel command.
 
 The following forced-order reader analysis and measurements predate the graph-only job cut.
 The forced-order targets
@@ -1260,8 +1256,8 @@ Setup reports `remote-cache=true` only after bazel-remote starts.
 
 The R2 key reaches only setup-bazel's own steps and bazel-remote's environment, never its command line, `$GITHUB_ENV` or a Bazel command: it reaches the cache decision and the step that starts bazel-remote, and a later process of the job that runs as the same user can read bazel-remote's environment.
 That step gives bazel-remote an empty session token, so a token the step inherits never goes with the key.
-The legs of `test-arm64` and `test-x86_64` grant `id-token: write` for their results step, so `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` are set there: `.github/scripts/ci-leg.sh` removes both from its shell before any Bazel command of a leg, since the build events it writes, which the job uploads, record the client environment, and setup-bazel removes both before its own Bazel commands.
-No other Bazel command of a job of ci.yaml writes build events.
+`test-arm64`, `test-x86_64`, `test-browser` and `selection-report` grant `id-token: write` for the whole job: any step can request an OpenID Connect token.
+`.github/scripts/ci-leg.sh` and `setup-bazel` remove `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` before running Bazel, so the uploaded Build Event Protocol files do not record those credentials in the client environment.
 bazel-remote's private process log is not printed or uploaded, since its lines name the bucket.
 
 The cache is the pinned `bazel-remote` row for the runner's architecture, fetched by `.github/scripts/ci-tools.sh`.

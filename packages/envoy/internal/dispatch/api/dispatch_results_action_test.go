@@ -14,7 +14,9 @@
 package api
 
 //ci:reads .github/actions/dispatch-results/action.yml resultsActionPath joins ../../../../../.github/actions/dispatch-results/action.yml, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob reads and whose run: steps it runs
-//ci:reads .github/scripts/build-envoy-command.sh the action's steps run it as $GITHUB_ACTION_PATH/../../scripts/build-envoy-command.sh, with GITHUB_ACTION_PATH the directory of resultsActionPath, to build spec-check and ci-report for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
+//ci:reads .github/actions/dispatch-results/plan.sh the plan step runs it as $GITHUB_ACTION_PATH/plan.sh, with GITHUB_ACTION_PATH the directory of resultsActionPath
+//ci:reads .github/actions/dispatch-results/report.sh the report step runs it as $GITHUB_ACTION_PATH/report.sh, with GITHUB_ACTION_PATH the directory of resultsActionPath
+//ci:reads .github/scripts/build-envoy-command.sh plan.sh runs it as $GITHUB_ACTION_PATH/../../scripts/build-envoy-command.sh to build spec-check and ci-report for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads packages/envoy/internal/dispatch/specreport/testdata/report.jsonl resultsActionReport, the go test -json report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob gives the action as its input report
 //ci:reads packages/envoy-client/bin/dispatch.ts resultsActionFakeBun runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command, for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs under Bun, imports src/dispatch-cli.ts
@@ -99,8 +101,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	// Only a job some spec check names installs Bun and the workspace, for the dispatch command;
 	// only a run whose event has a tailnet identity joins; and the step report runs for a job with
 	// anything to write.
-	if setup := steps[1]; setup.Uses != resultsActionSetupBun || setup.If != resultsActionSpecDue {
-		t.Fatalf("step bun is %+v, want %s under the if: %s", setup, resultsActionSetupBun, resultsActionSpecDue)
+	if setup := steps[1]; setup.Uses != resultsActionSetupBun || setup.If != resultsActionBunDue {
+		t.Fatalf("step bun is %+v, want %s under the if: %s", setup, resultsActionSetupBun, resultsActionBunDue)
 	}
 	if install := steps[2]; install.Uses != "" || install.If != resultsActionSpecDue {
 		t.Fatalf("step install is %+v, want a run: under the if: %s", install, resultsActionSpecDue)
@@ -126,8 +128,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// actionPath is the runner's GITHUB_ACTION_PATH of a step of the action: this tree's action,
-	// beside .github/scripts/build-envoy-command.sh, which builds spec-check and ci-report.
+	// actionPath is the runner's GITHUB_ACTION_PATH of a step of the action: the directory
+	// holding action.yml and the scripts its plan and report steps run.
 	actionPath, err := filepath.Abs(filepath.Dir(resultsActionPath))
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +157,9 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("ci.yaml's own step of the action in test-arm64, run from a leg the runner gives no token, writes nothing, and the results route serves none", s.stopsACILegWithNoToken)
 	t.Run("a failed Tailscale join still posts each result to the configured url and prints a notice", s.writesPastAFailedJoin)
 	t.Run("a failed Bun setup writes no spec check, says so in one error and fails the step, and still sends each Bazel report", s.sendsBazelReportsPastAFailedBunSetup)
+	t.Run("a spec-check refusal still sends every Bazel report and fails the action", s.sendsBazelReportsPastASpecCheckRefusal)
+	t.Run("a spec report overrun still sends every Bazel report and fails the action", s.sendsBazelReportsPastASpecReportOverrun)
+	t.Run("a malformed spec report still sends every Bazel report and fails the action", s.sendsBazelReportsPastMalformedSpecOutput)
 	t.Run("a write token near its exp is renewed for the config's audience before each call, and each result is written", s.renewsAWriteTokenNearItsExp)
 	t.Run("a failed write masks both the raw url and the normalized url its error prints", s.masksBothURLsOfAFailedWrite)
 	t.Run("outcomes from the same leg write each listed check of envoy-go / envoy-go with the verdict its outcome gives", s.writesALegsOutcomes)

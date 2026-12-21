@@ -123,11 +123,9 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 14 and 18 are .github/scripts/ci_workflow_rules.py's, whose functions say each
-# in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
-# change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 to 17 and 19
-# are not used.
+# Rules 12 to 14 are .github/scripts/ci_workflow_rules.py's. None reads which files a change
+# touched. Rules 12 and 14 hold ci.yaml and every workflow its jobs call; rule 13 holds a ci.yaml
+# with the router job `targets`.
 #  12. where ci.yaml has no push trigger, a job or step of ci.yaml, or of a workflow only ci.yaml
 #      calls, gated on a push event, which then decides nothing;
 #  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
@@ -142,8 +140,6 @@
 #      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
 #      or looks up the Bazel disk cache, by its key's family or its path, as written or as an
 #      input's default or a call's inputs make them;
-#  15 to 19. not used (19 held the CI-results workflows, which are gone, and 18 the go test lines of a
-#      job that runs ./.github/actions/dispatch-results, which that action's own test now holds);
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
 # faults; rules 12 to 14 pass over a tree that holds one.
@@ -215,8 +211,7 @@ def escape_message(value: str) -> str:
     """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
     the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
     `uses:` value), and the runner reads each line of a step's output as a command of its own, so
-    a key holding a newline would start one. Rules 12 to 14 and 18's refusals are printed through
-    it too."""
+    a key holding a newline would start one. This also escapes the refusals of rules 12 to 14."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
     )
@@ -925,9 +920,8 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 14 and 18, ci_workflow_rules.py's, over the tree at the working directory: each refusal
-# names the file it is about, as every refusal above does. Reuse the already-parsed workflow
-# documents only when every workflow parsed and constructed cleanly, with no refused keys.
+# Reuse the rule 12 to 14 documents only when every workflow parsed and constructed cleanly,
+# with no refused keys.
 # check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
 # refused: where its read of one of them fails, it adds no second refusal, and a failed read of
 # any other file adds its own.
