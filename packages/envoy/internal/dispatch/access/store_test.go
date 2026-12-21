@@ -226,10 +226,6 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			_, _, err := PutGroup(ctx, tx, broker, "accents", olga, []string{dave, "\u00c4@example.com"}, by)
 			return err
 		}, ErrPrincipalInput, "lowercase"},
-		{"a group member who is restricted", func(tx pgx.Tx) error {
-			_, _, err := PutGroup(ctx, tx, broker, "mixed", olga, []string{dave, bob}, by)
-			return err
-		}, ErrGroupMemberRestricted, bob},
 		{"a visibility that is neither", func(tx pgx.Tx) error {
 			_, _, err := SetVisibility(ctx, tx, broker, "PUB", "secret", by)
 			return err
@@ -250,8 +246,39 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			}
 		})
 	}
-	if group, err := ReadGroup(ctx, database.Pool, "mixed"); !errors.Is(err, ErrGroupNotFound) {
+	if group, err := ReadGroup(ctx, database.Pool, "accents"); !errors.Is(err, ErrGroupNotFound) {
 		t.Fatalf("the refused group was stored: %+v, %v", group, err)
+	}
+}
+
+func TestAGroupWriteTakesALimitedMember(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	broker := events.NewBroker()
+	by := model.Actor{Kind: "user", ID: olga}
+	for _, name := range []string{"crew", "mixed"} {
+		t.Run(name, func(t *testing.T) {
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				_, _, err := PutGroup(ctx, tx, broker, name, olga, []string{dave, bob}, by)
+				return err
+			}); err != nil {
+				t.Fatalf("write a group with the limited member bob: %v", err)
+			}
+			written, err := ReadGroup(ctx, database.Pool, name)
+			if err != nil || !slices.Equal(written.Members, []string{bob, dave}) {
+				t.Fatalf("group = %+v, %v; want bob and dave", written, err)
+			}
+		})
+	}
+	if err := inTx(t, database, func(tx pgx.Tx) error {
+		_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalGroup, "mixed", by)
+		return err
+	}); err != nil {
+		t.Fatalf("list mixed on PUB: %v", err)
+	}
+	viewer, err := Resolve(ctx, database.Pool, cookie(bob))
+	if err != nil || !slices.Contains(viewer.Sees, "PUB") {
+		t.Fatalf("bob's viewer = %+v, %v; want PUB after listing mixed", viewer, err)
 	}
 }
 
