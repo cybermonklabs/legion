@@ -138,18 +138,42 @@ theorem repeated_receipt_does_not_run_report_suffix :
     planted.s.technicalReads = [] ∧ planted.effects.map (·.kind) = [EffectRefuse, EffectMoot] := by
   decide +kernel
 
-private def observationResult (s : State) (p : PullRequestEvent) : Int64 × String × Bool × List String :=
-  let out := step s (NewPullRequest 300 p)
-  ((out.1.tasks.headD default).«at», out.1.pullRequest.head, out.1.pullRequest.approval.yes, out.2.map (·.kind))
+def noTechnicalStart : State := { (default : State) with issue := "LEG-7", generation := 3, lingers := true }
 
-#eval [observationResult held (observation CauseChecks), observationResult held (observation "")]
+def orphanedStartRef : WorkPoint := ⟨ObligationTechnicalRead, "LEG-7/gone/2/technical-read", 7⟩
 
-#eval
-  let out := step conflictedReview (NewReport 200 conflictReport)
-  let expected := report.finishStep conflictedReview 200 conflictPrefix true conflictRow
-    conflictedReview.pullRequest Reviewer "a" 7
-  (out.2.map (·.kind), expected.2.map (·.kind),
-   out.1.rows.map (fun r => (r.place, r.completed, r.decision.deferred.episode)),
-   expected.1.rows.map (fun r => (r.place, r.completed, r.decision.deferred.episode)))
+def orphanedStart : State := { noTechnicalStart with technicalReads := [orphanedStartRef] }
+
+def startFollowUp : Event := NewWorkPoint 300 "start" "LEG-7/a/1/start" 8
+
+def availableFollowUp : Event := NewAgentAvailable 300 3
+
+/-- The planted dispatcher keeps the ordinary held-start action but drops its technical suffix. -/
+def dropsStartTechnicalSuffix (s : State) (e : Event) : State × List Effect :=
+  if (e.kind == EventWorkPoint && e.point.kind == "start") ||
+      (e.kind == EventAgentAvailable && e.agentGeneration == s.generation)
+  then stepEvent s e else step s e
+
+/-- A start-point delivery withdraws the orphan without opening or closing an ordinary start. With
+no orphan, applying the suffix returns exactly the prior ordinary output. -/
+theorem start_work_point_withdraws_orphan :
+    let out := step orphanedStart startFollowUp
+    out.1.technicalReads = [] ∧
+    out.2.map (fun f => (f.kind, f.moot.kind, f.moot.subject, f.moot.episode)) =
+      [(EffectMoot, orphanedStartRef.kind, orphanedStartRef.subject, orphanedStartRef.episode)] ∧
+    dropsStartTechnicalSuffix orphanedStart startFollowUp = (orphanedStart, []) ∧
+    step noTechnicalStart startFollowUp = (noTechnicalStart, []) := by
+  decide +kernel
+
+/-- Current-generation availability withdraws the same orphan, even when the tree lingers.
+Without the orphan the same event returns the ordinary result. -/
+theorem agent_available_withdraws_orphan :
+    let out := step orphanedStart availableFollowUp
+    out.1.technicalReads = [] ∧
+    out.2.map (fun f => (f.kind, f.moot.kind, f.moot.subject, f.moot.episode)) =
+      [(EffectMoot, orphanedStartRef.kind, orphanedStartRef.subject, orphanedStartRef.episode)] ∧
+    dropsStartTechnicalSuffix orphanedStart availableFollowUp = (orphanedStart, []) ∧
+    step noTechnicalStart availableFollowUp = (noTechnicalStart, []) := by
+  decide +kernel
 
 end Workflow.Witnesses.TechnicalDispatch

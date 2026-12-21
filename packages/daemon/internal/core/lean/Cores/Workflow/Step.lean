@@ -1503,20 +1503,24 @@ def reconcileTechnicalReads (st : Stepping) (before : State) (e : Event) : Stepp
   let st := before.rows.foldl (reconcileTechnicalReadRow before.issue (e.kind == EventPullRequest) pr) st
   before.technicalReads.foldl (reconcileTechnicalReadOrphan before) st
 
-private theorem foldl_keeps_pullRequest {α : Type} (take : Stepping → α → Stepping)
-    (keeps : ∀ st x, (take st x).s.pullRequest = st.s.pullRequest) :
-    ∀ (xs : List α) (st : Stepping), (xs.foldl take st).s.pullRequest = st.s.pullRequest
-  | [], _ => rfl
-  | x :: xs, st => (foldl_keeps_pullRequest take keeps xs (take st x)).trans (keeps st x)
+/-- The fields outside the row writes, work-only queue and effect numbering of reconciliation. -/
+def technicalReadFrame (s : State) : State :=
+  { s with rows := [], technicalReads := [], lastEffect := 0 }
 
-private theorem finish_technical_reconciliation_keeps_pullRequest (st : Stepping) (ref : WorkPoint) :
-    (finishTechnicalReadReconciliation st ref).s.pullRequest = st.s.pullRequest := by
+private theorem foldl_keeps_technical_read_frame {α : Type} (take : Stepping → α → Stepping)
+    (keeps : ∀ st x, technicalReadFrame (take st x).s = technicalReadFrame st.s) :
+    ∀ (xs : List α) (st : Stepping), technicalReadFrame (xs.foldl take st).s = technicalReadFrame st.s
+  | [], _ => rfl
+  | x :: xs, st => (foldl_keeps_technical_read_frame take keeps xs (take st x)).trans (keeps st x)
+
+private theorem finish_technical_reconciliation_keeps_frame (st : Stepping) (ref : WorkPoint) :
+    technicalReadFrame (finishTechnicalReadReconciliation st ref).s = technicalReadFrame st.s := by
   unfold finishTechnicalReadReconciliation
   split <;> rfl
 
-private theorem reconcile_technical_read_row_keeps_pullRequest (issue : String) (observed : Bool)
+private theorem reconcile_technical_read_row_keeps_frame (issue : String) (observed : Bool)
     (pr : PullRequest) (st : Stepping) (old : Row) :
-    (reconcileTechnicalReadRow issue observed pr st old).s.pullRequest = st.s.pullRequest := by
+    technicalReadFrame (reconcileTechnicalReadRow issue observed pr st old).s = technicalReadFrame st.s := by
   unfold reconcileTechnicalReadRow
   dsimp only
   split
@@ -1524,19 +1528,24 @@ private theorem reconcile_technical_read_row_keeps_pullRequest (issue : String) 
   · split
     · split
       · rfl
-      · exact finish_technical_reconciliation_keeps_pullRequest _ _
-    · exact finish_technical_reconciliation_keeps_pullRequest _ _
+      · exact finish_technical_reconciliation_keeps_frame _ _
+    · exact finish_technical_reconciliation_keeps_frame _ _
 
-/-- Reconciling deferred reads changes their rows and effects but not the implementing pull request. -/
-theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : State) (e : Event) :
-    (reconcileTechnicalReads st before e).s.pullRequest = st.s.pullRequest := by
+/-- Reconciling deferred reads changes only their rows, queue and effect sequence. -/
+theorem reconcile_technical_reads_frame (st : Stepping) (before : State) (e : Event) :
+    technicalReadFrame (reconcileTechnicalReads st before e).s = technicalReadFrame st.s := by
   unfold reconcileTechnicalReads
   dsimp only
-  rw [foldl_keeps_pullRequest (reconcileTechnicalReadOrphan before)
+  rw [foldl_keeps_technical_read_frame (reconcileTechnicalReadOrphan before)
     (fun st ref => by
       unfold reconcileTechnicalReadOrphan
       split <;> rfl)]
-  exact foldl_keeps_pullRequest _ (reconcile_technical_read_row_keeps_pullRequest _ _ _) _ _
+  exact foldl_keeps_technical_read_frame _ (reconcile_technical_read_row_keeps_frame _ _ _) _ _
+
+theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : State) (e : Event) :
+    (reconcileTechnicalReads st before e).s.pullRequest = st.s.pullRequest := by
+  have h := congrArg State.pullRequest (reconcile_technical_reads_frame st before e)
+  exact h
 
 /-- An effect withdraws exactly the kind, subject and episode of a selected technical wait. -/
 def TechnicalReadMootOf (f : Effect) (ref : WorkPoint) : Prop :=
@@ -2316,19 +2325,51 @@ def stepEvent (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 
+namespace PullRequestRules
+
+/-- S3b's technical suffix of a fact `e` from the state `before`, after the fact's output (Go `Step`): where that output
+ends in a refusal, nothing follows; else `reconcileTechnicalReads`: each reviewer's row `before` holds with a deferred
+episode that the fact left unwanted (`technicalReadTask`), moved off its pull request and head (`deferredFor`), or whose
+handoff record or version changed, loses its deferral (`withoutDeferred`), and its `technical_read` episode is mooted
+`NoLongerWanted` unless the fact closed it; each technical read `before` names that no row holds is mooted. -/
+def technicalAfter (before : State) (e : Event) : State × List Effect → State × List Effect
+  | (next, effects) =>
+    if effects.getLast?.any (fun f => f.kind == EffectRefuse) then (next, effects)
+    else
+      let st := reconcileTechnicalReads { s := next, effects, «at» := e.«at» } before e
+      (st.s, st.effects)
+
+/-- The technical suffix does not change the dispatcher step's task or agent queue. -/
+theorem technicalAfter_state_frame (s : State) (e : Event) (out : State × List Effect) :
+    technicalReadFrame (technicalAfter s e out).1 = technicalReadFrame out.1 := by
+  rcases out with ⟨next, effects⟩
+  unfold technicalAfter
+  split
+  · rfl
+  · exact reconcile_technical_reads_frame _ _ _
+
+/-- The ordinary dispatch effects are an unchanged prefix of the whole answer. -/
+theorem technicalAfter_effects_prefix (s : State) (e : Event) (out : State × List Effect) :
+    ∃ suffix, (technicalAfter s e out).2 = out.2 ++ suffix := by
+  rcases out with ⟨next, effects⟩
+  unfold technicalAfter
+  split
+  · exact ⟨[], by simp⟩
+  · obtain ⟨suffix, eq, _⟩ := reconcile_technical_reads_suffix { s := next, effects, «at» := e.«at» } s e
+    exact ⟨suffix, eq⟩
+
+end PullRequestRules
+
 /-- Go's `Step`. Only the named work point can expire its episode. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventWorkPoint && e.point.kind == ObligationTechnicalRead then
     technicalReadPoint s e.«at» e.point
   else
-    let (next, effects) := stepEvent s e
+    let out := stepEvent s e
     let reconcile := [EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent].contains e.kind ||
       e.kind == EventAgentAvailable && e.agentGeneration == s.generation ||
       e.kind == EventWorkPoint && e.point.kind == "start"
-    if !reconcile || effects.getLast?.any (fun f => f.kind == EffectRefuse) then (next, effects)
-    else
-      let st := reconcileTechnicalReads { s := next, effects, «at» := e.«at» } s e
-      (st.s, st.effects)
+    if reconcile then PullRequestRules.technicalAfter s e out else out
 
 /-- The report owns reconciliation because its prior ordinary round must close last. -/
 theorem step_report_eq_report (s : State) (e : Event) (he : e.kind = EventReport) :
