@@ -166,7 +166,7 @@ module protocol {
     mcpSends' = mcpSends.set(c, mcpSends.get(c) + 1),
     mcpApplied' = mcpApplied,
     earlyUse' = (earlyUse or not(hookAllows(c))),
-    earlySend' = (earlySend or not(startedIn(c))),
+    earlySend' = (earlySend or startEpoch.get(c) != drvEpoch.get(d)),
     keepHooks, keepGateway, keepLease, keepEx, keepLog, keepCrashes, keepGhost,
   }
 
@@ -311,9 +311,6 @@ module protocol {
 
   def finished(c: str): bool = results.get(c) > 0
 
-  // Calls that the log shows started and not finished: the calls a new driver reconciles.
-  def unfinishedStarted: Set[str] = CALLS.filter(c => startedIn(c) and not(finished(c)))
-
   // Postgres's fenced-write predicate: lease_epoch = epoch and lease_expires_at > clock_timestamp().
   def fenceOk(e: int): bool = leaseEpoch == e and leaseLive
 
@@ -391,8 +388,8 @@ module protocol {
 
   // Drivers.
 
-  // Acquire, then Load: a driver that finds started calls with no result asks the executor about
-  // them and writes nothing until it has the answer.
+  // Acquire, then Load: a driver with unfinished executor starts asks the executor about them
+  // and writes nothing until it has the answer.
   action acquire(d: str): bool = all {
     drvPhase.get(d) == "idle",
     not(leaseLive),

@@ -122,8 +122,6 @@ module agentsession {
   def oUnseenInput: bool =
     lastIdx(log, e => e.kind == "input") > lastIdx(log, e => e.kind == "turn_started" or e.kind == "model_reply")
 
-  def oUnfinishedStarted: Set[str] = CALLS.filter(c => oStartedIn(c) and not(oFinished(c)))
-
   // applyCancel's guard: a cancel_requested after turn t's turn_started.
   def oCancelAsked(t: int): bool =
     lastIdx(log, e => e.kind == "cancel_requested") > firstIdx(log, e => e.kind == "turn_started" and e.turn == t)
@@ -169,7 +167,7 @@ module agentsession {
       afterCancel: cancelIdx >= 0 and cancelIdx < lastIdx(log, x => x.kind == "tool_started" and x.call == c),
       mcp: false,
       allow: not(oHook(c)) or oHookAnswer(c) == "allow",
-      committedStart: oStartedIn(c),
+      committedStart: oStartedIn(c) and oStartedEpoch(c) == e,
     }
   }
 
@@ -255,7 +253,8 @@ module agentsession {
     P::results == CALLS.mapBy(c => oResults(c)),
     P::statuses == CALLS.mapBy(c => oStatuses(c)),
     CALLS.forall(c => P::finished(c) == oFinished(c)),
-    P::unfinishedStarted == oUnfinishedStarted,
+    P::unfinishedExecutor == CALLS.filter(c => not(oMCP(c)) and oStartedIn(c) and not(oFinished(c))),
+    P::unfinishedMCP == CALLS.filter(c => oMCP(c) and oStartedIn(c) and not(oFinished(c))),
     CALLS.forall(c => 0.to(MAX_EPOCH).forall(e => P::newerThan(c, e) == oNewerThan(c, e))),
     CALLS.forall(c => P::startCancelled.contains(c) == (oStartedIn(c) and oStartOf(c, 0).afterCancel)),
     P::unfenced == not(oFencedWrites),

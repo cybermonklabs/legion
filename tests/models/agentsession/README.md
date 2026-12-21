@@ -26,10 +26,11 @@ A trace names `protocol`'s variables `agentsession::P::<name>`, and the main mod
 Each action of `agentsession` runs `protocol`'s action of its name and appends what that action commits to the log.
 Its reads of the log, the log model, keep their names with an `o` prefix (`oTurns`, `oBoundary`, `oStartOf`): the protocol as it reads the log itself, which the summary stands for.
 So the scripted runs and the replay name the log's actions and see the log.
-A trace records the first action a step enters after its most recent `any`, which constrains the wrappers three ways.
+A trace records the first action a step enters after its most recent `any`.
 `reply` and `exCrash` make their own picks because the append needs them. A reply picks calls, which of those have a before-tool hook, and which go to a driver-side MCP server.
 `fault` keeps its run-crash branch unnamed, drawing from `P::runCrashPicks(cmd)`: a named `runCrash` has no `any` inside, so traces would record `runCrash`, which the replay does not know.
-And `step` takes `stepWeighted`'s branches with its weights.
+The server's `applyMCP` action appears in sampled traces as `mcpServerStep`, which picks the call without another `any`.
+The wrapper's `step` takes `stepWeighted`'s branches with its weights.
 
 ## What each part stands for
 
@@ -133,7 +134,7 @@ Keep each list on one line.
 | `DeniedNeverStarts` | A call whose hook denied or failed has no process release or MCP send. |
 | `OneHookFact` | At most one before-tool fact is committed for a call and hook. |
 | `NoMCPResend` | At most one MCP send occurs for a call, even if a new driver takes over. |
-| `NoSendWithoutStarted` | At each driver-side MCP send, the call's `tool_started` is already committed. |
+| `NoSendWithoutStarted` | At each driver-side MCP send, the call's `tool_started` at the sender's own epoch is already committed. |
 
 Each witness shows that the runs reach a state a property must survive: `duplicateAcknowledged`, `staleDriverActive`, `attachedAfterReconcile`, `attachedWhileStarting`, `mayHaveRunMarked`, `checkpointCoversCall`, `cancelKilledRunning` and `notStartedReported`.
 
@@ -159,7 +160,7 @@ So each property holds in every reachable state of the model at these bounds, at
 The inductive check proves the properties of `protocol`'s `stepOnce` at this instance; it does not prove that `protocol` reads the log as the log model does, nor that `agentsession` takes the same transitions.
 Three things tie them, all on scripted or sampled runs.
 
-1. **`Agrees`**, in `agentsession`: every summary variable is its fold over the log; every read a guard makes equals its read over the log (`running`, `unseen`, `planned`, `turnOf`, `startedIn`, `finished`, `unfinishedStarted`, `cancelled(t)` for every started turn, `cancelAsked` while a turn runs, `newerThan(c, e)` for every call and epoch, compaction's guard, and the calls compaction would cover now); and each property and witness equals its definition over the log and `startList`.
+1. **`Agrees`**, in `agentsession`: summary variables are folds over the log; guard reads such as `unfinishedExecutor` and `unfinishedMCP` agree with the log; and properties and witnesses agree with their definitions over the log and `startList`.
    Every scripted run ends with `.expect(Agrees)`, and the deep stage samples it.
 2. **The same seed.** The model this one replaced kept the log as its state, with the same step tree and pick domains, so with one seed the simulator made the same choices in both while their guards agreed, and the runs would part at the first guard or update that differed.
    A one-time comparison of every state of 8,200 runs of the two models (seeds `0x51a7`, `0x1`, `0x2` and `0x3` at 2,000 runs of 40 steps, and `TestSimulation`'s own `0x1234` at 200 runs of 60) found them equal.
@@ -208,8 +209,8 @@ Each patch in [`faults/`](faults/) changes `protocol.qnt`.
 | `mark-may-have-run-after-result` | A driver marks may-have-run every call its `Reconcile` answered missing, also one whose result is in the log and whose record the executor deleted. | `OneResultPerCall` |
 | `summary-drifts` | A model reply leaves the summary's `unseen` as it was. | `Agrees` |
 | `start-before-allow` | The driver queues a process run without checking for the committed allow fact. | `NoStartWithoutAllow` |
-| `hook-rerun-on-recovery` | A replacement driver reruns a hook with a committed allow fact and can append another fact without fencing it. | `OneHookFact` |
-| `mcp-resend-on-recovery` | A replacement driver treats the previous driver's `tool_started` as its own permit to send. | `NoMCPResend` |
+| `hook-rerun-on-recovery` | A replacement driver reruns a hook with a committed allow fact and can append another fact without fencing it. | `OneHookFact`; also `FencedWrites` if the replacement pauses before the write |
+| `mcp-resend-on-recovery` | A replacement driver treats the previous driver's `tool_started` as its own permit to send. | `NoMCPResend` after a previous send, `NoSendWithoutStarted` even without one |
 
 Every fault on an inductive property must also break `IndInv`.
 The two faults on `NoSecondStart` are test-stage faults (`tests` in `tests/models/manifest.json`): the runner applies each patch and reruns the named scripted run, which must fail. Random simulation misses both (above, and below).
@@ -229,6 +230,8 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - `Kill` of a starting call kills its `toolwrap` and records the call not started, so its result reaches the log; a call whose tool was released is recorded cancelled. Not started is reported only for a tool that was never released.
 - The executor deletes a call's record once the log holds the call's result. A later `Reconcile` of that call answers missing, so a driver reconciles, and marks may-have-run, only calls whose result the log does not hold.
 - A driver sends `Run` for a call at most once in its lease epoch, and never once the log holds the call's `tool_started`. A retried `Run` whose first try reached `toolwrap` starts the tool twice.
+- The before-tool allow fact commits before `Run` or a driver-side `tool_started` write. A denial or failure commits the fact and the error result in one transaction.
+- Only the driver that wrote `tool_started` sends the driver-side MCP request, once.
 - Before a driver can write decisions on recovery, it reconciles unfinished executor starts and reads unfinished driver starts from the log. It resends `Reconcile` if a restarted executor dropped it.
   For a driver-side MCP start without a result, it writes `may_have_run`; it must not send the call again.
   For a before-tool hook with a committed fact, it uses that fact rather than running the hook again.
@@ -245,8 +248,8 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - A release failure inside a live `Run`: `toolwrap` ends before the go line, the executor removes the record, and the call is then missing, so the next driver marks it may-have-run. The model has no action for it; marking a call that never ran as may-have-run is conservative, so no property depends on it.
 - A `Reconcile` that reaches a starting record after its `toolwrap` died and before the follower's `markLost` drops the record and reports the call missing, so the driver marks it may-have-run. The model has no action for that race, in which the follower loses; marking a call that never ran as may-have-run is conservative, so no property depends on it.
 - A crash of the executor drops the commands it had not handled, a `Kill` included, and the driver does not send it again; a call that was running at the cancel can then run to its end and log `ok`.
-- Before-tool hooks are modelled as at most one hook per call. Other hook points, hook input and output bytes, and the order of multiple hooks are outside this model.
-- The MCP paths cover driver-side sends. They do not model the SDK handshake, the server's authentication or error payloads. An issued request may remain unapplied; the model proves safety, not eventual delivery or completion.
+- Before-tool hooks are modelled as at most one hook per call. Hook selection and placement are fixed at planning. `runHook` covers both a local hook and the driver's request to run an executor-placed hook; it leaves out the executor's separate epoch refusal. The step requires a live lease, unlike `sendRun`; a stale driver's fact write would be fenced out anyway. Other hook points, hook input and output bytes, and the order of multiple hooks are outside the model.
+- An executor-side MCP call is an executor `Run`; `NoSecondStart` checks that path. `NoMCPResend` checks driver-side sends only. The model omits cancellation of a driver-side call and an error or `may_have_run` written by the sending driver after a failed send. An issued request may remain unapplied. The model leaves out SDK setup, the server's current-epoch authorization check, and a paused driver's send after a replacement has already written `may_have_run`.
 - Deadlines, provider errors and fallbacks, documents, subagents and the child-end outbox, Envoy, and ACP streaming.
 - A compaction covers to the newest boundary that splits no pair; the core may choose an older one.
 - The proof covers this instance's bounds, not every number of drivers, calls, deliveries, epochs and crashes.

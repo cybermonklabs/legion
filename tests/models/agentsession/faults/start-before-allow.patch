@@ -1,3 +1,4 @@
+# start-before-allow: the driver queues a run without a committed allow fact, breaking NoStartWithoutAllow.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
 @@ -483,7 +483,6 @@
