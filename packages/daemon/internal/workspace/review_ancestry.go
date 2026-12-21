@@ -147,6 +147,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			if marks[id]&^reviewQueued != reviewLeft|reviewRight {
 				continue
 			}
+			if _, verified := store.commits[id]; !verified {
+				continue
+			}
 			common = append(common, id)
 			mark(id, reviewDominated)
 			prune()
@@ -158,8 +161,24 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	readFrontier := func(ids []string) error {
 		for len(ids) != 0 {
 			err := store.readReviewParents(ctx, ids)
+			// Propagate dominance from entries just read before deciding
+			// which missing entries are still needed.
+			for _, id := range ids {
+				if _, verified := store.commits[id]; verified && !undominated(id) {
+					dominated = append(dominated, id)
+				}
+			}
+			prune()
 			var incomplete *reviewIncompleteObjects
 			if !errors.As(err, &incomplete) {
+				// An unreadable dominated commit is treated like a missing one.
+				var objErr *reviewObjectError
+				if errors.As(err, &objErr) && !undominated(objErr.oid) {
+					ids = slices.DeleteFunc(ids, func(id string) bool {
+						return id == objErr.oid || store.commits[id] != nil
+					})
+					continue
+				}
 				return err
 			}
 			if needed := slices.DeleteFunc(slices.Clone(incomplete.ids), func(id string) bool { return !undominated(id) }); len(needed) != 0 {
@@ -197,9 +216,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		if commonMissing != nil {
 			var still []string
 			for _, id := range commonMissing.ids {
-				// A missing entry that is itself a common ancestor (just found by meet)
-				// is needed. One dominated by another common ancestor is not.
-				if slices.Contains(common, id) || undominated(id) {
+				if undominated(id) {
 					still = append(still, id)
 				}
 			}
@@ -207,14 +224,24 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				return nil, &reviewIncompleteObjects{still, errIncompleteReviewWalk}
 			}
 		}
+		// Read live entries (required). Read dominated entries separately so a
+		// corrupt dominated object cannot make a live header unreadable.
 		unread = unread[:0]
+		var optionalUnread []string
 		for _, id := range visit {
 			if _, verified := store.commits[id]; !verified {
-				unread = append(unread, id)
+				if undominated(id) {
+					unread = append(unread, id)
+				} else {
+					optionalUnread = append(optionalUnread, id)
+				}
 			}
 		}
 		if err := readFrontier(unread); err != nil {
 			return nil, err
+		}
+		if len(optionalUnread) > 0 {
+			_ = readFrontier(optionalUnread)
 		}
 		for _, id := range visit {
 			if _, verified := store.commits[id]; verified && !undominated(id) {
