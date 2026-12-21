@@ -35,7 +35,7 @@
 #   LEGION_TEST_PG_DSN=… ANTHROPIC_API_KEY=<gateway key> SESSION_SETTINGS_ANTHROPIC_BASE_URL=<gateway> \
 #     SESSION_SETTINGS_MODELS="anthropic/<id> anthropic/<id>" bash scripts/e2e/dispatch-session-settings.sh
 #
-# Pass late-direct-send to run the focused browser proof without testing the provider catalog.
+# Pass late-direct-send to run just the browser delivery check with the local model fixture.
 #
 # Inputs, each refused when missing, naming it:
 #   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector and pg_textsearch preloaded, as
@@ -99,6 +99,9 @@ case $# in
   1) [ "$1" = late-direct-send ] || { echo 'usage: dispatch-session-settings.sh [late-direct-send]' >&2; exit 2; } ;;
   *) echo 'usage: dispatch-session-settings.sh [late-direct-send]' >&2; exit 2 ;;
 esac
+if [ "$#" -eq 1 ]; then
+  anthropic_key= openai_key= anthropic_url= openai_url=
+fi
 
 # The nats-server the run builds when the caller names none: v2.15.4, the version
 # packages/envoy/go.mod pins and the clustered hub runs, as child-adoption.sh builds it. The Envoy
@@ -126,6 +129,7 @@ nats_pid=
 listener_pid=
 dispatch_pid=
 holder_pid=
+model_pid=
 # The run has its database's name from `setup`, before it creates it, so the drop below reads
 # database_created, which the `create database` sets, and never names a database that is not there.
 database=
@@ -184,6 +188,7 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$holder_pid"
+  stop_pid "$model_pid"
   stop_pid "$nats_pid"
   release_nats_host
   if [ -n "$database_created" ]; then
@@ -218,7 +223,11 @@ omp=${LEGION_TEST_OMP:-$(command -v omp || true)}
 if [ -z "$omp" ] && [ -x /opt/omp/bin/omp ]; then omp=/opt/omp/bin/omp; fi
 [ -n "$omp" ] || fail "LEGION_TEST_OMP is required: no omp is on PATH and the worker image's /opt/omp/bin/omp is absent"
 [ -x "$omp" ] || fail "LEGION_TEST_OMP names $omp, which is not an executable file"
-read -r -a models <<<"${SESSION_SETTINGS_MODELS:-anthropic/claude-haiku-5-5 openai/gpt-5-nano}"
+if [ "$#" -eq 1 ]; then
+  models=(rig-receipt-proof/receipt-check rig-broken/broken-model)
+else
+  read -r -a models <<<"${SESSION_SETTINGS_MODELS:-anthropic/claude-haiku-5-5 openai/gpt-5-nano}"
+fi
 [ "${#models[@]}" -eq 2 ] && [ "${models[0]}" != "${models[1]}" ] ||
   fail "SESSION_SETTINGS_MODELS must name two different provider/id models, not '${SESSION_SETTINGS_MODELS:-}'"
 for model in "${models[@]}"; do
@@ -348,6 +357,13 @@ time.sleep(1e9)' "$work/broken-port"
 until_true 30 "the broken provider's port to be held" test -s "$work/broken-port"
 broken_port=$(cat "$work/broken-port")
 
+model_port=
+if [ "$#" -eq 1 ]; then
+  start_process model bun "$root/scripts/e2e/lib/live-stop-model.ts" "$work/model-port" "$evidence/model-requests.jsonl"
+  until_true 15 "the local model to report its port" test -s "$work/model-port"
+  model_port=$(cat "$work/model-port")
+fi
+
 # ---- the Oh My Pi profile ----------------------------------------------------------------------------
 # HOME is the run's own, with .omp/natives linked to the caller's native-module cache
 # (omp_natives_dir, lib/omp-home.sh), so nothing is downloaded and nothing of the caller's ~/.omp is
@@ -373,6 +389,17 @@ providers:
       - id: broken-model
         name: Rig broken model
 EOF
+  if [ -n "$model_port" ]; then
+    cat <<EOF
+  rig-receipt-proof:
+    baseUrl: http://127.0.0.1:$model_port/v1
+    api: openai-completions
+    apiKey: receipt-proof-fixture-key
+    models:
+      - id: receipt-check
+        name: Receipt proof model
+EOF
+  fi
   [ -z "$1" ] || printf '  anthropic:\n    baseUrl: %s\n' "$1"
   [ -z "$2" ] || printf '  openai:\n    baseUrl: %s\n' "$2"
 }
