@@ -80,6 +80,13 @@ abbrev reviewBasis (s : State) (r : Report) : Option (String × String) :=
 abbrev attestingRow (s : State) (r : Report) : Row :=
   reviewRow (decidesReview s r) (row s r) (entry s r) r
 
+def reportPhase (s : State) (r : Report) : Phase :=
+  if rerun s r then (stepAt (task s r) (place s r)).1.phase else stands s r
+
+/-- Only a current, non-late review report answers the episode its task held before the report. -/
+def answeredRound (s : State) (r : Report) : Core.EffectID :=
+  if current s r && !late s r && reportPhase s r == Reviewing then (task s r).round else 0
+
 end Case
 
 /-- Whether `applied` holds `key`, and the first entry that does: the runner's read of whether a report spent its key

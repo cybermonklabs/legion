@@ -411,7 +411,8 @@ def rejoinedRow (row : Row) : Row :=
                          reviews := row.reviews }
 
 def withoutLinkedDecisions (linked : List PullRequest) : List PullRequest :=
-  if !linked.any (fun pr => decisionHeld pr.decision) then linked
+  if !linked.any (fun pr => let d := pr.decision
+      decisionHeld d || d.review != 0 || d.entry != 0 || d.base != "" || d.told != [] || d.stuck != []) then linked
   else linked.map fun pr => { pr with decision := default }
 
 /-- Go's `clearRejoinedRound`: the round of `step`, at `place` of `t`'s line, as the rejoin of `t` that enters it leaves
