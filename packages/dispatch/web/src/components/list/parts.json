@@ -26,7 +26,7 @@
     {
       "part": "inbox-row-frame",
       "files": ["components/list/InboxRowFrame.tsx"],
-      "names": ["InboxRowShell", "ShortRowFrame"],
+      "names": ["InboxRowShell"],
       "retiredNames": [],
       "forms": ["one"],
       "signals": []

@@ -12,6 +12,18 @@
 import { expectDesignAudits } from "./design-audits";
 import { nextFrames } from "./frames";
 import {
+  type CompactRow,
+  compactRowBoxes,
+  LIST_URL,
+  LONG_DOCUMENT_NAME,
+  PHONE_BLOCK,
+  ROW,
+  ROW_HEIGHT,
+  rowFaults,
+  seedCompactRows,
+  WIDE_BLOCK,
+} from "./inbox-compact-rows";
+import {
   boxOf,
   HEIGHT,
   LAYOUT_ITEMS,
@@ -1178,4 +1190,379 @@ test("on a phone: c-fixes rows 9 and 10 of the card, and row 7 with a finger at 
     row10Card(page, scene));
   await test.step("row 7: the Inbox head and layouts pass the design audits with a finger at 390 px", () =>
     auditsOnPhone(page));
+});
+
+const compact = stubbed(() => seedCompactRows("short"));
+const longDocument = stubbed(() => seedCompactRows("long"));
+const picture = stubbed(() => seedCompactRows("picture"));
+const row31 = stubbed(() => seedCompactRows("baseline"));
+const PHONE_ROW_SIZES = [
+  { width: 390, height: 844 },
+  { width: 768, height: 1024 },
+  { width: PHONE_LAYOUT_WIDTH, height: 900 },
+] as const;
+const LIST_ROW_SIZES = [
+  { width: 1440, height: 900 },
+  { width: 1146, height: 768 },
+] as const;
+const PICTURE_FIT: Readonly<Record<string, number>> = {
+  "390x844": 14,
+  "768x1024": 17,
+  "1440x900": 14,
+  "1146x768": 12,
+};
+const ROW31_WIDTHS = [820, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH, 1180] as const;
+// Fill from the merge-base run: DISPATCH_MEASURE_INBOX_ROWS_BASE=1, selecting "row 31".
+const ROW31_BASE: Readonly<Record<string, number>> = {};
+
+async function compactList(page: Page, size: { width: number; height: number }, count: number) {
+  await page.setViewportSize(size);
+  await page.goto(LIST_URL);
+  await expect(page.getByTestId("inbox-list").locator(ROW), "every seeded Inbox item is listed").toHaveCount(count);
+  await nextFrames(page);
+}
+
+async function expectCompactRows(
+  page: Page,
+  rows: readonly CompactRow[],
+  at: string,
+  phone: boolean,
+  touch: boolean,
+  numbers: Record<string, number>
+) {
+  const drawn = await compactRowBoxes(page, phone);
+  expect(drawn.rows.map((row) => row.id).sort(), `${at}: the listed row ids`).toEqual(rows.map((row) => row.id).sort());
+  expect(drawn.rows.map((row) => row.box.height), `${at}: every Inbox row is 56 px`).toEqual(
+    rows.map(() => ROW_HEIGHT)
+  );
+  const faults: string[] = [];
+  for (const [index, row] of drawn.rows.entries()) {
+    const want = rows.find((item) => item.id === row.id);
+    if (want === undefined) throw new Error(`${at}: no fixture for the drawn row ${row.id}`);
+    const above = drawn.rows[index - 1];
+    if (above !== undefined && Math.abs(row.box.top - above.box.bottom) > 0.5) {
+      faults.push(`${want.kind} ${want.id}: a gap of ${row.box.top - above.box.bottom} px`);
+    }
+    faults.push(...rowFaults(row, want, phone, touch).map((fault) => `${want.kind} ${want.id}: ${fault}`));
+    if (want.kind === "document") {
+      const name = row.measured.find((each) => each.name === "key");
+      expect(name, `${at}: the project-document name is drawn`).toBeDefined();
+      if (name === undefined) continue;
+      numbers[`${at} document name box`] = name.right - name.left;
+      numbers[`${at} document name room`] = name.room;
+      numbers[`${at} document name text width`] = name.ink;
+      numbers[`${at} document name ellipsis`] = Number(name.ellipsis);
+      if (want.key !== LONG_DOCUMENT_NAME) expect.soft(name.ink, `${at}: Runbook fits`).toBeLessThanOrEqual(name.room);
+    }
+  }
+  expect.soft(faults, `${at}: each row's parts`).toEqual([]);
+  for (const [index, part] of ["priority", "urgency"].entries()) {
+    const xs = drawn.rows.map((row) => row.columns[index]);
+    expect.soft(xs.every((x) => typeof x === "number" && Math.abs(x - Number(xs[0])) <= 0.5),
+      `${at}: the ${part} column starts at the same x on every row: ${xs.join(", ")}`).toBe(true);
+  }
+  numbers[`${at} rows drawn whole`] = drawn.whole;
+  numbers[`${at} rows that fit`] = drawn.capacity;
+  const size = page.viewportSize();
+  if (size !== null) {
+    const pictureFit = PICTURE_FIT[`${size.width}x${size.height}`];
+    if (pictureFit !== undefined) numbers[`${at} rows in the design picture`] = pictureFit;
+  }
+  expect.soft(drawn.whole, `${at}: number of rows drawn whole`).toBe(Math.min(rows.length, drawn.capacity));
+}
+
+async function expectDocumentHead(page: Page, rows: readonly CompactRow[], at: string, wide: boolean) {
+  const document = rows.find((row) => row.kind === "document");
+  if (document?.key === undefined) throw new Error("the fixture has no named project document");
+  await expect(inboxRow(page, document.id), `${at}: the row's accessible name`).toHaveAccessibleName(
+    new RegExp(document.key)
+  );
+  await selectRow(page, document.id);
+  const heads = inboxPane(page).locator(`header, [data-ask-card="${document.id}"] [data-ask-card-head]`)
+    .or(readingView(page).locator("[data-inbox-reading-title]"));
+  const link = heads.getByRole("link", { name: document.key, exact: true }).filter({ visible: true }).first();
+  await expect(link, `${at}: the opened head's visible link to the project document`).toBeVisible();
+  await expect(link).toHaveText(document.key, { useInnerText: true });
+  await expect(link).toHaveAttribute("href", new RegExp(`/projects/CORE/documents/[^?]+\\?ask=${document.id}`));
+  const reading = await link.evaluate((element) => {
+    const cut = [element, ...element.querySelectorAll("*")].filter((part) =>
+      part.clientWidth > 0 && part.scrollWidth > part.clientWidth && getComputedStyle(part).overflowX !== "visible"
+    );
+    return { cut: cut.length > 0, ellipsis: cut.some((part) => getComputedStyle(part).textOverflow === "ellipsis") };
+  });
+  expect.soft(reading.ellipsis, `${at}: any clipped head name ends in an ellipsis`).toBe(reading.cut);
+  if (wide) expect.soft(reading.cut, `${at}: the card head draws the entire name`).toBe(false);
+  if (!wide && page.viewportSize()?.width === 390) {
+    const more = readingView(page).getByRole("button", { name: "More", exact: true });
+    await more.tap();
+    await expect(readingView(page).locator("[data-inbox-more-menu] [data-copy-ref] button"),
+      `${at}: the reading strip's More holds Copy reference`).toBeVisible();
+    await more.tap();
+    await link.tap();
+    await expect(page).toHaveURL(/\/projects\/CORE\/documents\//);
+  }
+}
+
+// SLOW(>=2s): the 20-item fixture is measured in three phone layouts.
+compact("phone row: two lines, 56 px, all Inbox kinds and marks @phone @phone-only @pr", async ({ page, scene }, info) => {
+  compact.setTimeout(180_000);
+  const numbers: Record<string, number> = {};
+  try {
+    for (const size of PHONE_ROW_SIZES) {
+      await compactList(page, size, scene.rows.length);
+      await expectCompactRows(page, scene.rows, `${size.width}x${size.height} touch`, true, true, numbers);
+    }
+  } finally {
+    await recordNumbers(info, numbers, "compact-phone-rows");
+  }
+});
+
+// SLOW(>=2s): three list and reading-view loads, plus navigation to the document.
+longDocument("phone row: a long project document name shortens without crowding its neighbours @phone @phone-only @pr", async ({ page, scene }, info) => {
+  longDocument.setTimeout(180_000);
+  const numbers: Record<string, number> = {};
+  try {
+    for (const size of PHONE_ROW_SIZES) {
+      const at = `${size.width}x${size.height} touch`;
+      await compactList(page, size, scene.rows.length);
+      await expectCompactRows(page, scene.rows, at, true, true, numbers);
+      await expectDocumentHead(page, scene.rows, at, false);
+    }
+    expect(Object.entries(numbers).some(([name, value]) => name.endsWith("ellipsis") && value === 1),
+      "the long document name exercises clipping at a phone width").toBe(true);
+  } finally {
+    await recordNumbers(info, numbers, "compact-phone-document");
+  }
+});
+
+// SLOW(>=2s): two phone loads and an 18-item fixture.
+picture("phone row: the picture's 18 items fit 14 or 17 whole rows @phone @phone-only @pr", async ({ page, scene }) => {
+  for (const size of PHONE_ROW_SIZES.slice(0, 2)) {
+    await compactList(page, size, scene.rows.length);
+    const { whole } = await compactRowBoxes(page, true);
+    expect(whole, `${size.width}x${size.height}: whole rows in the design picture`).toBe(PICTURE_FIT[`${size.width}x${size.height}`]);
+  }
+});
+
+async function readWideRows(page: Page, rows: readonly CompactRow[], touch: boolean, info: TestInfo, document = false) {
+  const numbers: Record<string, number> = {};
+  const pointer = touch ? "touch" : "mouse";
+  try {
+    for (const [size, narrow] of [...LIST_ROW_SIZES.map((size) => [size, false] as const), [LIST_ROW_SIZES[0], true] as const]) {
+      const at = `${size.width}x${size.height} ${pointer}${narrow ? ", 320 px column" : ""}`;
+      await compactList(page, size, rows.length);
+      if (narrow) {
+        await dragDividerTo(page, 0);
+        expect((await columnWidths(page, at)).list, `${at}: the divider reached its minimum`).toBe(320);
+      }
+      await page.mouse.move(0, 0);
+      await expectCompactRows(page, rows, at, false, touch, numbers);
+      if (document) await expectDocumentHead(page, rows, at, size.width === 1440 && !narrow);
+    }
+    if (document) {
+      expect(Object.entries(numbers).some(([name, value]) => name.endsWith("ellipsis") && value === 1),
+        `${pointer}: the long document name exercises clipping in the wide layout`).toBe(true);
+    }
+  } finally {
+    await recordNumbers(info, numbers, "compact-list-rows");
+  }
+}
+
+async function expectFineCheckboxes(page: Page) {
+  const rows = page.getByTestId("inbox-list").locator(ROW);
+  const shown = () => rows.evaluateAll((items) => items.flatMap((row) => {
+    const check = row.querySelector("[data-inbox-row-check]");
+    return check !== null && Number(getComputedStyle(check).opacity) === 1 ? [row.getAttribute("data-inbox-row")] : [];
+  }));
+  const hovered = rows.nth(1);
+  const focused = rows.nth(2);
+  await expect.poll(shown, { message: "no fine-pointer checkbox before hover, focus or selection" }).toEqual([]);
+  await hovered.locator("[data-inbox-row-age]").hover();
+  const hoveredId = await hovered.getAttribute("data-inbox-row");
+  await expect.poll(shown, { message: "hover shows only that row's checkbox" }).toEqual([hoveredId]);
+  await page.mouse.move(0, 0);
+  await focused.focus();
+  const focusedId = await focused.getAttribute("data-inbox-row");
+  await expect.poll(shown, { message: "focus shows only that row's checkbox" }).toEqual([focusedId]);
+  await focused.getByRole("checkbox").check();
+  await page.mouse.move(0, 0);
+  const count = await rows.count();
+  await expect.poll(async () => (await shown()).length, { message: "a marked row reveals all checkboxes" }).toBe(count);
+  await focused.getByRole("checkbox").uncheck();
+}
+
+async function expectWideActions(page: Page, rows: readonly CompactRow[], done: string, answered: string) {
+  for (const kind of ["question", "approval", "reply"] as const) {
+    const row = rows.find((item) => item.kind === kind);
+    if (row === undefined) throw new Error(`the fixture has no ${kind}`);
+    await selectRow(page, row.id);
+    await expect.soft(inboxPane(page).locator("[data-inbox-dismiss]"), `${kind}: the head's Dismiss`).toHaveCount(kind === "reply" ? 1 : 0);
+    // The stacked card-head change puts Copy reference in the head's menu; the layout base
+    // already owns a visible copy control in the head itself.
+    const direct = inboxPane(page).locator("header [data-copy-ref] button").filter({ visible: true });
+    if ((await direct.count()) > 0) {
+      await expect(direct.first(), `${kind}: the opened head offers Copy reference`).toBeVisible();
+    } else {
+      await inboxPane(page).getByRole("button", { name: /^(More|More actions)$/ }).first().click();
+      await expect(page.getByRole("menu").getByRole("menuitem", { name: /^Copy reference/ }),
+        `${kind}: the opened head's menu offers Copy reference`).toBeVisible();
+    }
+    await page.keyboard.press("Escape");
+  }
+
+  // Verify the two unopened-row actions submit the intended threads. Do not write through a
+  // HAR and then mistake a replayed GET for proof of persistence: Done is seeded separately.
+  const replies = rows.filter((row) => row.kind === "reply");
+  const [first, second] = replies;
+  if (first === undefined || second === undefined) throw new Error("the fixture needs two waiting replies");
+  const dismissPath = "/api/v1/me/inbox/dismiss";
+  await page.route(`**${dismissPath}`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({ status: 422, json: { code: "INVALID_DISMISS", error: "Dismissal held by this browser check." } });
+  });
+  const dismissal = () => page.waitForRequest((request) =>
+    request.method() === "POST" && new URL(request.url()).pathname === dismissPath
+  );
+  await compactList(page, LIST_ROW_SIZES[0], rows.length);
+  const question = rows.find((row) => row.kind === "question");
+  if (question === undefined) throw new Error("the fixture needs a question to keep open");
+  await selectRow(page, question.id);
+  await inboxRow(page, first.id).focus();
+  await expect(inboxRow(page, first.id)).not.toHaveAttribute("data-inbox-selected", "true");
+  const keyWrite = dismissal();
+  await page.keyboard.press("e");
+  expect((await keyWrite).postDataJSON(), "`e` dismisses the focused, unopened thread").toMatchObject({ threads: [first.id] });
+  await inboxRow(page, second.id).focus();
+  await inboxRow(page, second.id).getByRole("checkbox").check();
+  const barWrite = dismissal();
+  await page.getByRole("button", { name: "Dismiss selected threads" }).click();
+  expect((await barWrite).postDataJSON(), "the selection bar dismisses the marked thread").toMatchObject({ threads: [second.id] });
+  await page.goto(`${LIST_URL}&show=done`);
+  const doneRow = inboxRow(page, done);
+  await expect(doneRow.locator(WIDE_BLOCK), "Done uses the same two-line block").toBeVisible();
+  const answeredBlock = inboxRow(page, answered).locator(WIDE_BLOCK);
+  await expect(answeredBlock, "an answered ask in Done uses the compact block").toBeVisible();
+  await expect(answeredBlock.locator("[data-inbox-avatar], [data-avatar]"),
+    "a Done row without a writer leaves no empty avatar tile").toHaveCount(0);
+  await doneRow.locator("[data-inbox-row-age]").hover();
+  await expect(doneRow.getByRole("button", { name: /^Move to Inbox/ })).toBeVisible();
+  await selectRow(page, done);
+  await expect(inboxPane(page).getByRole("button", { name: /^Move to Inbox/ })).toBeVisible();
+}
+
+// SLOW(>=2s): three list geometries, focus and selection changes, and opened heads and Done.
+compact("list row: fine pointer, narrow column, checkbox and moved controls @pr", async ({ page, scene }, info) => {
+  compact.setTimeout(240_000);
+  await readWideRows(page, scene.rows, false, info);
+  await compactList(page, LIST_ROW_SIZES[0], scene.rows.length);
+  await expectFineCheckboxes(page);
+  if (scene.done === undefined || scene.answered === undefined) throw new Error("the fixture needs a dismissed reply and an answered ask in Done");
+  await expectWideActions(page, scene.rows, scene.done, scene.answered);
+});
+
+async function expectTouchLinks(page: Page, rows: readonly CompactRow[], cited: string) {
+  const ask = rows.find((row) => row.kind === "question" && row.urgency === "Blocking");
+  const reply = rows.find((row) => row.kind === "reply");
+  if (ask?.key === undefined || reply === undefined) throw new Error("the fixture needs a question and reply");
+  const key = inboxRow(page, ask.id).getByRole("link", { name: ask.key, exact: true });
+  for (const size of LIST_ROW_SIZES) {
+    await compactList(page, size, rows.length);
+    for (const [id, from, link] of [
+      [ask.id, reply.id, key],
+      [reply.id, ask.id, inboxRow(page, reply.id).locator("[data-inbox-row-title] a[data-inbox-owner]")],
+      [ask.id, reply.id, inboxRow(page, ask.id).locator(`[data-inbox-row-text] a[data-dispatch-ref="dispatch://${cited}"]`)],
+    ] as const) {
+      await selectRow(page, from);
+      const href = await link.getAttribute("href");
+      await link.tap();
+      await expect.poll(() => {
+        const url = new URL(page.url());
+        return { path: url.pathname, item: url.searchParams.get("item") };
+      }, { message: `${size.width}: a tap on ${href} opens its own row, not the link` })
+        .toEqual({ path: "/", item: id });
+      await expect(inboxRow(page, id)).toHaveAttribute("data-inbox-selected", "true");
+    }
+  }
+  const issueUrl = new RegExp(`/issues/${ask.key}(?:/|\\?|$)`);
+  await page.keyboard.press("o");
+  await expect(page).toHaveURL(issueUrl);
+  await compactList(page, LIST_ROW_SIZES[0], rows.length);
+  await selectRow(page, ask.id);
+  await inboxPane(page).locator(`a[href^="/issues/${ask.key}"]`).first().click();
+  await expect(page).toHaveURL(issueUrl);
+  await compactList(page, LIST_ROW_SIZES[0], rows.length);
+  await key.click();
+  await expect(page, "the same device's mouse follows the key link").toHaveURL(issueUrl);
+}
+
+compact.describe("compact list with touch", () => {
+  compact.use({ hasTouch: true });
+  // SLOW(>=2s): three list geometries and six taps followed by keyboard and owner navigation.
+  compact("list row: touch checkbox, narrow column and links that open the row @pr", async ({ page, scene }, info) => {
+    compact.setTimeout(240_000);
+    await readWideRows(page, scene.rows, true, info);
+    if (scene.cited === undefined) throw new Error("the fixture has no inline issue reference");
+    await expectTouchLinks(page, scene.rows, scene.cited);
+  });
+});
+
+// SLOW(>=2s): three widths, opening the document ask at each one.
+longDocument("list row: long project document name with a mouse @pr", async ({ page, scene }, info) => {
+  longDocument.setTimeout(240_000);
+  await readWideRows(page, scene.rows, false, info, true);
+});
+longDocument.describe("long document with touch", () => {
+  longDocument.use({ hasTouch: true });
+  // SLOW(>=2s): three widths, opening the document ask at each one.
+  longDocument("list row: long project document name with touch @pr", async ({ page, scene }, info) => {
+    longDocument.setTimeout(240_000);
+    await readWideRows(page, scene.rows, true, info, true);
+  });
+});
+
+// SLOW(>=2s): six kinds measured at four viewport widths.
+row31("row 31: each Inbox kind is no taller than at the merge base @pr", async ({ page, scene }, info) => {
+  const numbers: Record<string, number> = {};
+  for (const width of ROW31_WIDTHS) {
+    await compactList(page, { width, height: 900 }, scene.rows.length);
+    for (const { id, kind } of scene.rows) {
+      const { height } = await boxOf(inboxRow(page, id), `${kind} at ${width} px`);
+      expect(height, `${kind} is drawn at ${width} px`).toBeGreaterThan(0);
+      numbers[`${width} ${kind}`] = height;
+    }
+  }
+  await recordNumbers(info, numbers, "inbox-row-31");
+  if (process.env.DISPATCH_MEASURE_INBOX_ROWS_BASE === "1") return;
+  for (const [key, height] of Object.entries(numbers)) {
+    expect(height, `${key}: height of the compact row`).toBe(ROW_HEIGHT);
+    const base = ROW31_BASE[key];
+    if (base === undefined) throw new Error(`${key}: no measurement from the merge base`);
+    expect(height, `${key}: the merge base drew ${base} px`).toBeLessThanOrEqual(base);
+  }
+});
+
+// SLOW(>=2s): every visible row goes through the design audits at two widths.
+compact("wide compact rows pass the design audits @pr", async ({ page, scene }) => {
+  for (const width of [1440, SPLIT_WIDTH]) {
+    await compactList(page, { width, height: 900 }, scene.rows.length);
+    await expect(page.locator(WIDE_BLOCK)).toHaveCount(scene.rows.length);
+    await expectDesignAudits(page, WIDE_BLOCK, "compact Inbox list rows");
+    if (scene.done === undefined || scene.answered === undefined) throw new Error("the fixture needs two kinds of Done rows");
+    await page.goto(`${LIST_URL}&show=done`);
+    for (const id of [scene.done, scene.answered]) await expect(inboxRow(page, id).locator(WIDE_BLOCK)).toBeVisible();
+    await nextFrames(page);
+    await expectDesignAudits(page, WIDE_BLOCK, "compact Done list rows");
+  }
+});
+
+// SLOW(>=2s): the full mixed Inbox goes through the design audits with touch.
+compact("phone compact rows pass the design audits @phone @phone-only @pr", async ({ page, scene }) => {
+  await compactList(page, PHONE_ROW_SIZES[0], scene.rows.length);
+  await expect(page.locator(PHONE_BLOCK)).toHaveCount(scene.rows.length);
+  await expectDesignAudits(page, PHONE_BLOCK, "compact Inbox phone rows");
+  if (scene.done === undefined || scene.answered === undefined) throw new Error("the fixture needs two kinds of Done rows");
+  await page.goto(`${LIST_URL}&show=done`);
+  for (const id of [scene.done, scene.answered]) await expect(inboxRow(page, id).locator(PHONE_BLOCK)).toBeVisible();
+  await nextFrames(page);
+  await expectDesignAudits(page, PHONE_BLOCK, "compact Done phone rows");
 });

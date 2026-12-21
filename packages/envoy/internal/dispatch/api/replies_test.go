@@ -88,7 +88,7 @@ func TestMyRepliesCarryTheIssueStatus(t *testing.T) {
 	handler, _, _ := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "TEST", "Reply issue status", "A spec")
 	issueRoot := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Which release?"}, "alice")
-	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Friday.", "reply_to": issueRoot.ID})
+	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Ship **Friday**.\n\nRelease details.", "reply_to": issueRoot.ID})
 
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
 	documentPath := "/api/v1/artifacts/" + document.ID + "/comments"
@@ -108,6 +108,9 @@ func TestMyRepliesCarryTheIssueStatus(t *testing.T) {
 			}
 			// Begin, snapshot time, page, three batched gate statements, commit.
 			requireInboxReadStatements(t, counter, inboxRepliesStatusTestTarget, 7)
+			if status == "in_progress" {
+				recordInboxStatusResponses(t, handler, inboxRepliesStatusTestTarget, "my-replies", response)
+			}
 			page := decodeBody[struct {
 				Rows []struct {
 					ThreadID string          `json:"thread_id"`

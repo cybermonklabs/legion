@@ -309,9 +309,8 @@ your Inbox, and out of nobody else's.
 A new write by somebody else in a thread you took part in puts it back in your Inbox, unread, also
 the thread of an ask you answered.
 
-To remove a thread, choose **Dismiss** on its row, in the reading column's
-header, or on the card.
-Press `e` to dismiss the current row.
+To remove a thread from the Inbox page, open it and choose **Dismiss** in the reading pane or
+under **More** on a phone. You can also press `e` on the row without opening it.
 If you select several rows, the selection bar dismisses them together.
 An open question has no **Dismiss** control: answer or snooze it instead.
 
@@ -697,11 +696,12 @@ so it cannot be folded there; each row still shows its priority
 and its issue or document. While the Inbox loads, or if it fails to load, the Dispatch bar and its
 **Menu** stay at the top.
 
-Each row says who wrote, what it is about and what they wrote: a question names who asked on its
-first line and shows the first two lines of the question under its issue or document, and a
-thread shows its subject and, under its issue, who replied.
+Each row has two lines. The first shows who wrote, the issue's status and key or the document's
+name, and any priority and urgency. The second shows any approval state, the first line of the
+question or newest reply, and its age.
 
-Tap a row to open it.
+Tap a row or its key to open the item. Press `o` or use the opened item's **Open page** link to
+go to its issue, document or thread.
 One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
 An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.

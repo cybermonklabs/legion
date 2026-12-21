@@ -1,7 +1,6 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  type ComponentProps,
   type FocusEvent,
   type ReactNode,
   type RefObject,
@@ -33,7 +32,7 @@ import {
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
-import { InboxRowShell, ShortRowFrame } from "../../components/list/InboxRowFrame";
+import { InboxRowShell } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import { PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
@@ -82,9 +81,8 @@ import { type CredentialRequests, useCredentialRequests } from "../credentials/p
 import { issuePriority } from "../issue/issue-priority";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
-import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
+import { buildIssuePath, buildProjectPath, INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
   buildReferencePath,
   INBOX_ANSWERED_BY,
@@ -97,8 +95,6 @@ import {
   type InboxSort,
   NO_FILTER_VALUE,
 } from "../refs/routes";
-import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -126,7 +122,7 @@ import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/t
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
 import { AskCard } from "./AskCard";
-import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
 import {
   AskAssignWritesContext,
@@ -142,6 +138,7 @@ import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
+import { CompactInboxRow } from "./InboxRowShell";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import {
   DONE_AGREE_SELECTOR,
@@ -182,15 +179,11 @@ import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
-  answeredReferenceRoute,
   type InboxListRow,
   rowApprovalGate,
   rowId,
-  rowLastActivityAt,
-  rowPriority,
   rowType,
-  rowUrgency,
-  threadReferenceRoute,
+  threadOwner,
 } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
@@ -424,8 +417,7 @@ interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
   onSelect: (id: string, event?: Event) => void;
-  /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
-   *  text (`ShortRowFrame`). */
+  /** Whether the row draws its phone layout. */
   phone: boolean;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
@@ -457,23 +449,6 @@ function RowWriteNote({
   return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
 }
 
-/** What every short row hands its frame from the row alone: its last activity, its id, its
- *  kind's icon, its priority and its urgency. */
-function shortRowMarks(
-  row: InboxListRow
-): Pick<
-  ComponentProps<typeof ShortRowFrame>,
-  "approval" | "at" | "id" | "kind" | "priority" | "urgency"
-> {
-  return {
-    approval: <RowApprovalMark gate={rowApprovalGate(row)} />,
-    at: rowLastActivityAt(row),
-    id: rowId(row),
-    kind: <RowKindIcon type={rowType(row)} />,
-    priority: rowPriority(row),
-    urgency: rowUrgency(row),
-  };
-}
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
  *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
@@ -518,28 +493,12 @@ function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  // The question's words, one preview at both widths: on a phone its first two lines under the
-  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
-  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
-  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
-  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
-  const question = (
-    <MarkdownPreview
-      taskComments={WHOLE_TEXT}
-      className={phone ? "" : "inline"}
-      fullTitle
-      lines={phone ? 2 : 1}
-      markdown={ask.question}
-      source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
-      surface="inbox-ask-row"
-      tree={ask.question_tree}
-      wholeText
-    />
-  );
+  const owner = ask.document !== undefined ? { document: ask.document } : ask.issue !== undefined ? { issue: ask.issue } : ask.issue_key === null ? null : { issue: { key: ask.issue_key, title: ask.issue_key } };
+  const ownerHref = owner?.document
+    ? buildProjectPath({ kind: "document", project: owner.document.project, slug: owner.document.slug, item: { id: ask.id, kind: "ask" } })
+    : owner?.issue ? buildIssuePath({ id: ask.id, key: owner.issue.key, kind: "ask" }) : undefined;
   return (
-    <ShortRowFrame
-      age="compact"
-      {...shortRowMarks(row)}
+    <CompactInboxRow
       check={
         <>
           {reads}
@@ -549,22 +508,13 @@ function AskShortRow({
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={<InboxOwnerLink ask={ask} rowOwner sizedByKey />}
+      owner={owner}
+      ownerHref={ownerHref}
+      phone={phone}
+      row={row}
       section={section}
       selected={selected}
-      text={phone ? question : undefined}
-      title={
-        phone ? (
-          <AgentName
-            actor={ask.author}
-            className="min-w-0 grow truncate text-sm font-semibold"
-            kind="static"
-          />
-        ) : (
-          // The title's span: the row's one element that shortens, in one line it cuts.
-          <span className="min-w-0 grow truncate text-sm">{question}</span>
-        )
-      }
+      title={owner?.issue?.title}
     >
       {/* The column's head draws the Snooze and the Assign to me of the question the column
           shows, and a short row draws neither of its own. A snooze or an Assign to me of this
@@ -627,16 +577,11 @@ function AskShortRow({
           />
         </>
       )}
-    </ShortRowFrame>
+    </CompactInboxRow>
   );
 }
 
-/** A Reply or an Agent row on the Inbox page: the thread's subject as a link to the
- *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
- *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
- *  hand is on the row, always on the selected one, and always where no pointer hovers. On a
- *  phone a Reply row names who replied under them: the thread's words are its subject, line
- *  one. An Agent row's owner already names the session that answered. */
+/** A thread in the compact list. Its reply notes stay with it when another item is open. */
 function ThreadShortRow({
   group: groupKey,
   marked,
@@ -648,15 +593,7 @@ function ThreadShortRow({
   section,
   selected,
   thread,
-  titleOpensRow,
-}: InboxRowProps &
-  ShortRowProps & {
-    thread: MyReplyRow;
-    /** Below the split width a plain click on the title opens the row in place, as a click anywhere
-     *  else on the row does; a modified or middle click still follows the link. */
-    titleOpensRow: boolean;
-  }): ReactNode {
-  const reference = threadReferenceRoute(thread);
+}: InboxRowProps & ShortRowProps & { thread: MyReplyRow }): ReactNode {
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
@@ -668,46 +605,21 @@ function ThreadShortRow({
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
   return (
-    <ShortRowFrame
-      age="relative"
-      {...shortRowMarks(row)}
+    <CompactInboxRow
+      actions={thread.dismissed_at ? <DismissControl shown thread={thread} /> : null}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
       }
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={
-        <>
-          <ThreadOwnerLine
-            className={`truncate text-sm ${textMutedOnCanvas}`}
-            sizedByKey
-            thread={thread}
-          />
-          <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-            {reference === undefined ? null : <CopyRefButton route={reference} />}
-            <DismissControl shown={selected} thread={thread} />
-          </div>
-        </>
-      }
+      owner={threadOwner(thread)}
+      ownerHref={phone ? thread.ref : undefined}
+      phone={phone}
+      row={row}
       section={section}
       selected={selected}
-      text={
-        phone && thread.kind !== "agent" ? (
-          <p className="truncate">
-            <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
-            replied
-          </p>
-        ) : undefined
-      }
-      title={
-        <ThreadTitle
-          className="min-w-0 grow truncate text-sm"
-          href={thread.ref}
-          onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
-          thread={thread}
-        />
-      }
+      title={<ThreadTitle className="block min-w-0 truncate" compact href={thread.ref} thread={thread} />}
     >
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
@@ -716,22 +628,11 @@ function ThreadShortRow({
           refusal={reply.error === null ? undefined : replyRefusal(reply)}
         />
       )}
-    </ShortRowFrame>
+    </CompactInboxRow>
   );
 }
 
-/**
- * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
- * (`ShortRowFrame`), its Title the question and its Marks how the reader handled it - their
- * handled word, or the agent that answered through their approve-scoped token (`DoneActWords`) -
- * before the issue or document it belongs to, whose link opens that issue or document itself, as
- * the Answered by you page's did: the ask's own page is its column's **Open page**, and what `o`
- * opens from the row. On a phone, line one says who answered and the question is the row's text,
- * as a question's phone row names who asked. Under them stands the act line (`DoneActLine`):
- * Agree, then Change answer or why it cannot change. While its thread is dismissed the row is
- * that thread's too: its mark checkbox, and Move to Inbox among its Actions, beside Copy
- * reference.
- */
+/** An answered ask keeps its Done actions as well as the compact row's two lines. */
 function AnsweredShortRow({
   answered,
   group: groupKey,
@@ -745,24 +646,13 @@ function AnsweredShortRow({
   selected,
 }: InboxRowProps & ShortRowProps & { answered: AnsweredAsk }): ReactNode {
   const [newest] = answered.entries;
-  const reference = answeredReferenceRoute(answered);
-  const question = (
-    <MarkdownPreview
-      taskComments={WHOLE_TEXT}
-      className={phone ? "" : "inline"}
-      fullTitle
-      lines={phone ? 2 : 1}
-      markdown={newest.question}
-      source={textSourceOf("ask", answered.id, newest.owner.issue?.key, newest.question_document)}
-      surface="answers-subject"
-      tree={newest.question_tree}
-      wholeText
-    />
-  );
+  const { owner } = newest;
+  const href = owner.issue !== undefined
+    ? buildIssuePath({ kind: "issue", key: owner.issue.key })
+    : owner.document === undefined ? undefined : buildProjectPath({ kind: "document", project: owner.document.project, slug: owner.document.slug });
   return (
-    <ShortRowFrame
-      age="relative"
-      {...shortRowMarks(row)}
+    <CompactInboxRow
+      actions={answered.thread === undefined ? null : <DismissControl shown thread={answered.thread} />}
       check={
         answered.thread === undefined ? (
           <span aria-hidden="true" className="size-4 shrink-0" />
@@ -779,33 +669,17 @@ function AnsweredShortRow({
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={
-        <>
-          {phone ? null : <DoneActWords answered={answered} />}
-          <AskOwnerLink className="grow" owner={newest.owner} />
-          <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-            {reference === undefined ? null : <CopyRefButton route={reference} />}
-            {answered.thread === undefined ? null : (
-              <DismissControl shown={selected} thread={answered.thread} />
-            )}
-          </div>
-        </>
-      }
+      handled={<span className="max-w-28 shrink-0 truncate"><DoneActWords answered={answered} /></span>}
+      owner={owner}
+      ownerHref={href}
+      phone={phone}
+      row={row}
       section={section}
       selected={selected}
-      text={phone ? question : undefined}
-      title={
-        phone ? (
-          <span className="flex min-w-0 grow font-semibold">
-            <DoneActWords answered={answered} />
-          </span>
-        ) : (
-          <span className="min-w-0 grow truncate text-sm">{question}</span>
-        )
-      }
+      title={owner.issue?.title}
     >
       <DoneActLine answered={answered} />
-    </ShortRowFrame>
+    </CompactInboxRow>
   );
 }
 
@@ -4709,7 +4583,6 @@ function InboxBody({
           phone={phonePage}
           selected={id === paneSelection.id}
           thread={row.thread}
-          titleOpensRow={mode !== "columns"}
         />
       );
     }
@@ -4833,7 +4706,7 @@ function InboxBody({
               rows={drawn[0]?.rows ?? []}
             />
           ) : (
-            <ul className="space-y-3">{lines}</ul>
+            <ul className={mode === "cards" ? "space-y-3" : marked.size > 0 ? "inbox-marks-active" : undefined}>{lines}</ul>
           )}
           {doneShowMore}
         </>
@@ -4848,7 +4721,7 @@ function InboxBody({
               : "pb-[var(--inbox-selection-bar-top,0px)]",
         "data-testid": "inbox-list",
         element: "section",
-        marks: { [LIST_ATTRIBUTE]: "" },
+        marks: { [LIST_ATTRIBUTE]: "", ...(marked.size === 0 ? {} : { "data-inbox-marked": "" }) },
         ref: listScroller,
         style: mode === "columns" ? { overflowAnchor: "none" } : undefined,
       }}

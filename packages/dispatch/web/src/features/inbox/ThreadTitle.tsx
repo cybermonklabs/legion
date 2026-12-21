@@ -88,6 +88,7 @@ export function ThreadLine({
  */
 export function ThreadTitle({
   className,
+  compact = false,
   href,
   onOpen,
   thread,
@@ -96,6 +97,7 @@ export function ThreadTitle({
    *  cuts the line (`truncate`), as it did when it drew the subject as words, so the preview is
    *  drawn as the host's inline text (`inline`), and the ellipsis falls where it did. */
   className: string;
+  compact?: boolean;
   /** Where the title links, for the host that draws it as a link; plain text without one. */
   href?: string;
   /** What a plain click on the link does instead of following it: below the split width the Inbox
@@ -168,7 +170,7 @@ export function ThreadTitle({
         className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
-      {thread.unread ? (
+      {thread.unread && !compact ? (
         <span
           aria-label="Unread"
           className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
