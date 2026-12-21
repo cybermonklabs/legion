@@ -1,0 +1,7 @@
+[
+  {
+    "Start": 28246,
+    "End": 28246,
+    "Text": "\n\t\tif w.lifeEnded() != nil {\ndata, err := json.Marshal(item)\nif err != nil {\n\t\treturn nil, err\n\t}\ninbox := w.conn.NewInbox()\nmsg := \u0026nats.Msg{\n\t\tSubject: subject,\n\t\tReply:   inbox,\n\t\tData:    data,\n\t\tHeader: nats.Header{\n\t\t\tnats.MsgIdHdr:          {opts.MsgID},\n\t\t\tnats.ExpectedStreamHdr: {Stream},\n\t\t},\n\t}\nsizeErr := w.checkPayload(msg)\nif sizeErr != nil {\n\t\treturn nil, sizeErr\n\t}\n\t\t}\n"
+  }
+]
