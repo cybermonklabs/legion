@@ -113,6 +113,7 @@ var stagingSetupSteps = [...]string{
 	"Point the darwin vet at its build cache",
 	"Fetch HEAD's and main's history, without their files",
 	"Resolve the earlier Dispatch builds",
+	"Resolve the previous release the release-order check reads",
 	"Download this run's selection",
 	"Read what this leg's part needs",
 	"Read whether this leg runs a test that reads the build graph",

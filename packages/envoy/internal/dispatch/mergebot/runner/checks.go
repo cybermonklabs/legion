@@ -42,6 +42,9 @@ const PostgresContract = "//bazel/remote:postgres_contract_test"
 const (
 	setupReason = "Not needed as a check: the runner's image and warm checkout hold what this step " +
 		"installs or keeps, and a failure of the runner's own setup is `unavailable`, never green."
+	previousReleaseReason = "Not needed as a check: the step is setup that resolves the previous " +
+		"release, the input //packages/envoy:edited_migrations reads as LEGION_PREVIOUS_RELEASE_SHA, " +
+		"and that target's own row judges a run without it."
 	heldReason = "Not needed: the bot cancels its own staging's runner run (Cancel), so no runner " +
 		"run outlives the queue's hold."
 	rerunReason = "Not needed: a runner run has one attempt, and the bot reads only it."
@@ -147,6 +150,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("setup", "targets", "Keep dispatch inputs", dispatchOnlyReason, true),
 		notNeeded("held", "targets", "Stop when the queue no longer holds this run's group", heldReason, true),
 		owed("base", "targets", "Find the commit this run's change is measured against", true, recorded("base")),
+		notNeeded("previous-release", "targets", "Resolve the previous release the release-order check reads", previousReleaseReason, true),
 		notNeeded("changelog", "targets", "Warn about added changelog fragments", pullRequestOnlyReason, false),
 		setup("targets", "Set up Bazel"),
 		owed("selection", "targets", "Select each leg's tests from the graph", true, recorded("selection")),

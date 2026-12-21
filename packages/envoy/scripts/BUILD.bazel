@@ -115,6 +115,14 @@ harness_test(
     data = [":files"],
 )
 
+# Job test-arm64: the exit test for edited-migrations-step.sh, the step of
+# //packages/envoy:edited_migrations (two stand-in commands; no git and no Go build).
+harness_test(
+    name = "edited_migrations_step_test",
+    src = "edited-migrations-step.test.sh",
+    data = ["edited-migrations-step.sh"],
+)
+
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
@@ -1153,10 +1161,11 @@ sh_binary(
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-# Two wrappers, which their targets in //packages/envoy run:
-# //packages/envoy:pack_envoy_binaries and //packages/envoy:squawk_migrations.
+# Three wrappers, which their targets in //packages/envoy run: //packages/envoy:pack_envoy_binaries,
+# //packages/envoy:squawk_migrations and //packages/envoy:edited_migrations.
 exports_files(
     [
+        "edited-migrations-step.sh",
         "pack-envoy-binaries.sh",
         "squawk-migrations-check.sh",
     ],

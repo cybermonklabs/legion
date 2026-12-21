@@ -180,6 +180,14 @@ jobs:
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
+      # The newest legion-envoy-v* release under the base, which each leg passes to
+      # //packages/envoy:edited_migrations's release-order check as LEGION_PREVIOUS_RELEASE_SHA: that
+      # target runs without network, so it cannot read origin's tags. 12 minutes holds two of the
+      # script's 300 s attempts to read origin.
+      # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
+      - name: Resolve the previous release the release-order check reads
+        timeout-minutes: 12
+        run: LEGION_BASE_SHA=$(cat "$RUNNER_TEMP/ci-targets/base.txt") packages/envoy/scripts/dispatch-build-prepare.sh resolve previous > "$RUNNER_TEMP/ci-targets/previous-release.txt"
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'
         continue-on-error: true
