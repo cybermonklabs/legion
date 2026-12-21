@@ -111,7 +111,7 @@ func (s *Service) roomHeld(room string) bool {
 // held until it returns. Where the room queries' own wait (roomQueries.answerWait) is longer, the
 // check is bounded by that wait instead, so the flush it asks for is waited on for as long as the
 // query waits for its answer: production's wait is 500 ms, which leaves this bound at 10 s, and
-// only a test sets a longer one (Deps.RoomQueryWait). It runs on the service's clock
+// only a test sets a longer one (Deps.RoomQueryDeadline). It runs on the service's clock
 // (Deps.Clock): the real clock in production, and in a test a fake the test moves, so a check the
 // test holds ends only where it moves it.
 const publishedLossTimeout = 10 * time.Second

@@ -98,17 +98,6 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
-	// RoomQueryWait is how long a room query waits for the other processes' answers, and how long
-	// a flush this process answers waits for its room's updates to be stored (roomQueries.wait,
-	// answerWait); zero means roomQueryWait, 500 ms, and a deployment leaves it zero. Where it is
-	// longer than the exchange's other bounds, it takes their place too: the send of each answer
-	// this process gives (roomQueries.send, roomSyncSendTimeout's 2 s) and a published write's
-	// whole loss check, the flush it asks included (recordPublishedLoss, publishedLossTimeout's
-	// 10 s), so neither ends the exchange before the query's own wait does. Only a test sets
-	// another (cmd/dispatch's DISPATCH_TEST_ROOM_QUERY_WAIT): one whose verdict reads what another
-	// process stored hands what is left of its own deadline, since roomQueryWait is a latency
-	// budget a loaded machine overruns.
-	RoomQueryWait time.Duration
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
 	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
@@ -144,6 +133,18 @@ type Deps struct {
 	// or that the machine is slow to write, still goes out, where the second would end the socket
 	// with no close frame.
 	CloseFrameDeadline clock.Deadline
+	// RoomQueryDeadline is the end a test gives each room query this process asks, and each flush
+	// of another process's it answers (roomQueries.answerWait), in place of roomQueryWait; the zero
+	// value is production's, and a deployment leaves it zero. A test hands its give-up: an answer
+	// that crosses Postgres twice on a loaded machine can take longer than that latency budget,
+	// which TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds. The bound is read again at each
+	// ask and answer as the span from that moment on the wall clock to the deadline, and for no end
+	// it is the longest span a duration holds. Where that span is longer than the exchange's other
+	// bounds, it takes their place too: the send of each answer this process gives
+	// (roomQueries.send, roomSyncSendTimeout's 2 s) and a published write's whole loss check, the
+	// flush it asks included (recordPublishedLoss, publishedLossTimeout's 10 s), so neither ends
+	// the exchange before the query's own wait does.
+	RoomQueryDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
@@ -1268,7 +1269,16 @@ func New(deps Deps) *Service {
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
-	service.roomQueries = newRoomQueries(service, deps.RoomQueryWait)
+	service.roomQueries = newRoomQueries(service)
+	if end := deps.RoomQueryDeadline; !end.IsZero() {
+		service.roomQueries.waitEach = func() time.Duration {
+			span, bounded := end.Within(clock.Real(), roomQueryWait)
+			if !bounded {
+				return math.MaxInt64
+			}
+			return span
+		}
+	}
 	switch hostname, err := os.Hostname(); {
 	case err != nil:
 		service.log().Warn("dispatch: read the host name the document sockets name their process by", "error", err)

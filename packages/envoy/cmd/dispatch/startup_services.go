@@ -263,8 +263,8 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait
-	built.RoomQueryWait = boot.RoomQueryWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
+	built.RoomQueryDeadline = boot.RoomQueryDeadline
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections

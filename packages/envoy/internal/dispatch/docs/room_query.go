@@ -143,8 +143,8 @@ type roomAnswerParts struct {
 	last  int
 }
 
-func newRoomQueries(service *Service, wait time.Duration) *roomQueries {
-	return &roomQueries{service: service, wait: wait, pending: make(map[string]*pendingRoomQuery)}
+func newRoomQueries(service *Service) *roomQueries {
+	return &roomQueries{service: service, pending: make(map[string]*pendingRoomQuery)}
 }
 
 // roomQueryMembersStatement reads the members (roomSyncMembersStatement), each once: a process
@@ -408,6 +408,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 		r.send(ctx, query, answer, s.connectedActors(query.Room), updates)
 	case roomQueryFlush:
 		classes := s.unstoredSnapshot(query.Room, live)
+		s.hooks.releaseFlushHold(query.Room)
 		// The room's pending appends are asked for before the wait begins and left asked for
 		// until it ends: a batch of this room's keystrokes lingering for more of them
 		// (roomAppendLinger) goes at once, so the asker is answered a linger sooner and no
@@ -433,8 +434,9 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 // (roomAnswerPayloads), within roomSyncSendTimeout or, where it is longer, answerWait: a query
 // waits answerWait for its answers, so the send of one is not cut before that wait ends.
 // Production's wait is 500 ms, which leaves the bound at 2 s; only a test sets a longer one
-// (Deps.RoomQueryWait). The bound runs on the service's clock: the real clock in production, and
-// in a test a fake the test moves, so a send it holds ends only where it moves it.
+// (Deps.RoomQueryDeadline). The bound runs on the service's clock: the real clock in
+// production, and in a test a fake the test moves, so a send it holds ends only where it moves
+// it.
 func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnswerPart, actors []model.Actor, updates []byte) {
 	answer.ID, answer.Process = query.ID, r.service.processID
 	payloads, err := roomAnswerPayloads(r.service.logger, answer, actors, base64.StdEncoding.EncodeToString(updates))

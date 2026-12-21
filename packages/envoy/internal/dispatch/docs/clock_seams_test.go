@@ -218,9 +218,9 @@ func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 // An answer to another process's room query is sent within roomSyncSendTimeout or, where it is
 // longer, the room queries' wait (roomQueries.send), on Deps.Clock: with production's wait,
 // roomQueryWait, the bound is roomSyncSendTimeout's 2 s, and with a wait of a minute
-// (Deps.RoomQueryWait) it is that minute. Each row's sender dials a connection that never opens,
-// so the send waits for its bound: still pending a nanosecond short of it, and ended once the fake
-// reaches it.
+// (roomQueries.wait, as a test's Deps.RoomQueryDeadline gives answerWait) it is that minute. Each
+// row's sender dials a connection that never opens, so the send waits for its bound: still pending
+// a nanosecond short of it, and ended once the fake reaches it.
 func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -233,8 +233,9 @@ func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 	} {
 		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 		deps := testServiceDeps(database)
-		deps.Clock, deps.RoomQueryWait = fake, row.wait
+		deps.Clock = fake
 		service := newSeamService(t, deps)
+		service.roomQueries.wait = row.wait
 		service.roomSyncSender.dial = func(ctx context.Context) (*pgx.Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -256,11 +257,11 @@ func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 
 // A published write's loss check is bounded by publishedLossTimeout or, where it is longer, the
 // room queries' wait (recordPublishedLoss), on Deps.Clock: with production's wait, roomQueryWait,
-// the bound is publishedLossTimeout's 10 s, and with a wait of a minute (Deps.RoomQueryWait) it is
-// that minute. No other process holds the document and no room of it is resident here, so the
-// check loads the stored document, and each row's store holds that load until its context ends
-// (contextBoundLoads): once the check waits there, it is still pending a nanosecond short of its
-// bound, and ends once the fake reaches it.
+// the bound is publishedLossTimeout's 10 s, and with a wait of a minute (roomQueries.wait, as a
+// test's Deps.RoomQueryDeadline gives answerWait) it is that minute. No other process holds the
+// document and no room of it is resident here, so the check loads the stored document, and each
+// row's store holds that load until its context ends (contextBoundLoads): once the check waits
+// there, it is still pending a nanosecond short of its bound, and ends once the fake reaches it.
 func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -275,8 +276,9 @@ func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testin
 		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 		loads := &contextBoundLoads{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}, 1), ended: t.Context().Done()}
 		deps := testServiceDeps(database)
-		deps.Clock, deps.RoomQueryWait, deps.Persistence = fake, row.wait, loads
+		deps.Clock, deps.Persistence = fake, loads
 		service := newSeamService(t, deps)
+		service.roomQueries.wait = row.wait
 		due := fake.Now().Add(row.bound)
 		checked := make(chan struct{})
 		go func() {

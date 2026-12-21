@@ -206,24 +206,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_MARK_WAIT": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
-	"DISPATCH_TEST_ROOM_QUERY_WAIT": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{}); boot.RoomQueryWait != 0 {
-			t.Errorf("DISPATCH_TEST_ROOM_QUERY_WAIT unset: RoomQueryWait = %v, want 0 (the document service's own 500 ms)", boot.RoomQueryWait)
-		}
-		const longWait = 20 * time.Minute
-		boot := resolveWith(t, map[string]string{
-			"DISPATCH_TEST_HOOKS":           "1",
-			"DISPATCH_TEST_ROOM_QUERY_WAIT": longWait.String(),
-		})
-		if boot.RoomQueryWait != longWait {
-			t.Errorf("DISPATCH_TEST_ROOM_QUERY_WAIT: RoomQueryWait = %v, want %v", boot.RoomQueryWait, longWait)
-		}
-		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROOM_QUERY_WAIT": invalid},
-				fmt.Sprintf("DISPATCH_TEST_ROOM_QUERY_WAIT=%q (expected a positive Go duration)", invalid))
-		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_WAIT": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL": func(t *testing.T) {
 		const shortTTL = 4 * time.Second
 		boot := resolveWith(t, map[string]string{
@@ -484,6 +466,25 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
+	},
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.RoomQueryDeadline.IsZero() {
+			t.Errorf("DISPATCH_TEST_ROOM_QUERY_DEADLINE unset: RoomQueryDeadline = %q, want the zero value (the room queries' 500 ms budget)", boot.RoomQueryDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROOM_QUERY_DEADLINE": want.String()})
+			if got := boot.RoomQueryDeadline; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q: RoomQueryDeadline = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "500ms", "0", "2026-12-21"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROOM_QUERY_DEADLINE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ROOM_QUERY_DEADLINE")
 	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.EnvoyCallDeadline.IsZero() {
