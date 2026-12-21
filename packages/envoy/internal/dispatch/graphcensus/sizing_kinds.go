@@ -148,6 +148,11 @@ func storeKinds() []StoreKind {
 		Driver: "comments.created_at: each alias_of and recorded_as the credential that wrote one proved",
 		count:  `(select coalesce(sum(aliases), 0) from sized_comments)`,
 	}, {
+		Name: "owner_move", MovedBy: movedHere, Tuples: 1,
+		Driver: "comments.created_at of a post carried to a role that has taken its owner: the parties the census's comment" +
+			" pass restates once the mirror records the move (comment_owner_moves)",
+		count: `(select count(*) from sized_comments where owner_moved)`,
+	}, {
 		Name: "delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "comment_deliveries.created_at, taken by the listener: a delivered_to for each attempt that reached its destination," +
 			" but an attempt of a comment that twins a message, whose delivered_to message_delivery counts",
@@ -607,6 +612,7 @@ var sizingWritesWith = `
 		       (c.reply_to is not null or c.ask_id is not null or c.answers is not null
 		        or c.replies_to_block is not null) as replies,
 		       exists (select from messages m where m.id = c.id) as twin,
+		       c.carried_role is not null and c.direct_session_id is not null as owner_moved,
 		       (` + authoredLink("c.author") + `) is not null as authored,
 		       coalesce(octet_length(anchor.ref_key) <= ` + addressBound + `, false) as anchored,
 		       coalesce(octet_length(owner.ref_key) <= ` + addressBound + `, false) as owned,

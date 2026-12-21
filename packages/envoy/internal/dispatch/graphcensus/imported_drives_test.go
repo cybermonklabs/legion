@@ -188,20 +188,27 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindMessage)),
 	}, {
-		// The session's reply to that message, a message of the same issue's project.
+		// The session's reply to that message, a comment of the same issue's project that the
+		// mirror carries to the message side: its node and who wrote it.
 		Name: "api/message_delivery.go#insertSessionReply", Database: r.database,
-		Sites: []string{"api/message_delivery.go#insertSessionReply", "api/server.go#appendCausingEvent"},
+		Sites: []string{"api/message_delivery.go#insertSessionReply", "graphstore/people.go#QueueAuthored"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/messages/"+r.message+"/reply", map[string]any{
 				"actor": sessionActor(messageSession), "attempt": 1, "body": "On it.",
 			}, "", http.StatusCreated)
 		},
-		Counts: objectNodeCounted(graphstore.KindMessage),
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
+			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
+		},
 	}, {
-		// A broadcast to the message's session: the copy it stores for that session, a message on
-		// no issue, between alice and the session, whose node names those parties.
-		Name: "api/broadcasts.go#writeBroadcast", Database: r.database,
-		Sites: []string{"api/broadcasts.go#writeBroadcast", "api/server.go#appendCausingEvent"},
+		// A broadcast to the message's session: the copy it stores for that session, a direct post
+		// on no issue, written as a comment is: its node, between alice and the session, who wrote
+		// it, and its mention's attempt, whose settle finds the session's node there already.
+		Name: "api/comment_create.go#queueCommentRow, a broadcast's copy to a session", Database: r.database,
+		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
 		Drive: func(t *testing.T) {
 			broadcast := decoded[struct {
 				Recipients []struct {
@@ -214,12 +221,13 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			if len(broadcast.Recipients) != 1 || broadcast.Recipients[0].SessionID != messageSession {
 				t.Fatalf("broadcast answered recipients %+v, want one copy for %s", broadcast.Recipients, messageSession)
 			}
-			r.settledAttempts(t, "message", broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
+			r.settledAttempts(t, "comment", broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
-			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
+			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
+			{graphstore.KindComment, graphstore.AttributeParties}:    {"comment"},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
 		},
 	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
