@@ -996,6 +996,11 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 			defer stack.stop(t)
 			const live = "r4p17-hbc-live"
 			r4PreparedRegister(t, stack, live, nil)
+			if producer.Name == baseSeed.Name && r4PreparedBaseRefusesSessionGrammar(h) {
+				// B stores none of these broadcasts, so no reader has a row of B's to read.
+				r4PreparedRefusedHistoricalBroadcasts(t, stack, producerObs, live)
+				return
+			}
 			type stored struct {
 				prefix, body string
 				identifier   string
@@ -1298,6 +1303,181 @@ func r4PreparedRequireStoredIDSlot(t *testing.T, s *r4PreparedStack, producer, p
 	}
 	report("%s historical/broadcast-id-slot %s: status=%d code=%s stored_names_raw_id=%t, want %d %s and the raw id stored (%s)",
 		producer, prefix, first.status, first.code(), named, wantStatus, wantCode, r4PreparedShape(id))
+}
+
+// r4PreparedBaseRefusesSessionGrammar reports whether the inventory gives B's main its own refusal
+// of a broadcast's interior session id (control.base), the grammar refusal of 1d29d6fc8e (#10868):
+// such a B refuses each historical id form, since each holds a byte outside a session route's
+// grammar once trimmed, and can produce no historical broadcast row of one.
+func r4PreparedBaseRefusesSessionGrammar(h *identifierRefusalsHarness) bool {
+	entry, ok := h.ByID["r15-post-api-v2-broadcasts-session-ids"]
+	if !ok {
+		return false
+	}
+	spec, err := classifyIdentifierForm(entry, h.ByID, "interior")
+	return err == nil && spec.Base != nil
+}
+
+// r4PreparedRefusedHistoricalBroadcasts holds a producer whose build refuses each historical id
+// form (r4PreparedBaseRefusesSessionGrammar) to that refusal: for each form and shape, its first
+// keyed send answers B's exact BROADCAST_INPUT refusal of the trimmed id (wtobWB33Refusal), stores
+// that answer under its key with committed_at null, the status and body its wire answer carried,
+// and, between a window's opening snapshot and its closing one, stores nothing else
+// (r4PreparedRefusedSendProblems).
+func r4PreparedRefusedHistoricalBroadcasts(t *testing.T, stack *r4PreparedStack, obs *r4Observation, live string) {
+	t.Helper()
+	tables := []string{"broadcasts", "messages", "message_deliveries"}
+	for _, form := range r4PreparedHistoryIDForms {
+		for _, shape := range []string{"mixed", "empty"} {
+			ids := []string{form.id}
+			if shape == "mixed" {
+				ids = []string{live, form.id}
+			}
+			prefix := form.name + "|" + shape + "|"
+			key := fmt.Sprintf("r4p17-hbc-%s-%s-%s-refused", stack.Role, form.name, shape)
+			body := r4PreparedJSON(t, map[string]any{"body": "R4 historical broadcast " + form.name, "delivery": "aside", "session_ids": ids})
+			stack.openWindow(t, stack.Role+" before refused historical broadcast "+prefix)
+			before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, tables)
+			listener := r4PreparedListenerCalls(stack, "")
+			answer := r4PreparedSendBroadcast(t, obs, prefix+"first|refused", stack, "v2", body, key, "")
+			stack.quiesce(t, stack.Role+" after refused historical broadcast "+prefix)
+			after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, tables)
+			var kept r4PreparedStoredAnswer
+			if err := stack.Pool.QueryRow(context.Background(), `select status, response, committed_at is not null from request_keys where idempotency_key = $1`, key).
+				Scan(&kept.status, &kept.body, &kept.committed); err != nil {
+				t.Errorf("%s historical/broadcast-id-slot %s: read the key's stored answer: %v", stack.Role, prefix, err)
+				continue
+			}
+			for _, problem := range r4PreparedRefusedSendProblems(before, after, key, r4PreparedListenerCalls(stack, "")-listener, answer, kept, wtobWB33Refusal(strings.TrimSpace(form.id))) {
+				t.Errorf("%s historical/broadcast-id-slot %s: %s", stack.Role, prefix, problem)
+			}
+		}
+	}
+}
+
+// r4PreparedStoredAnswer is a request_keys row's stored answer: its status, its response body and
+// whether committed_at is set, which a transaction of the request that wrote something sets
+// (store/migrations/0137_request_keys.up.sql:23-26).
+type r4PreparedStoredAnswer struct {
+	status    *int
+	body      []byte
+	committed bool
+}
+
+// r4PreparedRefusedSendProblems names how a refused keyed send differs from a refusal that stores
+// nothing but its key's answer: an answer other than 400 with want's bytes, a stored answer whose
+// status or body is not the wire answer's, a key row with committed_at set, any row the window
+// added, changed or deleted but one request_keys row of key with committed_at null, a moved
+// notification stream head, and a listener call.
+func r4PreparedRefusedSendProblems(before, after identifierEffectSnapshot, key string, listenerCalls int64, answer httpAnswer, kept r4PreparedStoredAnswer, want []byte) []string {
+	var out []string
+	if answer.status != http.StatusBadRequest || !bytes.Equal(answer.body, want) {
+		out = append(out, fmt.Sprintf("answered %d with %d bytes, want 400 with B's %d-byte BROADCAST_INPUT refusal", answer.status, len(answer.body), len(want)))
+	}
+	if kept.status == nil || *kept.status != answer.status || !bytes.Equal(kept.body, answer.body) {
+		out = append(out, fmt.Sprintf("the key's stored answer (%d bytes) is not the %d-byte answer it sent with status %d", len(kept.body), len(answer.body), answer.status))
+	}
+	if kept.committed {
+		out = append(out, "the key's row has committed_at set")
+	}
+	text := func(raw json.RawMessage) string {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return string(raw)
+		}
+		return s
+	}
+	keyRows := 0
+	for _, table := range sortedMapKeys(before.Rows, after.Rows) {
+		old, next := before.Rows[table].Rows, after.Rows[table].Rows
+		for _, rowKey := range sortedMapKeys(old, next) {
+			o, had := old[rowKey]
+			n, has := next[rowKey]
+			switch {
+			case !had && has && table == "request_keys" && text(n["idempotency_key"]) == key && bytes.Equal(n["committed_at"], []byte("null")):
+				keyRows++
+			case had && has && maps.EqualFunc(o, n, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }):
+			case !had:
+				out = append(out, fmt.Sprintf("table %s: the refusal added a row", table))
+			case !has:
+				out = append(out, fmt.Sprintf("table %s: the refusal deleted a row", table))
+			default:
+				out = append(out, fmt.Sprintf("table %s: the refusal changed a row", table))
+			}
+		}
+	}
+	if keyRows != 1 {
+		out = append(out, fmt.Sprintf("the refusal stored %d request_keys rows of its key with committed_at null, want 1", keyRows))
+	}
+	if moved := after.Probes["nats_stream_head"] - before.Probes["nats_stream_head"]; moved != 0 {
+		out = append(out, fmt.Sprintf("the notification stream head moved by %d", moved))
+	}
+	if listenerCalls != 0 {
+		out = append(out, fmt.Sprintf("the refusal made %d listener calls", listenerCalls))
+	}
+	return out
+}
+
+// TestR4PreparedRefusedHistoricalBroadcastStoresOnlyItsKey holds a refusing producer's check to a
+// refusal that stores only its key's answer: such a send passes, and a send that answers otherwise,
+// stores an answer other than its wire answer, stores a broadcast, a message or an event, stores no
+// key row or one with committed_at set though it holds the 400, moves the stream head or calls the
+// listener each fails, named.
+func TestR4PreparedRefusedHistoricalBroadcastStoresOnlyItsKey(t *testing.T) {
+	t.Parallel()
+	const key = "r4p17-hbc-B-lone-cr-mixed-refused"
+	refusal := wtobWB33Refusal("R4HBCIDA\rR4HBCIDB")
+	keyRow := func(status, committed string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"idempotency_key": json.RawMessage(`"` + key + `"`), "status": json.RawMessage(status), "committed_at": json.RawMessage(committed)}
+	}
+	snapshot := func(head int64, rows map[string]map[string]map[string]json.RawMessage) identifierEffectSnapshot {
+		out := identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{}, Probes: map[string]int64{"nats_stream_head": head}}
+		for _, table := range []string{"broadcasts", "messages", "message_deliveries", "events", "request_keys"} {
+			out.Rows[table] = identifierSnapshotTable{Rows: map[string]map[string]json.RawMessage{}}
+			maps.Copy(out.Rows[table].Rows, rows[table])
+		}
+		return out
+	}
+	before := snapshot(4, nil)
+	stored := func(extra map[string]map[string]map[string]json.RawMessage) identifierEffectSnapshot {
+		rows := map[string]map[string]map[string]json.RawMessage{"request_keys": {"idempotency_key=" + key: keyRow("400", "null")}}
+		maps.Copy(rows, extra)
+		return snapshot(4, rows)
+	}
+	refused := httpAnswer{status: http.StatusBadRequest, body: refusal}
+	kept := func(status int, body []byte, committed bool) r4PreparedStoredAnswer {
+		return r4PreparedStoredAnswer{status: &status, body: body, committed: committed}
+	}
+	keptRefusal := kept(http.StatusBadRequest, refusal, false)
+	if problems := r4PreparedRefusedSendProblems(before, stored(nil), key, 0, refused, keptRefusal, refusal); len(problems) != 0 {
+		t.Fatalf("a refusal that stores only its key's 400 must pass: %q", problems)
+	}
+	row := map[string]map[string]json.RawMessage{"id=1": {"id": json.RawMessage(`"b-1"`)}}
+	committedRow := snapshot(4, map[string]map[string]map[string]json.RawMessage{"request_keys": {"idempotency_key=" + key: keyRow("400", `"2026-12-21T00:00:00Z"`)}})
+	for name, tc := range map[string]struct {
+		after    identifierEffectSnapshot
+		listener int64
+		answer   httpAnswer
+		kept     r4PreparedStoredAnswer
+		want     string
+	}{
+		"a producer that stores a broadcast":           {stored(map[string]map[string]map[string]json.RawMessage{"broadcasts": row}), 0, refused, keptRefusal, "table broadcasts: the refusal added a row"},
+		"a producer that stores a message":             {stored(map[string]map[string]map[string]json.RawMessage{"messages": row}), 0, refused, keptRefusal, "table messages: the refusal added a row"},
+		"a producer that appends an event":             {stored(map[string]map[string]map[string]json.RawMessage{"events": row}), 0, refused, keptRefusal, "table events: the refusal added a row"},
+		"a producer that answers 201":                  {stored(nil), 0, httpAnswer{status: http.StatusCreated, body: []byte(`{"id":"b-1"}`)}, keptRefusal, "answered 201"},
+		"another refusal text":                         {stored(nil), 0, httpAnswer{status: http.StatusBadRequest, body: wtobWB33Refusal("R4HBCIDA")}, keptRefusal, "answered 400"},
+		"a stored body other than the wire answer's":   {stored(nil), 0, refused, kept(http.StatusBadRequest, wtobWB33Refusal("R4HBCIDA"), false), "the key's stored answer"},
+		"a stored status other than the wire answer's": {stored(nil), 0, refused, kept(http.StatusCreated, refusal, false), "the key's stored answer"},
+		"a committed key row holding the 400":          {committedRow, 0, refused, kept(http.StatusBadRequest, refusal, true), "the key's row has committed_at set"},
+		"no key row":                                   {snapshot(4, nil), 0, refused, keptRefusal, "stored 0 request_keys rows"},
+		"a moved stream head":                          {func() identifierEffectSnapshot { s := stored(nil); s.Probes["nats_stream_head"] = 5; return s }(), 0, refused, keptRefusal, "stream head moved by 1"},
+		"a listener call":                              {stored(nil), 1, refused, keptRefusal, "made 1 listener calls"},
+	} {
+		problems := strings.Join(r4PreparedRefusedSendProblems(before, tc.after, key, tc.listener, tc.answer, tc.kept, refusal), "; ")
+		if !strings.Contains(problems, tc.want) {
+			t.Errorf("%s: problems %q, want one naming %q", name, problems, tc.want)
+		}
+	}
 }
 
 // r4PreparedHistoryReadCases are the historical cases whose reads B can make on the same
