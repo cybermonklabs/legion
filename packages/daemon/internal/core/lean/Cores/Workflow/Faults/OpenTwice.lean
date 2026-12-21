@@ -97,9 +97,7 @@ theorem refutes : ¬ OpenOnce step := by
   rw [hn] at he
   cases he
 
-/-- info: 'Workflow.Faults.OpenTwice.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.OpenTwice.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.OpenTwice

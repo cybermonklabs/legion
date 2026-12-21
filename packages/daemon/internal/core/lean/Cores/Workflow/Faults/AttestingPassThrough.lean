@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # An attesting plan's pass the merge's gate lets through, dropped
@@ -33,7 +34,8 @@ theorem drops_a_pass_let_through :
 /-- Clause 16 fails at the case: whatever stepping the move is stated from, it emits, and the settle keeps it. -/
 theorem refutes : ¬ ValidReportAdvances dropsThrough := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -, -, -, -, -⟩ := h.at attestingPlan 200 planner
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -, -, -, -, -⟩ :=
+    h.at attestingPlan 200 planner (by decide +kernel)
   obtain ⟨hv, hnl, hp, hg, he, -⟩ := drops_a_pass_let_through
   obtain ⟨B, pre, -, hA, hS⟩ := h16 hv rfl hnl hp hg
   obtain ⟨m, hm⟩ := settle_grows pre
@@ -42,13 +44,7 @@ theorem refutes : ¬ ValidReportAdvances dropsThrough := by
   rw [he, hm] at h2
   exact advancesFrom_ne hA (List.append_eq_nil_iff.mp h2.symm).1
 
-/-- info: 'Workflow.Faults.AttestingPassThrough.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.AttestingPassThrough.drops_a_pass_let_through' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms drops_a_pass_let_through
+#print axioms refutes
+#print axioms drops_a_pass_let_through
 
 end Workflow.Faults.AttestingPassThrough

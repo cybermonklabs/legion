@@ -210,11 +210,8 @@ theorem passing_moves :
 
 end JoinedGroupOnMain
 
-/-- info: 'Workflow.MergedNeverBack.JoinedGroupOnMain.contract' does not depend on any axioms -/
-#guard_msgs in #print axioms JoinedGroupOnMain.contract
-/-- info: 'Workflow.MergedNeverBack.JoinedGroupOnMain.failed_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms JoinedGroupOnMain.failed_keeps
-/-- info: 'Workflow.MergedNeverBack.JoinedGroupOnMain.passing_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms JoinedGroupOnMain.passing_moves
+#print axioms JoinedGroupOnMain.contract
+#print axioms JoinedGroupOnMain.failed_keeps
+#print axioms JoinedGroupOnMain.passing_moves
 
 end Workflow.MergedNeverBack

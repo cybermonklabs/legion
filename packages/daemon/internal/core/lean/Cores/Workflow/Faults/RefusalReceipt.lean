@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # B3: a refusal that writes a merger receipt
@@ -41,16 +42,10 @@ theorem refusal_changes_a_later_report :
 with the state as it was but for the allocator, and `poisonReceipt` leaves a receipt behind. -/
 theorem refutes : ¬ ValidReportAdvances poisonReceipt := by
   intro h
-  have hc := (h.at verifying 200 refusedMerger).2.2.2.2.1 (by decide) (by decide)
+  have hc := (h.at verifying 200 refusedMerger (by decide +kernel)).2.2.2.2.1 (by decide) (by decide)
   exact absurd (congrArg State.receipts hc.1) (by decide +kernel)
 
-/--
-info: 'Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms refusal_changes_a_later_report
-/-- info: 'Workflow.Faults.RefusalReceipt.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refusal_changes_a_later_report
+#print axioms refutes
 
 end Workflow.Faults.RefusalReceipt

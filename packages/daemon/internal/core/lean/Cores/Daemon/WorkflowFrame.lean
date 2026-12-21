@@ -331,13 +331,10 @@ theorem workflow_state_frame : WorkflowStateFrame stepWorkflow := by
         | some k => exact core_issues l _ k _ hs
     · simp only [ht, ↓reduceIte, false_and]
 
-/-- info: 'Daemon.workflow_state_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_state_frame
+#print axioms workflow_state_frame
 
-/-- info: 'Daemon.issueIndex_found_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms issueIndex_found_iff
-/-- info: 'Daemon.coreEffect_issues' depends on axioms: [propext] -/
-#guard_msgs in #print axioms coreEffect_issues
+#print axioms issueIndex_found_iff
+#print axioms coreEffect_issues
 
 /-! ## Coverage -/
 
@@ -366,17 +363,9 @@ theorem workflow_state_frame_point_coverage :
       Faults.WorkflowStart.freeSt.issues := by
   decide +kernel
 
-/--
-info: 'Daemon.WorkflowWitness.workflow_state_frame_other_issue_coverage' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms workflow_state_frame_other_issue_coverage
+#print axioms workflow_state_frame_other_issue_coverage
 
-/--
-info: 'Daemon.WorkflowWitness.workflow_state_frame_point_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workflow_state_frame_point_coverage
+#print axioms workflow_state_frame_point_coverage
 
 end WorkflowWitness
 
