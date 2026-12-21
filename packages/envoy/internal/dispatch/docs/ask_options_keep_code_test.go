@@ -141,6 +141,9 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 //     outer block owns its own options, the paragraph beside the inner block among them, and the
 //     inner block's question, which is that option's content; a non-waiting block in an option is
 //     that option's content; a sub-item under an option is the option's.
+//   - A direct option stays one: the ask record lists only the direct items of the option list, so
+//     an option moved into a sub-list under another option of the same open block is refused, and
+//     one moved among the direct options stands.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	// Not parallel: installs pmdoc's process-wide block schema. Both manifests are built from the
 	// shipped one before either is installed.
@@ -181,6 +184,8 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			{name: "an open ask's option list moved out", markdown: flat("ask"), states: open, move: "Yes: Ship it", list: true, before: "Intro.", refused: "lists"},
 			{name: "a sub-item of an option moved out", markdown: subList, states: open, move: "detail: B", before: "Intro.", refused: "lists"},
 			{name: "a sub-item of an option moved within it", markdown: subList, states: open, move: "detail: B", before: "detail: A"},
+			{name: "an option moved into a sub-list under another option", markdown: subList, states: open, move: "Hold: Wait", before: "detail: A", refused: "lists"},
+			{name: "an option moved among the direct options", markdown: subList, states: open, move: "Hold: Wait", before: "Yes: Ship it"},
 		}},
 		{name: "poll waits", schema: &pollWaits, waiting: []string{"poll"}, rows: []row{
 			{name: "an open poll's option moved out", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Intro.", refused: "lists"},

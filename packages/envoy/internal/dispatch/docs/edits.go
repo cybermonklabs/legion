@@ -2831,22 +2831,67 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 // refuseOptionMovedOutOfOpenAsk refuses a move of the block carrying id out of the options of its
 // open owner in before (openAskHolding), naming the owner: the move would take the option from the
 // list a person answers from, and the ask record would stop listing it. The move stands where the
-// block's owner in after is the same block, so a move within the owner's options stands, and a move
-// into another waiting block's options, an outer one's included, is refused. A move of a block
-// whose owner is not open, or that has none, stands.
+// block's owner in after is the same block and a direct option it moves stays one
+// (keepsDirectOption), so a move within the owner's options stands, and a move into another waiting
+// block's options, an outer one's included, or into a sub-list under another option is refused. A
+// move of a block whose owner is not open, or that has none, stands.
 func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {
 	ask := openAskHolding(before, id)
 	if ask == nil {
 		return nil
 	}
 	askID := ask.ID()
-	if owner := optionOwner(after, id); owner != nil && owner.ID() == askID && owner.Type == ask.Type {
+	if owner := optionOwner(after, id); owner != nil && owner.ID() == askID && owner.Type == ask.Type && keepsDirectOption(before, ask, owner, id) {
 		return nil
 	}
 	return &ErrInvalidOp{Field: "block", Reason: fmt.Sprintf(
 		"block %q is an option of the open ask %q, and moving it out of the ask would take it from the options a person answers from; move it within the ask's options, or edit the ask's options with dispatch edit-ask",
 		id, askID,
 	)}
+}
+
+// keepsDirectOption reports whether the list item a move of the block carrying id takes with it
+// (movedItem), where that item is a direct option of the owner in before, is still a direct option
+// of the owner in after. The ask record lists only the direct items of the owner's option list
+// (parseAskBlock), so an option moved into a sub-list under another option drops out of it. A
+// direct option inside a moved block that is not the item itself moves only with the owner's whole
+// option list, which leaves the owner (optionOwner).
+func keepsDirectOption(before, ownerBefore, ownerAfter *pmdoc.Node, id string) bool {
+	item := movedItem(before, id)
+	if item == nil || item.ID() == "" || !holdsDirectOption(ownerBefore, item.ID()) {
+		return true
+	}
+	return holdsDirectOption(ownerAfter, item.ID())
+}
+
+// movedItem is the list item a move of the block of tree carrying id relocates or empties: that
+// block where it is a list item, else the item it is the whole content of, which pmdoc's MoveBlock
+// moves or removes with it, else nil.
+func movedItem(tree *pmdoc.Node, id string) *pmdoc.Node {
+	path := pathToBlock(tree, id)
+	if len(path) == 0 {
+		return nil
+	}
+	if moved := path[len(path)-1]; moved.Type == "list_item" {
+		return moved
+	}
+	if len(path) >= 2 {
+		if parent := path[len(path)-2]; parent.Type == "list_item" && len(parent.Children) == 1 {
+			return parent
+		}
+	}
+	return nil
+}
+
+// holdsDirectOption reports whether block's own option list holds the list item carrying itemID
+// as a direct item.
+func holdsDirectOption(block *pmdoc.Node, itemID string) bool {
+	for _, child := range block.Children {
+		if child.Type == "bullet_list" && slices.ContainsFunc(child.Children, func(item *pmdoc.Node) bool { return item.ID() == itemID }) {
+			return true
+		}
+	}
+	return false
 }
 
 // openAskHolding is the owner of the block of tree carrying id (optionOwner) where that owner is
