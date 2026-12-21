@@ -6406,6 +6406,29 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
+### The key census
+
+Every row of a table the row-security policies will key stores its project's key, set by the table's `before insert` key trigger from its parent and, for the rows stored before the table's key migration, by the key fill (`store.FillKeys`, lease `key-fill`), which the boot runs in the background until every fill reads done in `key_fills`.
+A fill logs `dispatch: key fill <table>: <rows> rows, cursor <cursor>` each minute and `dispatch: key fill <table> done: <rows> rows in <duration>` when it finishes.
+An operator reads where the fills stand, in a `dispatch` pod as for `project-owner`, with:
+
+```sh
+envoy-dispatch key-census
+envoy-dispatch key-census --count <table>…
+```
+
+It reads `DATABASE_URL` as the server's login, which owns every table and which row security does not hold, so no policy filters what it counts, and it writes nothing: a database with a migration of this build still to apply is refused.
+With no flag it prints, for each table a fill keys, the rows whose key and owner are both null or whose key is not its parent's, and when its fill finished, and exits 0 when no table holds such a row and every fill is done, and 1 otherwise or when the database cannot be read.
+With `--count` it prints each named table's row count and exits 0, so the length of a fill is known before a release that adds one goes out.
+It exits 2 for arguments it cannot take.
+A policy that reads a key is altered only once production runs the release that adds that key and `key-census` exits 0 there, since a row its fill has not reached holds no key and the policy would hide it.
+
+A key migration (`<version>_rls_key_<table>.up.sql`) that adds a foreign key to `issues` sets its own `lock_timeout` of 500 ms and then locks `issues` `SHARE ROW EXCLUSIVE`, both before it takes its own table's lock.
+Requests take `issues` and its children in both orders (an issue create writes the issue and then its children; a handoff inserts its row and then its event updates the issue), so no order rules out a cycle with the migration.
+The timeout, shorter than Postgres's 1 s `deadlock_timeout`, makes the migration the side that gives up, with `55P03` and nothing applied, as `0066` does: the request goes on, and the runner tries the migration again within its retry budget.
+It also holds up writes of `issues` for at most 500 ms a wait (`store.readKeyMigration`, `store.TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks`).
+The cost is `0066`'s: a transaction that holds `issues` or the child past 500 ms on every attempt within the runner's retry budget fails that boot, and the next boot applies the migration.
+
 ### The records of a project's issues, for a reader outside Dispatch
 
 An operator reads every record a timeline of each issue of some projects is derived from, in one bulk read, with the database credential alone:

@@ -342,7 +342,9 @@ func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
-		coalesce(l.created_at, s.created_at) as created_at
+		coalesce(l.created_at, s.created_at) as created_at,
+		i.project_key as project_key,
+		(select target.project_key from public.issues target where target.key = b.target_key) as target_project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
@@ -356,7 +358,8 @@ func issueLinksShadow(cut string) string {
 func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
-		coalesce(nullif(x.link->>'kind', ''), 'url') as kind
+		coalesce(nullif(x.link->>'kind', ''), 'url') as kind,
+		i.project_key as project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
@@ -376,7 +379,8 @@ func issueComponentsShadow(cut string) string {
 		s.payload->'components'->>'mode' as mode,
 		s.payload->'components'->>'reason' as reason,
 		coalesce(c.created_at, s.created_at) as created_at,
-		coalesce(c.updated_at, s.created_at) as updated_at
+		coalesce(c.updated_at, s.created_at) as updated_at,
+		i.project_key as project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `

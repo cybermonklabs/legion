@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Every row an issue owns now stores its issue's project, so a later release can decide what a
+  request reads from the row itself. Each such table gains its key columns and a `before insert`
+  trigger that copies them from the parent, so every writer's insert keys its own row, this
+  release's and the one before's alike; the rows stored before the migration are keyed by the key
+  fill, which the boot runs in the background in committed batches until every fill records itself
+  done. No policy reads a key yet, so no answer changes and no reader loses a row.
+
+  A session now has a row of its own, `agent_sessions`, holding the one project its proven
+  credential is held to, set once by the first such token and never changed, and the projects its
+  newest token lists. `GET /api/v1/agents` and `GET /api/v2/agents` answer that project as each
+  session's `project`, absent for a session held to none.
+
+  `envoy-dispatch key-census` prints, for each table the fills key, the rows still unkeyed and when
+  its fill finished, and exits non-zero while any remains; `--count <table>…` prints row counts. The
+  key fill runs on the embeddings `project_key` fill's goroutine and lease connection, after that
+  fill ends, so a process opens no further connection to Postgres.
+time: 2026-12-17T07:45:33Z
+custom:
+  Issue: INFRA-6168

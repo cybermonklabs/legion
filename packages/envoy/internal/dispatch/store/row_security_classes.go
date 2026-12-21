@@ -527,6 +527,11 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"broadcasts": {RowSecurityBroadcasts, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, target_project_keys text[], held by trigger on the copies' insert; the reader sees every target", "", "id, author", nil},
 
 	// S: a session's rows.
+	"agent_sessions": {RowSecuritySessions, "the session's own row (slice 2k): the one project a proven token holds the session to, or none; made in its stored-key form, the owner form with the session as its row's owner, so its Live policy holds before class S's flip slice 6", "", "id", &RowSecurityPolicy{
+		Form:      "owner",
+		Columns:   "project_key, id",
+		Predicate: `((project_key = ANY (( SELECT dispatch_viewer_projects() AS dispatch_viewer_projects)::text[])) OR ((project_key IS NULL) AND (( SELECT dispatch_viewer_open() AS dispatch_viewer_open) OR (ARRAY[('session:'::text || id)] && ( SELECT dispatch_viewer_parties() AS dispatch_viewer_parties)))))`,
+	}},
 	"delivery_session_group_members": {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id", nil},
 	"session_owners":                 {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id", nil},
 	"session_projects":               {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); slice rm2 drops the table", "", "session_id", nil},
@@ -614,6 +619,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"issue_facts_computed":            {RowSecurityWithheld, "per-project bookkeeping of the Legion facts consumer, so a row names a project key", "", "", nil},
 	"issue_resolved_fill":             {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", "", nil},
 	"issue_sessions_fill":             {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", "", nil},
+	"key_fills":                       {RowSecurityWithheld, "a key fill's cursor: the keyset of the last row it keyed, an issue key or a session id among them (slice 2k)", "", "", nil},
 	"meaning_vectors_fill":            {RowSecurityWithheld, "the fill's cursor: an item's kind and id", "", "", nil},
 	"meaning_vectors_owner_repairs":   {RowSecurityWithheld, "the kind and owner id of the item whose meaning vectors a worker owes a repair of", "", "", nil},
 	"priority_members_fill":           {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", "", nil},

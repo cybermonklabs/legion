@@ -72,7 +72,18 @@ func (startup *startupState) startStoreLoops() {
 	// search items fill below make their passes through, says why the retry is written there and
 	// not taken from duty's loops). Each fill stops of its own accord, so its goroutine and lease
 	// connection go back for good once its pass is over.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	//
+	// The key fill (store.FillKeys, lease key-fill) keys the rows each key migration's table stored
+	// before its trigger, in the background for the same reasons: the boot does not wait for a pass
+	// over every keyed table, and one process of a roll fills while the other tries again every five
+	// minutes until every fill reads done in key_fills (api.RunKeyFill). It runs on this goroutine
+	// after the embeddings fill's loop returns, on that fill's reservation of the lease pool, so the
+	// two passes never hold a connection each at once and the pool keeps its size: a deployment whose
+	// embeddings rows are labelled reads that record done once and starts the key fill at once.
+	go func() {
+		api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+		api.RunKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	}()
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
 	// remain paused for the backup even after the embeddings fill has completed.
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
