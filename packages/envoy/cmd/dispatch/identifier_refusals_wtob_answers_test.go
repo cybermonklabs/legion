@@ -1057,6 +1057,7 @@ const (
 	wtobRoutedAttemptedPattern
 	wtobInterestReadsFailedPattern
 	wtobPlannedAttemptsPattern
+	wtobUnresolvedRolePattern
 
 	wtobV1Patterns wtobPatterns = 0
 	// wtobCensus10Patterns is every census-10 pattern, which the list extends to WB-1 and to the
@@ -1069,8 +1070,10 @@ const (
 	// wtobWB1Patterns are the census-10 patterns and list v3's, which only WB-1 admits: the kept
 	// role and the pending role (wtobKeptRole, wtobPendingRole), a routed session then an
 	// attempted one or the held role's attempt, the unknown audience of a stack whose interest reads
-	// fail (wtobInterestReadsFailedAudience), and the attempts a case's inputs plan (wtobPlannedAttempts).
-	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern | wtobInterestReadsFailedPattern | wtobPlannedAttemptsPattern
+	// fail (wtobInterestReadsFailedAudience), the attempts a case's inputs plan, to a session or a
+	// role (wtobPlannedAttempts), and the role whose resolution the case withheld (wtobUnresolvedRole).
+	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern | wtobInterestReadsFailedPattern |
+		wtobPlannedAttemptsPattern | wtobUnresolvedRolePattern
 )
 
 func (p wtobPatterns) has(pattern wtobPatterns) bool { return p&pattern != 0 }
@@ -1350,8 +1353,10 @@ func wtobAttemptedRole(c *identifierWToBCase, want expectedWriteRecipients) bool
 
 // The claim states of identifierWToBRoleRoute.
 const (
-	wtobRoleUnclaimed = "unclaimed"
-	wtobRoleClaimed   = "claimed"
+	wtobRoleUnclaimed        = "unclaimed"
+	wtobRoleClaimed          = "claimed"
+	wtobRoleUnresolved       = "unresolved"
+	wtobRoleHolderUnrecorded = "holder-unrecorded"
 )
 
 // wtobKeptRole is the kept-role pattern: the window's events take the route role:<name> that the
@@ -1417,10 +1422,22 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 		return "", fmt.Errorf("%w: a rewrite answered by a run already in progress", errWtobGap)
 	}
 	items := want.Items
+	_, planned := c.Fixture.AttemptPlans[c.Answer]
+	claim := c.Fixture.RoleRoutes[c.Answer].Claim
 	if !want.Known {
 		switch {
 		case admits.has(wtobInterestReadsFailedPattern) && wtobInterestReadsFailedAudience(c, want):
 			return "unknown audience where the interest reads failed", nil
+		case admits.has(wtobUnresolvedRolePattern) && claim == wtobRoleUnresolved:
+			if err := wtobUnresolvedRole(c, want); err != nil {
+				return "", fmt.Errorf("the unknown audience is not the one the case's withheld role resolution gives: %w", err)
+			}
+			return "unknown role whose resolution the case withheld", nil
+		case admits.has(wtobPlannedAttemptsPattern) && planned && claim == wtobRoleHolderUnrecorded:
+			if err := wtobPlannedAttempts(c, want); err != nil {
+				return "", fmt.Errorf("the attempts are not the ones the case's inputs plan: %w", err)
+			}
+			return "planned role attempts to a holder no session record names", nil
 		case !admits.has(wtobFreshUnknownPattern) || !wtobUnknownAudienceRoute(c):
 			return "", errors.New("an unknown audience here is no pattern of the positive value contract")
 		case len(items) == 0 && len(want.EventIDs) == 0:
@@ -1430,7 +1447,7 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 		}
 		return "", fmt.Errorf("%w: a fresh write's unknown audience holds events or items outside the recorded forms", errWtobGap)
 	}
-	if _, planned := c.Fixture.AttemptPlans[c.Answer]; planned && admits.has(wtobPlannedAttemptsPattern) {
+	if planned && admits.has(wtobPlannedAttemptsPattern) {
 		if err := wtobPlannedAttempts(c, want); err != nil {
 			return "", fmt.Errorf("the attempts are not the ones the case's inputs plan: %w", err)
 		}

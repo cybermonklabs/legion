@@ -280,9 +280,9 @@ type identifierWToBFixture struct {
 	AsksBySession []map[string]any
 	WaitingCount  *int64
 	Project       string
-	// RoleRoutes is, by answer name, the role route the case's setup gave an issue before that
-	// answer's request, with the role's claim when the request was sent, which WB-1's kept-role and
-	// pending-role patterns are built from.
+	// RoleRoutes is, by answer name, the role the case's setup routed an issue to or claimed before
+	// that answer's request, with the role's claim when the request was sent, which WB-1's kept-role,
+	// pending-role, unresolved-role and unrecorded-holder patterns are built from.
 	RoleRoutes map[string]identifierWToBRoleRoute
 	// InterestReadsFailed is, by answer name, each answer sent on a stack whose interest reads through
 	// Envoy fail by the stack's own setup: its Envoy URL refused a connection when the stack started
@@ -291,9 +291,9 @@ type identifierWToBFixture struct {
 	// where the listener read failed is built from it.
 	InterestReadsFailed map[string]bool
 	// AttemptPlans is, by answer name, the attempts the case's own inputs make B record for the one
-	// session its write targets, in order: the mode the request asks for, the attempts its stand-ins
-	// force and the state its listener answers (r4NativeListenerAttempt and its siblings). WB-1's
-	// planned-attempts pattern holds each attempted item to it.
+	// session or role its write targets, in order: the mode the request asks for, the attempts its
+	// stand-ins force and the state its listener answers (r4NativeListenerAttempt and its siblings).
+	// WB-1's planned-attempts pattern holds each attempted item to it.
 	AttemptPlans map[string][]identifierWToBPlannedAttempt
 	// Predicted is, by answer name ("" for a case of one answer: a refusal-build form, a reply step),
 	// the write_recipients value the case's inputs predict (identifierWToBPrediction,
@@ -302,16 +302,22 @@ type identifierWToBFixture struct {
 }
 
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,
-// its state and whether the listener kept the copy.
+// its state and whether the listener kept the copy. Role is the role a role target names, "" where
+// the write targets a session; Holder is the session the case makes that role resolve to, "" where
+// it resolves to none.
 type identifierWToBPlannedAttempt struct {
 	Attempt         int64
 	Delivery, State string
 	Kept            bool
+	Role, Holder    string
 }
 
-// identifierWToBRoleRoute is an issue whose route the case's setup set to role:<Role>, and the
+// identifierWToBRoleRoute is a role the case's setup routed an issue to (Issue) or claimed, and the
 // claim of the role the case held when its request was sent: wtobRoleUnclaimed where it seeded
-// none, wtobRoleClaimed where it seeded one, held by the session Holder.
+// none, wtobRoleClaimed where it seeded one, held by the session Holder; wtobRoleUnresolved where
+// it seeded one for Holder and kept the listener from resolving the role (the session bucket
+// withheld); wtobRoleHolderUnrecorded where it claimed the role for Holder, a session no session
+// registration names.
 type identifierWToBRoleRoute struct {
 	Issue, Role, Claim, Holder string
 }

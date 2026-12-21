@@ -27,6 +27,8 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-1-interest-reads-failed", wtobV3TestWB1InterestReadsFailed)
 	t.Run("WB-1-held-role-attempt", wtobV3TestWB1HeldRoleAttempt)
 	t.Run("WB-1-planned-attempts", wtobV3TestWB1PlannedAttempts)
+	t.Run("WB-1-planned-role-attempts", wtobV3TestWB1PlannedRoleAttempts)
+	t.Run("WB-1-unresolved-role", wtobV3TestWB1UnresolvedRole)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
