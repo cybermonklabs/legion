@@ -72,6 +72,10 @@ type CatchupClusterConfig struct {
 	DispatchIdentities []string
 	// SessionIDs are the session ids each given a session user in the session account.
 	SessionIDs []string
+	// StoreRoom is the room, in bytes, that the three members' stores need free under /dev/shm for
+	// the test's writes, which StartCatchupCluster checks before it starts a member
+	// (requireMemoryRoom), or 0 for none. Tests that run beside it share that room.
+	StoreRoom uint64
 }
 
 // CatchupUser is one nkey user of a catch-up cluster, with the inbox prefix its grant lets it take
@@ -156,9 +160,11 @@ type CatchupCluster struct {
 // Connect, or with the user's Options.
 //
 // Each member's directory, and with it its JetStream store, is under /dev/shm, with the filesystem
-// check of StartClusterOnMemoryFilesystem: a member's shutdown waits for each replicated consumer to
-// write its last Raft snapshot, which on a loaded node's disk can outlast the stop's bound
-// (Server.stop), and on a memory filesystem waits on no disk.
+// check of StartClusterOnMemoryFilesystem and the room check of config.StoreRoom: a member's
+// shutdown waits for each replicated consumer to write its last Raft snapshot, which on a loaded
+// node's disk can outlast the stop's bound (Server.stop), and on a memory filesystem waits on no
+// disk. At the test's end it fails the test for each running member whose JetStream is shut down
+// (reportOutOfRoom).
 func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupCluster {
 	t.Helper()
 	if config.ResponseThreshold <= 0 {
@@ -204,9 +210,26 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		c.sessions[sid] = newCatchupUser(t, "")
 	}
 	requireMemoryFilesystem(t, memoryRoot)
+	requireMemoryRoom(t, memoryRoot, config.StoreRoom)
 	c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
 	c.Cluster.awaitInitial(t)
+	t.Cleanup(func() { c.reportOutOfRoom(t) })
 	return c
+}
+
+// reportOutOfRoom fails t for each running member whose JetStream is shut down, naming /dev/shm
+// and its free bytes. nats-server shuts a member's JetStream down when its store cannot write for
+// want of room (handleOutOfSpace), and the test's own waits then see only refusals until their
+// bounds, so without this the failure would not name its cause. It runs before the members stop,
+// since the cluster registered their stops before it.
+func (c *CatchupCluster) reportOutOfRoom(t testing.TB) {
+	t.Helper()
+	for _, s := range c.Servers {
+		if srv := s.natsServer(); srv != nil && !srv.JetStreamEnabled() {
+			free, err := memoryFree(memoryRoot)
+			t.Errorf("testnats: the catch-up cluster's member %s (store %s) runs with its JetStream shut down, as nats-server does when its store runs out of room; %s has %d bytes free (%v)", s.name, s.store, memoryRoot, free, err)
+		}
+	}
 }
 
 // CatchupAnswererGrant is the grant of a catch-up cluster's answering user

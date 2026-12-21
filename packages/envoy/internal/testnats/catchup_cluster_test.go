@@ -430,6 +430,32 @@ func TestACatchupClusterHoldsTheDispatchUserAndTheOperatorToTheirGrants(t *testi
 	}
 }
 
+// A catch-up cluster fails its test, at the test's end and before its members stop, for a running
+// member whose JetStream is shut down, as nats-server shuts it down when the member's store runs
+// out of room, naming the member and /dev/shm. Here the member's JetStream is shut down by hand.
+func TestACatchupClusterFailsItsTestForAMemberWhoseJetStreamIsShutDown(t *testing.T) {
+	recorder := &errorRecorder{TB: t}
+	var name string
+	t.Cleanup(func() {
+		failures := recorder.recorded()
+		if len(failures) != 1 {
+			t.Fatalf("the cluster recorded %d failures at the test's end, want 1: %q", len(failures), failures)
+		}
+		for _, want := range []string{name, memoryRoot + " has ", "JetStream shut down"} {
+			if !strings.Contains(failures[0], want) {
+				t.Errorf("the failure does not say %q:\n%s", want, failures[0])
+			}
+		}
+	})
+	cluster := StartCatchupCluster(recorder, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	name = cluster.Servers[1].name
+	srv := cluster.Servers[1].natsServer()
+	srv.ShutdownJetStream()
+	if srv.JetStreamEnabled() {
+		t.Fatalf("member %s still has JetStream after its shutdown", name)
+	}
+}
+
 // catchupSession is session id sid with one of its context ids.
 func catchupSession(t *testing.T, sid string) (string, string) {
 	t.Helper()

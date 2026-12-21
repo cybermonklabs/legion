@@ -214,6 +214,7 @@ go_test(
         "image_test.go",
         "image_url_test.go",
         "loopback_test.go",
+        "memory_linux_test.go",
         "nats_test.go",
         "past_give_up_test.go",
         "proxy_relayed_test.go",

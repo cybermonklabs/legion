@@ -97,6 +97,9 @@ type rigConfig struct {
 	sessions []string
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
+	// storeRoom is the room, in bytes, the cluster's stores need free under /dev/shm
+	// (testnats.CatchupClusterConfig.StoreRoom), for a test whose writes need more than most.
+	storeRoom uint64
 }
 
 // queuedAnswer is an answer to a request the test wrote into the queue: the reply subject it came
@@ -114,6 +117,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		DaemonTokens:       config.daemonTokens,
 		DispatchIdentities: config.dispatchIdentities,
 		SessionIDs:         append([]string{rigSession}, config.sessions...),
+		StoreRoom:          config.storeRoom,
 	})
 	for _, store := range catchuptest.Stores() {
 		if config.store != nil {
