@@ -632,7 +632,9 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 }
 
 // afterVersion starts ready new work and retries a step whose failed launch the new plan fixes.
-// A version changes no open attempt and cannot start an issue stopped in Dispatch.
+// A version changes no open attempt and cannot start an issue stopped in Dispatch: for an issue in
+// backlog it publishes nothing and starts nothing, and the return (ReturnFromBacklog) publishes
+// the plan node and starts the work.
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	if !written.started || issue.WantsBacklogStop() || issue.BacklogAt != nil {
@@ -717,7 +719,6 @@ func SentTask(held, task string, stored *record.StoredPlan) string {
 	}
 	return WithTaskText(held, own.BlockText)
 }
-
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after
 // the route read it unrecorded, still waits there for the issue's first step: the issue stands

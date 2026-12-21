@@ -66,13 +66,21 @@ func (e *Engine) stopForBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.enqueue(ctx, tx, issue.Key, record.BacklogStop{Tree: issue.Tree, Generation: issue.Generation, At: at})
 }
 
-// ReturnFromBacklog is reached only from admission, after the previous processes have ended.
+// ReturnFromBacklog is reached only from admission, after the previous processes have ended. It
+// ends the backlog episode and sends Dispatch what the stop left unsaid: the stop dropped the
+// issue's queued status writes (stopForBacklog), so where Dispatch shows another status of the
+// workflow than the issue's own, the return writes the issue's own over it; and a version of the
+// plan taken during backlog published no plan node (afterVersion), so the return queues the plan
+// node of the run before it starts anything of the plan. Dispatch takes a plan node of a version at
+// or below the one it holds as no change, so a return after no version writes nothing new there.
+// It then starts the issue's architect, each step a later version repaired, each ready task and
+// the owner of each open step again, each once.
 func (e *Engine) ReturnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if _, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key); err != nil {
 		return err
 	}
-	if issue.DispatchStatus == "todo" && issue.Status != "todo" && !record.OutOfWorkflow(issue.Status) {
-		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, "todo", "")); err != nil {
+	if issue.Status != issue.DispatchStatus && !record.OutOfWorkflow(issue.Status) && !record.OutOfWorkflow(issue.DispatchStatus) {
+		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, issue.DispatchStatus, "")); err != nil {
 			return err
 		}
 	}
@@ -108,6 +116,9 @@ func (e *Engine) ReturnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.
 	if !beforeItsWork(issue) {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
+			return err
+		}
+		if err := e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored)); err != nil {
 			return err
 		}
 		if err := e.startRepairedPlanSteps(ctx, tx, issue, stored); err != nil {
