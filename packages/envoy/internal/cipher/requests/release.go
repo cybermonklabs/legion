@@ -361,7 +361,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				continue
 			}
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, checked.repositories, entry != nil)
+		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil)
 		if err != nil {
 			return nil, err
 		}

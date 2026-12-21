@@ -192,10 +192,6 @@ type grantRelease struct {
 	// channelLimit can read them again once they aged past the bound.
 	facts projectFacts
 	enr   enrollmentRow
-	// repositories is what Dispatch answered of the repositories the issues of enr's projects
-	// resolve to, read for this release and nil where no granted name is in the project form
-	// (readProjectRepositories); each mint of the release holds its target to it (gitHubScope).
-	repositories *projectRepositories
 }
 
 // checkRelease is every check a release of a grant makes before it reads a value, shared by
@@ -234,14 +230,6 @@ type grantRelease struct {
 // secret, whoever approved the grant and whenever it was made, whatever its names now are. While
 // that cannot be asked of Dispatch, the release is refused (*projectaccess.MemberKindUncheckable)
 // and the grant left as it is, for the next release to try.
-//
-// A grant of a GitHub profile in the project form (policy.RepositoriesProject) has Dispatch read
-// last, once every other check has passed and committed (preflight) and before anything is
-// minted, for the repositories the issues of the session's projects resolve to
-// (readProjectRepositories), which each mint of the release holds the grant's target to
-// (gitHubScope): a repository Dispatch no longer lists refuses the release, ErrTargetRefused, and
-// ends nothing, so the grant releases again once Dispatch lists it; and while Dispatch cannot be
-// asked the release is refused ErrProjectAccessUnavailable.
 //
 // owner, when it is not empty, is the enrollment the caller proved, which must be the grant's own
 // (ErrNotYours). AirlockValues passes none: a proxy connection proves its grant by holding one of
@@ -454,9 +442,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 // Secrets Manager call and no wait on Current's writer lock is made under the head's share lock.
 // A grant end checkRelease writes commits there while the release answers ErrGrantNotLive; a
 // fence that finds the head ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with
-// nothing committed. Once that transaction committed a release that passed, and before anything
-// is minted, Dispatch is read on the pool for the repositories of a project-form grant
-// (readProjectRepositories, grantRelease.repositories).
+// nothing committed.
 func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner, at string) (grantRelease, error) {
 	read, err := m.releaseFacts(ctx, set, grantID, owner)
 	if err != nil {
@@ -469,13 +455,6 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 	defer tx.Rollback(ctx)
 	checked, err := m.checkRelease(ctx, tx, set, read, grantID, owner, at)
 	if err := tx.finish(ctx, err); err != nil {
-		return grantRelease{}, err
-	}
-	names := make([]string, len(checked.granted))
-	for i, g := range checked.granted {
-		names[i] = g.name
-	}
-	if checked.repositories, err = m.readProjectRepositories(ctx, checked.enr, set, names); err != nil {
 		return grantRelease{}, err
 	}
 	return checked, nil
@@ -697,10 +676,9 @@ func grantLocations(granted []requestedSecret) []string {
 
 // readValue is one granted name's value and, for a minted type, when that value stops working and
 // what it was minted from (mintedFrom), with the refusals every release answers (readFailed).
-// project is what the release read of the session's projects' repositories
-// (grantRelease.repositories), and airlock says the airlock holds the name back (release).
-func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, g, served, project, airlock)
+// airlock says the airlock holds the name back (release).
+func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
+	minted, from, err := m.release(ctx, g, served, airlock)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, enrollmentID, g.name, err)
 	}
@@ -928,9 +906,7 @@ func judgedAdminSecret(name string) error {
 // source and ignores the rest of the policy metadata; it carries no expiry, since nothing but a
 // new stored version ends it. A type source reads that source's store source (on Secret Manager
 // its deletion verdict is cached for 30 s, as for every secret), then passes that value and the
-// name, tier, the scope in effect of the GitHub profile it is served as (the target its request
-// recorded, else the profile's own, and for a profile in the project form the target held to
-// project, what the release read of the session's projects' repositories: gitHubScope) and its
+// name, tier, and the GitHub profile's scope in effect (its target, or the profile's own),
 // Google OAuth scopes from the policy snapshot Values checked to the minter (mintRequest). Either
 // value is spent by the one line-ending rule (policy.TrimLineEnding): the
 // stored value a session is handed, and the input the minter is given, are read by the one rule,
@@ -960,11 +936,10 @@ func judgedAdminSecret(name string) error {
 // cancellation (withoutCaller). A deleted secret stops releasing once the policy drops it:
 // `agent-secrets secret delete` rereads the name at once.
 //
-// project is what the release read of the session's projects' repositories
-// (grantRelease.repositories). airlock says the airlock holds this name back, its value going to
+// airlock says the airlock holds this name back, its value going to
 // the proxy or to nobody, which serves a github-app or github-app-kms value-token profile its
 // scope's token (mintWith). Every other release mints a value of its own.
-func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
@@ -983,7 +958,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, project)
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
@@ -1069,11 +1044,9 @@ func (m *Machine) azureApproval(g requestedSecret, served policy.Secret, secretT
 // itself. The scope is its request's target's, or the profile's own. Create refused a target the
 // profile cannot serve (checkTarget), and an edit of the profile since ends the grant
 // (checkRelease), so a refusal of the scope here is one no release reaches; it is answered rather
-// than read, since a scope it cannot build is never widened. A target of a profile in the project
-// form is held to project, Dispatch's answer read for this release (grantRelease.repositories),
-// which can have dropped one of its repositories since the grant was made.
-func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served policy.Secret, secretType, source string, project *projectRepositories) (secrets.MintRequest, *secrets.GitHubScope, string, error) {
-	scope, err := gitHubScope(g.name, served, g.target, project)
+// than read, since a scope it cannot build is never widened.
+func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served policy.Secret, secretType, source string) (secrets.MintRequest, *secrets.GitHubScope, string, error) {
+	scope, err := gitHubScope(g.name, served, g.target)
 	if err != nil {
 		return secrets.MintRequest{}, nil, "", err
 	}
@@ -2077,7 +2050,7 @@ func liveGrantsLookup(more string) string {
 // sameGitHubAppField, on the lookup's columns) is checked first, on the pool, where the chain
 // check always ran (verifyChain), and decides nothing on its own; a candidate of another target or
 // field is passed over in the transaction before its chain's verdict (reuseUnder), so its chain is
-// never checked. Dispatch's answers (enr.Restricted, facts, repositories) came before it, in
+// never checked. Dispatch's answers (enr.Restricted, facts) came before it, in
 // Create. Then one fenced transaction (beginFenced) reads the head for share and
 // compares it with set before anything else, and holds that lock through the lookup, the
 // candidates' rows, the chain's verdict on each (chainVerdict) and every re-check, so every grant
@@ -2096,7 +2069,7 @@ func liveGrantsLookup(more string) string {
 // reuse, so that the request is decided afresh over them as an ordinary one is. A candidate only
 // the fenced lookup found is not among them, so lockForInsert reads for the reuse again and that
 // candidate gets its chain check.
-func (m *Machine) reuseLiveGrant(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, repositories *projectRepositories, narrowing *GitHubAppNarrowing, replaces string) (Request, bool, []liveMatch, error) {
+func (m *Machine) reuseLiveGrant(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, replaces string) (Request, bool, []liveMatch, error) {
 	query, args := reuseLookupQuery, []any{enr.ID, lifetime, named}
 	if replaces != "" {
 		query, args = successorLookupQuery, append(args, replaces)
@@ -2124,7 +2097,7 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, principal SessionPrincipal
 		return Request{}, false, nil, err
 	}
 	defer tx.Rollback(ctx)
-	requestID, err := m.reuseUnder(ctx, tx, principal, enr, sorted, query, args, set, target, facts, repositories, narrowing, chains)
+	requestID, err := m.reuseUnder(ctx, tx, principal, enr, sorted, query, args, set, target, facts, narrowing, chains)
 	if err := tx.finish(ctx, err); err != nil {
 		return Request{}, false, nil, err
 	}
@@ -2149,11 +2122,8 @@ type chainRead struct {
 // reuseUnder is reuseLiveGrant's checks in tx, its fenced transaction, over the candidates query
 // finds there with args, newest first, each with the chain check chains read of it: the request
 // the first candidate that passes every check rests on, or "" where none does, with the grant ends
-// the checks made in tx. A candidate's name in the project form (policy.RepositoriesProject) whose
-// target repositories, the ones Create read Dispatch's answer for, no longer holds (gitHubScope)
-// answers no reusable grant and ends nothing, as its release refuses it and ends nothing: Create
-// goes on to refuse the target itself (checkTarget).
-func (m *Machine) reuseUnder(ctx context.Context, tx *fencedTx, principal SessionPrincipal, enr enrollmentRow, sorted []string, query string, args []any, set *policy.Set, target record.Target, facts projectFacts, repositories *projectRepositories, narrowing *GitHubAppNarrowing, chains map[string]chainRead) (string, error) {
+// the checks made in tx.
+func (m *Machine) reuseUnder(ctx context.Context, tx *fencedTx, principal SessionPrincipal, enr enrollmentRow, sorted []string, query string, args []any, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, chains map[string]chainRead) (string, error) {
 	matches, err := matchingRequests(ctx, tx, query, sorted, args...)
 	if err != nil {
 		return "", err
@@ -2253,13 +2223,6 @@ candidates:
 					return "", ended
 				}
 				return "", nil
-			}
-			if served := set.Secrets[g.name]; projectForm(served) {
-				if _, err := gitHubScope(g.name, served, g.target, repositories); errors.Is(err, ErrTargetRefused) {
-					return "", nil
-				} else if err != nil {
-					return "", err
-				}
 			}
 		}
 		return match.requestID, nil
