@@ -207,6 +207,9 @@
 // on every marked migration of Dispatch's set and on unique builds, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
+// [ReadStatements], the statement reader, runs on the same scanner and calls no libpg_query; the
+// broker's runner calls none of it. TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds its
+// reading to libpg_query's on every migration of Dispatch's set, bodies included.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,
