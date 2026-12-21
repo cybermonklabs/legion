@@ -418,9 +418,9 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-/** The page's first-load GETs, apart from timed polls: 50 summaries, 20 other reads of the page
- *  and shell, and four reads for the Waiting on you count. */
-const FIRST_LOAD_GETS = 74;
+/** The page's first-load GETs, apart from timed polls: 50 cited summaries and 23 other
+ *  reads. The Waiting on you count reuses the page's issue ask list. */
+const FIRST_LOAD_GETS = 73;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
