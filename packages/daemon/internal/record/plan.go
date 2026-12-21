@@ -341,6 +341,13 @@ type PlanTask struct {
 	JoinReturnTo int
 }
 
+// CanRemoveFromPlan reports whether a later plan version may remove this task: a waiting or a
+// stopped task, since a version changes nothing that runs or ran. Workflow refuses a version that
+// removes any other task, and keeps such a task on its held block when its block comes back.
+func (task PlanTask) CanRemoveFromPlan() bool {
+	return task.State == TaskWaiting || task.State == TaskStopped
+}
+
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
 // it waits for its join or its agent (KeepWaitedStart). The later start raises the entry and sends
 // that same work. StepWaitFrom and StartMovedBack become RunEntry.From and RunEntry.MovedBack.
@@ -1694,9 +1701,8 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // DeleteTasks deletes each of tasks from the plan of issue at generation, with its steps: what a
-// later version that removes a task writes. Only a waiting or a stopped task is removed, since a
-// later version changes nothing that runs or ran; a name that is neither, or that the plan does not
-// hold, is refused, naming it.
+// later version that removes a task writes. Its SQL enforces the state restriction in
+// PlanTask.CanRemoveFromPlan. It refuses each name the plan does not hold in an allowed state.
 //
 // It also gives back the carry of each open reported defect the generation carries for a removed
 // task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so

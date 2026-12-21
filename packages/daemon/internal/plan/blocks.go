@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/steprecord"
@@ -337,12 +338,26 @@ func neededID(word string) string {
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
 // defaults, and its block still names none).
 func ChangedTasks(held, next Plan) []string {
-	changed, _ := ChangedAndReplacedTasks(held, next)
-	return changed
+	return CompareTasks(held, next).Changed
 }
 
-// ChangedAndReplacedTasks also identifies the slugs that still exist but name new blocks.
-func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
+// TaskChanges describes what a later plan version changes about the tasks of the plan in force.
+type TaskChanges struct {
+	Changed  []string
+	present  map[string]bool
+	replaced map[string]bool
+}
+
+// Removes reports whether the later version omits a held task or gives its slug to a new task.
+func (c TaskChanges) Removes(held string) bool {
+	return !c.present[held] || c.Replaces(held)
+}
+
+// Replaces reports whether the later version gives the same slug to a new occurrence.
+func (c TaskChanges) Replaces(held string) bool { return c.replaced[held] }
+
+// CompareTasks identifies edits, additions, omissions and replacements (Task.Replaces).
+func CompareTasks(held, next Plan) TaskChanges {
 	before := make(map[string]Task, len(held.Tasks))
 	for _, task := range held.Tasks {
 		before[task.ID] = task
@@ -354,7 +369,7 @@ func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
 	for _, task := range next.Tasks {
 		after[task.ID] = true
 		was, ok := before[task.ID]
-		if task.Replaces(was) {
+		if task.Replaces(was, held.Version) {
 			if replaced == nil {
 				replaced = make(map[string]bool)
 			}
@@ -370,7 +385,7 @@ func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
 		}
 	}
 	slices.Sort(changed)
-	return changed, replaced
+	return TaskChanges{Changed: changed, present: after, replaced: replaced}
 }
 
 // OwnershipRefusals is why giver may not give next over held: one reason for each task of changed,
@@ -453,10 +468,19 @@ func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
 
-// Replaces reports a new occurrence of the same slug. A plan recorded before Dispatch supplied
-// block identities does not prove that an occurrence changed.
-func (t Task) Replaces(held Task) bool {
-	return t.ID == held.ID && t.BlockID != "" && held.BlockID != "" && t.BlockID != held.BlockID
+// Replaces reports a new occurrence of the same slug: t names another block than held, and the
+// unbroken run of versions it names began after heldVersion, the version Legion holds. A run that
+// began at or before heldVersion is one Legion already took, whatever block ID it holds for it. A
+// block ID ends in `@` and the version its run began at (Dispatch's docs.AddVersionTaskIdentities);
+// an ID with no such version, or a plan recorded before Dispatch supplied block identities, does
+// not prove that an occurrence changed.
+func (t Task) Replaces(held Task, heldVersion int) bool {
+	if t.ID != held.ID || t.BlockID == "" || held.BlockID == "" || t.BlockID == held.BlockID {
+		return false
+	}
+	at := strings.LastIndex(t.BlockID, "@")
+	began, err := strconv.Atoi(t.BlockID[at+1:])
+	return at >= 0 && err == nil && began > heldVersion
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
@@ -502,7 +526,7 @@ func unpinned(reference string) string {
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && !next.Tasks[to].Replaces(held.Tasks[at]) && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
+	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
 		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
 		return nil
 	}
