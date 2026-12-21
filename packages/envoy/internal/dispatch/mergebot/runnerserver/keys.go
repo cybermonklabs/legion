@@ -1,6 +1,7 @@
 package runnerserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,44 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
+
+// keyStorePath is the key store of client c, beside its output base in the server's directory of
+// output bases, which the staging user reads and cannot write.
+func (r *Runner) keyStorePath(c client) string { return r.archDir("ob", string(c)+".keys.json") }
+
+// store is the key store of the run's test client, whose action cache serves its results again.
+// A store whose file cannot be read starts empty, and a result it would have keyed has no key.
+func (p *pass) store() *keyStore {
+	if p.keys != nil {
+		return p.keys
+	}
+	path := p.r.keyStorePath(p.testClient())
+	s, err := openKeyStore(path)
+	if err != nil {
+		slog.Error("merge bot runner: the store of test keys cannot be read, and starts empty", "path", path, "error", err)
+		s = &keyStore{path: path, keys: map[string]loggedKey{}}
+	}
+	p.keys = s
+	return s
+}
+
+// keysOf runs bazel-cache test-keys on the run's tools client over dir, the directory of step's
+// bazel test, which holds its bep.json and execution-log.binpb.zst, and answers each target's keys
+// there, nil where the command failed.
+func (p *pass) keysOf(ctx context.Context, step, dir string) map[string]testKeys {
+	exit, stdout, detail := p.bazel(ctx, p.toolClient(), step+"-keys", filepath.Join(p.temp, step+"-keys", "bep.json"),
+		append(append([]string{"run"}, p.build()...), "//tools/bazelci/cmd/bazel-cache", "--", "test-keys", dir)...)
+	if exit != 0 {
+		slog.Warn("merge bot runner: bazel-cache test-keys failed, and the step's results keep no key", "run", p.req.Run, "step", step, "exit", exit, "detail", detail)
+		return nil
+	}
+	keys, err := readTestKeys(stdout)
+	if err != nil {
+		slog.Warn("merge bot runner: the step's results keep no key", "run", p.req.Run, "step", step, "error", err)
+		return nil
+	}
+	return keys
+}
 
 // testKeys is one test target's keys in one run's compact execution log, as bazel-cache test-keys
 // prints them: the sorted distinct input keys of its own test spawns, and whether each of its test

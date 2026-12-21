@@ -61,14 +61,16 @@ esac
 # records the one it read, and a fetch (the selection's) fails where a block rule holds.
 cfg=$(sed -n 's/^common --downloader_config=//p' "$HOME/.bazelrc" 2>/dev/null | tail -n 1)
 echo "$cmd ${1:-}|$cfg" >> "$rec/$arch.downloader"
-bep=; patterns=; target=; requested=; prev=
+bep=; patterns=; target=; requested=; execlog=; keysdir=; prev=
 for a; do
   case "$a" in
     --build_event_json_file=*) bep=${a#*=} ;;
     --target_pattern_file=*) patterns=${a#*=} ;;
+    --execution_log_compact_file=*) execlog=${a#*=} ;;
     //*) [ -n "$target" ] || target=$a ;;
   esac
   [ "$prev" = --requested ] && requested=$a
+  [ "$prev" = test-keys ] && keysdir=$a
   prev=$a
 done
 # Bazel writes the build's started event first in each build event file.
@@ -76,6 +78,7 @@ if [ -n "$bep" ]; then
   mkdir -p "$(dirname "$bep")"
   printf '{"id":{"started":{}},"started":{"uuid":"fake-%s","command":"%s"}}\n' "$$" "$cmd" > "$bep"
 fi
+[ -z "$execlog" ] || : > "$execlog"
 status() { if [ -f "$rec/fail" ] && grep -qx "$1" "$rec/fail"; then echo FAILED; else echo PASSED; fi; }
 case "$cmd:$target" in
   run://tools/bazelci/cmd/ci-executed)
@@ -84,6 +87,23 @@ case "$cmd:$target" in
     if grep -q '^block ' "$cfg"; then echo "ERROR: Download from https://upstream.example.com/module.tar.gz failed: the downloader config blocks it" >&2; exit 1; fi
     echo '{"Files":[],"Data":[],"Tools":[]}' ;;
   run://tools/bazelci/cmd/bazel-cache)
+    # test-keys: each test result of the invocation's build events with this run's key, or, for
+    # one the client's own cache served (cachedLocally), no key and logged false.
+    if [ -n "$keysdir" ]; then
+      if [ ! -f "$keysdir/execution-log.binpb.zst" ]; then echo "fake bazel-cache: $keysdir holds no execution-log.binpb.zst" >&2; exit 1; fi
+      printf '{"targets":['
+      sep=
+      for l in $(sed -n 's/^{"id":{"testResult":{"label":"\([^"]*\)".*/\1/p' "$keysdir/bep.json" | sort -u); do
+        if grep -q "^{\"id\":{\"testResult\":{\"label\":\"$l\"}},\"testResult\":{[^}]*\"cachedLocally\":true" "$keysdir/bep.json"; then
+          printf '%s{"label":"%s","keys":[],"logged":false}' "$sep" "$l"
+        else
+          printf '%s{"label":"%s","keys":["key-%s-%s"],"logged":true}' "$sep" "$l" "$l" "$GITHUB_RUN_ID"
+        fi
+        sep=,
+      done
+      printf ']}\n'
+      exit 0
+    fi
     echo "verdict" >> "$rec/$arch.order"
     outcome=PASS; [ -f "$rec/fail" ] && outcome=FAIL
     printf '{"outcome":"%s","complete":true,"reasons":[],"targets":[' "$outcome"
@@ -141,7 +161,8 @@ case "$cmd:$target" in
     exit=0
     for l in $labels; do
       s=$(status "$l"); [ "$s" = PASSED ] || exit=3
-      printf '{"id":{"testResult":{"label":"%s"}},"testResult":{"status":"%s"}}\n{"id":{"testSummary":{"label":"%s"}},"testSummary":{"overallStatus":"%s"}}\n' "$l" "$s" "$l" "$s" >> "$bep"
+      served=false; [ -f "$rec/served" ] && grep -qx "$l" "$rec/served" && served=true
+      printf '{"id":{"testResult":{"label":"%s"}},"testResult":{"status":"%s","cachedLocally":%s}}\n{"id":{"testSummary":{"label":"%s"}},"testSummary":{"overallStatus":"%s"}}\n' "$l" "$s" "$served" "$l" "$s" >> "$bep"
     done
     # A staging's code can leave a link where a check's build events belong, to a file outside
     # the run's directory: here for the check the plant file names.
@@ -979,6 +1000,7 @@ func TestARecordRunRunsBesideAStaging(t *testing.T) {
 	pushed := f.origin.commit(t, "main", main, map[string]string{"main.txt": "pushed\n"})
 	mirrorMain := runGit(t, r.mirrorDir(), nil, "rev-parse", "refs/heads/main")
 	record := runner.Request{Run: "record", Repo: "owner/name", SHA: pushed, Base: main, Ref: "main"}
+	tools := len(f.commands(t, "arm64", clientTools))
 	result := startRecord(t, r, record)
 	if result.Verdict != runner.Green {
 		t.Fatalf("the record run is %s %q: %+v", result.Verdict, result.Reason, result.Checks)
@@ -999,8 +1021,8 @@ func TestARecordRunRunsBesideAStaging(t *testing.T) {
 	if test == nil || !slices.Contains(test, recordPriority) {
 		t.Fatalf("the record run's bazel test on its client is %q, want one with %s", test, recordPriority)
 	}
-	if len(lines) < 2 || len(f.commands(t, "arm64", clientTools)) != 1 {
-		t.Errorf("the record run ran %d commands on the record client and the tools client holds %d, want its tools on its own client", len(lines), len(f.commands(t, "arm64", clientTools)))
+	if len(lines) < 2 || len(f.commands(t, "arm64", clientTools)) != tools {
+		t.Errorf("the record run ran %d commands on the record client and %d on the tools client, want its tools on its own client", len(lines), len(f.commands(t, "arm64", clientTools))-tools)
 	}
 	env := f.env(t, "arm64.test.env")
 	for k, v := range map[string]string{"GITHUB_REF": "refs/heads/main", "REGISTRY_MODE": "head", "LEGION_BASE_SHA": main, "GITHUB_SHA": pushed, "BAZEL": r.wrapper(clientRecord)} {
@@ -1046,5 +1068,46 @@ func TestALinkInPlaceOfABuildEventFileIsNotRead(t *testing.T) {
 	}
 	if result.Verdict != runner.Red || result.Reason != "missing_check:ci-step" {
 		t.Errorf("the run is %s %q, want red missing_check:ci-step", result.Verdict, result.Reason)
+	}
+}
+
+// Each test result carries its complete input key: one the run's compact execution log holds
+// takes that key, and one the test client's own action cache served, with no spawn in the run's
+// log, takes the key of the run that last logged it, which KeyRun names.
+func TestACachedResultCarriesTheKeyOfTheRunThatLoggedIt(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	target := func(res runner.Result, label string) runner.TargetResult {
+		t.Helper()
+		for _, target := range res.Targets {
+			if target.Label == label && target.Arch == "arm64" {
+				return target
+			}
+		}
+		t.Fatalf("run %s has no result of %s: %+v", res.Run, label, res.Targets)
+		return runner.TargetResult{}
+	}
+	first := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	result := start(t, r, testRequest("first", "automation/merge-bot-run", stagingA, 1, first, main))
+	if got := target(result, "//a:a_test"); got.Key != "key-//a:a_test-first" || got.KeyRun != "" || got.Cached {
+		t.Fatalf("the first run's //a:a_test is %+v, want its own key key-//a:a_test-first, executed", got)
+	}
+	if err := os.WriteFile(filepath.Join(f.rec, "served"), []byte("//a:a_test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", main, map[string]string{"c.txt": "c\n"})
+	result = start(t, r, testRequest("second", "automation/merge-bot-run", stagingC, 1, second, main))
+	if result.Verdict != runner.Green {
+		t.Fatalf("the second run is %s %q: %+v", result.Verdict, result.Reason, result.Checks)
+	}
+	if got := target(result, "//a:a_test"); got.Key != "key-//a:a_test-first" || got.KeyRun != "first" || !got.Cached {
+		t.Errorf("the second run's cached //a:a_test is %+v, want the first run's key key-//a:a_test-first with KeyRun first", got)
+	}
+	if got := target(result, runner.DockerCanary); got.Key != "key-"+runner.DockerCanary+"-second" || got.KeyRun != "" {
+		t.Errorf("the second run's canary is %+v, want its own key from the second run", got)
+	}
+	if _, err := os.Stat(r.keyStorePath(clientStaging)); err != nil {
+		t.Errorf("the staging client's key store is not at %s: %v", r.keyStorePath(clientStaging), err)
 	}
 }

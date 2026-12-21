@@ -32,10 +32,24 @@ go_test(
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 
+# The captured group runs, which the runner's own run of the green capture is compared with.
+filegroup(
+    name = "native_captures",
+    srcs = glob(["testdata/native/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/mergebot/runnerserver:__pkg__"],
+)
+
 # keep
 go_test(
     name = "compare_test",
     srcs = ["compare_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":runner"],
+)
+
+go_test(
+    name = "runner_test",
+    srcs = ["client_test.go"],
     data = glob(["testdata/**"]),
     embed = [":runner"],
 )

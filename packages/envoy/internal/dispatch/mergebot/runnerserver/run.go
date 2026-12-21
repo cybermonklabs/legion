@@ -482,7 +482,7 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 		for _, label := range p.part {
 			wanted[runner.CanonicalLabel(label)] = true
 		}
-		p.keepResults(p.bep(), wanted, nil)
+		p.keepResults(p.bep(), wanted, nil, p.partKeys)
 	}
 	p.leaveMain()
 	// A cut run failed where it was cut: the cut is its reason, not the failure the cut caused.
@@ -582,11 +582,15 @@ type pass struct {
 	part      []string
 	ran       bool
 
-	checks       map[string]runner.Outcome
-	details      map[string]string
-	targets      []runner.TargetResult
-	exits        map[string]int
-	commands     map[string]bazelRun
+	checks   map[string]runner.Outcome
+	details  map[string]string
+	targets  []runner.TargetResult
+	exits    map[string]int
+	commands map[string]bazelRun
+	// keys is the key store of the run's test client, and partKeys the keys of the part's bazel
+	// test, nil where the test was cut or bazel-cache test-keys failed.
+	keys         *keyStore
+	partKeys     map[string]testKeys
 	reason       string
 	reasonDetail string
 	// requestedAt is the run's request, from which the start signal's bound counts, and stopRun
@@ -961,22 +965,25 @@ func (p *pass) serviceSettings(ctx context.Context) {
 }
 
 // testOne runs one check's test on the run's test client, with the options of its part's bazel
-// test, and keeps its result among the run's targets.
+// test and a compact execution log of its own, and keeps its result among the run's targets with
+// its key.
 func (p *pass) testOne(ctx context.Context, step, label string) {
 	bep := filepath.Join(p.temp, step, "bep.json")
-	args := append(append(append([]string{"test"}, p.build()...), p.test()...), label)
+	args := append(append(append([]string{"test"}, p.build()...), p.test()...),
+		"--execution_log_compact_file="+filepath.Join(filepath.Dir(bep), "execution-log.binpb.zst"), label)
 	exit, _, detail := p.bazel(ctx, p.testClient(), step, bep, args...)
 	if exit != 0 {
 		p.details[step] = fmt.Sprintf("bazel test %s exited %d: %s", label, exit, detail)
 	}
-	p.keepResults(bep, map[string]bool{runner.CanonicalLabel(label): true}, nil)
+	p.keepResults(bep, map[string]bool{runner.CanonicalLabel(label): true}, nil, p.keysOf(ctx, step, filepath.Dir(bep)))
 }
 
 // keepResults adds each wanted label's result in a BEP to the run's targets: its summary status,
-// cached where no result of it executed, and the status of the verdict reader where one is given.
-// The BEP is read from a copy the server made of it, as a regular file of the run's directory; a
-// BEP it cannot so read gives no result.
-func (p *pass) keepResults(bep string, wanted map[string]bool, statuses map[string]string) {
+// cached where no result of it executed, the status of the verdict reader where one is given, and
+// its key, through the test client's key store with keys, that invocation's test keys. The BEP is
+// read from a copy the server made of it, as a regular file of the run's directory; a BEP it
+// cannot so read gives no result.
+func (p *pass) keepResults(bep string, wanted map[string]bool, statuses map[string]string, keys map[string]testKeys) {
 	var summaries map[string]string
 	cached := map[string]bool{}
 	if copied, err := p.serverCopy(bep); err != nil {
@@ -985,6 +992,7 @@ func (p *pass) keepResults(bep string, wanted map[string]bool, statuses map[stri
 		summaries, _ = runner.ReadSummaries(copied)
 		cached = readCached(copied)
 	}
+	var found []runner.TargetResult
 	for label := range wanted {
 		status := statuses[label]
 		if status == "" {
@@ -997,8 +1005,9 @@ func (p *pass) keepResults(bep string, wanted map[string]bool, statuses map[stri
 		if status == "" {
 			continue
 		}
-		p.targets = append(p.targets, runner.TargetResult{Label: label, Arch: p.r.s.Arch, Status: status, Cached: cached[label]})
+		found = append(found, runner.TargetResult{Label: label, Arch: p.r.s.Arch, Status: status, Cached: cached[label]})
 	}
+	p.targets = append(p.targets, p.store().apply(p.req.Run, found, keys)...)
 	slices.SortFunc(p.targets, func(a, b runner.TargetResult) int { return strings.Compare(a.Label, b.Label) })
 }
 
@@ -1152,6 +1161,7 @@ func (p *pass) tests(ctx context.Context) {
 		return
 	}
 	p.record("tests", runner.Passed, fmt.Sprintf("bazel test ran to its end and exited %d: %s", exit, detail))
+	p.partKeys = p.keysOf(ctx, "tests", ordinary)
 }
 
 // evidence keeps the test run's evidence as a leg's evidence step does.
@@ -1218,7 +1228,7 @@ func (p *pass) judge(ctx context.Context) {
 			faults = append(faults, label+" has no judgment")
 		}
 	}
-	p.keepResults(p.bep(), wanted, statuses)
+	p.keepResults(p.bep(), wanted, statuses, p.partKeys)
 	if report.Outcome != "PASS" || !report.Complete || len(faults) > 0 {
 		faults = append([]string{fmt.Sprintf("the run is %s, complete %t (%s)", report.Outcome, report.Complete, strings.Join(report.Reasons, "; "))}, faults...)
 		p.record("verdict", runner.Failed, strings.Join(faults, "; "))
