@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -13,7 +14,8 @@ _PACKAGE = glob(
 # plugin is built from, and
 # .github/scripts/release-push.sh, whose check-built it runs.
 _BUILD_DATA = _PACKAGE + [
-    "//:reads_claude_envoy_build",
+    # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
+    "//:.github/workflows/release.yaml",
     "//.github/scripts:reads_claude_envoy_build",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
@@ -22,6 +24,14 @@ _BUILD_DATA = _PACKAGE + [
     "//packages/pi-shared:srcs",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
+]
+
+# The root files the tests read: tests/envoy-channel-server.test.ts imports both marketplace
+# manifests, and tests/answers-claude.test.ts runs the Claude Code release the pin names.
+_ROOT_FILES = [
+    "//:.agents/plugins/marketplace.json",
+    "//:.claude-code-pin",
+    "//:.claude-plugin/marketplace.json",
 ]
 
 # What a target that packs or probes the install reads beside its data: the install's inputs
@@ -33,10 +43,9 @@ _BUILD_DATA = _PACKAGE + [
 _PACKS = ["//:bun_install_inputs"]
 
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their
-# own and run (with scripts/daemon-contract.sh beside them), the marketplace manifests, the Claude
-# Code pin, the test helpers of envoy-client and pi-shared, and contracts' fixtures.
-_TEST_DATA = _BUILD_DATA + [
-    "//:reads_claude_envoy",
+# own and run (with scripts/daemon-contract.sh beside them), the root files above, the test helpers
+# of envoy-client and pi-shared, and contracts' fixtures.
+_TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
     "//.github/actions/private-names-packed-plugin:all_files",
     "//.github/scripts:reads_claude_envoy",
     "//packages/contracts:reads_claude_envoy",
@@ -231,10 +240,9 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_DATA + _PACKS + [
+    data = _BUILD_DATA + _ROOT_FILES + _PACKS + [
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
-        "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
 )
@@ -374,24 +382,8 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The guides' layout target reads this package's architecture.
 exports_files(

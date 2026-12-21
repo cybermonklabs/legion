@@ -1126,7 +1126,9 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // caller's own RFC3339 text, already checked, and answers, where it moved, the event that
 // announces it, for its caller to append: the work of PUT /api/v1/me/threads/{id}/read and of a
 // thread mark's write under /api/v2. A thread the caller has no row for writes nothing, and
-// neither does a mark already at or past readThrough.
+// neither does a mark already at or past readThrough, nor an ask's thread whose project the
+// request's caller does not read (hidesID), which is answered as a thread the caller has no row
+// for, reading nothing.
 //
 // The two lock orders differ. PUT /api/v1/me/threads/{id}/read takes the thread's owner here and
 // then, only once the mark moves, its project. Under /api/v2 the write of every mark has taken the
@@ -1134,6 +1136,9 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // (writeMarksIn's steps 2 and 4), and calls this only for a thread it took (markHeld), so both
 // locks below are taken again and wait on nothing.
 func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
+	if hidesID(ctx, threadID) {
+		return nil, nil
+	}
 	login := model.CanonicalLogin(actor.ID)
 	// On PUT /api/v1/me/threads/{id}/read the read phase holds no transaction id; under /api/v2
 	// the row locks of writeMarksIn's step 2 already gave it one. The caller's row is read first
