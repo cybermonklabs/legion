@@ -2471,6 +2471,16 @@ select_leg test-x86_64 1 '["//:pass_test"]'
 GITHUB_OUTPUT="$temp/no-build-output" leg restores test-x86_64 1
 check "a part without inheritors skips it" "$(has "$(cat "$temp/no-build-output")" "dispatch-build-cache=false")"
 
+new_case "restores requests the worker tar cache only for its declared env_inherit variable"
+select_leg test-x86_64 1 '["//packages/daemon:worker_image"]' '[]' \
+  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE"]'
+GITHUB_OUTPUT="$temp/tar-cache" leg restores test-x86_64 1
+check "requests the cache for its reader" "$(has "$(cat "$temp/tar-cache")" "worker-tar-cache=true")"
+select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
+  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE_OTHER"]'
+GITHUB_OUTPUT="$temp/no-tar-cache" leg restores test-x86_64 1
+check "does not request it for a near match" "$(has "$(cat "$temp/no-tar-cache")" "worker-tar-cache=false")"
+
 new_case "restores writes each variable tool true only where a test of the part declares its variable"
 select_leg test-x86_64 1 '["//packages/daemon/internal/runtime/sandbox:sandbox_test"]' '[]' \
   '.legs["test-x86_64"]["1"].env_inherit = ["HOME", "LEGION_TEST_OMP", "LEGION_TEST_UV"]'
