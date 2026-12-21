@@ -4679,36 +4679,41 @@ type HandoffRecordedEventPayload struct {
 // worked on, its repository as owner/name and its number, both null where the record holds none:
 // a run of a Legion daemon before the field, or one that named no pull request (PUT
 // /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
+// On a steps read PlanDocument is the document and version of the run's plan in force at its
+// start; null when its generation has no plan version made at or before its start, or that
+// version has no document. A run with no start takes the newest plan of its generation. A write
+// answers null because it does not read the plan.
 type StepRecord struct {
-	ID           string       `json:"id"`
-	Issue        string       `json:"issue"`
-	Task         string       `json:"task"`
-	Step         int          `json:"step"`
-	Kind         string       `json:"kind" enum:"step,retro,merge"`
-	Role         string       `json:"role"`
-	Type         string       `json:"type"`
-	Agent        string       `json:"agent"`
-	Session      string       `json:"session"`
-	Model        string       `json:"model"`
-	SetModel     string       `json:"set_model"`
-	Answers      []StepAnswer `json:"answers"`
-	Profile      *string      `json:"profile"`
-	Generation   int64        `json:"generation"`
-	Attempt      int          `json:"attempt"`
-	StartedAt    *time.Time   `json:"started_at"`
-	EndedAt      *time.Time   `json:"ended_at"`
-	Result       string       `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int         `json:"returned_to"`
-	Report       *string      `json:"report"`
-	Rating       *int         `json:"rating"`
-	RatingReason *string      `json:"rating_reason"`
-	Experiment   *string      `json:"experiment"`
-	Variant      *string      `json:"variant"`
-	StartCommit  *string      `json:"start_commit"`
-	EndCommit    *string      `json:"end_commit"`
-	FixCheck     *string      `json:"fix_check"`
-	Repo         *string      `json:"repo"`
-	PullRequest  *int         `json:"pull_request"`
+	PlanDocument *StepPlanDocument `json:"plan_document"`
+	ID           string            `json:"id"`
+	Issue        string            `json:"issue"`
+	Task         string            `json:"task"`
+	Step         int               `json:"step"`
+	Kind         string            `json:"kind" enum:"step,retro,merge"`
+	Role         string            `json:"role"`
+	Type         string            `json:"type"`
+	Agent        string            `json:"agent"`
+	Session      string            `json:"session"`
+	Model        string            `json:"model"`
+	SetModel     string            `json:"set_model"`
+	Answers      []StepAnswer      `json:"answers"`
+	Profile      *string           `json:"profile"`
+	Generation   int64             `json:"generation"`
+	Attempt      int               `json:"attempt"`
+	StartedAt    *time.Time        `json:"started_at"`
+	EndedAt      *time.Time        `json:"ended_at"`
+	Result       string            `json:"result" enum:",passed,failed,stopped"`
+	ReturnedTo   *int              `json:"returned_to"`
+	Report       *string           `json:"report"`
+	Rating       *int              `json:"rating"`
+	RatingReason *string           `json:"rating_reason"`
+	Experiment   *string           `json:"experiment"`
+	Variant      *string           `json:"variant"`
+	StartCommit  *string           `json:"start_commit"`
+	EndCommit    *string           `json:"end_commit"`
+	FixCheck     *string           `json:"fix_check"`
+	Repo         *string           `json:"repo"`
+	PullRequest  *int              `json:"pull_request"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
@@ -4716,6 +4721,12 @@ type StepRecord struct {
 type StepAnswer struct {
 	Model string `json:"model"`
 	Calls int64  `json:"calls"`
+}
+
+// StepPlanDocument identifies the document and version a workflow plan was made from.
+type StepPlanDocument struct {
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
 }
 
 // AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
@@ -4761,11 +4772,14 @@ type IssueAttestations struct {
 // Planned are the steps that plan gives the task, in order, each with where it stands; absent for
 // a task the plan does not hold, which only its runs show. Steps are [] for a task of the plan
 // none of whose steps ran.
+// Document is the document and version of the newest workflow plan for a task it holds, and null
+// for a task only runs name or a plan with no document.
 type StepTask struct {
-	Task    string        `json:"task"`
-	Needs   *[]string     `json:"needs"`
-	Planned []PlannedStep `json:"planned,omitempty"`
-	Steps   []StepRecord  `json:"steps"`
+	Document *StepPlanDocument `json:"document"`
+	Task     string            `json:"task"`
+	Needs    *[]string         `json:"needs"`
+	Planned  []PlannedStep     `json:"planned,omitempty"`
+	Steps    []StepRecord      `json:"steps"`
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
