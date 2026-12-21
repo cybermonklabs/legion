@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressCloseRead
 import Cores.Workflow.ProgressPassHead
+set_option maxErrors 100000
 
 /-!
 # What the close leaves of the attesting tasks (INFRA-6532)
@@ -627,7 +628,7 @@ theorem FixRel.joinInputs_eq {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRe
   refine joinInputs_back hF.views.1 hF.moved hN fun id hid => ?_
   have hfound : ∃ u ∈ S.tasks, u.id = id := by
     rcases List.mem_append.mp hid with h | h
-    · exact hI.1.2.2.2.2.2.2.2.2.2 v hv id h
+    · exact hI.1.base.2.2.2.2.2.2.2.2.2 v hv id h
     · obtain ⟨u, hu, hid', -⟩ := implInput_task hI h; exact ⟨u, hu, hid'⟩
   obtain ⟨u, hu, rfl⟩ := hfound
   have := joinInputs_passed S.tasks v hready u.id hid
@@ -765,7 +766,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     (hR : CloseRel A S) (hF : FixRel Z S) : AttestSettled S := by
   have hN := nodup_of_inv hI
   have hl : S.lingers = false := hI.2.1.1
-  have hNK : ∀ t ∈ S.tasks, ∀ n ∈ t.needs, ∃ u ∈ S.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
+  have hNK : ∀ t ∈ S.tasks, ∀ n ∈ t.needs, ∃ u ∈ S.tasks, u.id = n := hI.1.base.2.2.2.2.2.2.2.2.2
   have hV := hR.views
   have hVZ := hF.views
   have hZN : (Z.s.tasks.map (·.id)).Nodup := by rw [← hVZ.ids]; exact hN

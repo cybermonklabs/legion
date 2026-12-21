@@ -196,6 +196,8 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 	if step.Phase == Accepting {
 		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: p, Role: step.Role, Claim: claim})
 		st.tellEnded(told)
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeOwnerStepStart,
+			Task: t.ID, Place: p, Role: step.Role, Phase: step.Phase, Why: reason}})
 		return
 	}
 	if st.memberBusy(view, step, claim) {

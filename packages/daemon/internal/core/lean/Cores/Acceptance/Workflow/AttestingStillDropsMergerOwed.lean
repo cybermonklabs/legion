@@ -1,6 +1,7 @@
 import Cores.Workflow.Proofs
 import Cores.Acceptance.Workflow.Transport
 import Cores.Acceptance.Workflow.StillDropsMergerOwed
+set_option maxErrors 100000
 
 /-!
 # Acceptance (R5): on a plan that attests, a valid report that moves nothing and clears `MergerOwed` is refused
@@ -150,7 +151,7 @@ theorem stays_refuted :
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h.at s1 200 stillB
+  have hc := h.at s1 200 stillB (by decide +kernel)
   unfold ValidReportAdvancesAt at hc
   rw [planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c28, -⟩ := hc
