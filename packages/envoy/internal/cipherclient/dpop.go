@@ -86,9 +86,16 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	}
 	signed := r.Clone(r.Context())
 	signed.Header.Set("DPoP", compact)
-	// The HTTP transport must not replay a signed write with the same proof. Leave the
-	// original request's GetBody intact so the nonce retry can sign a fresh proof.
-	signed.GetBody = nil
+	// net/http resends a request that names an idempotency key when a reused connection loses its
+	// answer, and that resend would carry the proof the server already spent: such a request goes
+	// with no GetBody, and its caller retries under the key with a fresh proof. net/http resends any
+	// other request with a body only when the server never received it, so its proof is unspent.
+	// r keeps its GetBody either way, for the nonce retry above.
+	_, keyed := signed.Header["Idempotency-Key"]
+	_, xKeyed := signed.Header["X-Idempotency-Key"]
+	if keyed || xKeyed {
+		signed.GetBody = nil
+	}
 	resp, err := d.base.RoundTrip(signed)
 	if err != nil {
 		return nil, err

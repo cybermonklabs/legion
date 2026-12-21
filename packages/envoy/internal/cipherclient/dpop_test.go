@@ -113,3 +113,38 @@ func TestAKeyedPostDoesNotReplayBelowProofSigning(t *testing.T) {
 		t.Fatal("the caller's two attempts did not carry distinct proofs")
 	}
 }
+
+// net/http resends a request with a body when the server never received it (a write that
+// failed before any byte went, an HTTP/2 GOAWAY or REFUSED_STREAM) only through GetBody, and that
+// resend's proof is unspent. So the signed request keeps GetBody unless it names an idempotency key.
+func TestOnlyAKeyedSignedRequestGivesUpItsBodyForAResend(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		header  string
+		rewinds bool
+	}{{"", true}, {"Idempotency-Key", false}, {"X-Idempotency-Key", false}} {
+		var got *http.Request
+		base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			got = r
+			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: r}, nil
+		})
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://dispatch.example/api/v2/issues", strings.NewReader(`{"work":"same"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.header != "" {
+			r.Header.Set(row.header, "one-write")
+		}
+		answer, err := NewDPoPTransport(testKey(t), base).RoundTrip(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+		if rewinds := got.GetBody != nil; rewinds != row.rewinds {
+			t.Errorf("a POST with header %q reached the transport with GetBody set %v, want %v", row.header, rewinds, row.rewinds)
+		}
+		if r.GetBody == nil {
+			t.Errorf("a POST with header %q lost the caller's own GetBody, which the nonce retry needs", row.header)
+		}
+	}
+}
