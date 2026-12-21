@@ -11,6 +11,7 @@ import (
 
 const fieldPatch = "PATCH /api/v2/issues/{key}"
 const fieldClaim = "/api/v2/issues/{key}/claim"
+const fieldAskFollower = "/api/v2/asks/{id}/followers/{session_id}"
 
 type fieldRegistryCase struct {
 	tool, class, undo string
@@ -25,6 +26,8 @@ var fieldRegistryCases = []fieldRegistryCase{
 	{"dispatch_issue_blocker_add", "field", "write_back", []string{fieldPatch}, [][]string{{fieldPatch}}, "blocked_by"},
 	{"dispatch_issue_blocker_remove", "field", "write_back", []string{fieldPatch}, [][]string{{fieldPatch}}, "blocked_by"},
 	{"dispatch_claim", "claim", "reverse", []string{"DELETE " + fieldClaim, "PUT " + fieldClaim}, [][]string{{"PUT " + fieldClaim}, {"DELETE " + fieldClaim}}, ""},
+	{"dispatch_follow", "link", "not_undone", []string{"PUT " + fieldAskFollower}, [][]string{nil}, "followed_by"},
+	{"dispatch_unfollow", "link", "not_undone", []string{"DELETE " + fieldAskFollower}, [][]string{nil}, "followed_by"},
 }
 
 func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
