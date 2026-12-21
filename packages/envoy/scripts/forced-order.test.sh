@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: fifteen cases for refusals, events, verdicts and
-# the race detector's build.
+# packages/envoy/scripts/forced-order.test.sh: seventeen cases for refusals, events, verdicts,
+# the race detector's build and the timeout under a deadline.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -73,6 +73,11 @@ refused server-empty "forced-order.sh: -server '' names no version" \
 # -timeout with an empty value is no duration, not go test's 10 minutes.
 refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
   '^=== RUN' -timeout '' ./internal/testnats/hooktest/
+# Under a deadline, a timeout that is not whole hours, minutes and seconds cannot be compared with
+# what the deadline leaves, and is refused before the build.
+LEGION_DEADLINE_END=$(($(date +%s) + 600)) refused timeout-not-whole \
+  "forced-order.sh: -timeout 1.5m is not whole hours, minutes and seconds" \
+  '^=== RUN|^forced-order.sh: nats-server v[0-9]' -timeout 1.5m ./internal/testnats/hooktest/
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
@@ -200,6 +205,40 @@ if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderSeesTheLinkedVersio
 else
   echo "FAIL linked: exit $status"
   cat "$out/linked.log"
+  failed=$((failed + 1))
+fi
+
+# Under a deadline, go test's timeout is what the deadline leaves after the build less 60 s, where
+# that comes before the timeout asked for, so a hung test prints its goroutines before the
+# deadline's TERM. With 240 s left at the start, the test's own deadline is at most 180 s away.
+mkdir -p "$fixture/deadline"
+cat >"$fixture/deadline/deadline_test.go" <<'EOF'
+package deadline
+
+import (
+	"testing"
+	"time"
+)
+
+func TestForcedOrderEndsBeforeTheDeadline(t *testing.T) {
+	end, ok := t.Deadline()
+	if !ok {
+		t.Fatal("the test has no deadline")
+	}
+	if left := time.Until(end); left > 3*time.Minute {
+		t.Fatalf("the test's timeout ends %s from now, past the target's deadline", left.Round(time.Second))
+	}
+}
+EOF
+status=0
+LEGION_DEADLINE_END=$(($(date +%s) + 240)) GOWORK=off "$here/forced-order.sh" -C "$fixture" -timeout 10m ./deadline \
+  >"$out/deadline.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderEndsBeforeTheDeadline ' "$out/deadline.log" &&
+  grep -qE '^forced-order.sh: go test.s timeout is [0-9]+s, what the deadline leaves after the build' "$out/deadline.log"; then
+  echo "PASS deadline: go test's timeout ends before the deadline"
+else
+  echo "FAIL deadline: exit $status"
+  cat "$out/deadline.log"
   failed=$((failed + 1))
 fi
 
@@ -350,5 +389,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 15"
+echo "forced-order.test.sh: $failed failed of 17"
 [ "$failed" -eq 0 ]

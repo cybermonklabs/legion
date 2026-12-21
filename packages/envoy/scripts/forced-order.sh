@@ -38,7 +38,8 @@
 #                    on a compile error instead. Repeatable.
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
-#                    not take the default.
+#                    not take the default. Under a deadline (below) the timeout must be whole hours,
+#                    minutes and seconds (12m, 1h30m), and any other is refused.
 #   -tests <prefix>  the name the selected tests begin with, in place of TestForcedOrder: Test
 #                    and letters, digits or underscores. It selects rows that the forced-order
 #                    targets leave to targets of their own, such as internal/lastseqfault's
@@ -55,9 +56,14 @@
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
 # line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
 # Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
-# The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
-# go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# The CI jobs count that timeout in their time budgets. Under the deadline of the Bazel target that
+# runs the script (LEGION_DEADLINE_END, from bazel/sh/deadline.sh), the timeout is held to what the
+# deadline leaves once the build is done, less 60 s for the test binary's link and a goroutine
+# dump: the deadline's TERM stops a hung test with nothing printed, and go test's own timeout
+# prints every goroutine's stack. Where the build leaves less than those 60 s, the script fails.
+# The copies of go.mod and go.sum, or of go.work and go.work.sum, may gain the checksums the build
+# needs; the repository's own files are never written. scripts/forced-order.test.sh holds it to
+# these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
@@ -71,6 +77,22 @@ nats_server='github.com/nats-io/nats-server/v2'
 die() {
   echo "forced-order.sh: $*" >&2
   exit 1
+}
+
+# go_seconds <duration>: a duration of go's syntax made of whole hours, minutes and seconds (12m,
+# 1h30m, 90s), in seconds; it fails on any other.
+go_seconds() {
+  local rest=$1 seconds=0
+  [[ $rest =~ ^([0-9]+[hms])+$ ]] || return 1
+  while [[ $rest =~ ^([0-9]+)([hms])(.*)$ ]]; do
+    case ${BASH_REMATCH[2]} in
+      h) seconds=$((seconds + 10#${BASH_REMATCH[1]} * 3600)) ;;
+      m) seconds=$((seconds + 10#${BASH_REMATCH[1]} * 60)) ;;
+      s) seconds=$((seconds + 10#${BASH_REMATCH[1]})) ;;
+    esac
+    rest=${BASH_REMATCH[3]}
+  done
+  echo "$seconds"
 }
 
 usage() {
@@ -127,6 +149,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -ge 1 ] || usage
+timeout="${GO_TEST_TIMEOUT:-10m}"
+# The seconds of a deadline kept past go test's timeout, for the test binary's link and a hung
+# test's goroutine dump.
+deadline_margin=60
+if [ -n "${LEGION_DEADLINE_END:-}" ]; then
+  timeout_seconds="$(go_seconds "$timeout")" ||
+    die "-timeout $timeout is not whole hours, minutes and seconds (12m, 1h30m), so it cannot be held within the deadline"
+fi
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
@@ -281,8 +311,20 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   mkdir -p "$events_dir"
 fi
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+
+# go test's timeout starts with the test binary, once the build is done, which the -list step above
+# did: under a deadline, what the deadline leaves now bounds it.
+if [ -n "${LEGION_DEADLINE_END:-}" ]; then
+  left=$((LEGION_DEADLINE_END - $(date +%s) - deadline_margin))
+  [ "$left" -gt 0 ] ||
+    die "the deadline leaves $((left + deadline_margin)) s after the build, and ${deadline_margin} s of it go to the test binary's link and a hung test's goroutine dump"
+  if [ "$left" -lt "$timeout_seconds" ]; then
+    timeout="${left}s"
+    echo "forced-order.sh: go test's timeout is $timeout, what the deadline leaves after the build less ${deadline_margin} s" >&2
+  fi
+fi
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run "^$tests" "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "$timeout" -run "^$tests" "$@"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.
