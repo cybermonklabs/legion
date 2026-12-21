@@ -808,7 +808,7 @@ def verdict(what: str, summary: str) -> None:
     raise SystemExit(0)
 
 
-# ---------------------------------------------------------------- rules 9, 10 and 13: the package
+# ---------------------------------------------------------------- rules 9, 10: the package
 class PackageRead(NamedTuple):
     """What this mode read about one row's digest. `status` is the HTTP status of the manifest
     HEAD rule 9 reads, and `unread`, where no try of that HEAD got an answer from ghcr.io, says
