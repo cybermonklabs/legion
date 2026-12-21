@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -566,6 +568,59 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 			writer, err := openMergeBotWriter(t.Context(), brokerBoot(rig, mode), brokerApp(t), []string{brokerBotRepo}, slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
 				t.Fatalf("%s mode opened %+v, %v after %d trades; want no writer and no trade", mode, writer, err, rig.Trades())
+			}
+		})
+	}
+}
+
+// The land writes go through the broker's transport, and GitHub's API is https, so a stack's
+// merge-async call opens its tunnel with a CONNECT to the airlock proxy. Once the grant has ended
+// the proxy answers that CONNECT 407 GRANT_NOT_LIVE and opens no tunnel, so no request of the call
+// reaches GitHub. The transport reports this as *mergebot.MergeNotSent. The control is a proxy
+// port that refuses the connection, read through the same writer.
+func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	var connects atomic.Int64
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			connects.Add(1)
+		}
+		w.Header().Set("Cipher-Proxy-Code", "GRANT_NOT_LIVE")
+		w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		http.Error(w, "airlock: grant is expired, revoked, or its session ended", http.StatusProxyAuthRequired)
+	}))
+	t.Cleanup(refusing.Close)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedProxy := "http://" + listener.Addr().String()
+	_ = listener.Close()
+	for _, tc := range []struct{ name, proxy string }{
+		{"control: the proxy's port refuses the connection", closedProxy},
+		{"the proxy answers the CONNECT 407 GRANT_NOT_LIVE", refusing.URL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker, err := brokertokens.New(brokertokens.Config{
+				BrokerURL: rig.BrokerURL, ProxyURL: tc.proxy, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL, Log: slog.New(slog.DiscardHandler),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gitHub, err := githubapp.New(brokerApp(t), "https://"+brokerGitHubHost, githubapp.WithHTTPClient(broker.HTTPClient()))
+			if err != nil || gitHub == nil {
+				t.Fatalf("githubapp.New = %v, %v", gitHub, err)
+			}
+			writes := mergebotgithub.NewLandWrites(gitHub, nil, broker)
+			before := connects.Load()
+			_, err = writes.MergeStack(t.Context(), brokerBotRepo, 8, fmt.Sprintf("%040d", 8), false)
+			var notSent *mergebot.MergeNotSent
+			var refusal *mergebot.MergeRefusal
+			if tc.proxy == refusing.URL && connects.Load() == before {
+				t.Fatalf("%s: the proxy took no CONNECT, so the call never met the refusal", tc.name)
+			}
+			if err == nil || !errors.As(err, &notSent) || errors.As(err, &refusal) {
+				t.Errorf("%s: MergeStack = %v; want a call never sent (*mergebot.MergeNotSent)", tc.name, err)
 			}
 		})
 	}
