@@ -135,8 +135,9 @@ func PlanSinksWords(issue string, stored *StoredPlan, sinks []string) string {
 		}
 		kept[i] = fmt.Sprintf("%s needs %s", task.Task, needs)
 	}
-	return fmt.Sprintf("Version %d of the plan of %s at generation %d has %s, and Legion merges only the one task of a plan that "+
-		"no task needs, so no task of it would merge. Legion holds %s and steps none of its work until its architect registers a "+
+	return fmt.Sprintf("Version %d of the plan of %s at generation %d has %s, and this release of Legion takes an issue's merge "+
+		"only from the one task of its plan that no task needs, so no task of this plan would merge. Legion holds %s and steps "+
+		"none of its work until its architect registers a "+
 		"new version of the plan (register_plan) that keeps every task of version %d with the steps and the needs Legion stored for "+
 		"it (%s), even where the plan's document names other needs, and adds one new task that needs %s, so that new task alone "+
 		"is needed by no task. A later version can change only the text of a task that has started, and nothing of a task that is "+

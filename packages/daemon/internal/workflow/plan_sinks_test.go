@@ -27,7 +27,7 @@ import (
 const (
 	sinksHoldReason  = "plan-sinks"
 	sinksHeldCode    = "PLAN_SINKS_HELD"
-	sinksHeldLine    = "workflow: a plan with other than one task that no task needs holds its issue"
+	sinksHeldLine    = "workflow: this release holds an issue whose plan has other than one task that no task needs"
 	sinksRefusedLine = "workflow: a completion of an issue held for its plan's tasks that no task needs is refused"
 	// sinksVersionWords is the part of the hold's words (record.PlanSinksWords) that names what
 	// ends it, which the architect's notice, the refusal of a completion and the status write of a

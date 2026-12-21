@@ -17,7 +17,9 @@ import (
 // plan that no task needs (sinksHoldBegan), one for each issue each time its hold begins, whichever
 // write first derives it: at the boot, at the workflow core's load, at a carry, at a first step or
 // at the move of a task. The first boot of the release that holds such issues counts them by it.
-const planSinksHeldLine = "workflow: a plan with other than one task that no task needs holds its issue, and the workflow core steps none of its work"
+// The line names the release's own rule, not a lasting one: a later release that merges plans of
+// several such tasks holds none of them for it.
+const planSinksHeldLine = "workflow: this release holds an issue whose plan has other than one task that no task needs, and the workflow core steps none of its work"
 
 // planSinksRefusedLine is the log line of each completion refused PLAN_SINKS_HELD
 // (RefusedForSinks): one for each refused call, so the release counts the calls the hold refused.
