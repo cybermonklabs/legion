@@ -56,6 +56,9 @@ const (
 	// deliveryCreate is the delivery durable's consumer create, the permission the negative control
 	// removes: the durable has several filter subjects, so its create names none in its subject.
 	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events"
+	// The fallback uses one filter, which the create subject names.
+	deliveryFallbackCreateGrant = deliveryCreate + ".>"
+	deliveryFallbackCreate      = deliveryCreate + ".notifications.github.>"
 	// refusedPassesStarved is how many refused creates of the events intake's durable, usually one
 	// per pass and passes durableBindInterval (2 s) apart, the server may log while an intake the
 	// grant allows still has not bound its durable beside it. Counted from the intakes' start, 20 of
@@ -64,8 +67,8 @@ const (
 	// over both durables, under which the refused intake kept the job intake from ever binding; a
 	// starved intake never binds, so any count catches that.
 	refusedPassesStarved = 20
-	// refusedPassesMissing is how many refused creates of the delivery durable
-	// requireConsumerMissing waits for, reading the durable missing at each of its reads.
+	// refusedPassesMissing is how many refused fallback creates requireConsumerMissing waits for
+	// while checking that the delivery durable remains absent.
 	refusedPassesMissing = 3
 )
 
@@ -136,21 +139,20 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				grant := core.DispatchPermissions(dispatchMachineID)
 				before := len(grant.Publish.Allow)
 				grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
-					return subject == deliveryCreate
+					return subject == deliveryCreate || subject == deliveryFallbackCreateGrant
 				})
-				require.Len(t, grant.Publish.Allow, before-1, "the grant does not hold %s", deliveryCreate)
+				require.Len(t, grant.Publish.Allow, before-2, "the grant must hold both delivery create permissions")
 				live := startLiveDispatch(t, dispatch, image.Ref, grant)
 
-				// The two intakes the grant allows bind while the events intake's create is refused
-				// again and again: each refusal the server logs is one refused create, usually one per
-				// pass of that intake, so the bound is in passes of the intake that could starve them,
-				// as one lease held over every durable once did, not in seconds alone. Then the
-				// delivery durable reads missing at each read until refusedPassesMissing refusals.
-				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryCreate)
-				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryCreate)
-				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryCreate)
-				for _, violation := range violationsOnceLogged(t, live.server, deliveryCreate) {
-					require.Equal(t, []string{"Publish", deliveryCreate}, violation[1:], "the server refused something else: %s", violation[0])
+				// Count fallback refusals rather than the first multi-filter refusal: after
+				// that refusal the intake retries with the single-filter config.
+				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryFallbackCreate)
+				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
+				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryFallbackCreate)
+				for _, subject := range []string{deliveryCreate, deliveryFallbackCreate} {
+					for _, violation := range violationsOnceLogged(t, live.server, subject) {
+						require.Equal(t, []string{"Publish", subject}, violation[1:], "the server refused something else: %s", violation[0])
+					}
 				}
 				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})
