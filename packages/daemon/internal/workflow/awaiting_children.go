@@ -94,6 +94,9 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	}
 	wait.Children = addOpenChildren(slices.Clip(wait.Children), hold.Open)
 	s.issue.SetChildrenWait(&wait)
+	if terminalChildStart(hold.Start) {
+		s.issue.ChildrenWaitedAt = issue.ChildrenWaitedAt
+	}
 	at, heldAt, stored, err := e.tasksStanding(ctx, tx, s)
 	if err != nil {
 		return err

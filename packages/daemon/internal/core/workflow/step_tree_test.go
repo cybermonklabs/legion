@@ -184,7 +184,8 @@ func treeSequences() []sequence {
 			s.Rows[3] = reviewedRow(DecisionApproved, "h2")
 			s.MovedAt = 200
 			s.Tasks[0].At, s.Tasks[0].State = 5, TaskAwaitingChildren
-			waited(s, to, "a review approved the head, while these Dispatch children of LEG-7 were open: "+named, 200, key)
+			s.ChildrenWait = ChildrenWait{Owner: "a", Start: to, Since: 200, Children: []string{key},
+				Reason: "a review approved the head, while these Dispatch children of LEG-7 were open: " + named}
 			s.LastEffect = 4
 			if s.RunningAgentsKnown {
 				s.RunningAgents = nil

@@ -190,11 +190,14 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, open),
 		Since: st.at, Children: children}
-	st.s.ChildrenWaitedAt = st.at
-	if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
-		st.s.Runs = slices.Clone(st.s.Runs)
-		for i := range st.s.Runs {
-			st.s.Runs[i].BeforeWait = true
+	// A terminal wait will not repeat any of the steps that preceded it.
+	if step.Phase != Retro && step.Phase != Merging {
+		st.s.ChildrenWaitedAt = st.at
+		if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
+			st.s.Runs = slices.Clone(st.s.Runs)
+			for i := range st.s.Runs {
+				st.s.Runs[i].BeforeWait = true
+			}
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,

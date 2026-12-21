@@ -742,6 +742,12 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 }
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
+	if t.State == TaskAwaitingChildren && s.ChildrenWait.Owner == t.ID &&
+		(s.ChildrenWait.Start == Retro || s.ChildrenWait.Start == Merging) {
+		// Approval can finish the last review before the reviewer submits its report.
+		return r.Role == Reviewer && entry.Place == stepCount(t) && entry.Place+1 == t.At &&
+			ranUnreported(row, entry, r.Claim)
+	}
 	at := stoodAt(t)
 	if r.Role == Merger && at == Verifying && s.MergerOwed {
 		return ranUnreported(row, entry, r.Claim)
