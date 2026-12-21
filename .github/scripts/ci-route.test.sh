@@ -1902,6 +1902,12 @@ class EmptyLegs(unittest.TestCase):
                 self.assertTrue(runs(step, evaluator, job))
                 self.assertEqual(interpolate(step["with"]["bazel-results"], evaluator).split(),
                                  ["/test/runner/leg/" + run for run in expected])
+                override = step["with"].get("bazel-results-check-run-unit")
+                if job == "test-browser":
+                    self.assertIsNone(override)
+                else:
+                    self.assertEqual(interpolate(override or "", evaluator),
+                                     "/test/runner/leg/docker-canary" if "docker-canary" in expected else "")
                 self.assertEqual(step["with"].get("use-bazel-build"), None if job == "test-browser" else "true")
 
     def test_the_host_leg_builds_its_tools_before_the_canary_and_checks_postgres_before_testing(self):

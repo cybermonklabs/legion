@@ -122,13 +122,17 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
   Each outcome is classed by the one table of conclusions, `cievidence`'s `Conclusion.Class`: success gives pass, failure and an outcome GitHub does not document give fail, and cancelled and skipped give `could_not_run`.
 
-- `bazel-results`: the job's Bazel test invocation directories, one a line, with `unit`, the job's id.
+- `bazel-results`: the job's Bazel test invocation directories, one a line, with `unit`, normally the job's ID.
   Each holds the run's `bep.json`, `test-results.jsonl`, `testlogs/`, `configs.json` (the `--config` names the run declared) and, for its Go results, `go-cases.jsonl` and `cases/`, which `.github/scripts/ci-leg.sh` and `.github/scripts/leg-evidence.sh` write.
   `ci-report` sends each target's result, read from Bazel's build events: its status, whether Bazel ran it or reused it from its local or remote cache, its tags (`external` among them) and its test cases, as one or more batches to `POST /api/v2/projects/{key}/ci-targets`.
   A harness that runs several Go packages may write `test.outputs/go-test.jsonl`; the reporter uses the package and test name together so two packages cannot supply the same case.
   An invocation with no build events, or partial or contradictory ones, is reported as UNKNOWN and sends nothing: never a pass.
-  A target with missing or unreadable case evidence is named as UNKNOWN. The reporter omits that target's attempts and summaries and sends the other targets.
+  A target with missing or unreadable case evidence is named as UNKNOWN.
+  The reporter omits that target's attempts and summaries and sends the other targets.
   A target Bazel never ran (an aborted result) is left out and named on standard error, and the run's summary line counts it.
+
+- `bazel-results-check-run-unit`: directories that report under the job's check-run name instead of `unit`, one per line.
+  Each directory must also appear in `bazel-results`.
 
 - `bazel-selection`: a selection snapshot file, which `ci-report` sends unchanged to `POST /api/v2/projects/{key}/ci-selections` (below).
 
@@ -158,7 +162,7 @@ The job names its `go test -json` files in `report`, and the action reads each f
 Which files hold the job's results is the concern of the steps that write them, the job's producers of `go test -json` events: where a producer keeps the results a build tool reused from its cache apart from those it executed, the job names both in `report`, since such a reuse counts as a run of its test at the commit.
 The legs of `.github/workflows/ci.yaml`'s Bazel test jobs `test-arm64`, `test-x86_64` and `test-browser` call it.
 Their evidence steps (`.github/scripts/leg-evidence.sh`) write one spec report for each label the leg's runs hold, executed or reused, to `$RUNNER_TEMP/spec-report/`, and on a run that owes the daily pair, a pass the run from nothing disproved is reported as its failure.
-Each run that started Bazel sets its step's output `invoked`, and the step names its invocation directory:
+The host legs pass the directories of their Bazel invocations:
 
 ```yaml
       - name: Report the results of this leg's spec checks
@@ -174,8 +178,15 @@ Each run that started Bazel sets its step's output `invoked`, and the step names
           bazel-results: |
             ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
             ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+            ${{ steps.docker-canary.outputs.invoked == 'true' && format('{0}/leg/docker-canary', runner.temp) || '' }}
+            ${{ github.job == 'test-x86_64' && steps.prepare.outputs.smoke-image == 'true' && format('{0}/leg/smoke-image', runner.temp) || '' }}
+            ${{ github.job == 'test-x86_64' && steps.prepare.outputs.held-port-image == 'true' && format('{0}/leg/held-port-image', runner.temp) || '' }}
+          bazel-results-check-run-unit: ${{ steps.docker-canary.outputs.invoked == 'true' && format('{0}/leg/docker-canary', runner.temp) || '' }}
           unit: ${{ github.job }}
+          use-bazel-build: 'true'
 ```
+
+Several legs run the Docker canary, so each uses its check-run name to keep one leg's pass from hiding another leg's failure while allowing a rerun with the same name to replace that leg's previous result.
 
 `test-browser`'s step passes no `report` and `join-tailnet: 'false'`.
 

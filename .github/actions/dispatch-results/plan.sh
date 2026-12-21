@@ -58,6 +58,9 @@ plan_spec() {
 work=$RUNNER_TEMP/dispatch-results
 if [ "${1:-}" = spec ]; then
   shift
+  set -E
+  # Keep annotations out of stdout captured by commands in the spec plan.
+  trap 'error "Spec planning failed (exit $?): $BASH_COMMAND" >&2' ERR
   plan_spec "$@"
   exit
 fi
@@ -130,6 +133,19 @@ if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
     stop "the pull request is not ready for review, so nothing is written"
   fi
 fi
+check_run_unit_dirs=()
+if [ -n "$BAZEL_RESULTS_CHECK_RUN_UNIT" ]; then
+  mapfile -t bazel_dirs < <(trimmed "$BAZEL_RESULTS")
+  mapfile -t check_run_unit_dirs < <(trimmed "$BAZEL_RESULTS_CHECK_RUN_UNIT")
+  for directory in "${check_run_unit_dirs[@]}"; do
+    for captured in "${bazel_dirs[@]}"; do
+      if [ "$directory" = "$captured" ]; then
+        continue 2
+      fi
+    done
+    fail "bazel-results-check-run-unit names $directory, which is not in bazel-results"
+  done
+fi
 rm -rf "$work"
 mkdir -p "$work/spec-tree"
 printf '%s' "$started" > "$work/started"
@@ -167,6 +183,9 @@ bazel=false
 if [ -n "$BAZEL_RESULTS" ]; then
   trimmed "$BAZEL_RESULTS" | tr '\n' '\0' > "$work/bazel-results"
   [ ! -s "$work/bazel-results" ] || bazel=true
+fi
+if [ "${#check_run_unit_dirs[@]}" -gt 0 ]; then
+  printf '%s\0' "${check_run_unit_dirs[@]}" > "$work/bazel-results-check-run-unit"
 fi
 if [ -n "$BAZEL_SELECTION" ]; then
   if [ ! -f "$BAZEL_SELECTION" ]; then
