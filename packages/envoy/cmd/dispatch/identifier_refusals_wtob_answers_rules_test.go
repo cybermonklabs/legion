@@ -159,6 +159,17 @@ func wtobTestLines(lines ...string) []any {
 	return out
 }
 
+// wtobTestFramed frames a as net/http does, chunked with no Content-Length where its body passes
+// the 2,048-byte buffer.
+func wtobTestFramed(a identifierObservedAnswer) identifierObservedAnswer {
+	if len(a.Body) > identifierBufferBeforeChunkingLength {
+		a.Header = a.Header.Clone()
+		a.Header.Del("Content-Length")
+		a.TransferEncoding = []string{"chunked"}
+	}
+	return a
+}
+
 func wtobTestDecode(t *testing.T, raw string) any {
 	t.Helper()
 	v, err := decodeStrictJSON([]byte(raw))
@@ -771,7 +782,7 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 				recipients := `{"known":true,"items":[{"kind":"session","id":` + string(id) + `,"state":"routed"}],"event_ids":[7]}`
 				put := followerPut.with(func(r *wtobTestRequest) { r.path = "/api/v2/asks/a-1/followers/" + url.PathEscape(session) })
 				return wtobTestCase(put, wtobTestAnswer(0, 200, `{"ask_id":"a-1"}`+"\n", nil),
-					withEffects(wtobTestAnswer(1, 200, `{"ask_id":"a-1","write_recipients":`+recipients+`}`+"\n", nil), row), identifierWToBFixture{InboxPerson: map[int64][]string{7: {}}})
+					withEffects(wtobTestFramed(wtobTestAnswer(1, 200, `{"ask_id":"a-1","write_recipients":`+recipients+`}`+"\n", nil)), row), identifierWToBFixture{InboxPerson: map[int64][]string{7: {}}})
 			}
 			wtobTestRunAnswers(t, []wtobTestAnswerCase{
 				{"follower-put", followed, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
@@ -2495,7 +2506,7 @@ func TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer(t *testing.T) {
 			items[i] = `{"kind":"session","id":` + string(id) + `,"state":"routed"}`
 		}
 		recipients := fmt.Sprintf(`{"known":true,"items":[%s],"event_ids":[%d]}`, strings.Join(items, ","), event)
-		b := wtobTestAnswer(1, 200, `{"id":"a-1","write_recipients":`+recipients+`}`+"\n", nil)
+		b := wtobTestFramed(wtobTestAnswer(1, 200, `{"id":"a-1","write_recipients":`+recipients+`}`+"\n", nil))
 		tables := map[string][]r4TableRow{"events": {row}, "ask_followers": {}}
 		for _, added := range a.added {
 			tables["ask_followers"] = append(tables["ask_followers"], r4TableRow{
