@@ -55,7 +55,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
 	}
-	if err := e.queueVerificationBranchesRead(ctx, tx, fact.Issue, fact.Plan.Tasks); err != nil {
+	if err := e.queueVerificationBranchesRead(ctx, tx, fact.Issue, fact.Plan.Tasks, given.stored); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)

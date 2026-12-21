@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -84,8 +85,10 @@ type nextChangeWriteRig struct {
 	// first run reached the gate (startChange).
 	change *heldStatusRow
 	row    record.OutboxRow
-	// promoted is what the child stood at once admission promoted its change, before the change's
-	// todo read Dispatch, and promotedPhases its phase rows then.
+	// promoted is what the child stood at once admission promoted its change and the planner's
+	// first step started, before the change's todo read Dispatch, and promotedPhases its phase rows
+	// then. The start moves the planner's row to step 1 after the promotion commits, so a snapshot
+	// taken before it differs from every later one.
 	promoted       nextChangeStanding
 	promotedPhases []record.PhaseRow
 }
@@ -159,7 +162,7 @@ func newNextChangeWriteRig(t *testing.T, tune func(*overrides)) *nextChangeWrite
 // startChange records a fail of the child's check after its merge at a later commit of main, which
 // starts the child's next change: the outbox's todo of the change waits at the gate before it reads
 // Dispatch, and admission promotes the change into planning. It keeps the row and what the child
-// stands at then.
+// stands at once the planner's first step has started (its phase row at step 1 of the default task).
 func (r *nextChangeWriteRig) startChange() {
 	t := r.t
 	t.Helper()
@@ -179,12 +182,17 @@ func (r *nextChangeWriteRig) startChange() {
 		}
 		return nil
 	})
-	r.promoted = r.standing()
-	r.read(func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		r.promotedPhases, err = r.records.Phases(ctx, tx, r.child)
-		return err
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the planner's first step of "+r.child, func() bool {
+		r.read(func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			r.promotedPhases, err = r.records.Phases(ctx, tx, r.child)
+			return err
+		})
+		return slices.ContainsFunc(r.promotedPhases, func(row record.PhaseRow) bool {
+			return row.Role == claim.RolePlanner && row.StepTask == stepplan.DefaultTask && row.StepPlace == 1
+		})
 	})
+	r.promoted = r.standing()
 	if r.promoted.nextChange != 2 || r.promoted.changes != 1 {
 		t.Fatalf("%s once its change is promoted = %+v, want change 2 open, its first", r.child, r.promoted)
 	}
