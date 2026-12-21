@@ -347,3 +347,42 @@ func TestAlreadyQueuedAttestationReadCountsAsQueued(t *testing.T) {
 		t.Fatalf("the already-queued read must count without emitting a duplicate: %+v", st.effects)
 	}
 }
+
+func TestBlockedWorkAndAttestationStallsEmitOnlyTheWorkNotice(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
+	s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
+		Tasks: []Task{
+			{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw"},
+			{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv", JoinedHead: "hv"},
+			{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1, State: TaskRunning,
+				Wait: WaitAttestation, Needs: []string{"w", "v"}, JoinedHead: "h", JoinBlocked: true,
+				JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}},
+				ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+				ReadComparedKnown: true,
+				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
+					{Key: gateJoinPrefix + "attestation:w:v:1", Head: "r"}, {Key: gateJoinPrefix + "v", Head: "hv"},
+					{Key: gateJoinPrefix + "w", Head: "hw"}, {Key: gateNeedPrefix + "attestation:w:v:1", Head: "r"}}},
+		},
+		Evidence: []Attestation{{Task: "w", Attester: "v", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "r", Verdict: VerdictPass}},
+		Runs: []Run{{Task: "t", Place: 1, Role: Tester, Entry: 1}},
+		Rows: []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
+	if !gateReadLacksHead(s, s.Tasks[2]) || joinedCurrent(s.Tasks, s.Tasks[2]) || !gateSnapshotSame(s, s.Tasks[2]) {
+		t.Fatal("fixture must have both blocked ordinary work and a missing attestation head on the same snapshot")
+	}
+	after, effects := Step(s, NewSettle(5))
+	var notices []Notice
+	for _, effect := range effects {
+		if effect.Kind == EffectNotice {
+			notices = append(notices, effect.Notice)
+		}
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0].Why, "w=hw") || strings.Contains(notices[0].Why, "attestation:w:v:1") {
+		t.Fatalf("the blocked work notice must win over the attestation notice: %+v", notices)
+	}
+	_, replay := Step(after, NewSettle(6))
+	if slices.ContainsFunc(replay, func(e Effect) bool { return e.Kind == EffectNotice }) {
+		t.Fatalf("the shared stall marker did not suppress another notice: %+v", replay)
+	}
+}

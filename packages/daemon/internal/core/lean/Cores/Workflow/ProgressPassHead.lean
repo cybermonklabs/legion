@@ -743,6 +743,38 @@ theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ph 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ph_step
 
+/-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`, INFRA-6532). -/
+theorem Ph.tellGateStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateStalled st t) := by
+  ok_unfold [Workflow.tellGateStalled]
+  repeat' ph_step
+
+/-- The tell of work a blocked join lacks writes a told record and a notice alone (`tellGateWorkStalled`,
+INFRA-6532). -/
+theorem Ph.tellGateWorkStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateWorkStalled st t) := by
+  ok_unfold [Workflow.tellGateWorkStalled]
+  repeat' ph_step
+
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping is
+the input, or the input with the read emitted. -/
+theorem Ph.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Ph st) :
+    Ph (queueAttestationReadAtRun st s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact ph_emit h
+
+/-- The same read where a walk split its pair: the stepping it names. -/
+theorem Ph.queueAttestationReadAtRun_eq {st y : Stepping} {s' : State} {t : Task} {b : Bool}
+    (he : queueAttestationReadAtRun st s' t = (y, b)) (h : Ph st) : Ph y := by
+  have hk := Ph.queueAttestationReadAtRun (s' := s') (t := t) h
+  rw [he] at hk
+  exact hk
+
 /-- A report's evidence keeps the rule where each row it keeps does. -/
 theorem Ph.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation}
     (hk : ∀ a ∈ kept, Good a) (h : Ph st) : Ph (keepAttestations st ti r kept) := by
@@ -1111,11 +1143,16 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
-/-- The settle of the attestations: the finish, then a rejoin (`rejoinAttester`), a read of a task whose gate snapshot
-is unchanged (`queueAttestationRead`) or a move (`moveOn`) of each task. -/
+/-- The settle of the attestations: the finish, then a rejoin (`rejoinAttester`), a move (`moveOn`) or, where the
+snapshot of a stale join is unchanged, the read at the task's run (`queueAttestationReadAtRun`) or a tell
+(`tellGateStalled`, `tellGateWorkStalled`) of each task. `ph_step` has no step for the first of the read's pair: its
+lemma closes it. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) := by
   ok_unfold [Workflow.settleAttestations]
   repeat' ph_step
+  all_goals first
+    | exact Ph.queueAttestationReadAtRun (by assumption)
+    | exact Ph.queueAttestationReadAtRun_eq (by assumption) (by assumption)
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by
@@ -1130,11 +1167,6 @@ theorem Ph.releaseHeldRetro {st : Stepping} (h : Ph st) : Ph (releaseHeldRetro s
 
 theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' ph_step
-
-/-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`). -/
-theorem Ph.tellGateStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateStalled st t) := by
-  ok_unfold [Workflow.tellGateStalled]
   repeat' ph_step
 
 /-- The settle's last pass returns tasks through `returnInput`, tells a stalled gate through `tellGateStalled`, and

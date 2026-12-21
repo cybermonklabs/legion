@@ -413,9 +413,46 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and a notice alone. -/
+theorem Kept.tellGateStalled {st : Stepping} {t : Task} (h : Kept a st) : Kept a (tellGateStalled st t) := by
+  kept_unfold [Workflow.tellGateStalled]
+  repeat' kept_step
+
+/-- The tell of work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) writes a told record and a notice
+alone. -/
+theorem Kept.tellGateWorkStalled {st : Stepping} {t : Task} (h : Kept a st) : Kept a (tellGateWorkStalled st t) := by
+  kept_unfold [Workflow.tellGateWorkStalled]
+  repeat' kept_step
+
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping is
+the input, or the input with the read emitted. -/
+theorem Kept.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Kept a st) :
+    Kept a (queueAttestationReadAtRun st s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact kept_emit h
+
+/-- The same read where the walk split its pair (`kept_step` splits the match): the stepping it names. -/
+theorem Kept.queueAttestationReadAtRun_eq {st y : Stepping} {s' : State} {t : Task} {b : Bool}
+    (he : queueAttestationReadAtRun st s' t = (y, b)) (h : Kept a st) : Kept a y := by
+  have hk := Kept.queueAttestationReadAtRun (s' := s') (t := t) h
+  rw [he] at hk
+  exact hk
+
+/-- The settle of the attestations, through its body by `kept_step`. The read it asks at a task's run
+(`queueAttestationReadAtRun`) answers a pair, which `kept_step` splits: its lemma closes the stepping the pair names. -/
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) := by
   kept_unfold [Workflow.settleAttestations]
   repeat' kept_step
+  all_goals first
+    | exact Kept.queueAttestationReadAtRun_eq (by assumption) (by assumption)
+    | exact Kept.queueAttestationReadAtRun (by assumption)
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]

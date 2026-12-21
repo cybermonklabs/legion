@@ -324,6 +324,159 @@ theorem control_own_head_only :
       NextMove (fun _ => True) r2own (r2own.tasks.getD 2 default) :=
   ⟨by decide +kernel, by decide +kernel, .join (by decide +kernel) (by decide +kernel)⟩
 
+/-! ## A stale work input at the same gate snapshot -/
+
+def staleWorkGateTask : Task :=
+  { noHeadTask with passedHead := "h", joinedInputs := ownOnly }
+
+def standingWorkGateTask : Task :=
+  { staleWorkGateTask with readCompared := [{ key := "w", head := "hw" }], readComparedKnown := true }
+
+def gateWorkRow : Row :=
+  { (default : Row) with task := "t", place := 1, role := Tester, claim := "qt",
+    completed := 200, verdict := VerdictPass, commit := "h", record := "rec-t" }
+
+def gateWorkRun : Run :=
+  { (default : Run) with task := "t", place := 1, role := Tester, claim := "qt",
+    entry := 2, given := true, phase := Testing }
+
+def workGateState (need waiting : Task) (runs : List Run) : State :=
+  { noHeadState with tasks := [need, waiting], rows := [gateWorkRow], runs, openRuns := [] }
+
+def passedWorkNeed : Task :=
+  { wTask with state := TaskPassed, pullState := PullRequestOpen, pullHead := "pending-w" }
+
+/-- A passed dependency makes the join ready, but does not let the gate ask for a read. -/
+theorem gate_rejoins_with_passed_need :
+    let s := workGateState passedWorkNeed staleWorkGateTask [gateWorkRun]
+    let out := step s (NewSettle 300)
+    stepsPassed passedWorkNeed = true ∧ inputsDone s.tasks staleWorkGateTask = false ∧
+      gateSnapshotSame s staleWorkGateTask = true ∧ joinedCurrent s.tasks staleWorkGateTask = false ∧
+      readStands s staleWorkGateTask = false ∧
+      (latestRunAt s.runs "t" 1).2 = true ∧
+      (out.1.tasks.getD 0 default).state = TaskPassed ∧
+      (out.1.tasks.getD 1 default).wait = WaitJoin ∧
+      out.2.map (·.kind) = [EffectJoin] ∧
+      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
+  decide +kernel
+
+/-- A done dependency cannot make up for the missing run. The settle asks only for a join. -/
+theorem gate_rejoins_without_current_run :
+    let s := workGateState wTask staleWorkGateTask []
+    let out := step s (NewSettle 300)
+    inputsDone s.tasks staleWorkGateTask = true ∧
+      gateSnapshotSame s staleWorkGateTask = true ∧ joinedCurrent s.tasks staleWorkGateTask = false ∧
+      readStands s staleWorkGateTask = false ∧ (latestRunAt s.runs "t" 1).2 = false ∧
+      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
+      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
+  decide +kernel
+
+/-- Restoring the run lets the same gate ask only for a read of the current attempt. -/
+theorem gate_reads_with_current_run :
+    let s := workGateState wTask staleWorkGateTask [gateWorkRun]
+    let out := step s (NewSettle 300)
+    inputsDone s.tasks staleWorkGateTask = true ∧
+      gateSnapshotSame s staleWorkGateTask = true ∧ joinedCurrent s.tasks staleWorkGateTask = false ∧
+      readStands s staleWorkGateTask = false ∧ (latestRunAt s.runs "t" 1).2 = true ∧
+      out.1.tasks.getD 1 default = staleWorkGateTask ∧ out.2.map (·.kind) = [EffectReadInputs] ∧
+      (out.2.getD 0 default).inputs = { task := "t", attempt := 1, position := 1, entry := 2 } := by
+  decide +kernel
+
+def workGateTold : Told := { kind := ToldGateStalled, key := "L-7:3:t:1" }
+
+/-- With no run and a blocked join, one notice serves both settle passes and subsequent settles. -/
+theorem gate_unread_blocked_notifies_once :
+    let t := { staleWorkGateTask with joinBlocked := true }
+    let s := workGateState wTask t []
+    let out := step s (NewSettle 300)
+    inputsDone s.tasks t = true ∧ gateSnapshotSame s t = true ∧ joinedCurrent s.tasks t = false ∧
+      readStands s t = false ∧ (latestRunAt s.runs "t" 1).2 = false ∧
+      out.1.tasks.getD 1 default = t ∧ out.2.map (·.kind) = [EffectNotice] ∧
+      (out.2.getD 0 default).notice = gateStalledNotice s t ∧
+      out.1.told = [workGateTold] ∧ (step out.1 (NewSettle 301)).2 = [] := by
+  decide +kernel
+
+/-- A standing read that omits `w=hw` is not an excuse to leave an unblocked task waiting. -/
+theorem gate_rejoins_after_standing_work_read :
+    let s := workGateState wTask standingWorkGateTask [gateWorkRun]
+    let out := step s (NewSettle 300)
+    gateSnapshotSame s standingWorkGateTask = true ∧ readStands s standingWorkGateTask = true ∧
+      joinedCurrent s.tasks standingWorkGateTask = false ∧
+      lackingInputs s standingWorkGateTask = [{ key := "w", head := "hw" }] ∧
+      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
+      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
+  decide +kernel
+
+def blockedWorkGateTask : Task := { standingWorkGateTask with joinBlocked := true }
+
+def blockedWorkGate : State := workGateState wTask blockedWorkGateTask [gateWorkRun]
+
+def blockedWorkOut : State × List Effect := step blockedWorkGate (NewSettle 300)
+
+/-- The blocked task keeps its gate and the notice identifies the missing work, once per join attempt. -/
+theorem gate_work_blocked_names_input_once :
+    gateSnapshotSame blockedWorkGate blockedWorkGateTask = true ∧
+      readStands blockedWorkGate blockedWorkGateTask = true ∧
+      joinedCurrent blockedWorkGate.tasks blockedWorkGateTask = false ∧
+      blockedWorkOut.1.tasks.getD 1 default = blockedWorkGateTask ∧
+      blockedWorkOut.2.map (·.kind) = [EffectNotice] ∧
+      (blockedWorkOut.2.getD 0 default).notice = gateWorkStalledNotice blockedWorkGate blockedWorkGateTask ∧
+      (blockedWorkOut.2.getD 0 default).notice.why =
+        "task t of L-7 still lacks required work after its join: inputs not contained: w=hw. Resolve the join conflict or stop the task." ∧
+      blockedWorkOut.1.told = [workGateTold] ∧ (step blockedWorkOut.1 (NewSettle 301)).2 = [] := by
+  decide +kernel
+
+/-- When the standing read lacks both kinds of input, the work notice uses the key that the later
+    attestation pass would use. Removing just that key lets the later pass send its notice. -/
+theorem gate_work_and_attestation_stalls_share_notice_key :
+    let unread := { blockedWorkGateTask with readCompared :=
+      [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }] }
+    let base := { blockedWorkGate with tasks := [wTask, vTask, unread], evidence := [vPassW] }
+    let t := gateSnapshot base unread
+    let s := withTask base 2 t
+    let out := step s (NewSettle 300)
+    gateSnapshotSame s t = true ∧ readStands s t = true ∧
+      lackingInputs s t = [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }] ∧
+      out.1.tasks.getD 2 default = t ∧ rejoinsUnread out.1 t = true ∧
+      out.2.map (·.kind) = [EffectNotice] ∧
+      (out.2.getD 0 default).notice.why =
+        "task t of L-7 still lacks required work after its join: inputs not contained: w=hw. Resolve the join conflict or stop the task." ∧
+      out.1.told = [workGateTold] ∧ (step out.1 (NewSettle 301)).2 = [] ∧
+      (returnLacking { s := { out.1 with told := [] }, effects := [], «at» := 300 }).effects.map (·.notice) =
+        [gateStalledNotice out.1 t] := by
+  decide +kernel
+
+/-- A new task head permits a join even with the old notice key and the blocked flag still present. -/
+theorem gate_rejoins_after_work_gate_head_changes :
+    let t := { blockedWorkGateTask with joinedHead := "h-new" }
+    let s := withTask blockedWorkOut.1 1 t
+    let out := step s (NewSettle 301)
+    s.told = [workGateTold] ∧ gateSnapshotSame s t = false ∧ readStands s t = false ∧
+      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
+      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
+  decide +kernel
+
+/-- A new dependency head also permits a join without clearing the blocked flag or the old notice key. -/
+theorem gate_rejoins_after_work_gate_input_changes :
+    let w := { wTask with passedHead := "hw-new", joinedHead := "hw-new" }
+    let s := withTask blockedWorkOut.1 0 w
+    let out := step s (NewSettle 301)
+    s.told = [workGateTold] ∧ gateSnapshotSame s blockedWorkGateTask = false ∧
+      readStands s blockedWorkGateTask = false ∧
+      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
+      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
+  decide +kernel
+
+/-- Covering `w=hw` silences the work notice even though the join is marked blocked.
+    This fixture still has no attestation from the tester, so the merge gate remains closed. -/
+theorem gate_covered_work_stays_quiet :
+    let t := { blockedWorkGateTask with joinedInputs := ownOnly ++ [{ key := "w", head := "hw" }] }
+    let s := workGateState wTask t [gateWorkRun]
+    let out := step s (NewSettle 300)
+    gateSnapshotSame s t = true ∧ readStands s t = true ∧ joinedCurrent s.tasks t = true ∧
+      lackingInputs s t = [] ∧ out.1.tasks.getD 1 default = t ∧ out.1.told = [] ∧ out.2 = [] := by
+  decide +kernel
+
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_rejoins
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.acts1_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/

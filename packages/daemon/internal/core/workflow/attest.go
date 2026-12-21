@@ -1157,6 +1157,7 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 }
 
 // queueAttestationReadAtRun returns true when this step has already asked, or now asks, the read.
+// The caller checks that the needs are done and no read stands.
 func (st *stepping) queueAttestationReadAtRun(s State, t Task) bool {
 	run, ok := latestRunAt(s.Runs, t.ID, t.At)
 	if !ok {

@@ -835,6 +835,8 @@ main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
+/-- The run-dependent half of `queueAttestationRead`: callers check the needs and standing read first.
+The Bool is true where this step has already asked, or now asks, the read. -/
 def queueAttestationReadAtRun (st : Stepping) (s : State) (t : Task) : Stepping × Bool :=
   let (run, ok) := latestRunAt s.runs t.id t.«at»
   if !ok then (st, false)

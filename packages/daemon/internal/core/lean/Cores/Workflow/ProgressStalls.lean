@@ -130,23 +130,31 @@ theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step 
 
 /-! ## Reading no next move -/
 
-/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, or has its
-read due: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need it unstarted, so
-idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits (M6) has no
-next move. -/
+/-- If no task of `s` is idle, waits for its agent or join, has a read due, or owes a gate stall notice, none has a
+next move. The notice exclusions are needed separately: an attestation waiter can owe a gate notice even when its
+read is not due. The `waitsOn` case needs another task of `s` to have a next move, so induction on `NextMove` also
+rules out a cycle of waits. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x)) :
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
+      ¬ GateStalled s x ∧ ¬ SettleAttest.TellsUnreadStalled s x ∧ ¬ SettleAttest.TellsWorkStalled s x) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
   | report hi _ => exact fun hm => (h _ hm).1 hi
-  | read ha hr => exact fun hm => (h _ hm).2.2.2 ⟨ha, hr⟩
+  | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
-  | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
+  | notice _ hn _ =>
+    intro hm
+    obtain ⟨hi, _, _, _, hg, hu, hk⟩ := h _ hm
+    cases hn <;> first
+      | exact hi ‹Idle _›
+      | exact hg ‹GateStalled _ _›
+      | exact hu ‹SettleAttest.TellsUnreadStalled _ _›
+      | exact hk ‹SettleAttest.TellsWorkStalled _ _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
@@ -180,6 +188,9 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ hp => exact hM hp
     | closeHeld _ hp => exact hM hp
     | pullRequestClosed _ hp => exact hM hp
+    | gateStalled hg => exact hna hg.2.1
+    | gateUnreadStalled hg => exact hna hg.2.1.2.1
+    | gateWorkStalled hg => exact hna hg.2.1.2.1
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
@@ -217,17 +228,21 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ _ hm => exact hMg hm
     | closeHeld _ _ hm => rw [hom] at hm; exact absurd hm (by decide)
     | pullRequestClosed _ _ hc => exact hCl hc
+    | gateStalled hg => exact hna hg.2.1
+    | gateUnreadStalled hg => exact hna hg.2.1.2.1
+    | gateWorkStalled hg => exact hna hg.2.1.2.1
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
 
-/-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, and that waits for no
-other task (the decidable `WaitsForCases` false of every task), has no next move (`not_nextMove`, `Progress.lean`),
-whatever notices reach. -/
+/-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that waits for no
+other task and that owes no gate stall notice has no next move (`not_nextMove`), whatever notices reach. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
-    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) (hN : ¬ GateStalled s t) : ∀ reaches, ¬ NextMove reaches s t :=
-  fun _ => not_nextMove hI hA hJ hR hW hN
+    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) (hN : ¬ GateStalled s t)
+    (hU : ¬ SettleAttest.TellsUnreadStalled s t) (hK : ¬ SettleAttest.TellsWorkStalled s t) :
+    ∀ reaches, ¬ NextMove reaches s t :=
+  fun _ => not_nextMove hI hA hJ hR hW hN hU hK
 
 /-! ## The steps -/
 
@@ -760,7 +775,9 @@ theorem settleFixpoint_stalls :
     by decide +kernel, by decide +kernel⟩
   · simp only [settleFact, FactActs, ActsOK, CloseOK]
     decide +kernel
-  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel)
+      (fun h => absurd h.2.1.1 (by decide)) (fun h => absurd h.2.1.1 (by decide))
 
 /-! ## A re-admission that carries a running task (row: p-guarantee-reach PR-9) -/
 

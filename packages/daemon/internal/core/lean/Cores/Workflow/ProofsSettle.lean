@@ -1094,10 +1094,12 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     all_goals first
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx
-      | with_reducible exact hx.same_step (same_queue _ _ _)
-      | with_reducible exact hx.same_step (same_queueAtRun _ _ _)
-      | with_reducible exact hx.same_step (same_tellGateStalled _ _)
-      | with_reducible exact hx.same_step (same_tellGateWorkStalled _ _)
+      | with_reducible exact hx.same_step
+          (same_queueAtRun x (finishAttested st).s ((finishAttested st).s.tasks.getD n default))
+      | with_reducible exact hx.same_step
+          (same_tellGateStalled x ((finishAttested st).s.tasks.getD n default))
+      | with_reducible exact hx.same_step
+          (same_tellGateWorkStalled x ((finishAttested st).s.tasks.getD n default))
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
 
 theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settleAttestations st = st := by

@@ -112,7 +112,12 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
     rcases ha with ha | ha
     · exact hp ha
     · exact hr ha.1
-  | notice _ hn _ => cases hn <;> first | exact hr ‹Idle t›.1 | exact hr ‹GateStalled s t›.1
+  | notice _ hn _ =>
+    cases hn <;> first
+      | exact hr ‹Idle t›.1
+      | exact hr ‹GateStalled s t›.1
+      | exact hr ‹SettleAttest.TellsUnreadStalled s t›.2.1.1
+      | exact hr ‹SettleAttest.TellsWorkStalled s t›.2.1.1
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
   | startReady _ hu _ => exact hr hu.1
@@ -150,6 +155,8 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | closeHeld _ hp _ _ => exact hM hp
     | pullRequestClosed _ hp _ => exact hM hp
     | gateStalled hg => exact absurd (hw.symm.trans hg.2.1) (by decide)
+    | gateUnreadStalled hg => exact absurd (hw.symm.trans hg.2.1.2.1) (by decide)
+    | gateWorkStalled hg => exact absurd (hw.symm.trans hg.2.1.2.1) (by decide)
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2
@@ -177,6 +184,8 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
     cases hn <;> first
       | exact hni ‹Idle t›
       | exact absurd (hw.symm.trans ‹GateStalled s t›.2.1) (by decide)
+      | exact absurd (hw.symm.trans ‹SettleAttest.TellsUnreadStalled s t›.2.1.2.1) (by decide)
+      | exact absurd (hw.symm.trans ‹SettleAttest.TellsWorkStalled s t›.2.1.2.1) (by decide)
   | mergeQueued hm => exact hni hm.1
   | startReady _ hu' _ => exact hu hu'
 

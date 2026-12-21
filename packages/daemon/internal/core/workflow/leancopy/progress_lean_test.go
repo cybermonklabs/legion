@@ -1679,6 +1679,16 @@ var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "
 	"Workflow.Witnesses.ReachMergeMissing.changed_attestation_keeps_current_work",
 	"Workflow.Witnesses.ReachMergeMissing.no_head_gate_notice",
 	"Workflow.Witnesses.ReachMergeMissing.missing_heads_gate_notice",
+	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_with_passed_need",
+	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_without_current_run",
+	"Workflow.Witnesses.ReachMergeMissing.gate_reads_with_current_run",
+	"Workflow.Witnesses.ReachMergeMissing.gate_unread_blocked_notifies_once",
+	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_standing_work_read",
+	"Workflow.Witnesses.ReachMergeMissing.gate_work_blocked_names_input_once",
+	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_head_changes",
+	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_input_changes",
+	"Workflow.Witnesses.ReachMergeMissing.gate_covered_work_stays_quiet",
+	"Workflow.Witnesses.ReachMergeMissing.gate_work_and_attestation_stalls_share_notice_key",
 	"Workflow.Witnesses.ReachMergeMissing.control_passed_split_breaks",
 	"Workflow.Witnesses.ReachMergeMissing.acts1_ok",
 	"Workflow.Witnesses.ReachMergeMissing.acts2_ok",
@@ -1705,6 +1715,46 @@ func TestLean_Witnesses_ReachMergeMissing_no_head_gate_notice(t *testing.T) {
 
 func TestLean_Witnesses_ReachMergeMissing_missing_heads_gate_notice(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.missing_heads_gate_notice")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_with_passed_need(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_with_passed_need")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_without_current_run(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_without_current_run")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_reads_with_current_run(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_reads_with_current_run")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_unread_blocked_notifies_once(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_unread_blocked_notifies_once")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_standing_work_read(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_standing_work_read")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_work_blocked_names_input_once(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_work_blocked_names_input_once")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_work_gate_head_changes(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_head_changes")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_work_gate_input_changes(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_input_changes")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_covered_work_stays_quiet(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_covered_work_stays_quiet")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_work_and_attestation_stalls_share_notice_key(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_work_and_attestation_stalls_share_notice_key")
 }
 
 func TestLean_Witnesses_ReachMergeMissing_control_passed_split_breaks(t *testing.T) {
