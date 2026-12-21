@@ -76,14 +76,21 @@ type runningAct struct {
 	Role  string `json:"role"`
 }
 
-// registeredRunning is register_plan's answer of artifact at version, which must be 200, and the
-// `running` of each task of it, the act a running task stands at, by task: nil for a task that does
-// not run.
+// registeredRunning is register_plan's answer of artifact at version on the walk's issue
+// (registeredRunningOf).
 func (r *ownerStepsRig) registeredRunning(artifact string, version int) map[string][]runningAct {
 	r.t.Helper()
-	status, body := r.registerPlan(artifact, version)
+	return r.registeredRunningOf(r.key, artifact, version)
+}
+
+// registeredRunningOf is register_plan's answer of artifact at version as issue's plan, given by
+// the walk's architect, which must be 200, and the `running` of each task of it, the act a running
+// task stands at, by task: nil for a task that does not run.
+func (r *ownerStepsRig) registeredRunningOf(issue, artifact string, version int) map[string][]runningAct {
+	r.t.Helper()
+	status, body := r.registerPlanOf(issue, artifact, version)
 	if status != http.StatusOK {
-		r.t.Fatalf("register_plan of %s's version %d = %d %s, want 200", r.key, version, status, body)
+		r.t.Fatalf("register_plan of %s's version %d = %d %s, want 200", issue, version, status, body)
 	}
 	var taken struct {
 		Plan struct {
