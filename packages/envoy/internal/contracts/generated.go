@@ -523,6 +523,8 @@ var DispatchEventTypes = []string{
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
 	"settings.spec_source.updated",
+	"subscription.remove_legacy_done",
+	"subscription.remove_refused",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",

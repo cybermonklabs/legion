@@ -988,3 +988,94 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		}
 	}
 }
+
+// A follow removal's progress, subscription.remove_legacy_done and subscription.remove_refused,
+// reaches no subscriber: the insert settles each (published_at), as it settles message.withdrawn,
+// so no outbox, an older build's during a roll among them, ever reads one into a batch. Every
+// batch read takes only an event that is unpublished and not pending (the predicate of the
+// outbox's indexes, migration 20261101143203_outbox_claim, and of its readBatchSQL). Each event
+// is read in the appending transaction before it commits, so the insert itself settles it, and
+// again after the commit. The removal's subscription.removed, appended beside them, is the
+// control: the outbox still owes it.
+func TestTheRemovalProgressEventsAreSettledAtInsert(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	broker := NewBroker()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	planned := []model.Event{
+		{IssueKey: new("PP-1"), Type: "subscription.remove_legacy_done", Actor: alice,
+			Payload: map[string]any{"request_event_id": 1}},
+		{IssueKey: new("PP-1"), Type: "subscription.remove_refused", Actor: alice,
+			Payload: map[string]any{"request_event_id": 1, "code": "OAUTH_SCOPE_REQUIRED"}},
+		{IssueKey: new("PP-1"), Type: "subscription.removed", Actor: alice, Payload: map[string]any{
+			"session_id": "planner", "by": alice, "topics": []string{"dispatch.issue.PP-1"}, "pending": false,
+			"request_event_id": 1, "native_removal_protocol": 1,
+		}},
+	}
+	want := map[string]bool{
+		"subscription.remove_legacy_done": true,
+		"subscription.remove_refused":     true,
+		"subscription.removed":            false,
+	}
+	type outboxState struct {
+		settled bool
+		owed    bool
+	}
+	read := func(q store.Queryer, ids []int64, when string) map[string]outboxState {
+		t.Helper()
+		rows, err := q.Query(ctx, `
+			select type, published_at is not null, published_at is null and (payload ->> 'pending') is distinct from 'true'
+			from events where id = any($1)`, ids)
+		if err != nil {
+			t.Fatalf("read the removal's events %s: %v", when, err)
+		}
+		defer rows.Close()
+		states := map[string]outboxState{}
+		for rows.Next() {
+			var eventType string
+			var state outboxState
+			if err := rows.Scan(&eventType, &state.settled, &state.owed); err != nil {
+				t.Fatalf("scan the removal's events %s: %v", when, err)
+			}
+			states[eventType] = state
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the removal's events %s: %v", when, err)
+		}
+		return states
+	}
+	check := func(states map[string]outboxState, when string) {
+		t.Helper()
+		for eventType, settled := range want {
+			state, found := states[eventType]
+			if !found {
+				t.Fatalf("%s, the store holds no %s", when, eventType)
+			}
+			if state.settled != settled || state.owed == settled {
+				t.Errorf("%s, %s is settled %t and owed to the outbox %t; want settled %t and owed %t",
+					when, eventType, state.settled, state.owed, settled, !settled)
+			}
+		}
+	}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	ids := make([]int64, 0, len(planned))
+	for _, event := range planned {
+		written, err := broker.Append(ctx, tx, event)
+		if err != nil {
+			t.Fatalf("append %s: %v", event.Type, err)
+		}
+		ids = append(ids, written.ID)
+	}
+	check(read(tx, ids, "before the commit"), "before the commit")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	check(read(database.Pool, ids, "after the commit"), "after the commit")
+}

@@ -387,6 +387,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       ];
     case "subscription.removed":
       return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
+    case "subscription.remove_legacy_done":
+      return `Envoy listener's follow removed for the unsubscribe requested in event ${event.payload.request_event_id}`;
+    case "subscription.remove_refused":
+      return `Unsubscribe requested in event ${event.payload.request_event_id} refused: ${event.payload.code}`;
     case "ask.follower_added":
       return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
     case "ask.follower_removed":

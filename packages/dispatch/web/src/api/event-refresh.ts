@@ -1381,6 +1381,8 @@ export const QUESTION_MAP_RULES: Record<
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
   "settings.spec_source.updated": "none",
+  "subscription.remove_legacy_done": "none",
+  "subscription.remove_refused": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1786,7 +1788,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // No dashboard read includes the controller binding.
     return [];
   }
-  if (event.type === "subscription.remove_requested") {
+  // A follow removal's request and its progress refresh nothing; the removal's
+  // `subscription.removed` refreshes the subscriber list.
+  if (
+    event.type === "subscription.remove_requested" ||
+    event.type === "subscription.remove_legacy_done" ||
+    event.type === "subscription.remove_refused"
+  ) {
     return [];
   }
   // The outbox's report that an event's copy for a role reached no session. On a project itself

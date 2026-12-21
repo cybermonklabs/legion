@@ -324,6 +324,10 @@ function describe(
         { sessionId: event.payload.session_id, storedTitle: undefined },
         " from notifications",
       ];
+    case "subscription.remove_legacy_done":
+      return `removed the Envoy listener's follow for the unsubscribe requested in event ${event.payload.request_event_id}`;
+    case "subscription.remove_refused":
+      return `could not unsubscribe: the request in event ${event.payload.request_event_id} was refused with ${event.payload.code}`;
     case "ask.follower_added":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed an ask"

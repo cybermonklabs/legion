@@ -163,6 +163,8 @@ var unchangingTypes = map[string]string{
 	"user_thread_state.updated":                 "a person's state is not an issue, comment, message or ask",
 	"subscription.remove_requested":             "a subscription is not an issue, comment, message or ask",
 	"subscription.removed":                      "a subscription is not an issue, comment, message or ask",
+	"subscription.remove_legacy_done":           "a subscription is not an issue, comment, message or ask",
+	"subscription.remove_refused":               "a subscription is not an issue, comment, message or ask",
 	"handoff.recorded":                          "a handoff is not an issue, comment, message or ask",
 	"decision.kept":                             "a kept decision is not an issue, comment, message or ask",
 	"priority.updated":                          "a priority is not an issue, comment, message or ask",

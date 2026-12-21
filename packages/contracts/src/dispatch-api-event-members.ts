@@ -73,6 +73,8 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "settings.project_default_assignee.updated": true,
   "settings.repo_project.updated": true,
   "settings.spec_source.updated": true,
+  "subscription.remove_legacy_done": true,
+  "subscription.remove_refused": true,
   "subscription.remove_requested": true,
   "subscription.removed": true,
   "suggestion.accepted": true,

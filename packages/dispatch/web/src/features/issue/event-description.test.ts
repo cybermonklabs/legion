@@ -705,6 +705,37 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
   ]);
 });
 
+// A follow removal's progress names its request by that event's id, and a refusal the code it was
+// refused with.
+test("the issue log names the request a follow removal's progress belongs to, and a refusal's code", () => {
+  const progress = (
+    type: "subscription.remove_legacy_done" | "subscription.remove_refused",
+    payload: Record<string, unknown>
+  ) =>
+    ({
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-21T00:00:00Z",
+      id: 12,
+      issue_key: "CORE-1",
+      notify: false,
+      payload,
+      seq: 12,
+      type,
+    }) as DispatchEvent;
+
+  expect(
+    eventDescription(progress("subscription.remove_legacy_done", { request_event_id: 11 }))
+  ).toEqual(["Envoy listener's follow removed for the unsubscribe requested in event 11"]);
+  expect(
+    eventDescription(
+      progress("subscription.remove_refused", {
+        code: "OAUTH_SCOPE_REQUIRED",
+        request_event_id: 11,
+      })
+    )
+  ).toEqual(["Unsubscribe requested in event 11 refused: OAUTH_SCOPE_REQUIRED"]);
+});
+
 const receipt = (
   type: "message.delivery" | "comment.delivery",
   state: "sent" | "queued" | "failed",

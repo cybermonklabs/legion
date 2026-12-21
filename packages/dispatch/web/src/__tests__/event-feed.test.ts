@@ -2454,6 +2454,13 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
   "settings.repo_project.updated": event("settings.repo_project.updated", {}, { issue_key: null }),
   "settings.spec_source.updated": event("settings.spec_source.updated", {}, { issue_key: null }),
+  "subscription.remove_legacy_done": event("subscription.remove_legacy_done", {
+    request_event_id: 11,
+  }),
+  "subscription.remove_refused": event("subscription.remove_refused", {
+    code: "OAUTH_SCOPE_REQUIRED",
+    request_event_id: 11,
+  }),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),
@@ -2493,9 +2500,22 @@ const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
+/** A follow removal's own records: its request, its legacy part's success and the refusal that
+ *  ended it. The removal's `subscription.removed` is what moves the subscriber list. */
+const REMOVAL_RECORDS: readonly EventType[] = [
+  "subscription.remove_requested",
+  "subscription.remove_legacy_done",
+  "subscription.remove_refused",
+];
+
+test.each([...REMOVAL_RECORDS])("a %s refreshes no read", (type) => {
+  expect(eventRefreshTargets(eventsByType[type], "alice")).toEqual([]);
+});
+
 test.each(
   Object.entries(eventsByType).filter(
-    ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
+    ([type, incoming]) =>
+      incoming.issue_key !== null && !REMOVAL_RECORDS.includes(type as EventType)
   )
 )(
   "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `DISPATCH_EVENT_TYPES` and the `DispatchEvent` union hold a follow removal's two progress
+  events, and envoy's `DispatchEventTypes` lists both: `subscription.remove_legacy_done`, whose
+  payload names its `subscription.remove_requested` by `request_event_id`
+  (`SubscriptionRemoveLegacyDoneEventPayloadSchema`), and `subscription.remove_refused`, which also
+  carries the refusal's `code` (`SubscriptionRemoveRefusedEventPayloadSchema`).
+  `WrittenSubscriptionRemovedEventPayloadSchema`, the payload of `subscription.remove_requested`
+  and `subscription.removed`, reads the optional `asker` (`person` or `session`, with an id),
+  `change` (32 lowercase hexadecimal characters), `seq`, `native_removal_protocol` (1) and
+  `no_legacy_follow`.
+time: 2026-12-21T11:42:03Z
+custom:
+  Issue: INFRA-9377
