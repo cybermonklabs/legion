@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -24,8 +25,10 @@ database DATABASE_URL names, in one transaction. The plan, which card_questions.
 writes, holds one JSON object a line, in the order they are written:
 
   {"sql": "<statement>"}   one insert, update or delete, run as written inside the plan's
-                           transaction: a step of more than one statement, or of another kind,
-                           is refused, and one that ends the transaction stops the load
+                           transaction once Postgres has explained it, which runs nothing: a
+                           step it will not explain (COPY, transaction control, DDL, SET,
+                           TRUNCATE, more than one statement) is refused before it runs, and a
+                           step of another kind after it runs
   {"version": {"artifact_id": ..., "number": ..., "markdown": ..., "created_at": ...}}
                            a document version, written through the version accessor's writer
                            with that number and time and the schema version its text needs;
@@ -33,14 +36,16 @@ writes, holds one JSON object a line, in the order they are written:
 
 It migrates the database first and installs the store's block schema, as the server does at boot.
 
-Exit 0 when the whole plan was written, and for -h or --help; 1 when a step failed or was refused,
-or the check of the version tables failed or found that the plan's statements wrote them, naming
-why, and nothing of the plan is written; 2 when it could not run (no plan, or more than one; a plan
-it cannot read, or with a key it does not know or a step that is not one statement or one version;
-no DATABASE_URL; a database it could not open, migrate, install the block schema into or begin the
-load on), and nothing of the plan is written; 3 when the database may hold part or all of the
-plan, because the commit's answer was an error or a step ended the plan's transaction. The code is
-the load's outcome whether or not the command could write its report.
+Exit 0 when the whole plan was written, and for -h or --help; 1 when a step failed with the
+server's own error or was refused, or the check of the version tables refused the load (the plan's
+statements wrote them, or the server counts no writes), naming why, and nothing of the plan is
+written; 2 when it could not run (no plan, or more than one; a plan it cannot read, or with a key
+it does not know or a step that is not one statement or one version; no DATABASE_URL; a database it
+could not open, migrate, install the block schema into or begin the load on), and nothing of the
+plan is written; 3 when the database may hold part or all of the plan, because a step ended the
+plan's transaction, the commit failed, or a step failed with an error that is not the server's
+answer, such as a reply that never came. The code is the load's outcome whether or not the command
+could write its report.
 `
 
 // loadPlanStep is one line of a load plan: a statement (SQL) or a document version (Version),
@@ -160,11 +165,11 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, err)
 		}
 		if _, err := tx.Exec(ctx, statement, args...); err != nil {
-			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, err)
+			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, stepFailed(err))
 		}
 		versions++
 	}
-	if err := checkVersionTableWrites(ctx, tx, versions); err != nil {
+	if err := dispatchversions.CheckTransactionInserts(ctx, tx, versions); err != nil {
 		return 0, 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -173,47 +178,42 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 	return statements, versions, nil
 }
 
-// runLoadStatement runs one statement of the plan in tx through the extended protocol with no
-// parameter, so Postgres reads it as written and refuses a step of more than one command: pgx's own
-// Exec sends a statement with no argument through the simple protocol, which runs every command in
-// it. A statement that ended the transaction answers errLoadMayBeWritten, since the steps before it
-// may already be committed: the connection leaves the transaction (a PREPARE TRANSACTION too, on a
-// server that allows it), or COMMIT AND CHAIN and ROLLBACK AND CHAIN answer a COMMIT or ROLLBACK
-// tag and open the next one, and no other statement answers either tag inside a transaction, since
-// a savepoint is refused. Any statement but an insert, an update or a delete is refused by the tag
-// Postgres answers it with: a truncate resets the transaction's own counts of its table and a
-// rewriting ALTER is not counted at all, so checkVersionTableWrites holds only once the plan's
-// statements are those three.
+// stepFailed is the error of a step that failed. The server's own answer (a *pgconn.PgError) leaves
+// the plan's transaction aborted, so nothing of the plan is written; any other error, such as a
+// reply that never came, leaves unknown whether the step, a commit perhaps, took effect.
+func stepFailed(err error) error {
+	var answered *pgconn.PgError
+	if errors.As(err, &answered) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, errLoadMayBeWritten)
+}
+
+// runLoadStatement runs one statement of the plan in tx. Its EXPLAIN and the statement itself each
+// go through the extended protocol with no parameter, so Postgres reads each as written and
+// refuses more than one command: pgx's own Exec sends a statement with no argument through the
+// simple protocol, which runs every command in it, `explain insert ...; commit` included. The
+// EXPLAIN runs nothing, and Postgres's grammar explains only queries and DML, so it refuses before
+// it runs a COPY, which would wait for copy data the extended protocol's reader never sends, and
+// transaction control, DDL, SET and TRUNCATE. Of what it explains, a statement whose tag is not an
+// insert, an update or a delete is refused after it runs, inside the transaction the load then
+// rolls back: dispatchversions.CheckTransactionInserts holds only for those three. A statement that
+// still ended the transaction, as no explainable one does, may have committed the steps before it;
+// a chained COMMIT or ROLLBACK leaves a new transaction open, so its tag counts as an end too.
 func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
 	connection := tx.Conn().PgConn()
-	result := connection.ExecParams(ctx, sql, nil, nil, nil, nil).Read()
-	if result.Err != nil {
-		return result.Err
+	if _, err := connection.ExecParams(ctx, "explain "+sql, nil, nil, nil, nil).Close(); err != nil {
+		return fmt.Errorf("explain refuses it, so it does not run: %w", stepFailed(err))
 	}
-	tag := result.CommandTag
+	tag, err := connection.ExecParams(ctx, sql, nil, nil, nil, nil).Close()
+	if err != nil {
+		return stepFailed(err)
+	}
 	if connection.TxStatus() != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
 		return fmt.Errorf("%s ended the plan's transaction: %w", tag, errLoadMayBeWritten)
 	}
 	if !tag.Insert() && !tag.Update() && !tag.Delete() {
 		return fmt.Errorf("%s is not an insert, an update or a delete", tag)
-	}
-	return nil
-}
-
-// checkVersionTableWrites refuses a load whose own statements wrote a version or a form row: in
-// the transaction's counts (dispatchversions.TransactionWrites), each table holds one insert per
-// version step and no update or delete. The counts are the database's, so a statement that names a
-// table only inside a string literal, as a production document's text may, is no write.
-func checkVersionTableWrites(ctx context.Context, tx pgx.Tx, versions int) error {
-	tables, err := dispatchversions.TransactionWrites(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("read the load's writes of the version tables: %w", err)
-	}
-	for _, table := range tables {
-		if table.Inserted != int64(versions) || table.Updated != 0 || table.Deleted != 0 {
-			return fmt.Errorf("%s was written outside the plan's versions: the load's counts there are %d inserted, %d updated and %d deleted, where its %d versions insert %d and nothing else",
-				table.Table, table.Inserted, table.Updated, table.Deleted, versions, versions)
-		}
 	}
 	return nil
 }
