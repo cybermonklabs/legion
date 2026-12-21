@@ -4,28 +4,30 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // processLives answers whether the process pid still runs with the start identity start
 // (processStart). It is gone only where /proc has no process pid, has one of another identity (the
 // pid reused later in this boot, or a boot other than the one start names), or shows it exited and
 // not yet reaped: such a process runs nothing and writes nothing more, and where its parent died
-// first, a PID 1 that reaps no orphan keeps it so for good. Any other failure to read it leaves
-// that unknown (err).
+// first, a PID 1 that reaps no orphan keeps it so for good. ESRCH from the read of its stat is no
+// process pid too: the kernel answers it where the process is reaped between the open and the read.
+// Any other failure to read it leaves that unknown (err).
 func (cfg Config) processLives(pid int, start string) (bool, error) {
 	boot, err := cfg.bootID()
 	if err != nil {
 		return false, err
 	}
 	stat, err := cfg.procFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
 	if err != nil {
+		if fault.ProcError(fault.ProcAlive, err).Class == fault.Gone {
+			return false, nil
+		}
 		return false, err
 	}
 	ticks, err := startTicks(pid, stat)

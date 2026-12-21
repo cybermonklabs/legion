@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
@@ -28,6 +29,7 @@ func TestAProcessIsGoneOnlyOnProcsPositiveAnswer(t *testing.T) {
 	}{
 		{name: "the same process", stat: stat, start: boot + ":777", lives: true},
 		{name: "no such process", statErr: missing, start: boot + ":777"},
+		{name: "reaped between open and read", statErr: &fs.PathError{Op: "read", Path: "/proc/4242/stat", Err: syscall.ESRCH}, start: boot + ":777"},
 		{name: "a reused pid", stat: stat, start: boot + ":776"},
 		{name: "another boot", stat: stat, start: "00000000-0000-4000-8000-000000000000:777"},
 		{name: "exited, not yet reaped", stat: []byte("4242 (claude (code)) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 19 20\n"), start: boot + ":777"},
