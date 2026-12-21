@@ -118,8 +118,8 @@ func TestA403OrA404ForAMissingAttemptIsRecordedOnItsStub(t *testing.T) {
 }
 
 // A delivery of a workflow run's attempt deletes the run's attempt-0 stub, which need 8's read left,
-// so the suite reads as holding its workflow run: keeping the run's newest attempts deletes every
-// attempt below them. Mutant: that delete left out (the stub kept; fails).
+// so the suite reads as holding its workflow run. Mutant: that delete left out (the stub kept;
+// fails).
 func TestStoringAnAttemptDeletesTheRunsAttemptZeroStub(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)

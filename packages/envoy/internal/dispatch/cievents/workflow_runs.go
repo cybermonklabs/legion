@@ -136,11 +136,13 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 			continue
 		}
 		if !found && !next.Stub {
-			// Keeping the newest attempts also deletes the run's attempt-0 stub, the read of a run whose
-			// attempt was unknown (need 8), which this stored attempt answers.
-			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and run_attempt < (
+			// The stored attempt answers the run's attempt-0 stub, the read of a run whose attempt was
+			// unknown (need 8), so that stub goes. Past maxAttempts stored attempts, every attempt older
+			// than the newest maxAttempts goes too; below that a lower attempt's stub, need 7's read of
+			// a missing attempt, stays.
+			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and (run_attempt = 0 and stub or run_attempt < (
 				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1 and not stub
-					order by run_attempt desc limit $2) newest)`, in.run, maxAttempts); err != nil {
+					order by run_attempt desc limit $2) newest having count(*) >= $2))`, in.run, maxAttempts); err != nil {
 				return Applied{}, fmt.Errorf("cievents: keep the newest %d attempts of workflow run %d: %w", maxAttempts, in.run, err)
 			}
 		}
