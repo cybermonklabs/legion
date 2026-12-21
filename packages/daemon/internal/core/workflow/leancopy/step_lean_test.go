@@ -4223,6 +4223,7 @@ func stepCases() []stepCase {
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
 	}
+	return append(cases, pullRequestOwnRowCases()...)
 }
 
 func settleFixpointImpl() workflow.LineStep {
@@ -4323,7 +4324,6 @@ func settleFixpointLeft(step, task int, state workflow.TaskState, wait string) f
 			t.Fatalf("the settle left %s %s, wait %q; want %s, wait %q", x.ID, x.State, x.Wait, state, wait)
 		}
 	}
-	return append(cases, pullRequestOwnRowCases()...)
 }
 
 // pullRequestOwnRowCases are the copy's Faults.PullRequestOwnRow states, which no generated line
