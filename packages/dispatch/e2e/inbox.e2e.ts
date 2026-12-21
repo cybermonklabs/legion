@@ -2074,11 +2074,25 @@ for (const write of rowWriteCases) {
         const page = await alice.newPage();
         const sent = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
+        const retrySent = Promise.withResolvers<unknown>();
+        const releaseRetry = Promise.withResolvers<void>();
         try {
           await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
           const reason = `The ${write.kind} could not be saved.`;
+          const retryReason = "The hand-on retry could not be saved.";
+          let firstBody: unknown;
+          let attempts = 0;
           await page.route(`**${path}`, async (route) => {
             if (route.request().method() !== write.method) return route.fallback();
+            if (write.kind === "hand-on" && ++attempts === 2) {
+              retrySent.resolve(route.request().postDataJSON());
+              await releaseRetry.promise;
+              return route.fulfill({
+                json: { code: "INVALID_REQUEST", error: retryReason },
+                status: 400,
+              });
+            }
+            if (write.kind === "hand-on") firstBody = route.request().postDataJSON();
             sent.resolve();
             await release.promise;
             return route.fulfill({ json: { code: "INVALID_REQUEST", error: reason }, status: 400 });
@@ -2110,6 +2124,20 @@ for (const write of rowWriteCases) {
           await expect(alert).toContainText("refused" in write ? write.refused : reason);
           await expectRowNoteBelow(block, alert, `${width}px ${write.kind} refused`);
           await expect(out).toHaveCount(0);
+          if (write.kind === "hand-on") {
+            const retry = row.getByRole("button", { exact: true, name: "Retry" });
+            await expectRowNoteBelow(block, retry, `${width}px hand-on Retry`);
+            await retry.click();
+            expect(await retrySent.promise).toEqual(firstBody);
+            await expectRowNoteBelow(block, out, `${width}px hand-on Retry out`);
+            await expect(alert).toHaveCount(0);
+            releaseRetry.resolve();
+            await expect(alert).toHaveCount(1);
+            await expect(alert).toContainText(retryReason);
+            await expectRowNoteBelow(block, alert, `${width}px hand-on Retry refused`);
+            await expect(out).toHaveCount(0);
+            expect(attempts).toBe(2);
+          }
           const quiet = inboxRow(page, other.id);
           await expect(quiet).toHaveRole("listitem");
           await expect(quiet.getByRole("button")).toHaveCount(0);
@@ -2118,6 +2146,7 @@ for (const write of rowWriteCases) {
             .toBe(56);
         } finally {
           release.resolve();
+          releaseRetry.resolve();
           await page.close();
         }
       }

@@ -449,6 +449,7 @@ export function rowFaults(
   const status = part("status");
   const text = part("text");
   const title = part("title");
+  const approval = part("approval");
   require(row.blockHeight ===
     ROW_HEIGHT, `the two-line block measures ${row.blockHeight} px, not 56`);
   require(key?.text === want.key, `the key or document name must read ${want.key ?? "nothing"}`);
@@ -460,8 +461,13 @@ export function rowFaults(
     want.priority, `the priority must read ${want.priority ?? "nothing"}`);
   require(part("urgency")?.text ===
     want.urgency, `the urgency must read ${want.urgency ?? "nothing"}`);
-  require(part("approval")?.text ===
-    want.approval, `the approval mark must read ${want.approval ?? "nothing for a row with no gate"}`);
+  require(
+    approval?.text === want.approval,
+    `the approval mark must read ${want.approval ?? "nothing for a row with no gate"}`
+  );
+  if (approval !== undefined) {
+    require(approval.line === 2, "the approval mark is not on line two");
+  }
   require((part("age")?.text.length ?? 0) > 0, "the row draws no age");
   for (const each of row.measured) {
     require(each.left >= row.box.left - 0.5 &&
