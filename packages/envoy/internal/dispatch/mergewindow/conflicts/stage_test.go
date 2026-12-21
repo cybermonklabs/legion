@@ -17,8 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
+
+// stagingRef is a ref the worker's rule for staging refs accepts: a UUIDv7 staging and its first push.
+const stagingRef = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
 
 func TestStageKeepsTheTokenOutOfArgvAndErrors(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
@@ -40,12 +44,12 @@ func TestStageKeepsTheTokenOutOfArgvAndErrors(t *testing.T) {
 	bin := t.TempDir()
 	argv := filepath.Join(bin, "argv")
 	// Record argv and make receive-pack fail with the header in stderr. Other commands use git.
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %q\nfor arg do\n if [ \"$arg\" = push ]; then\n  printf 'push-fault: %%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\n  exit 1\n fi\ndone\nexec %q \"$@\"\n", argv, realGit)
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %s\nfor arg do\n if [ \"$arg\" = push ]; then\n  printf 'push-fault: %%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\n  exit 1\n fi\ndone\nexec %s \"$@\"\n", shellword.Word(argv), shellword.Word(realGit))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	req.Push, req.Ref, req.ExpectSHA = true, "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1", built.SHA
+	req.Push, req.Ref, req.ExpectSHA = true, stagingRef, built.SHA
 	_, err = client.Stage(t.Context(), req)
 	if err == nil || !strings.Contains(err.Error(), "push-fault") || !strings.Contains(err.Error(), "[redacted]") {
 		t.Fatalf("push error did not exercise redaction: %v", err)
@@ -102,7 +106,7 @@ func TestStageRefusesAStaleStackWithItsUpperMember(t *testing.T) {
 		t.Fatalf("current stack control = %+v, %v", control, err)
 	}
 	req.Members[1].Head = upper
-	req.Ref = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+	req.Ref = stagingRef
 	req.ExpectSHA = control.SHA
 	for _, push := range []bool{false, true} {
 		req.Push = push

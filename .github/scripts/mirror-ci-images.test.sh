@@ -359,7 +359,7 @@ state="$work/ordering"
 mkdir -p "$state"
 : > "$state/copied"
 : > "$state/references"
-held_back=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repository/.github/scripts" \
+held_back=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repository/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
   python3 - "$repository" "$state" <<'PY'
 import os
 import sys

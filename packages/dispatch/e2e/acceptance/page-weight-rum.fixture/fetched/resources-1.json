@@ -1,0 +1,9 @@
+{
+  "data": {
+    "buckets": [
+      { "by": { "@resource.url_path": "/assets/index-AbCdEfGh.js" }, "computes": { "c0": 30 } },
+      { "by": { "@resource.url_path": "/assets/Margin-AbCdEfGh.js" }, "computes": { "c0": 5 } }
+    ]
+  },
+  "meta": { "status": "done" }
+}

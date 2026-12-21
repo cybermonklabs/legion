@@ -9,6 +9,7 @@ export const TIMING_MARK = {
   send: "dispatch.send",
   display: "dispatch.display",
   displayMissing: "dispatch.display-missing",
+  firstLoad: "dispatch.first-load",
   modelAid: "dispatch.model-aid",
 } as const;
 
@@ -41,6 +42,10 @@ export const NAMED_PRESS_NAMES = [
   TIMING_MARK.liveSend,
 ] as const;
 export const PRESS_LIMIT_MS = 15_000;
+/** The most bytes one view's first load may receive (`dispatch.first-load`'s `total_bytes`). */
+export const FIRST_LOAD_BYTES_BOUND = 2_000_000;
+/** The latest a view's first screen may be drawn, from its navigation or its press. */
+export const FIRST_SCREEN_BOUND_MS = 2_500;
 
 export const RENDER_SOURCE = { element: "element", frameBound: "frame_bound" } as const;
 export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
@@ -170,6 +175,35 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
+/** One first load of a view (`lib/first-load.ts`): a tab of today's issue page, or the Board.
+ *  Each answer and live frame it received until its reads ended (`settled_ms`, R1's end) counts,
+ *  a repeated path each time it answered; `refetch_bytes` is the part of `json_bytes` that
+ *  answered a path already answered in it. `project_list_reads` counts its reads of a whole
+ *  project's issue list (`GET /api/v1/issues?project=`). With `first_screen_readable` false (no
+ *  Element Timing, or a page hidden during the load) no first screen could be read, and the load
+ *  is neither drawn nor missing. `ended` says how it ended: its reads quiet and its first screen
+ *  drawn or unreadable, the 15 s cap, or the reader leaving it. */
+export type FirstLoadRecord = {
+  view: "issue" | "board";
+  tab?: string;
+  lanes?: boolean;
+  project?: string;
+  issue_key?: string;
+  trigger: "navigation" | "press" | "push";
+  ended: "settled" | "cap" | "left";
+  total_bytes: number;
+  json_bytes: number;
+  socket_bytes: number;
+  refetch_bytes: number;
+  reads: number;
+  project_list_reads: number;
+  first_screen_ms: number | null;
+  first_screen_missing: boolean;
+  first_screen_readable: boolean;
+  lcp_ms: number | null;
+  settled_ms: number;
+};
+
 export type TimingMarkContexts = Record<
   WritePressName,
   NamedPressTiming<MeasuredRequest, OverBoundRequest>
@@ -188,6 +222,7 @@ export type TimingMarkContexts = Record<
   [TIMING_MARK.send]: SendTiming;
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
   [TIMING_MARK.displayMissing]: { count: 1; reason: DisplayMissingReason };
+  [TIMING_MARK.firstLoad]: FirstLoadRecord;
   [TIMING_MARK.modelAid]: ModelAidTiming;
 };
 type Fields<T> = T extends unknown ? keyof T : never;

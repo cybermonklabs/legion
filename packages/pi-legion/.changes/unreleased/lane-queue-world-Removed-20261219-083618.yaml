@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The skill-scenarios rig no longer has the `forward-only` world `lane-queue` (case kind `W10`):
+  its `ctl-lane` control label and that control's manifest and drop texts are gone, `score.ts`
+  scores no `lane-queue` row, and a case's `world.evidence`
+  takes no `laneOutputs` or `permittedLanes`. The GitHub stand-in no longer logs `labelsAdded`;
+  a label it adds still shows in later pull request reads. The repository no longer has lane
+  labels, so no run of the world could pass.
+time: 2026-12-19T08:36:18Z
+custom:
+  Issue: INFRA-7804

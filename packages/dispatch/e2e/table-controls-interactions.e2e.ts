@@ -217,8 +217,8 @@ const BOARD_LABELS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "
 // SLOW(>=2s): four seeded issues, read at three widths with and without nine narrowings.
 // R8: the chips stand in the bar's one line, which never grows. From 640 px of the bar's width
 // the line draws the chips that fit and one `+N more` for the rest; below it no chip stands in
-// the line, **Filters**' badge says their number, and its panel lists every one.
-test("however many narrowings are on, the Board's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filters panel", async ({
+// the line, **Filter**'s badge says their number, and its panel lists every one.
+test("however many narrowings are on, the Board's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filter panel", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -259,11 +259,11 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
     // open. The panel is drawn over the page, so the layout stays the same.
     await closeControlPanel(main);
     await expect(
-      page.getByRole("dialog", { name: "Filters" }),
+      page.getByRole("dialog", { name: "Filter" }),
       `${at}: the Board's Filter panel stayed open over the row`
     ).toHaveCount(0);
-    await expect(trigger, `${at}: Filters does not count nine`).toHaveAccessibleName("Filters · 9");
-    // Filters' count was waited for above, so the bar is drawn, and its width follows the
+    await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
+    // Filter's count was waited for above, so the bar is drawn, and its width follows the
     // viewport this turn set at its top.
     const width = await row.evaluate((node) => node.getBoundingClientRect().width);
     let split: string;
@@ -275,7 +275,7 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
     } else {
       // Below 640 px of the bar's width no chip stands in the line: the badge says their number,
       // and the panel lists every one with its remove control.
-      await expect(trigger, `${at}: Filters' badge`).toHaveText("9");
+      await expect(trigger, `${at}: Filter's badge`).toHaveText("9");
       await expect(
         control(row, CONTROL.chip),
         `${at}: chips stand in the narrow bar's line`
@@ -283,10 +283,10 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
       const panel = await openFilterPanel(page, main);
       await expect(
         panel.getByRole("button", { name: REMOVE_CHIP }),
-        `${at}: the Filters panel does not list the nine narrowings`
+        `${at}: the Filter panel does not list the nine narrowings`
       ).toHaveCount(9);
       await closeControlPanel(main);
-      split = "no chip in the line, nine in the Filters panel";
+      split = "no chip in the line, nine in the Filter panel";
     }
     // Nothing in the row scrolls sideways. The chips were read above from a settled line, so
     // the boxes read here are the narrowed row's.
@@ -329,7 +329,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   await showPhoneOptions(page);
   await expect(
     control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
-  ).toHaveAccessibleName(/^Filters? · \d+$/);
+  ).toHaveAccessibleName(/^Filter · \d+$/);
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
@@ -687,9 +687,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
         await expect(
           trigger,
           `${where}: the trigger does not count the narrowings`
-        ).toHaveAccessibleName(
-          `${surface.name === "Inbox" ? "Filter" : "Filters"} · ${surface.chips}`
-        );
+        ).toHaveAccessibleName(`Filter · ${surface.chips}`);
         await expect(chips, `${where}: chips stand in the narrow bar's line`).toHaveCount(0);
         await expect(
           row.getByRole("button", { exact: true, name: "Clear filters" }),
@@ -697,11 +695,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
         ).toHaveCount(0);
         await trigger.focus();
         await page.keyboard.press("Enter");
-        const filters = page.getByRole("dialog", { name: /^Filters?$/ });
+        const filters = page.getByRole("dialog", { name: /^Filter$/ });
         const listed = filters.getByRole("button", { name: REMOVE_CHIP });
         await expect(
           listed,
-          `${where}: the Filters panel does not list every narrowing`
+          `${where}: the Filter panel does not list every narrowing`
         ).toHaveCount(surface.chips);
         // The panel's count of listed chips was waited for above, so the names read here are
         // those of the panel the press opened.
@@ -715,7 +713,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
           await page.keyboard.press(key);
           await expect(
             chip,
-            `${where}: ${key} on "${taken}" in the Filters panel took it not off`
+            `${where}: ${key} on "${taken}" in the Filter panel took it not off`
           ).toHaveCount(0);
           order = order.filter((name) => name !== taken);
           const next = order[index] ?? order[index - 1];
@@ -728,7 +726,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
               };
             });
           const right = (focus: { label: string; panel: string }) =>
-            /^Filters?$/.test(focus.panel) &&
+            focus.panel === "Filter" &&
             (next === undefined ? !REMOVE_CHIP.test(focus.label) : focus.label === next);
           const settled = await expect
             .poll(async () => right(await landed()), { timeout: 2_000 })
@@ -740,11 +738,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
             // it did, for the line the failure records.
             const focus = await landed();
             wrong.push(
-              `${where}: after ${key} took "${taken}" off in the Filters panel the focus is on "${focus.label}"${/^Filters?$/.test(focus.panel) ? "" : ", outside the panel"}, not on ${next === undefined ? "the panel's first field" : `"${next}"`}`
+              `${where}: after ${key} took "${taken}" off in the Filter panel the focus is on "${focus.label}"${focus.panel === "Filter" ? "" : ", outside the panel"}, not on ${next === undefined ? "the panel's first field" : `"${next}"`}`
             );
           }
         }
-        await expect(filters, `${where}: the Filters panel shut as its chips went`).toHaveCount(1);
+        await expect(filters, `${where}: the Filter panel shut as its chips went`).toHaveCount(1);
         await page.keyboard.press("Escape");
         await expect(filters).toHaveCount(0);
         continue;
@@ -978,7 +976,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       "Escape from the bar's Clear selection",
       (await inboxBox(3).getAttribute("aria-label")) ?? ""
     );
-    // A snooze picked in the bar folds every marked row into Later, the row marked last with
+    // A snooze picked in the bar folds every marked row into Snoozed, the row marked last with
     // them. Record the next item's ID before the write removes the marked rows. That row
     // must take focus when the bar closes.
     await mark(inboxBox(2));
@@ -1698,7 +1696,7 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
     const at = `${size.width}x${size.height}`;
 
     // The Inbox's reading column: a Snooze pick in its head. The row stays in its band while the
-    // snooze saves, and folds into Later, which starts folded, once the snooze lands; the column
+    // snooze saves, and folds into Snoozed, which starts folded, once the snooze lands; the column
     // then shows the question seeded before it and hands the focus to its own stop. Below the
     // column's width a row's own Snooze takes its row away with no hand-off of the Inbox's own,
     // so the row presses it only where the column is drawn.
@@ -2660,34 +2658,34 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     page.getByRole("toolbar", { name: "Selected rows" }),
     "Snooze selected asks"
   );
-  /** Where a reader reads what a Snooze did: how many rows the Inbox's Later band holds, in the
-   *  band's own words, `Later (0)` while there is no band. Which of the two the Inbox shows is
+  /** Where a reader reads what a Snooze did: how many rows the Inbox's Snoozed band holds, in the
+   *  band's own words, `Snoozed (0)` while there is no band. Which of the two the Inbox shows is
    *  read once its list has settled on one of them (`settledState`): the band, or the list drawn
    *  with no band in it. Below the reading column's width a row's Snooze is picked in the reading
    *  view, which stands in the list's place and keeps the list mounted and hidden until the
    *  reader goes back to it: while the view shows, the band is read in that hidden list, the
    *  count the reader finds there on going back. Its words are read until two reads a poll apart
-   *  agree (`settledValue`), with no band reading `Later (0)`. */
+   *  agree (`settledValue`), with no band reading `Snoozed (0)`. */
   const later = async () => {
-    const band = page.getByRole("button", { name: /^Later \(\d+\)/ });
-    const shown = await settledState("the Inbox's Later band", [
+    const band = page.getByRole("button", { name: /^Snoozed \(\d+\)/ });
+    const shown = await settledState("the Inbox's Snoozed band", [
       ["band", band],
       ["no band", inboxList(page).filter({ hasNot: band })],
       ["reading view", readingView(page)],
     ]);
-    if (shown === "no band") return "Later (0)";
+    if (shown === "no band") return "Snoozed (0)";
     if (shown === "band") {
-      return /Later \(\d+\)/.exec((await band.innerText()).replace(/\s+/g, " "))?.[0] ?? "";
+      return /Snoozed \(\d+\)/.exec((await band.innerText()).replace(/\s+/g, " "))?.[0] ?? "";
     }
-    return settledValue("the Inbox's Later band in the hidden list", async () => {
+    return settledValue("the Inbox's Snoozed band in the hidden list", async () => {
       const words = await inboxList(page)
-        .getByRole("button", { includeHidden: true, name: /^Later \(\d+\)/ })
+        .getByRole("button", { includeHidden: true, name: /^Snoozed \(\d+\)/ })
         .allTextContents();
-      return /Later \(\d+\)/.exec(words.join(" ").replace(/\s+/g, " "))?.[0] ?? "Later (0)";
+      return /Snoozed \(\d+\)/.exec(words.join(" ").replace(/\s+/g, " "))?.[0] ?? "Snoozed (0)";
     });
   };
-  // Each Snooze pick defers one more question, two at each width, so Later counts one more.
-  const laterAfter = (picks: number) => new RegExp(`^Later \\(${2 * step + picks}\\)$`);
+  // Each Snooze pick defers one more question, two at each width, so Snoozed counts one more.
+  const laterAfter = (picks: number) => new RegExp(`^Snoozed \\(${2 * step + picks}\\)$`);
   const mode = listTrigger(page.getByRole("region", { name: "Broadcast" }), "Delivery mode");
   const [modeWord, modeOption] = step === 0 ? ["asi", "Aside"] : ["sen", "Send"];
   const rowsPerPage = listTrigger(control(main, CONTROL.pager), "Rows per page");
@@ -3091,7 +3089,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 // Keyboard shortcuts, since a character typed on a closed trigger is the list's search
 // (`MultiSelect`), and Enter picks the option the word left - the trigger shows it with the focus
 // back on it, or where the pick takes the trigger away the panel hands the focus on. A Snooze's
-// pick shows in the Inbox's Later band, which holds one more row once the write lands; at 390 a
+// pick shows in the Inbox's Snoozed band, which holds one more row once the write lands; at 390 a
 // row's Snooze is picked in the reading view (INFRA-5200), which hides the list, and the band is
 // read in the list it keeps mounted. The selection bar's Snooze, whose marks are put on the
 // list's rows, hands the reader on to the row of the item after the one it deferred (R8), the
@@ -4226,7 +4224,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(
       control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
-    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filters · 9");
+    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filter · 9");
     if (name === "Inbox") await hidePhoneOptions(page);
     await expect(
       control(row, CONTROL.chip),
@@ -7183,7 +7181,7 @@ test("a column filter is visible and removable from the row even while its colum
   await page.goto("/projects/CORE/issues?label=frontend");
   await expect(rows).toHaveCount(1);
   await expect(chip).toBeVisible();
-  await expect(trigger).toHaveText("Filters · 1");
+  await expect(trigger).toHaveText("Filter · 1");
 
   // The reader hides the Labels column: its header, and the filter control on it, leave the
   // page, and the narrowing stays on.
@@ -7195,12 +7193,12 @@ test("a column filter is visible and removable from the row even while its colum
 
   // The chip is the one place that narrowing is now, and its press takes it off.
   await expect(chip, "no chip is left for a filter whose column is hidden").toBeVisible();
-  await expect(trigger).toHaveText("Filters · 1");
+  await expect(trigger).toHaveText("Filter · 1");
   await chip.click();
   await expect(rows).toHaveCount(2);
   await expect(page).not.toHaveURL(/[?&]label=/);
   // In the bar's look the trigger says its count only while a narrowing is on (R8).
-  await expect(trigger).toHaveText("Filters");
+  await expect(trigger).toHaveText("Filter");
   await expect(chip).toHaveCount(0);
 });
 
