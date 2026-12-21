@@ -145,6 +145,17 @@
 #      So each LOADED_CONSTANTS entry whose loader IMAGE_TAGS tags must be a string constant of
 #      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
 #      `-`-separated part of that loader's tag.
+#  13. an ARG NATS_COMMIT of .github/nats-hub/nats-hub.Dockerfile that is not the commit the
+#      nats-server replace of packages/envoy/go.mod, packages/daemon/go.mod and
+#      packages/envoy/infra/go.mod pins, or three replaces that do not name one module version.
+#      The nats-hub image builds nats-server from the fork commit that ARG names, and every
+#      in-process server and built e2e server of the tests runs the commit the replaces pin, so a
+#      cut of the fork that moves one side alone leaves the hub running a commit no test ran. As
+#      rule 7 holds a Go FROM to ARG GO_VERSION, this rule holds the ARG to the replaces: the
+#      12-character commit that ends the replace's pseudo-version must begin NATS_COMMIT. A
+#      go.mod that replaces no nats-server, and a replace that names no pseudo-version, fail
+#      too, since neither names a commit to hold the ARG to. Go refuses a workspace whose
+#      modules disagree on a replace, and this rule refuses it in the tree too, naming the file.
 #
 # IN PACKAGE MODE:
 #
@@ -469,6 +480,21 @@ LOADED_CONSTANTS = {
     "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
 }
+# Rule 13: the nats-hub image's Dockerfile, the ARG that names the fork commit it builds, the
+# go.mod files whose nats-server replace pins the commit the tests link, and the replace line
+# itself, alone or inside a replace block. A pseudo-version ends in the commit's first 12 hex.
+NATS_HUB_DOCKERFILE = Path(".github/nats-hub/nats-hub.Dockerfile")
+NATS_COMMIT_ARG = re.compile(r"^ARG\s+NATS_COMMIT=([0-9a-f]{40})\s*$")
+NATS_GO_MODS = (
+    Path("packages/envoy/go.mod"),
+    Path("packages/daemon/go.mod"),
+    Path("packages/envoy/infra/go.mod"),
+)
+NATS_SERVER_MODULE = "github.com/nats-io/nats-server/v2"
+NATS_REPLACE = re.compile(
+    rf"^(?:replace\s+)?{re.escape(NATS_SERVER_MODULE)}(?:\s+\S+)?\s+=>\s+(\S+)\s+(\S+)\s*$"
+)
+PSEUDO_COMMIT = re.compile(r"\d{14}-([0-9a-f]{12})$")
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
@@ -2090,6 +2116,78 @@ for name, (path, constant) in LOADED_CONSTANTS.items():
             f"{constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
         )
 
+# ---------------------------------------------------------------- rule 13: the nats-hub commit
+# The nats-hub image builds the fork commit its ARG NATS_COMMIT names, and the tests link the
+# commit the nats-server replace of each NATS_GO_MODS file pins, so the four are held together.
+go_mods_listed = ", ".join(str(path) for path in NATS_GO_MODS[:-1]) + f" and {NATS_GO_MODS[-1]}"
+hub_commit, hub_line = "", 1
+hub_text = read_text(NATS_HUB_DOCKERFILE) if NATS_HUB_DOCKERFILE.is_file() else None
+if hub_text is None:
+    problems.append(
+        f"{NATS_HUB_DOCKERFILE}:1: this file is gone or is not readable as text, and its ARG "
+        f"NATS_COMMIT is the fork commit the nats-hub image builds, which the nats-server replace "
+        f"of {go_mods_listed} pins. Restore it."
+    )
+else:
+    for number, text in enumerate(hub_text.splitlines(), 1):
+        found = NATS_COMMIT_ARG.match(text)
+        if found:
+            hub_commit, hub_line = found.group(1), number
+    if not hub_commit:
+        problems.append(
+            f"{NATS_HUB_DOCKERFILE}:1: this file declares no ARG NATS_COMMIT=<40 hex characters>, "
+            f"the fork commit the image builds, which the nats-server replace of {go_mods_listed} "
+            f"must pin."
+        )
+nats_replaces: list[tuple[Path, int, str, str, str]] = []  # (go.mod, line, module, version, commit)
+for path in NATS_GO_MODS:
+    text = read_text(path) if path.is_file() else None
+    if text is None:
+        problems.append(
+            f"{path}:1: this file is gone or is not readable as text, and its nats-server replace "
+            f"pins the fork commit {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT names. Restore it."
+        )
+        continue
+    replace = None
+    for number, line_text in enumerate(text.splitlines(), 1):
+        found = NATS_REPLACE.match(line_text.strip())
+        if found:
+            replace = (number, found.group(1), found.group(2))
+    if replace is None:
+        problems.append(
+            f"{path}:1: this file replaces no {NATS_SERVER_MODULE}, so its builds link another "
+            f"nats-server than the fork commit {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT names. "
+            f"Replace it with the fork at that commit's pseudo-version, as {NATS_GO_MODS[0]} does."
+        )
+        continue
+    number, module, version = replace
+    commit = PSEUDO_COMMIT.search(version)
+    if commit is None:
+        problems.append(
+            f"{path}:{number}: the nats-server replace names {module} {version}, which is no "
+            f"pseudo-version, so it names no commit {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT can be "
+            f"held to. Replace it with the fork at the pseudo-version of that commit."
+        )
+        continue
+    nats_replaces.append((path, number, module, version, commit.group(1)))
+if nats_replaces:
+    first_path, first_line, first_module, first_version, first_commit = nats_replaces[0]
+    disagree = [entry for entry in nats_replaces[1:] if entry[2:4] != (first_module, first_version)]
+    for path, number, module, version, _ in disagree:
+        problems.append(
+            f"{path}:{number}: the nats-server replace names {module} {version}, and "
+            f"{first_path}:{first_line} names {first_module} {first_version}. Go refuses a "
+            f"workspace whose modules disagree on a replace, and the nats-hub image builds one "
+            f"commit: move {go_mods_listed} and {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT together."
+        )
+    if not disagree and hub_commit and not hub_commit.startswith(first_commit):
+        problems.append(
+            f"{NATS_HUB_DOCKERFILE}:{hub_line}: ARG NATS_COMMIT={hub_commit} is not the commit "
+            f"{first_commit} that the nats-server replace of {go_mods_listed} pins "
+            f"({first_module} {first_version}), so the nats-hub image would run another commit "
+            f"than the tests link. Move the ARG and the three replaces together."
+        )
+
 # ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The files git tracks (the tracked list above).
 
@@ -2147,6 +2245,8 @@ verdict(
     f"file(s) of CI's reach name {REGISTRY} by digest; {len(loaders)} loader(s) of {LOADERS} load "
     f"the oci.pull of their name under its row's tag; {constants_held} constant(s) a loader's "
     f"test holds its tag to name that tag's digest; of {len(swept)} tracked text file(s) "
-    f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list",
+    f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list; the "
+    f"nats-hub image's ARG NATS_COMMIT is the fork commit the nats-server replace of "
+    f"{len(nats_replaces)} go.mod file(s) pins",
 )
 PY

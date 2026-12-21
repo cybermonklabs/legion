@@ -8,7 +8,9 @@
 #
 # Both repositories are fetched by commit and held to it: a commit id names its whole tree, so the
 # check after each fetch is the build's integrity check. NATS_COMMIT is the fork's release cut
-# release/v2.15/2026-12-21.1 and moves with each later cut of its v2.15 series.
+# release/v2.15/2026-12-21.1, the commit that the nats-server replace in packages/envoy/go.mod,
+# packages/daemon/go.mod and packages/envoy/infra/go.mod names. A later cut moves all four
+# together, and rule 13 of .github/scripts/check-ci-images.sh refuses a tree where they disagree.
 ARG NATS_COMMIT=9e6ca93e0c1fda645ad6b505e5068b42be14bd2c
 ARG NATS_VERSION=2.15.4
 ARG NATS_DOCKER_COMMIT=b7a60907baa4d135fa6a620f207f1c056361c26e

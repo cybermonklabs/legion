@@ -178,10 +178,9 @@ if [ "$listed" != "$linked" ]; then
     *) die "$module's build replaces $nats_server with the directory $replacement: the hooks patch a released module, so a nats-server replaced by a directory is refused" ;;
   esac
 fi
-source_module="$nats_server@$linked"
 if [ -z "$server" ]; then
   server="${linked#v}"
-  [ -z "$replacement" ] || source_module="$replacement"
+  source_module="${replacement:-$nats_server@$linked}"
 else
   source_module="$nats_server@v$server"
 fi

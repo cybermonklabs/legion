@@ -9,7 +9,7 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// lib/live-daemon-proof.sh's require_nats_server, with lib/nats-server.sh's build_nats_server,
+// lib/nats-server.sh's require_nats_server, with lib/nats-server.sh's build_nats_server,
 // over a stand-in `go` that answers for a packages/envoy whose go.mod requires nats-server
 // v2.15.4, this file's nats_version, and records each build, writing a nats-server of that
 // version, which prints its version. Nothing is fetched or compiled.

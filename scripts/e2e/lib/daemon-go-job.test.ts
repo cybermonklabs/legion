@@ -2081,7 +2081,10 @@ test("the runner raises a require older than the stock v2.15.4 in its copy, and 
 
 // The order is semantic versioning's: a lexical one puts v2.9.29 after v2.15.4, and one that drops
 // the prerelease puts v2.15.4-RC.1 level with it. A replace keeps the fork whatever the require.
-test("the runner raises only a require older than v2.15.4, and only where go.mod replaces nothing", () => {
+// A go.mod that requires no nats-server, as packages/envoy's did before 2026-10-25, would leave
+// `go build -mod=mod` to take whatever release the module proxy calls newest on the day the Job
+// runs, so the runner requires the stock v2.15.4 in its copy there too.
+test("the runner raises a missing require or one older than v2.15.4, and only where go.mod replaces nothing", () => {
   const cases: [NatsPin, string][] = [
     [{ version: "v2.9.29" }, "v2.15.4"],
     [{ version: "v2.15.3" }, "v2.15.4"],
@@ -2090,6 +2093,7 @@ test("the runner raises only a require older than v2.15.4, and only where go.mod
     [{ version: "v2.15.5" }, "v2.15.5"],
     [{ version: "v2.16.0" }, "v2.16.0"],
     [{ ...forkPin, version: "v2.15.1" }, "v2.15.1"],
+    [{}, "v2.15.4"],
   ];
   for (const [pin, built] of cases) {
     const dir = scratch();
@@ -2113,7 +2117,7 @@ test("the runner raises only a require older than v2.15.4, and only where go.mod
     const raised =
       built === pin.version
         ? ""
-        : `, raised from ${pin.version} to the stock v2.15.4 the daemon pool accepts`;
+        : `, raised from ${pin.version ?? "no require"} to the stock v2.15.4 the daemon pool accepts`;
     expect({
       pin,
       code: result.exitCode,
@@ -2130,50 +2134,6 @@ test("the runner raises only a require older than v2.15.4, and only where go.mod
       checkout: goMod,
     });
   }
-});
-
-// A go.mod that requires no nats-server, as packages/envoy's did before 2026-10-25, leaves
-// `go build -mod=mod` to take whatever release the module proxy calls newest on the day the Job
-// runs. The runner requires the stock v2.15.4 in its copy there, as it raises an older require.
-test("the runner requires the stock v2.15.4 in its copy where go.mod requires no nats-server", () => {
-  const dir = scratch();
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  mkdirSync(join(dir, "server"));
-  const pin: NatsPin = {};
-  writeFileSync(join(bin, "go"), `#!/bin/bash\n${natsBuild(dir, pin)}\nexit 2\n`, {
-    mode: 0o755,
-  });
-  const { ref, goMod, goSum } = envoyCheckout(dir, pin);
-  const result = Bun.spawnSync(
-    ["bash", "-c", 'source "$1" && daemon_go_nats_server "$2"', "_", runner, join(dir, "server")],
-    {
-      cwd: ref,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
-  );
-  const record = join(dir, "nats-build");
-  const modfile = readFileSync(join(record, "modfile"), "utf8").trim();
-  expect({
-    code: result.exitCode,
-    stderr: result.stderr.toString(),
-    stdout: result.stdout.toString(),
-    edits: readFileSync(join(record, "edits"), "utf8"),
-    read: readFileSync(join(record, "version"), "utf8"),
-    checkout: readFileSync(join(ref, "packages/envoy/go.mod"), "utf8"),
-    checkoutSum: readFileSync(join(ref, "packages/envoy/go.sum"), "utf8"),
-  }).toEqual({
-    code: 0,
-    stderr: "",
-    stdout:
-      "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4, raised from no require to the stock v2.15.4 the daemon pool accepts\n",
-    edits: `mod edit -json ${modfile}\nmod edit -require=github.com/nats-io/nats-server/v2@v2.15.4 ${modfile}\n`,
-    read: "v2.15.4\n",
-    checkout: goMod,
-    checkoutSum: goSum,
-  });
 });
 
 test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", () => {

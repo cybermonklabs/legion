@@ -249,8 +249,10 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 // 9e6ca93e: v2.15.4 with its interest-retention, file-store, WebSocket and monitoring fixes, bound
 // upstream), the release the nats-hub image (.github/nats-hub/nats-hub.Dockerfile) is built from:
 // every in-process server and the build below run it.
-// packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace;
-// moving it changes all three: Go refuses a workspace whose modules disagree on a replace.
+// packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace,
+// and ARG NATS_COMMIT of .github/nats-hub/nats-hub.Dockerfile names the same commit: move all four
+// together. Go refuses a workspace whose modules disagree on a replace, and rule 13 of
+// .github/scripts/check-ci-images.sh refuses a tree where any of the four disagree.
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
 
 // The nats-server built at this module's pin, here, with `GOWORK=off go build

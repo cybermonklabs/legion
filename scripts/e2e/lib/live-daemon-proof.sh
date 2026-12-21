@@ -85,8 +85,8 @@
 # from the checkout the file is in.
 # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
-# lib/nats-server.sh holds build_nats_server, which require_nats_server puts the nats-server in
-# place with. It needs nothing of this file's.
+# lib/nats-server.sh holds require_nats_server, the nats-server part of prerequisites, and
+# build_nats_server, which it builds with.
 # shellcheck source-path=SCRIPTDIR source=nats-server.sh
 . "$root/scripts/e2e/lib/nats-server.sh"
 
@@ -212,23 +212,6 @@ require_test_pg_dsn() {
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
-}
-
-# require_nats_server is the nats-server's part of the prerequisites both runs make: it sets the
-# caller's nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to the nats-server
-# nats_envoy's go.mod links, built into the run's own $work/bin (build_nats_server), refused where
-# that module requires another version than nats_version. It fails (exit 1) when it can put none in
-# place or nats_bin names no executable, and notes the server's version.
-require_nats_server() {
-  nats_bin=${LEGION_E2E_NATS_BIN:-}
-  if [ -z "$nats_bin" ]; then
-    note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $work/bin"
-    nats_bin=$work/bin/nats-server
-    build_nats_server "$nats_envoy" "$nats_version" "$nats_bin" ||
-      fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
-  fi
-  [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
-  note "nats-server $("$nats_bin" --version)"
 }
 
 # start_nats_broker keeps its pid and port in the run's state for cleanup and the driver.
