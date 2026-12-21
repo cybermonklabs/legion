@@ -4348,14 +4348,10 @@
       "reached": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>",
-            "DISPATCH_MERGE_WINDOW_REPOS": "<set>"
-          },
+          "settings": {},
           "use": "open",
-          "when": "start",
-          "by": "loop:window-reconcile"
+          "when": "after-readiness",
+          "by": "event:ci-verification-read"
         }
       ]
     },
@@ -4514,13 +4510,39 @@
           },
           "use": "open",
           "when": "after-readiness",
-          "by": "loop:ci-verify"
+          "by": "event:ci-state-recreated"
         },
         {
           "process": "webhook-listener",
           "settings": {
             "ENVOY_WEBHOOKS": "github,slack"
           },
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/kvwatch",
+      "function": "(*Watcher).Rewatch",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:reconnect"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
           "use": "open",
           "when": "after-readiness",
           "by": "event:reconnect"
@@ -4558,32 +4580,6 @@
       "function": "(*Watcher).Rewatch",
       "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
       "store": "KV_envoy_sessions",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "after-readiness",
-          "by": "event:reconnect"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "after-readiness",
-          "by": "event:reconnect"
-        }
-      ]
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/kvwatch",
-      "function": "(*Watcher).Rewatch",
-      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValueWaiting",
-      "store": "KV_envoy_interests",
       "ordinal": 0,
       "verbs": [
         "INFO"
@@ -5048,22 +5044,8 @@
       "verbs": [
         "INFO"
       ],
-      "reached": [
-        {
-          "process": "dispatch-listener",
-          "settings": {},
-          "use": "open",
-          "when": "after-readiness",
-          "by": "event:reconnect"
-        },
-        {
-          "process": "webhook-listener",
-          "settings": {},
-          "use": "open",
-          "when": "after-readiness",
-          "by": "event:reconnect"
-        }
-      ]
+      "reached": [],
+      "mode": "not-reached"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/store",
@@ -5688,10 +5670,7 @@
       "needed_by": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          }
+          "settings": {}
         },
         {
           "process": "webhook-listener",
@@ -5918,6 +5897,14 @@
     }
   ],
   "events": [
+    {
+      "name": "ci-state-recreated",
+      "process": "dispatch"
+    },
+    {
+      "name": "ci-verification-read",
+      "process": "dispatch"
+    },
     {
       "name": "reconnect",
       "process": "dispatch-listener"
