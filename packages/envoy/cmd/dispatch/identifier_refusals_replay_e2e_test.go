@@ -44,6 +44,16 @@ type famReplayForm struct {
 
 func (f famReplayForm) loneCR() bool { return f.name == "lone-cr" || f.name == "backslash-lone-cr" }
 
+// word is base as form's value spells it: a lone-CR form, whose side tokens a send protects, keeps
+// base, and any other form takes it in lower case, so the access line of a form whose path an
+// enforcement build logs as it logs any path holds no token a lone-CR form of its row protected.
+func (f famReplayForm) word(base string) string {
+	if f.loneCR() {
+		return base
+	}
+	return strings.ToLower(base)
+}
+
 func famReplaySForms() []famReplayForm {
 	return []famReplayForm{{"lone-cr", "\r"}, {"crlf", "\r\n"}, {"backslash-r", `\r`}}
 }
@@ -736,8 +746,9 @@ func famReplayResultRequest(screenshot string) map[string]any {
 }
 
 // famReplaySeedT15 stores the result refusals of a screenshot reference holding each form, whose
-// screenshot is named by two side tokens with the form put between them, as the reference spells
-// them in the screenshot's slug.
+// screenshot is named by two side tokens, which the reference spells in the screenshot's slug. An
+// interior form goes where it went in the reference to a screenshot named shot.png (slug shot-png),
+// half way along that reference, so the head's answer is the stored refusal's replay it was.
 func famReplaySeedT15(r *famReplayRig) {
 	const left, right = "frtfifteena", "frtfifteenb"
 	for _, form := range []struct {
@@ -754,13 +765,13 @@ func famReplaySeedT15(r *famReplayRig) {
 	} {
 		r.keyed("T15", form.name, "RESULT_INPUT", func() (famReplayExchange, famReplayOpts) {
 			key, shot := r.resultIssue(left + "-" + right + ".png")
-			at := strings.Index(shot, left)
-			if at < 0 || !strings.Contains(shot, right) {
-				r.t.Fatalf("T15: the screenshot reference does not spell both side tokens as its slug writes them (sha256=%s)", sha256HexString(shot))
+			slug := shot[strings.LastIndex(shot, "/")+1:]
+			if !strings.Contains(slug, left) || !strings.Contains(slug, right) {
+				r.t.Fatalf("T15: the screenshot's slug does not spell both side tokens (sha256=%s)", sha256HexString(slug))
 			}
 			value := form.insert + shot
 			if !form.lead {
-				at += len(left)
+				at := (len(shot) - len(slug) + len("shot-png")) / 2
 				value = shot[:at] + form.insert + shot[at:]
 			}
 			return famReplayExchange{method: http.MethodPost, path: "/api/v1/issues/" + key + "/results", credential: "person",
@@ -938,8 +949,9 @@ func famReplaySeedT29(r *famReplayRig) {
 func famReplaySeedT31(r *famReplayRig) {
 	for _, form := range famReplayCRForms() {
 		r.keyed("T31", "r1-path-session-"+form.name, "INVALID_SESSION_ID", func() (famReplayExchange, famReplayOpts) {
-			return famReplayExchange{method: http.MethodPost, path: "/api/v1/agents/" + url.PathEscape("FRTTHONEA"+form.insert+"FRTTHONEB") + "/artifacts", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"name": "fam-replay.md", "content": "# T31\n"})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTTHONEA" + form.insert + "FRTTHONEB"}, tokens: famReplayTok("path:session_id", "FRTTHONEA", "FRTTHONEB")}
+			left, right := form.word("FRTTHONEA"), form.word("FRTTHONEB")
+			return famReplayExchange{method: http.MethodPost, path: "/api/v1/agents/" + url.PathEscape(left+form.insert+right) + "/artifacts", credential: "person",
+				body: famReplayMust(r.t, map[string]any{"name": "fam-replay.md", "content": "# T31\n"})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{left + form.insert + right}, tokens: famReplayTok("path:session_id", left, right)}
 		})
 	}
 }
@@ -953,21 +965,24 @@ func famReplaySeedSlugReferences(r *famReplayRig) {
 	for _, form := range famReplayQForms() {
 		r.keyed("T33", "r1-path-slug-"+form.name, "ARTIFACT_NOT_FOUND", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
-			return r.edits(key, url.PathEscape("FRTTHTHREEA"+form.insert+"FRTTHTHREEB")), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTTHTHREEA" + form.insert + "FRTTHTHREEB"}, tokens: famReplayTok("path:slug", "FRTTHTHREEA", "FRTTHTHREEB")}
+			left, right := form.word("FRTTHTHREEA"), form.word("FRTTHTHREEB")
+			return r.edits(key, url.PathEscape(left+form.insert+right)), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{left + form.insert + right}, tokens: famReplayTok("path:slug", left, right)}
 		})
 		r.keyed("T34", "r1-s5-name-"+form.name, "ARTIFACT_REFERENCE_AMBIGUOUS", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
 			owner := "/api/v1/issues/" + key
-			name := "FRTTHFOURA" + form.insert + "FRTTHFOURB.md"
+			left, right := form.word("FRTTHFOURA"), form.word("FRTTHFOURB")
+			name := left + form.insert + right + ".md"
 			first := r.document(owner, "fam-replay-t34-a.md", "# A\n\nbefore\n")
 			second := r.document(owner, "fam-replay-t34-b.md", "# B\n\nbefore\n")
 			r.exec(`update artifacts set name = $1 where id in ($2::uuid, $3::uuid)`, name, first.Artifact.ID, second.Artifact.ID)
-			return r.edits(key, url.PathEscape(name)), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{name}, tokens: famReplayTok("path:slug", "FRTTHFOURA", "FRTTHFOURB")}
+			return r.edits(key, url.PathEscape(name)), famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{name}, tokens: famReplayTok("path:slug", left, right)}
 		})
 		r.keyed("T39", "r1-path-slug-"+form.name, "ARTIFACT_NOT_FOUND", func() (famReplayExchange, famReplayOpts) {
 			key := r.newIssue(nil)
-			return famReplayExchange{method: http.MethodPost, path: "/api/v1/issues/" + key + "/artifacts/" + url.PathEscape("FRTTHNINEA"+form.insert+"FRTTHNINEB") + "/premortem-convert", credential: "person",
-				body: famReplayMust(r.t, map[string]any{"prevented_by": []any{}, "actor": famReplayActor("fam-replay-converter-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTTHNINEA" + form.insert + "FRTTHNINEB"}, tokens: famReplayTok("path:slug", "FRTTHNINEA", "FRTTHNINEB")}
+			left, right := form.word("FRTTHNINEA"), form.word("FRTTHNINEB")
+			return famReplayExchange{method: http.MethodPost, path: "/api/v1/issues/" + key + "/artifacts/" + url.PathEscape(left+form.insert+right) + "/premortem-convert", credential: "person",
+				body: famReplayMust(r.t, map[string]any{"prevented_by": []any{}, "actor": famReplayActor("fam-replay-converter-session")})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{left + form.insert + right}, tokens: famReplayTok("path:slug", left, right)}
 		})
 	}
 	for _, form := range famReplaySForms() {
@@ -1058,8 +1073,9 @@ func famReplaySeedMarks(r *famReplayRig) {
 	}
 	for _, form := range famReplayQForms() {
 		r.keyed("T44", "r1-path-session-"+form.name, "INVALID_STATE", func() (famReplayExchange, famReplayOpts) {
-			return famReplayExchange{method: http.MethodPatch, path: "/api/v2/me/marks/agent/" + url.PathEscape("FRTFFOURA"+form.insert+"FRTFFOURB"), credential: "person",
-				body: famReplayMust(r.t, map[string]any{"pinned": true})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{"FRTFFOURA" + form.insert + "FRTFFOURB"}, tokens: famReplayTok("path:id", "FRTFFOURA", "FRTFFOURB")}
+			left, right := form.word("FRTFFOURA"), form.word("FRTFFOURB")
+			return famReplayExchange{method: http.MethodPatch, path: "/api/v2/me/marks/agent/" + url.PathEscape(left+form.insert+right), credential: "person",
+				body: famReplayMust(r.t, map[string]any{"pinned": true})}, famReplayOpts{slotLoneCR: form.loneCR(), slotValues: []string{left + form.insert + right}, tokens: famReplayTok("path:id", left, right)}
 		})
 		r.keyed("T44", "r1-item-session-"+form.name, "INVALID_STATE", func() (famReplayExchange, famReplayOpts) {
 			return famReplayExchange{method: http.MethodPatch, path: "/api/v2/me/marks", credential: "person",
