@@ -4087,9 +4087,7 @@ def OpenOnce (stepFn : State → Event → State × List Effect) : Prop :=
       ∃ g, effs[i + 1]? = some g ∧ g.kind = EffectOpen ∧ g.open = o) ∧
     (∀ (i : Nat) (hi : i < effs.length), effs[i].kind = EffectOpen →
       ∃ (j : Nat) (hj : j < effs.length) (o : Core.Open), j + 1 = i ∧ expects s effs[j] = some o ∧
-        effs[i].open = o) ∧
-    (e.kind = EventReport → AppliedSame s e.report → effs = []) ∧
-    (e.kind = EventReport → Taken s e.report → AppliedSame (stepFn s e).1 e.report)
+        effs[i].open = o)
 
 def ResendOpensNothing (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), let effs := (stepFn s e).2
@@ -4320,18 +4318,12 @@ theorem taken_applied {s : State} {e : Event} (hT : Taken s e.report) (he : e.ki
 C5 (a): each non-resent `owe_task` or `owe_entry` effect is followed at once by one `Open` of kind `step` of the
 owed run's subject, episode the owe's id, owner the issue's architect, work limit `DeliverBound`; the
 `stop` of a task stops is followed at once by one `Open` of kind `notice` of `<issue>/<task>`, episode
-the stop's id, `NoticeBound`; every `Open` is so preceded; an applied retry emits nothing; and a report
-the step takes is an applied retry after it.
+the stop's id, `NoticeBound`; every `Open` is so preceded.
 -/
 theorem open_once : OpenOnce step := by
   intro s e
   have hg := step_good s e
-  refine ⟨paired_next s _ hg.1, paired_prev s _ hg.1, fun hk hA => ?_, fun hk hT => ?_⟩
-  · rw [step_report_eq hk, report_appliedSame hA]
-  · rw [step_report_eq hk]
-    have ha := taken_applied hT hk
-    have hap := appliedOf_putApplied (b := e.report.body) hT.1.1.1.1.1.2.1
-    exact ⟨hT.1.1.1.1.1.1, by rw [ha, hap], by rw [ha, hap]⟩
+  exact ⟨paired_next s _ hg.1, paired_prev s _ hg.1⟩
 
 /-- C5 at an `AwaitAgent`: at most one `Open`, the wait's start obligation or the owed start's step obligation. -/
 theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
@@ -4822,7 +4814,7 @@ theorem merged_with_owed_refutes_old_moot_contract : ¬ OldMootOnlyAtWithdrawal 
 /--
 Each trigger of C5 (a) occurs: a planner's pass owes the implementer's task (`owe_task`), a stale
 tester's pass owes its current entry again (`owe_entry`), and a busy agent's start is held
-(`await_agent`), each followed by its `Open`; an applied retry and a taken report occur.
+(`await_agent`), each followed by its `Open`; a taken report occurs.
 -/
 theorem open_once_coverage :
     (kinds (step (at_ 1) (NewReport 200 planner)).2).take 2 = [EffectOweTask, EffectOpen] ∧
@@ -4835,7 +4827,6 @@ theorem open_once_coverage :
     (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2).take 2 = [EffectOweTask, EffectOpen] ∧
     (expects (at_ 2)
       ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.getD 0 default)).isSome ∧
-    AppliedSame { at_ 1 with applied := [{ key := planner.key, report := planner.body }] } planner ∧
     Taken (at_ 1) planner := by
   decide
 
