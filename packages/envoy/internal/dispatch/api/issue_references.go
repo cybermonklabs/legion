@@ -47,8 +47,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	who.Viewer = &viewer
-	_, members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
+	_, members, read, err := s.issueReferenceMembers(r.Context(), who, viewer, r.PathValue("key"), latestOnly)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -86,16 +85,16 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 // document the pre-mortem conversion moved to a lens. A key no issue carries answers loadIssue's
 // refusal.
 func (s *server) issueReferenceMembers(
-	ctx context.Context, who model.Actor, key string, latestOnly bool,
+	ctx context.Context, who model.Actor, viewer model.Viewer, key string, latestOnly bool,
 ) (model.Issue, []model.ReferenceMember, refs.References, error) {
 	issue, err := s.loadIssue(ctx, s.deps.Store.Pool, key)
 	if err != nil {
 		return model.Issue{}, nil, refs.References{}, err
 	}
-	if who.Viewer != nil && !viewerReads(*who.Viewer, issue.Project) {
+	if !viewerReads(viewer, issue.Project) {
 		return model.Issue{}, nil, refs.References{}, pgx.ErrNoRows
 	}
-	closure, err := s.issueClosure(ctx, who, issue.Key)
+	closure, err := s.issueClosure(ctx, who, viewer, issue.Key)
 	if err != nil {
 		return model.Issue{}, nil, refs.References{}, err
 	}
@@ -128,8 +127,8 @@ func (s *server) issueReferenceMembers(
 // both versions' reads of it answer (issueReferenceMembers, issueReferenceRowsV2), run under
 // referencesClosureAllowance (inClosureRead): a read that reaches the bound reads nothing and is
 // refused 503 REFERENCES_TIMEOUT, naming that bound, to be asked again later.
-func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
-	closure, err := s.inClosureRead(ctx, who, issueKey)
+func (s *server) issueClosure(ctx context.Context, who model.Actor, viewer model.Viewer, issueKey string) (refs.References, error) {
+	closure, err := s.inClosureRead(ctx, who, viewer, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())

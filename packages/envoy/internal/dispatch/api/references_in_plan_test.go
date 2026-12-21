@@ -279,7 +279,7 @@ func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, read
 func recordedClosure(t *testing.T, ctx context.Context, seed linkedIntoIssue) *explaintest.RecordedTx {
 	t.Helper()
 	return recordedReads(t, ctx, seed, func(recorded *explaintest.RecordedTx, who model.Actor) {
-		if _, err := refs.Closure(ctx, recorded, who, seed.key, text.Origins{}); err != nil {
+		if _, err := refs.Closure(ctx, recorded, who, *model.ServerViewer, seed.key, text.Origins{}); err != nil {
 			t.Fatalf("read the references of %s: %v", seed.key, err)
 		}
 	})

@@ -529,62 +529,55 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
 func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
-	args, err := ResolveArgs(actor)
+	var viewer model.Viewer
+	args, err := resolveArgs(actor, &viewer)
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	var viewer model.Viewer
-	err = scanViewer(q.QueryRow(ctx, VisibleProjectsSQL, args[:]...), actor, &viewer)
+	err = scanViewer(q.QueryRow(ctx, VisibleProjectsSQL, args[:]...), actor.Credential.Projects, &viewer)
 	return viewer, err
 }
 
 // QueueResolve is Resolve in the read's existing batch. The viewer is ready for the callbacks
 // of later statements in the same batch.
 func QueueResolve(batch *pgx.Batch, actor model.Actor, viewer *model.Viewer) error {
-	args, err := ResolveArgs(actor)
+	args, err := resolveArgs(actor, viewer)
 	if err != nil {
 		return err
 	}
 	batch.Queue(VisibleProjectsSQL, args[:]...).QueryRow(func(row pgx.Row) error {
-		return scanViewer(row, actor, viewer)
+		return scanViewer(row, actor.Credential.Projects, viewer)
 	})
 	return nil
 }
 
-// ResolveArgs binds a live caller to VisibleProjectsSQL, including when a read nests that query.
-func ResolveArgs(actor model.Actor) ([4]any, error) {
+func resolveArgs(actor model.Actor, viewer *model.Viewer) ([4]any, error) {
 	if actor.Credential == nil {
 		return [4]any{}, ErrUnresolvedActor
 	}
-	var person *string
-	login := ""
 	switch {
 	case actor.Kind == "user":
-		login = model.CanonicalLogin(actor.ID)
-	case actor.Owner != nil:
-		login = model.CanonicalLogin(*actor.Owner)
-	}
-	if login != "" {
-		person = &login
-	}
-	return [4]any{person, actor.Credential.Session != "", actor.Kind != "user" || actor.Act != nil, actor.Credential.Projects}, nil
-}
-
-func scanViewer(row pgx.Row, actor model.Actor, viewer *model.Viewer) error {
-	if actor.Kind == "user" {
 		viewer.Person = model.CanonicalLogin(actor.ID)
-	} else if actor.Owner != nil {
+	case actor.Owner != nil:
 		viewer.Person = model.CanonicalLogin(*actor.Owner)
 	}
 	if actor.Kind == "session" {
 		viewer.Session = actor.ID
 	}
+	var person *string
+	if viewer.Person != "" {
+		person = &viewer.Person
+	}
+	return [4]any{person, actor.Credential.Session != "", actor.Kind != "user" || actor.Act != nil, actor.Credential.Projects}, nil
+}
+
+func scanViewer(row pgx.Row, listed []string, viewer *model.Viewer) error {
 	var held bool
 	if err := row.Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
-		viewer.Lists = actor.Credential.Projects
+		viewer.Lists = listed
 	}
 	viewer.Open = !viewer.Restricted
 	return nil

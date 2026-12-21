@@ -166,7 +166,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the open asks: %v", err)
 	}
-	rows, err := pool.Query(ctx, issueChildrenStatement, issue.Key)
+	rows, err := pool.Query(ctx, issueChildrenForViewer, issue.Key, access.VisibilityArgument(*model.ServerViewer))
 	if err != nil {
 		t.Fatalf("query the children: %v", err)
 	}
@@ -565,6 +565,15 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if len(trips) != 2 {
 		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
 	}
+	resolutions := 0
+	for _, statement := range batched {
+		if strings.Contains(statement, access.VisibleProjectsSQL) {
+			resolutions++
+		}
+	}
+	if resolutions != 1 || !slices.Contains(batched, issueChildrenForViewer) {
+		t.Errorf("the full read must resolve project access once and read scoped children, saw %v", issueReadStatementNames(batched))
+	}
 	steps, versions := slices.Index(batched, issueGatedStepsStatement), slices.Index(batched, artifactVersionsStatement)
 	if steps < 0 || versions < 0 || steps >= versions {
 		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
@@ -598,7 +607,7 @@ func issueReadStatementNames(statements []string) []string {
 		issueArtifactsStatement:     "issueArtifactsStatement",
 		issueBlocksStatement:        "issueBlocksStatement",
 		issueGatedStepsStatement:    "issueGatedStepsStatement",
-		issueChildrenStatement:      "issueChildrenStatement",
+		issueChildrenForViewer:      "issueChildrenForViewer",
 		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",
 	}

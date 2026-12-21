@@ -17,6 +17,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
+func TestProjectIssueListHidesPrivateProjectBeforeValidatingFilters(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "VAULT", "Private work", "Private issue notes")
+	seedExec(t, database, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	for _, query := range []string{
+		"?updated_from=2026-12-21T00:00:00Z&updated_to=2026-12-20T00:00:00Z",
+		"?priority=invalid",
+		"?limit=invalid",
+		"?unknown_filter=true",
+	} {
+		const path = "/api/v2/projects/"
+		owner := dispatchRequest(t, handler, http.MethodGet, path+"VAULT/issues"+query, nil, "alice")
+		hidden := dispatchRequest(t, handler, http.MethodGet, path+"VAULT/issues"+query, nil, "bob")
+		missing := dispatchRequest(t, handler, http.MethodGet, path+"MISSING/issues"+query, nil, "bob")
+		if owner.Code != http.StatusBadRequest || hidden.Code != http.StatusNotFound ||
+			hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("%s: owner=%d %s, hidden=%d %s, missing=%d %s",
+				query, owner.Code, owner.Body.String(), hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+	}
+}
+
 func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

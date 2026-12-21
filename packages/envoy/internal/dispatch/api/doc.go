@@ -199,7 +199,7 @@
 // If the project has no daemon configured, legion_issue responds with configured: false instead of
 // refusing the view.
 //
-// A well-formed legion_issue view for an unknown issue returns an error frame with NOT_FOUND.
+// A well-formed legion_issue view for an unknown issue returns an error frame with ISSUE_NOT_FOUND.
 //
 // Resume an event subscription with a decimal event ID.
 //

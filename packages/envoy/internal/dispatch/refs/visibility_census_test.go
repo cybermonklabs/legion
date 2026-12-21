@@ -550,7 +550,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	})
 	family("Closure", func(recorder *recordingQueryer, record recordCall) {
 		record("Closure", "Closure of CORE-1", func() error {
-			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{})
+			_, err := Closure(ctx, recorder, who, *model.ServerViewer, "CORE-1", text.Origins{})
 			return err
 		})
 	})

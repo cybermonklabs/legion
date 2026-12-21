@@ -80,7 +80,7 @@ func IssueAncestorsTerm(parent string) string {
 // not in the answer. An issue with no child, an issue no row has, and the empty key answer [].
 // This is the server's one recursive descendant walk over whole subtrees that answers a reader:
 // api's coverage read is this query. IssueDescendantRows is the same walk for a rule of a write,
-// which answers no reader and so binds no visibility predicate. api's issueChildrenStatement is a
+// which answers no reader and so binds no visibility predicate. api's visible child read is a
 // different read — one row per direct child, with a rollup over that child's own subtree — and
 // stays its own.
 //
@@ -136,7 +136,7 @@ type IssueDescendant struct {
 //
 // The walk carries each issue's project and number, which its order needs, from the row it reads
 // already, rather than join its keys back to issues: the planner has no estimate of a recursive
-// CTE's size, so such a join hashes the whole table (api's issueChildrenStatement says what it
+// CTE's size, so such a join hashes the whole table (the label on api's child walk says what it
 // cost there). The two columns follow from the key, so `union` removes the rows it removes
 // without them.
 func IssueDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {

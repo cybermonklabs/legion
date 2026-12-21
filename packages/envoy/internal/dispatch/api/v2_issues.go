@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -492,10 +491,9 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 // /api/v1/issues/{key}/references makes (issueReferenceMembers), under the same bound
 // (issueClosure), its links or its linked_from, or members, the rows of links whose node is a
 // document, which are the documents /api/v1 answers as members. Each list is in the order of the
-// node's kind, then its id. The route has answered a key no issue carries 404 before this runs
-// (requireIssueV2).
-func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) ([]model.ReferenceLink, error) {
-	closure, err := s.issueClosure(ctx, who, key)
+// node's kind, then its id. The route checks that the caller can see the issue before this runs.
+func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, viewer model.Viewer, key, relation string) ([]model.ReferenceLink, error) {
+	closure, err := s.issueClosure(ctx, who, viewer, key)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +600,8 @@ type retractResultStateInput struct {
 // gives one.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[issueListV2Query](r)
@@ -619,29 +618,47 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		keys = named
 	}
-	s.answerIssueListV2(w, r, projects, keys, query.issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, projects, keys, query.issueFiltersV2)
 }
 
-// listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
-// /api/v2/issues?project={key} answers for the same filters, the project held to exist first.
-func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
-	if !s.requireAuthenticated(w, r) {
-		return
+// withinSeenProjectIssueList refuses missing and hidden projects before query decoding.
+func (s *server) withinSeenProjectIssueList(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r = s.withResolvedCaller(r)
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		r = requestWithViewer(r, caller)
+		viewer, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !viewerReads(viewer, r.PathValue("key")) {
+			s.writeHandlerError(w, r, errProjectNotFound())
+			return
+		}
+		next(w, r)
 	}
-	key := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
+}
+
+// listProjectIssuesV2 lists issues after the route has admitted the project.
+func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueListV2(w, r, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, []string{r.PathValue("key")}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
 }
 
 // answerIssueListV2 answers one page of the issues of projects - every project where it names
 // none - that filters keep, and of keys alone where keys is not nil (ref=), through the statement
 // /api/v1 runs with the filters of /api/v2 (issueListFiltersV2). The caller has already been held
 // to a credential that resolves.
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, keys []string, filters issueFiltersV2) {
 	login := ""
 	if filters.Pinned {
 		actor, ok := s.actingPerson(w, r)
@@ -680,17 +697,9 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	_, viewer, ok := s.actingViewer(w, r)
-	if !ok {
-		return
-	}
 	// Restrict candidates before counting or cutting the page. In SQL an empty filter means
 	// every project, so answer an empty intersection here.
 	if !viewer.All && (!viewer.Open || viewer.AnyPrivate) {
-		if key := r.PathValue("key"); key != "" && !viewerReads(viewer, key) {
-			s.writeHandlerError(w, r, errProjectNotFound())
-			return
-		}
 		if len(projects) == 0 {
 			projects = viewer.Sees
 		} else {
@@ -1135,21 +1144,17 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	var held bool
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (
-		select from issues i where i.key = $1 and `+access.ProjectClause("i.project_key", "$2")+`)`,
-		key, access.VisibilityArgument(viewer)).Scan(&held)
+	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !held {
+	if project == "" || !viewerReads(viewer, project) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
 	query := v2Query[issueReferencesV2Query](r)
-	who.Viewer = &viewer
-	links, err := s.issueReferenceRowsV2(r.Context(), who, key, query.Relation)
+	links, err := s.issueReferenceRowsV2(r.Context(), who, viewer, key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

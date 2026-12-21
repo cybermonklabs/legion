@@ -635,25 +635,25 @@ var issueProgressLateralAtCut = `
 // (asof.IssuesNamingParent, asof.IssuesNamingBlocker), names, once. No shadowed table has a column
 // of that name, so no unqualified column of a statement that reads it beside a shadow is
 // ambiguous. The forms at a cut read each candidate by its key in a lateral fenced by offset 0
-// (issueChildrenStatementAtCut says why).
+// (see the at-cut child walk below).
 func issueCandidates(candidates string) string {
 	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
 }
 
 // issueCandidateChildren is the from list of parent's children at a cut, for each form at a cut
-// that reads issues by parent_key (issueProgressLateralAtCut, and issueChildrenStatementAtCut's
-// first children and its walk): the issues whose whole-issue events at or before the cut name
+// that reads issues by parent_key (issueProgressLateralAtCut and the child walk at a cut):
+// the issues whose whole-issue events at or before the cut name
 // parent (asof.IssuesNamingParent, through events_issue_parent), each once (issueCandidates), and
 // then the issues shadow read by each candidate's key in a lateral fenced by offset 0, aliased c
 // inside, which answers columns under alias. parent is a SQL expression, $1 or a column of the
 // statement around it (i.key, s.key).
 //
 // It holds the test on parent for each read that starts from the candidates.
-// issueChildrenStatementAtCut's read of each direct child it answers starts from the rollup's root
+// The final read of each direct child starts from the rollup's root
 // by key and repeats the same test, c.parent_key = $1. The candidates are a superset of the children:
 // an issue moved away from parent before the cut is named by its earlier events. So the lateral
 // keeps the shadow's own parent_key = parent beside the key, and that test decides the answer.
-// issueChildrenStatementAtCut says why each read by a candidate is a fenced lateral.
+// The at-cut walk keeps this read fenced so it stays keyed on each candidate.
 func issueCandidateChildren(parent, columns, alias string) string {
 	return issueCandidateChildrenWhere(parent, columns, alias, "")
 }
@@ -2141,12 +2141,11 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // counts, its children and its own backlink count, every one of them a connection taken and
 // given back in turn (store.sharedPoolSize says what that costs a loaded server).
 //
-// Batch 1 is everything keyed on the issue key alone: the issue row, its external links, the
-// issues it blocks, its artifacts, its open asks, its children, its comment count and its backlink
-// count. A key no issue carries is what the issue row's callback records, answered as that row's
-// pgx.ErrNoRows - 404 NOT_FOUND - once the batch has closed: a callback that returned the error
-// would close the batch on it, and pgx invalidates every statement of a batch whose Close answers
-// an error in the connection's statement and description caches
+// Batch 1 resolves the caller's project access and reads the issue row, external links, blocks,
+// artifacts, open asks, and counts. The row callback records a missing or hidden issue;
+// the read returns pgx.ErrNoRows (404 ISSUE_NOT_FOUND) after closing the batch. Returning it
+// from the callback would close the batch on the error, and pgx invalidates every statement of
+// a batch whose Close answers an error in the connection's statement and description caches
 // (invalidateCachesOnBatchResultsError), so one 404 would cost that connection the whole read's
 // prepared statements. The other callbacks run against an issue with no row, answer empty lists,
 // and readIssue drops them with the rest of the read.
@@ -2154,10 +2153,9 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // An issue with none answers no row, and its callback takes that row's pgx.ErrNoRows as no
 // pull request rather than returning it, for the reason above.
 //
-// Batch 2 is what only batch 1's answers name: every artifact's versions in one statement, the
-// documents' latest reviews and open approval requests, and the open asks' identity events and
-// backlink counts. An issue with no artifact and no open ask names nothing, so it makes no
-// second round trip at all.
+// Batch 2 reads artifact versions, reviews and approval requests, open ask details, and the
+// children visible to the viewer batch 1 resolved. A full read of a leaf with no artifacts or
+// open asks needs no second round trip.
 //
 // A request whose referenced_by_count is none (issueReadCountsBacklinks) reads no backlink count
 // of the issue's own: the dispatch command reads the issue on almost every call and shows no such
@@ -2359,16 +2357,13 @@ type issueRead struct {
 	pullRequest       *issuePullRequest
 }
 
-// readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
-// loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, queryOwnerAsks with
-// issueOpenAsksOf, issueChildrenStatementAt with scanIssueChildren, issueCommentCountStatement and
-// refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
-// for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
-// texts and the attachment's reason for touching no component, which only the dashboard reads.
+// readIssue runs both batches of a full issue read and shapes their rows as the issue detail.
+// trees requests display trees for approval reasons, open asks' texts and the attachment's
+// reason for touching no component.
 // counted is whether it counts the issue's own backlinks (issueReadCountsBacklinks); a read that
 // counts none answers a null count.
 // At a cut it reads the blocks and the children by their forms at the cut, as the row
-// (issueBlocksStatementAt, issueChildrenStatementAt, issueRowStatementAt), and it does not read
+// (issueBlocksStatementAt, issueChildrenForViewerAt, issueRowStatementAt), and it does not read
 // the design gates or the issue's backlink count, which keep no history and which the answer
 // leaves out (issueAtTheCut).
 // It does not read the pull request either, since pull_request_heads keeps only the present
@@ -2455,17 +2450,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	if parts.children {
-		args, err := access.ResolveArgs(who)
-		if err != nil {
-			return issueRead{}, err
-		}
-		first.Queue(issueChildrenForViewerAt(ctx), args[0], args[1], args[2], args[3], key).Query(func(rows pgx.Rows) error {
-			scanned, err := scanIssueChildren(rows)
-			read.children = scanned
-			return err
-		})
-	}
 	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
 	// no history and which the answer leaves out (issueAtTheCut).
 	_, atCut := asof.CutFrom(ctx)
@@ -2521,7 +2505,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 
-	if err := s.readIssueDetails(ctx, who.Recorded(), &read, parts.artifacts); err != nil {
+	if err := s.readIssueDetails(ctx, who.Recorded(), viewer, &read, parts); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
@@ -2531,19 +2515,29 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 // into the artifacts and asks read holds, by the one queue-and-apply each of them has: the
 // artifacts' versions and approvals (queueArtifactDetails), or their heads and approvals
 // (queueArtifactHeads) where artifacts names the heads, which it puts in read; and the asks'
-// details with their rewrites (queueAskReadDetails). An issue with no artifact and no open ask
-// names nothing, so it queues nothing and sends no batch.
-func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
+// details with their rewrites (queueAskReadDetails), and child rows scoped to the resolved viewer.
+// The full read already counts its direct children, so the leaf needs no child query.
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, viewer model.Viewer, read *issueRead, parts issueReadParts) error {
 	batch := &pgx.Batch{}
 	listed := artifactPointers(read.artifacts)
 	var applyArtifacts func()
-	if artifacts == issueArtifactsWithHeads {
+	if parts.artifacts == issueArtifactsWithHeads {
 		read.heads = make(map[string]artifactHead, len(listed))
 		applyArtifacts = queueArtifactHeads(ctx, batch, listed, read.heads)
 	} else {
 		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
 	}
 	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
+	if parts.children {
+		read.children = []model.IssueChild{}
+		if !parts.progress || read.progress.Children != nil {
+			batch.Queue(issueChildrenForViewerAt(ctx), read.issue.Key, access.VisibilityArgument(viewer)).Query(func(rows pgx.Rows) error {
+				var err error
+				read.children, err = scanIssueChildren(rows)
+				return err
+			})
+		}
+	}
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -2708,7 +2702,7 @@ var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`,
 
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,
-// issueChildrenStatement and its form at a cut (issueChildrenSelect) and the architecture tree's
+// issueChildrenForViewer and its form at a cut, and the architecture tree's
 // treeIssuesQuery each read them by.
 const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
@@ -2772,7 +2766,7 @@ var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 
 // events name this issue in blocked_by (asof.IssuesNamingBlocker, through
 // events_issue_blocked_by), each once (issueCandidates), and then reads each candidate's links by
 // its key in a lateral fenced by offset 0; the shadow's own target_key still decides the answer.
-// issueChildrenStatementAtCut says why each read by a candidate is such a lateral.
+// The at-cut child walk explains why each read by a candidate is fenced.
 var issueBlocksStatementAtCut = issueBlocksSelect(issueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
 		cross join lateral (
 			select l.issue_key from issue_links l
@@ -2922,12 +2916,10 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 	return issue, progress, nil
 }
 
-// issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over
-// its whole subtree (the child itself included, every status): done/total counts and the newest
-// updated_at. The recursive walk uses `union` with parentDepthCap, so it terminates even if a
-// raced reparent ever commits a cycle. scanIssueChildren decodes its rows. It is the read at the
-// present: a read at a cut runs issueChildrenStatementAtCut (issueChildrenStatementAt), which
-// reads each walked issue's children from their candidates instead.
+// The child walk reads descendants visible to the viewer ($2), starting from the issue ($1).
+// It rolls up each direct child's visible subtree (including the child): done and total counts
+// and the newest updated_at. The depth cap bounds a raced reparent cycle. At a cut the walk
+// narrows each parent's children to its historical candidates.
 //
 // The walk finds each walked issue's children in a `lateral` fenced with `offset 0`, which keeps
 // every read of issues keyed by issues_parent_key: the fence stops Postgres from flattening the
@@ -2953,20 +2945,11 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already
 // reads, so it costs no join at all.
-var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
-			join lateral (
-				select key, status, updated_at
-				from issues where parent_key = s.key
-				offset 0
-			) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, "")
 
-// issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
-// parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
-// filter on it to an index, so issueChildrenStatement's filters build the state of every issue in
-// the database, once for the children and once for each issue the walk reaches. So each read by
-// parent_key reads the parent's children from their candidates (issueCandidateChildren), and
-// builds the state of those issues alone; the shadow's own parent_key still decides the answer.
+// The at-cut form uses candidates because parent_key is a value from the historical payload,
+// not a column the shadow can use to probe an index. Reading by parent_key alone would build
+// the state of every issue for every parent in the walk. The candidate form bounds each read by
+// key (issueCandidateChildrenWhere). The candidate's parent at the cut still decides its inclusion.
 // The walk takes each walked issue's candidates in a lateral keyed by that issue, and the
 // statement reads each direct child it answers again by its rollup's key.
 //
@@ -2982,38 +2965,24 @@ var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`,
 // issues: 187,700 shared blocks, against 171 before those issues. A test of the candidates in the
 // join's condition, correlated with both of its sides, fares no better: PostgreSQL cannot turn it
 // into a semi-join, so it builds every issue's state before it joins them.
-var issueChildrenStatementAtCut = issueChildrenSelect(
-	issueCandidateChildren(`$1`, `c.key, c.status, c.updated_at`, `c`),
-	`subtree s
-			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
-	`rollup r
-		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
-	``, "")
 
-// The viewer's project keys come from the same access query as the issue's own gate. Keep the
-// predicate in both arms of the walk so titles and subtree counts do not include hidden rows.
-var issueChildrenViewerClause = access.ProjectClause("c.project_key", "(select viewer from read_projects)")
-
-var issueChildrenViewerCTE = `read_projects as materialized (
-	select jsonb_build_object('sees', sight.projects) as viewer
-	from (` + access.VisibleProjectsSQL + `) sight(projects)
-), `
+var issueChildrenViewerClause = access.ProjectClause("c.project_key", "$2")
 
 var issueChildrenForViewer = issueChildrenSelect(
-	`issues c where c.parent_key = $5 and `+issueChildrenViewerClause,
+	`issues c where c.parent_key = $1 and `+issueChildrenViewerClause,
 	`subtree s cross join lateral (
 		select c.key, c.status, c.updated_at from issues c
 		where c.parent_key = s.key and `+issueChildrenViewerClause+` offset 0
 	) i`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $5 `, issueChildrenViewerCTE)
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 var issueChildrenForViewerAtCut = issueChildrenSelect(
-	issueCandidateVisibleChildren(`$5`, `c`),
+	issueCandidateVisibleChildren(`$1`, `c`),
 	`subtree s cross join lateral `+issueCandidateVisibleChildren(`s.key`, `i`),
 	`rollup r cross join lateral (
 		select c.key, c.title, c.status, c.claimed_by, c.claimed_at
-		from issues c where c.key = r.root and c.parent_key = $5 offset 0
-	) i`, ``, issueChildrenViewerCTE)
+		from issues c where c.key = r.root and c.parent_key = $1 offset 0
+	) i`, ``)
 
 func issueCandidateVisibleChildren(parent, alias string) string {
 	return issueCandidateChildrenWhere(parent, `c.key, c.status, c.updated_at`, alias, ` and `+issueChildrenViewerClause)
@@ -3026,16 +2995,15 @@ func issueChildrenForViewerAt(ctx context.Context) string {
 	return issueChildrenForViewer
 }
 
-// issueChildrenSelect is the text of issueChildrenStatement and of its form at a cut,
-// issueChildrenStatementAtCut, so the two read every column alike: children is the from list and
+// issueChildrenSelect builds both forms of the child walk. children is the from list and
 // the filter of the walk's first issues, $1's direct children, whose key, status and updated_at it
 // reads unqualified; step is the from list of the walk's recursive term, which joins each walked
 // issue, aliased s, to its own children, aliased i; answers is the from list of the direct
 // children the statement answers, aliased i, each joined to its rollup, aliased r; and answered is
 // the statement's where clause with a space after it ("" for none).
-func issueChildrenSelect(children, step, answers, answered, viewerCTE string) string {
+func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
-		with recursive ` + viewerCTE + `subtree as (
+		with recursive subtree as (
 			select key as root, key, 1 as depth, status, updated_at from ` + children + `
 			union
 			select s.root, i.key, s.depth + 1, i.status, i.updated_at
@@ -3062,7 +3030,7 @@ func issueChildrenSelect(children, step, answers, answered, viewerCTE string) st
 	`
 }
 
-// scanIssueChildren reads the rows issueChildrenStatement and issueChildrenStatementAtCut return.
+// scanIssueChildren reads the rows of the visible child walk.
 // An issue with no child keeps a non-nil empty list, which the response carries as []. A child
 // waiting on nothing scans a null array, so its Needs stays nil and the answer leaves it out, as
 // it does a claim nobody holds.

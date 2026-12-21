@@ -39,8 +39,6 @@ func TestTheIssueReadAtACutSendsTheCandidateForms(t *testing.T) {
 	counter.takeBatched()
 
 	candidates, mains := candidateCutReads.at(t, cut), mainCutReads.at(t, cut)
-	scoped := candidateCutReads
-	scoped.children = issueChildrenForViewerAtCut
 	asOf := url.QueryEscape(cut.Time().Format(time.RFC3339Nano))
 	target := "/api/v1/issues/" + subject + "?as_of=" + asOf
 	response := countedGet(t, handler, target)
@@ -50,7 +48,7 @@ func TestTheIssueReadAtACutSendsTheCandidateForms(t *testing.T) {
 	}
 	for _, read := range []struct{ name, candidate, main string }{
 		{cutRowRead, candidates.row, mains.row},
-		{cutChildrenRead, scoped.at(t, cut).children, mains.children},
+		{cutChildrenRead, candidates.children, mains.children},
 		{cutBlockedRead, candidates.blocks, mains.blocks},
 	} {
 		if !slices.Contains(sent, read.candidate) {

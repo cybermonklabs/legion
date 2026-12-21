@@ -160,7 +160,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_ask_state",
 		},
 		{
-			// The candidates of an issue's children at the cut (api's issueChildrenStatementAtCut
+			// The candidates of an issue's children at the cut (api's issueChildrenForViewerAtCut
 			// and issueProgressLateralAtCut): the issues whose whole-issue events name the
 			// parent, before the shadow builds their state.
 			name:      "the children of an issue",

@@ -288,7 +288,7 @@ func IssueAtCut(key, cut string) string {
 // filter on it into the shadow, a NOT MATERIALIZED member (Shadows), so a read by parent_key
 // builds the state of every issue to keep the few under the parent. A reader takes each candidate
 // key from this select once, through a distinct (api's issueCandidates), and the shadow then
-// builds the state of those issues alone; api's issueChildrenStatementAtCut and
+// builds the state of those issues alone; api's issueChildrenForViewerAtCut and
 // issueProgressLateralAtCut read it.
 //
 // The issues it names are a superset of the issues whose state at the cut has that parent. That

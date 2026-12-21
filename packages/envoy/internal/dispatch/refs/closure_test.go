@@ -235,7 +235,7 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newClosureFixture(t)
 	wantMembers := requireTheCutAgrees(t, fixture.database, "CORE-1")
-	references, err := Closure(context.Background(), fixture.database.Pool, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(context.Background(), fixture.database.Pool, model.Actor{}, *model.ServerViewer, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the closure: %v", err)
 	}
@@ -247,6 +247,39 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 		if member.RefKey == fixture.droppedBlock {
 			t.Errorf("the closure holds %s, whose only citation names a block no current version holds", fixture.droppedBlock)
 		}
+	}
+}
+
+func TestClosureWithoutProjectAccessOmitsReferencedIssues(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	createReferenceIssue(t, tx, "CORE-2", "CORE")
+	spec, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	insertReference(t, tx, "artifact", spec, "issue", "CORE-2")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read := func(viewer model.Viewer) References {
+		t.Helper()
+		answer, err := Closure(ctx, database.Pool, model.Actor{}, viewer, "CORE-1", text.Origins{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	if got := read(model.Viewer{Sees: []string{"CORE"}}); len(got.Links) != 1 || got.Links[0].Node.ID != "CORE-2" {
+		t.Fatalf("the visible control did not read CORE-2: %+v", got.Links)
+	}
+	if got := read(model.Viewer{}); len(got.Links) != 0 {
+		t.Errorf("a caller without project access saw %+v", got.Links)
 	}
 }
 
@@ -284,7 +317,7 @@ func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testi
 		t.Fatalf("commit the fixture: %v", err)
 	}
 
-	references, err := Closure(ctx, database.Pool, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, database.Pool, model.Actor{}, *model.ServerViewer, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1: %v", err)
 	}
@@ -375,7 +408,7 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 		return out
 	}
 
-	other, err := Closure(ctx, database.Pool, privateReader, "CORE-1", text.Origins{})
+	other, err := Closure(ctx, database.Pool, privateReader, *model.ServerViewer, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1 as another person: %v", err)
 	}
@@ -386,7 +419,7 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 		t.Errorf("another person's links = %v; want %v (listed pointer alone, with neither the unlisted pointer nor the reserved block's target falling back to mentions)", got, wantOther)
 	}
 
-	author, err := Closure(ctx, database.Pool, privateAuthor, "CORE-1", text.Origins{})
+	author, err := Closure(ctx, database.Pool, privateAuthor, *model.ServerViewer, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1 as the block's author: %v", err)
 	}
@@ -473,7 +506,7 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 	fixture := newOneHopFixture(t)
 	ctx := context.Background()
 	recorder := &statementRecorder{Queryer: fixture.database.Pool}
-	if _, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{}); err != nil {
+	if _, err := Closure(ctx, recorder, model.Actor{}, *model.ServerViewer, fixture.issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s: %v", fixture.issue, err)
 	}
 	if len(recorder.statements) < 1 || recorder.statements[0].sql != ClosureTag+linksOutQuery() {
@@ -578,7 +611,7 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 	ctx := context.Background()
 	issue := seedOwnItemBlocks(t, database.Pool)
 	recorder := &statementRecorder{Queryer: database.Pool}
-	if _, err := Closure(ctx, recorder, model.Actor{}, issue, text.Origins{}); err != nil {
+	if _, err := Closure(ctx, recorder, model.Actor{}, *model.ServerViewer, issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s: %v", issue, err)
 	}
 	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
@@ -735,7 +768,7 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 	fixture := newOneHopFixture(t)
 	ctx := context.Background()
 	recorder := &statementRecorder{Queryer: fixture.database.Pool}
-	if _, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{}); err != nil {
+	if _, err := Closure(ctx, recorder, model.Actor{}, *model.ServerViewer, fixture.issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s: %v", fixture.issue, err)
 	}
 	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
@@ -937,7 +970,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	}
 	recorder := &statementRecorder{Queryer: tx}
 	read := time.Now()
-	references, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{})
+	references, err := Closure(ctx, recorder, model.Actor{}, *model.ServerViewer, fixture.issue, text.Origins{})
 	took := time.Since(read)
 	_ = tx.Rollback(ctx)
 	if err != nil {
@@ -1109,7 +1142,7 @@ func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached 
 			t.Fatalf("main's statement answers %s at no depth 1 for %s, so the fixture decides nothing; its rows of depth 1: %v", refKey, issueKey, want)
 		}
 	}
-	references, err := Closure(context.Background(), database.Pool, model.Actor{}, issueKey, text.Origins{})
+	references, err := Closure(context.Background(), database.Pool, model.Actor{}, *model.ServerViewer, issueKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read %s's references: %v", issueKey, err)
 	}
@@ -1441,7 +1474,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
 
-	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.Actor{}, *model.ServerViewer, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1: %v", err)
 	}

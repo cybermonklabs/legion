@@ -575,7 +575,7 @@ func TestClosureFollowsArtifactLinksToDepthEightAndReportsTruncation(t *testing.
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	references, err := Closure(ctx, database.Pool, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, database.Pool, model.Actor{}, *model.ServerViewer, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}

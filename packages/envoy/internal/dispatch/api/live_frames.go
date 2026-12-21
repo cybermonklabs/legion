@@ -280,7 +280,7 @@ const (
 // delivery view, and LEGION_NOT_CONFIGURED only to a Legion board, the one Legion view whose read
 // answers legion.ErrNoSettings. An *apiError is refused as the matching GET route answers it: a
 // Legion board of a project that does not exist is loadProject's 404 PROJECT_NOT_FOUND, and a
-// legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 NOT_FOUND. The
+// legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 ISSUE_NOT_FOUND. The
 // socket is no /api route, so each code is named as /api/v1 names it (liveRefusal).
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
 	var answered *apiError

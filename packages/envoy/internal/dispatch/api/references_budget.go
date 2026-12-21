@@ -59,7 +59,7 @@ func (s *server) referencesClosureAllowance() time.Duration {
 // every other statement of the read does, so that pg_stat_activity names it as the read's.
 // TestTheIssueReferencesReadRunsWithJITOff holds the route's read to it on a session that starts
 // at jit = on.
-func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+func (s *server) inClosureRead(ctx context.Context, who model.Actor, viewer model.Viewer, issueKey string) (refs.References, error) {
 	bound := s.referencesClosureAllowance()
 	started := s.clock().Now()
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
@@ -67,7 +67,7 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 	var references refs.References
 	err := s.inJITOffRead(ctx, refs.ClosureTag, func(tx pgx.Tx) error {
 		var err error
-		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
+		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, viewer, issueKey, s.deps.Origins)
 		return err
 	})
 	return references, err

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Update the Dispatch contracts to describe private issue refusals and the ISSUE_NOT_FOUND response on issue details, handoff bodies, steps, and Legion state reads.
+time: 2026-12-21T18:19:10Z
+custom:
+    Issue: INFRA-7328

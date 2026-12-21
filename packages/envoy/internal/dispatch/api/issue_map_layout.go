@@ -120,7 +120,7 @@ type issueMapPlace struct {
 //
 // The drawn cards are root's children and grandchildren. A child with children heads a
 // lane of its children. The children that have none are the first lane, which has no head and
-// is left out when it holds no card. Each card counts its own subtree, as issueChildrenStatement
+// is left out when it holds no card. Each card counts its own visible subtree, as the child read
 // counts a child.
 //
 // Each issue maps to the drawn card at or above it, and a link gives an arrow from its target's
@@ -246,7 +246,7 @@ func placeIssueMapNodes(root string, nodes []issueMapNode) (map[string]issueMapP
 	return places, reached
 }
 
-// countIssueMapNode counts node in card's subtree as issueChildrenStatement's rollup does: one
+// countIssueMapNode counts node in card's subtree as the child read's rollup does: one
 // more issue, one more done issue when its status is done, and the newest updated_at.
 func countIssueMapNode(card *issueMapCard, node issueMapNode) {
 	card.SubtreeTotal++

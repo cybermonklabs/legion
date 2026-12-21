@@ -637,7 +637,7 @@ type linkRow struct {
 // VisibleEnd, resolveNodes). Both statements bind unhiddenKind for every single-kind visibility
 // test: the issue's own content, link target blocks and their asks, and source blocks from other
 // issues. It reads the store's rows of the nodes a predicate may refuse.
-func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+func Closure(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
 	out, err := readLinkRows(ctx, tagged, linksOutQuery(), args)
@@ -661,9 +661,9 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	if err != nil {
 		return References{}, err
 	}
-	if viewer := who.Viewer; viewer != nil && !viewer.All {
+	if !viewer.All {
 		for address, node := range nodes {
-			if node.Project != "" && !slices.Contains(viewer.Sees, node.Project) {
+			if (node.Project == "" && !viewer.Open) || (node.Project != "" && !slices.Contains(viewer.Sees, node.Project)) {
 				delete(nodes, address)
 			}
 		}

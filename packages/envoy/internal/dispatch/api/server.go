@@ -1453,6 +1453,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
 	}
+	if route.Method == http.MethodGet && route.Pattern == "/api/v2/projects/{key}/issues" {
+		handler = s.withinSeenProjectIssueList(handler)
+	}
 	if len(route.OAuthScopes) > 0 {
 		// Ahead of the keyed layer and the project and session checks, so the row's own
 		// scopes are the first thing a request is held to once the limited-token gate outside it
