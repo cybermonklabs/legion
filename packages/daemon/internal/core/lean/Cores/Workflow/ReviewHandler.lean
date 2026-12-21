@@ -342,8 +342,8 @@ the task's own place outside a join, which plan validation refuses; the copy's `
 `attestedInputs`). Where it does not, the report of the step's agent alone decides the step (INFRA-3570 spec v135, "A
 review round"; LEGION's rulings of 2026-12-20 12:06Z, and 18:41Z for an attester, whose work is its inputs), as the
 core's `githubDecides` reads it. -/
-def engineGithubDecides (_s : State) (t : Task) : Bool :=
-  !onMain t
+def engineGithubDecides (s : State) (t : Task) : Bool :=
+  !onMain t && !engineFailureOnMain s (attestedInputs s t t.«at»)
 
 /-- The engine's `rejectionReturnsWork` (`attestation.go:611-650`): a rejection whose failure is not main's is applied;
 one whose failure is main's is not, and the reviewer is told once, under the processed mark
