@@ -41,3 +41,11 @@ type Ledger struct{}
 func (l *Ledger) Commit() error { return nil }
 
 func Settle() error { return (&Service{}).settleRoomWithin() }
+
+// restoreDecidedWording restores one ask's wording in a transaction of its own.
+func (s *Service) restoreDecidedWording() error {
+	if err := lockCopies(); err != nil {
+		return err
+	}
+	return markSettlementPending()
+}

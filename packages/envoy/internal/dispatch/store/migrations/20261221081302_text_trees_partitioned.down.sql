@@ -47,22 +47,23 @@
 -- build runs nothing, and this build refuses to start instead (store.CheckTextTreesPartitioned),
 -- which prints the command below.
 --
--- When a build that holds the three migrations is the deployment's target - its boot refuses after
--- a revert, or after a rollback by hand that ran some of these files - run the three down files in
--- that order and then the delete of the three versions, in one transaction, from this directory,
--- naming the database's URL after -d (libpq does not read a URL from PGDATABASE), so that build's
--- next boot partitions text_trees again. Each file changes nothing the ones before it took back, so
--- this serves whichever of them already ran; it is the command store.CheckTextTreesPartitioned
--- prints (store.TextTreesRecoveryCommand). psql 18 runs every -c and -f in order in one
+-- When a build that holds the three migrations is the deployment's target - its boot or its migrate
+-- step refuses after a revert, or after a rollback by hand that ran some of these files - run the
+-- three down files in that order and then the delete of the three versions, in one transaction,
+-- from this directory, naming the database's URL after -d (libpq does not read a URL from
+-- PGDATABASE), so that build's next migrations (envoy-dispatch migrate, or a step-off boot)
+-- partition text_trees again. Each file changes nothing the ones before it took back, so this
+-- serves whichever of them already ran; it is the command store.CheckTextTreesPartitioned prints
+-- (store.TextTreesRecoveryCommand). psql 18 runs every -c and -f in order in one
 -- transaction under -1, and with ON_ERROR_STOP=1 rolls back all of it on an error; the first -c
 -- bounds each lock wait at 5 s, as pgmigrate's own lock_timeout does when a revert runs the
 -- rollback as a forward migration:
 --   psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221081302_text_trees_partitioned.down.sql -f 20261221081301_text_trees_legacy_validate.down.sql -f 20261221081300_text_trees_legacy_check.down.sql -c "delete from public.schema_migrations where version in (20261221081300, 20261221081301, 20261221081302);"
 -- The command, with its delete, is only for when this build is the deployment's target, which is
--- when its boot refuses and prints it; pods of the revert may still serve while it rolls out. Never
--- run it while a revert build is the target: the revert keeps the three up files, so after the
--- delete the revert build's next boot runs them again and partitions text_trees under a build that
--- cannot make a partition for a new version.
+-- when its boot or its migrate step refuses and prints it; pods of the revert may still serve while
+-- it rolls out. Never run it while a revert build is the target: the revert keeps the three up
+-- files, so after the delete the revert build's next migrations run them again and partition
+-- text_trees under a build that cannot make a partition for a new version.
 -- Once this build has partitioned the table again, a later redeploy of the revert runs the three
 -- down files in that order without the delete: by hand, the command above without its last -c, or
 -- as a forward migration of the revert under a new version, since the revert's own migration is

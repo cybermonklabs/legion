@@ -18,9 +18,9 @@ func TestABucketNameIsMeasuredInCharacters(t *testing.T) {
 		{name: "2 accented letters", bucket: strings.Repeat("é", 2), want: "it must be 3 to 63 characters long"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			err := validGCSBucket(row.bucket)
+			err := CheckGCSBucket(row.bucket)
 			if err == nil || !strings.Contains(err.Error(), row.want) {
-				t.Fatalf("validGCSBucket of %d characters (%d bytes) = %v, want it to say %q",
+				t.Fatalf("CheckGCSBucket of %d characters (%d bytes) = %v, want it to say %q",
 					len([]rune(row.bucket)), len(row.bucket), err, row.want)
 			}
 		})

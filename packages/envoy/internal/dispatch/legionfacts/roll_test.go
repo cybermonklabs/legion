@@ -294,7 +294,7 @@ func register(t *testing.T, c *consumer, commit string) func() {
 	t.Helper()
 	registration, err := processes.Register(t.Context(), c.database.Pool, processes.Instance{
 		Commit: commit, SigningKeys: []string{"legionfacts-roll-test-key"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register the process of build %q: %v", c.deps.Build, err)
 	}
