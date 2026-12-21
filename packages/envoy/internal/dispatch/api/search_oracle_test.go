@@ -3095,9 +3095,11 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 			}
 			// A form is a search's project and the place of its filter row in filters, and a
-			// referenceKey names main's answer a statement's subtests of a form are held to. Each is
-			// read by the first subtest that needs it, with its own t, so a run that selects one
-			// subtest still reads what it needs and a failed read fails that subtest.
+			// referenceKey names main's answer a statement's subtests of a form are held to. A form's
+			// candidates are read by the first subtest that needs them, and a meaning answer with every
+			// meaning answer of its kept set by the first subtest that needs any of them, each with that
+			// subtest's t, so a run that selects one subtest still reads what it needs and a failed read
+			// fails the subtest that made it.
 			type form struct {
 				project string
 				filter  int
