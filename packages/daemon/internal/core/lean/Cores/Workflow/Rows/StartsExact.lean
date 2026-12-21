@@ -625,14 +625,17 @@ theorem opensAfter_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : Retro
 
 theorem opensAfter_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     (h : OpensAfter st.effects) : OpensAfter (holdsStart st t mb c ended).2.effects := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensAfter_holdRetro _ _ _ _ _ h
-    | exact opensAfter_awaitChildren _ _ _ _ _ _ h
-    | exact opensAfter_awaitChildren _ _ _ _ _ _ (opensAfter_tellEnded _ _ h)
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split <;> exact h
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact opensAfter_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact opensAfter_holdRetro st (taskIndex st.s.tasks t.id).1 t _ ended h
+    · exact opensAfter_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+        (opensAfter_tellEnded st ended h)
 
 theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

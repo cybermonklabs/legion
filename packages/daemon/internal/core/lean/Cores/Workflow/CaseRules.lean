@@ -1100,7 +1100,9 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
   simp only [Id.run]
   by_cases ht : terminalChildWait s t = true
   case pos =>
-    simp [ht, Id.run_pure, beq_iff_eq, and_assoc, Bool.eq_iff_iff]
+    simp only [ht, ↓reduceIte, Id.run_pure]
+    rw [Bool.eq_iff_iff]
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, and_assoc]
   simp only [ht, ↓reduceIte, Id.run_pure]
   by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
   · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
