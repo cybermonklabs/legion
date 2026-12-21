@@ -24,6 +24,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
+// ---- WB-5 (amended): a B-created replay of a session's reply in a direct thread ----
+
+// wtobDirectReplyReplay is whether want, the audience a B-created replay's fixture gives as the
+// first write stored it, is the one list v3 admits on a replay of a session's reply in a direct
+// thread: exactly the person-inbox item WB-1's read (2) predicts from the case's direct root
+// (wtobRootAuthor), beside the first write's event ids. B names the stored write's recipients again
+// on the replay, so its read (2) names that person too.
+func wtobDirectReplyReplay(c *identifierWToBCase, want expectedWriteRecipients) bool {
+	person := wtobRootAuthor(c.Fixture.DirectRoot)
+	return person != "" && want.Known && len(want.EventIDs) > 0 && len(want.Items) == 1 && wtobPersonItem(want.Items[0]) && want.Items[0].ID == person
+}
+
 // ---- WB-9d: the agreements read answers where W had no route ----
 
 var wtobWB9dPatterns = []string{"/api/v1/me/agreements"}

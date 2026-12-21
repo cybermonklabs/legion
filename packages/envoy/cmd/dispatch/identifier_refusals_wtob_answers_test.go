@@ -741,13 +741,20 @@ func wtobDirectThreadEvent(ev wtobEvent) bool {
 }
 
 // wtobDirectRootPerson is read (2) of ev from the direct message the case sent
-// (identifierWToBFixture.DirectRoot), "" where it names none. Since 03c2c5a9f2 (#11330), B names
-// the root's author for a reply in its thread by any session, where the root targets a session,
-// unless the root's body starts with '/' or '!' and a delivery of it was accepted as a user turn
-// (myAgentRootFilter, api/replies_agent.go:118-131 at 58d974a3).
+// (identifierWToBFixture.DirectRoot), "" where it names none.
 func wtobDirectRootPerson(c *identifierWToBCase, ev wtobEvent) string {
-	root := c.Fixture.DirectRoot
-	if root == nil || !wtobDirectThreadEvent(ev) || !strings.HasPrefix(root.Target, "session:") {
+	if !wtobDirectThreadEvent(ev) {
+		return ""
+	}
+	return wtobRootAuthor(c.Fixture.DirectRoot)
+}
+
+// wtobRootAuthor is the login read (2) names for a session's reply in root's thread, "" where it
+// names none. Since 03c2c5a9f2 (#11330), B names the root's author for a reply by any session,
+// where the root targets a session, unless the root's body starts with '/' or '!' and a delivery
+// of it was accepted as a user turn (myAgentRootFilter, api/replies_agent.go:118-131 at 58d974a3).
+func wtobRootAuthor(root *identifierWToBDirectRoot) string {
+	if root == nil || !strings.HasPrefix(root.Target, "session:") {
 		return ""
 	}
 	if root.TakenAsTurn && (strings.HasPrefix(root.Body, "/") || strings.HasPrefix(root.Body, "!")) {
@@ -2018,7 +2025,11 @@ func wtobWB5Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobUnchangedRouting(c.Fixture) {
 		return nil
 	}
-	pattern, err := wtobContractPattern(c, want, wtobV1Patterns)
+	admits := wtobV1Patterns
+	if wtobDirectReplyReplay(c, want) {
+		admits |= wtobPersonPattern
+	}
+	pattern, err := wtobContractPattern(c, want, admits)
 	if err != nil {
 		return fmt.Errorf("WB-5: %w", err)
 	}

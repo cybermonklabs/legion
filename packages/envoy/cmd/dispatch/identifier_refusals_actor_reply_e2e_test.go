@@ -233,7 +233,7 @@ func actorCompareStep(mode identifierComparisonMode, caseID string, lo, ro actor
 func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro actorReplyObs, built identifierBuiltRequest, loneCR []string, binder *identifierIDBinder, effects identifierEffectConfig) identifierComparisonResult {
 	request := identifierRefusalBuildWToBRequest(ro.req, ro.observed.Sent, loneCR)
 	request.Replay, request.KeyOrigin = wtobReplayBCreated, wtobReplayBCreated
-	c := &identifierWToBCase{CaseID: caseID, Request: request}
+	c := &identifierWToBCase{CaseID: caseID, Request: request, Fixture: identifierWToBFixture{DirectRoot: ro.root}}
 	audience, err := actorStoredAudience(*ro.repeats)
 	if err == nil {
 		c.Fixture.Recipients = &audience

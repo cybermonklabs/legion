@@ -26,6 +26,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-1-amendment", wtobV3TestWB1)
 	t.Run("WB-1-direct-reply", wtobV3TestWB1DirectReply)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
+	t.Run("WB-5-direct-reply-replay", wtobV3TestWB5DirectReplyReplay)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
 	t.Run("WB-10a-amendment", wtobV3TestWB10a)
@@ -108,6 +109,60 @@ func wtobV3TestWB1DirectReply(t *testing.T) {
 		{"no-root-in-the-case", build(persons(ada), answered(""), nil), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 	})
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+}
+
+// wtobV3TestWB5DirectReplyReplay holds WB-5's amendment to the replay of the successor branch's
+// first reply of reply-controls/reply-message-v1 as the focused run at 6fe5f3cb recorded it (run
+// 20261221T162106Z-6fe5f3cb99e7-41b0, B 58d974a3): B answers the replay of the key it created with
+// ada, whom the first write's stored audience names under WB-1's read (2), beside the first write's
+// event id. The audience is the fixture's, from the first write's stored rows and the case's direct
+// root, never from the replay's own answer.
+func wtobV3TestWB5DirectReplyReplay(t *testing.T) {
+	const ada = "ada@example.test"
+	replay := wtobTestKeyed(http.MethodPost, "/api/v1/messages/{id}/reply", "/api/v1/messages/m-1/reply", "k-1").with(func(r *wtobTestRequest) {
+		r.replay = wtobReplayBCreated
+	})
+	fresh := wtobTestKeyed(http.MethodPost, "/api/v1/messages/{id}/reply", "/api/v1/messages/m-1/reply", "k-1")
+	w := wtobTestAnswer(0, 201, `{"id":"m-2"}`+"\n", wtobTestHeaders("Idempotency-Replayed", wtobReplayedLine))
+	b := func(recipients string) identifierObservedAnswer {
+		a := wtobTestAnswer(1, 201, `{"id":"m-2","write_recipients":`+recipients+`}`+"\n", wtobTestHeaders("Idempotency-Replayed", wtobReplayedLine))
+		a.RequestEffects = wtobTestDelta(1, nil, nil)
+		return a
+	}
+	value := func(ids string, logins ...string) string {
+		items := make([]string, len(logins))
+		for i, login := range logins {
+			items[i] = `{"kind":"person","id":"` + login + `","state":"inbox"}`
+		}
+		return `{"known":true,"items":[` + strings.Join(items, ",") + `],"event_ids":` + ids + `}`
+	}
+	stored := func(login string) *expectedWriteRecipients {
+		return &expectedWriteRecipients{Known: true, EventIDs: []int64{25}, Items: []expectedRecipientItem{{Kind: "person", ID: login, State: "inbox"}}}
+	}
+	root := func(edit func(*identifierWToBDirectRoot)) *identifierWToBDirectRoot {
+		r := identifierWToBDirectRoot{Author: ada, Target: "session:ar1-rp1-successor-old", Body: "Reply branch direct message."}
+		if edit != nil {
+			edit(&r)
+		}
+		return &r
+	}
+	build := func(r wtobTestRequest, recipients string, audience *expectedWriteRecipients, root *identifierWToBDirectRoot) identifierWToBCase {
+		return wtobTestCase(r, w, b(recipients), identifierWToBFixture{Recipients: audience, DirectRoot: root})
+	}
+	recorded := build(replay, value("[25]", ada), stored(ada), root(nil))
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-recorded-replay", recorded, wtobShapeObject, wtobWB5Answer, wtobTestPasses},
+		{"the-person-absent", build(replay, value("[25]"), stored(ada), root(nil)), wtobShapeObject, wtobWB5Answer, wtobTestFails},
+		{"the-person-named-for-a-slash-command-taken-as-a-turn", build(replay, value("[25]", ada), stored(ada), root(func(r *identifierWToBDirectRoot) { r.Body, r.TakenAsTurn = "/compact", true })), wtobShapeObject, wtobWB5Answer, wtobTestRefused},
+		{"the-person-named-for-a-bang-command-taken-as-a-turn", build(replay, value("[25]", ada), stored(ada), root(func(r *identifierWToBDirectRoot) { r.Body, r.TakenAsTurn = "!stop", true })), wtobShapeObject, wtobWB5Answer, wtobTestRefused},
+		{"another-login-in-the-answer", build(replay, value("[25]", "bob@example.test"), stored(ada), root(nil)), wtobShapeObject, wtobWB5Answer, wtobTestFails},
+		{"another-login-in-the-stored-audience", build(replay, value("[25]", "bob@example.test"), stored("bob@example.test"), root(nil)), wtobShapeObject, wtobWB5Answer, wtobTestRefused},
+		{"event-ids-other-than-the-first-write's", build(replay, value("[26]", ada), stored(ada), root(nil)), wtobShapeObject, wtobWB5Answer, wtobTestFails},
+		{"no-root-in-the-case", build(replay, value("[25]", ada), stored(ada), nil), wtobShapeObject, wtobWB5Answer, wtobTestRefused},
+		{"a-fresh-key", build(fresh, value("[25]", ada), stored(ada), root(nil)), wtobShapeObject, wtobWB5Answer, wtobTestNoRule},
+	})
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB5Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 }
 
