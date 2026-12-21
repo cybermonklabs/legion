@@ -22,6 +22,7 @@ go_analysis_test(
         "//packages/envoy/internal/contracts:go_files",  # keep
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/asof:go_files",  # keep
+        "//packages/envoy/internal/dispatch/displaymodel:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:go_files",  # keep
         "//packages/envoy/internal/dispatch/model:go_files",  # keep
         "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
