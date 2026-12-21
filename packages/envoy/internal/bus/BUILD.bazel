@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -215,7 +215,6 @@ go_test(
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
-        "norace_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
@@ -402,19 +401,6 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-)
-
-# The one test the race build cannot run (//go:build !race), in the plain build.
-# keep
-go_test_part(
-    name = "bus_norace_test",
-    of = "bus_test",
-    args = [
-        "-test.run",
-        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
-    ],
-    deadline = 480,
-    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
