@@ -74,6 +74,26 @@ func (s *Store) StartReader(t testing.TB) {
 // control that runs a reader configured otherwise.
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 	t.Helper()
+	s.startReader(t, config, s.reader.clickHouseNative)
+}
+
+// StartReaderAt is StartReader with the reader pointed at the store's server name alone, by the
+// name that server answers to alone, in place of the one every server answers to: a control's
+// reader, which the other server's being up does not help.
+func (s *Store) StartReaderAt(t testing.TB, name string) {
+	t.Helper()
+	server := s.server(t, name)
+	address := server.Native
+	if s.reader.store != "" {
+		address = net.JoinHostPort(server.Name, "9000")
+	}
+	s.startReader(t, telemetry.ReaderConfig, address)
+}
+
+// startReader starts the store's reader on config, inserting through the ClickHouse native
+// address clickHouse as the reader reaches it.
+func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
+	t.Helper()
 	if s.running != nil {
 		t.Fatal("start the store's reader: it already runs")
 	}
@@ -96,9 +116,9 @@ func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader = s.startReaderProcess(t, path, log)
+		reader = s.startReaderProcess(t, path, clickHouse, log)
 	} else {
-		reader = s.startReaderContainer(t, path)
+		reader = s.startReaderContainer(t, path, clickHouse)
 	}
 	s.running = reader
 	t.Cleanup(func() {
@@ -143,30 +163,32 @@ func (s *Store) ReaderLog(t testing.TB) string {
 	return string(text)
 }
 
-// readerEnv is the reader's environment, its HTTP server at address.
-func (s *Store) readerEnv(t testing.TB, address string) map[string]string {
+// readerEnv is the reader's environment, its HTTP server at address and ClickHouse's native
+// interface at clickHouse.
+func (s *Store) readerEnv(t testing.TB, address, clickHouse string) map[string]string {
 	t.Helper()
-	if s.reader.natsURL == "" || s.reader.clickHouseNative == "" {
-		t.Fatalf("start the store's reader: it needs the NATS servers (%q) and ClickHouse's native interface (%q) as it reaches them; a store given running servers takes them from Options.NATSURL and Options.ClickHouseNative", s.reader.natsURL, s.reader.clickHouseNative)
+	if s.reader.natsURL == "" || clickHouse == "" {
+		t.Fatalf("start the store's reader: it needs the NATS servers (%q) and ClickHouse's native interface (%q) as it reaches them; a store given running servers takes them from Options.NATSURL and Options.ClickHouseNative", s.reader.natsURL, clickHouse)
 	}
 	return map[string]string{
 		"LEGION_READER_NATS_URLS":           s.reader.natsURL,
 		"LEGION_READER_NATS_USER":           readerNATSUser,
 		"LEGION_READER_NATS_PASSWORD":       readerNATSPassword,
-		"LEGION_READER_CLICKHOUSE_ADDRESS":  s.reader.clickHouseNative,
+		"LEGION_READER_CLICKHOUSE_ADDRESS":  clickHouse,
 		"LEGION_READER_CLICKHOUSE_USER":     Connect.User,
 		"LEGION_READER_CLICKHOUSE_PASSWORD": Connect.Password,
 		"LEGION_READER_HTTP_ADDRESS":        address,
 	}
 }
 
-// startReaderProcess runs the reader binary on config, its output appended to log.
-func (s *Store) startReaderProcess(t testing.TB, config string, log *os.File) *runningReader {
+// startReaderProcess runs the reader binary on config, inserting through clickHouse, its output
+// appended to log.
+func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log *os.File) *runningReader {
 	t.Helper()
 	address := freeAddress(t)
 	command := exec.Command(s.reader.binary, "run", config)
 	command.Env = os.Environ()
-	for name, value := range s.readerEnv(t, address) {
+	for name, value := range s.readerEnv(t, address, clickHouse) {
 		command.Env = append(command.Env, name+"="+value)
 	}
 	command.Stdout, command.Stderr = log, log
@@ -204,11 +226,11 @@ func (s *Store) startReaderProcess(t testing.TB, config string, log *os.File) *r
 	return &runningReader{stop: stop, kill: kill}
 }
 
-// startReaderContainer has the store image helper run the reader image on config, its output
-// appended to the store's reader log: on the store's network, where it reaches the servers by
-// their aliases and serves at 0.0.0.0:4195, or, for a store given running servers, on the host's,
-// at an address of its own.
-func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader {
+// startReaderContainer has the store image helper run the reader image on config, inserting
+// through clickHouse, its output appended to the store's reader log: on the store's network,
+// where it reaches the servers by their aliases and serves at 0.0.0.0:4195, or, for a store given
+// running servers, on the host's, at an address of its own.
+func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *runningReader {
 	t.Helper()
 	address := "0.0.0.0:4195"
 	if s.reader.store == "" {
@@ -216,7 +238,7 @@ func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader
 	}
 	image := cmp.Or(s.reader.image, "the store image helper's reader image")
 	started := startContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: s.reader.store, ReaderImage: s.reader.image,
-		ReaderConfig: config, Env: s.readerEnv(t, address), Log: s.reader.log}, "the reader's container from "+image)
+		ReaderConfig: config, Env: s.readerEnv(t, address, clickHouse), Log: s.reader.log}, "the reader's container from "+image)
 	stop := func(t testing.TB) {
 		t.Helper()
 		stopContainers(t, started.ID, "the reader's container")

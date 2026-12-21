@@ -69,9 +69,11 @@
 #     reader inserts into is killed and started again and the reader's process is killed and
 #     started anew, 100 with that server stopped, read from the other within 60 seconds, and 50
 #     with both stopped for 5 minutes, each message in events.bus and each event one row;
-#   - TestNoLossControls, its two controls of the reader: at quorum 2 with one replica stopped it
-#     is refused with TOO_FEW_LIVE_REPLICAS and stores none; with a fallback to the drop output and
-#     both servers stopped it acknowledges what it never stored, and the check fails on it;
+#   - TestNoLossControls, its controls of the reader: pointed at a stopped replica alone, it stores
+#     nothing within the 60 seconds, so the check of one replica down fails; at quorum 2 with one
+#     replica stopped it is refused with TOO_FEW_LIVE_REPLICAS and stores none; with a fallback to
+#     the drop output and both servers stopped it acknowledges what it never stored, and the check
+#     fails on it;
 #   - TestNoLossCICases, k-no-loss's CI cases: a GitHub redelivery after the CI stream's duplicate
 #     window, a fan-out copy on a second subject and a second App's delivery of one job are one
 #     row of events.ci_jobs on each server.

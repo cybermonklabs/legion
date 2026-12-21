@@ -314,22 +314,37 @@ func TestNoLoss(t *testing.T) {
 	}
 }
 
-// k-no-loss's two other negative controls, on a store of its own:
+// k-no-loss's other negative controls, on a store of its own:
 //
-//   - with one replica stopped, a reader inserting at quorum 2 is refused with
-//     TOO_FEW_LIVE_REPLICAS and stores none of 100 messages; the shipped reader, started in its
-//     place, stores them all, so the refusal lost none;
+//   - with one replica stopped and the reader pointed at that replica alone (by the name it alone
+//     answers to, in place of the one both answer to), the check k-no-loss makes of its second
+//     batch fails: the other replica holds none of 100 messages 60 seconds after their publish;
+//   - with that replica still stopped, a reader inserting at quorum 2 is refused with
+//     TOO_FEW_LIVE_REPLICAS and stores none of 100 messages;
+//   - the shipped reader, started in their place, stores both batches on the other replica, so
+//     neither control lost a message;
 //   - with both servers stopped, a reader whose sql_insert output falls back to Redpanda Connect's
 //     drop output acknowledges 50 messages without storing them, and once both servers are back the
 //     check k-no-loss makes of its last batch fails on it: events.bus lacks each of the 50.
 func TestNoLossControls(t *testing.T) {
 	store := twoReplicaStore(t)
 	servers := store.Servers()
-
-	refused := newBatch("control quorum 2", oneDownBatch)
 	down, up := servers[1], servers[0]
 	store.StopReader(t)
 	store.StopServer(t, down)
+
+	alone := newBatch("control reader at the stopped replica alone", oneDownBatch)
+	store.StartReaderAt(t, down)
+	alone.publishAll(t, store)
+	testwait.Span(t, oneDownBound, "the control waits out k-no-loss's 60-second bound, which nothing the store does marks")
+	if counts := alone.counts(t, store, up); counts.whole(alone.n) || counts.held != 0 {
+		t.Errorf("control: with %s stopped and the reader pointed at it alone, %s holds %s after %s; want none, so the check of one replica down fails", down, up, counts, oneDownBound)
+	} else {
+		t.Logf("control: with %s stopped and the reader pointed at it alone, %s holds %s %s after the publish, so the check of one replica down fails on it", down, up, counts, oneDownBound)
+	}
+	store.KillReader(t)
+
+	refused := newBatch("control quorum 2", oneDownBatch)
 	store.StartReaderOn(t, quorumReaderConfig(t, 2))
 	began := time.Now()
 	refused.publishAll(t, store)
@@ -343,9 +358,12 @@ func TestNoLossControls(t *testing.T) {
 		t.Logf("control: with %s stopped, the reader at quorum 2 logged TOO_FEW_LIVE_REPLICAS %d times in %s and %s holds none of the %d messages", down, logged, time.Since(began).Round(time.Millisecond), up, refused.n)
 	}
 	store.KillReader(t)
+
 	store.StartReader(t)
-	took, counts := refused.awaitWhole(t, store, up, time.Now(), catchUpBound)
-	t.Logf("control: the shipped reader, started in its place, stored them on %s within %s: %s", up, took.Round(time.Millisecond), counts)
+	for _, batch := range []noLossBatch{alone, refused} {
+		took, counts := batch.awaitWhole(t, store, up, time.Now(), catchUpBound)
+		t.Logf("control: the shipped reader, started in their place, stored %s on %s within %s: %s", batch.name, up, took.Round(time.Millisecond), counts)
+	}
 	store.StartServer(t, down)
 	store.Settle(t)
 
