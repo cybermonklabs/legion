@@ -428,6 +428,10 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		}
 		pulls = next
 	}
+	return s.enqueueAttestationPublications(ctx, tx, a, due, pulls)
+}
+
+func (s *Postgres) enqueueAttestationPublications(ctx context.Context, tx pgx.Tx, a Attestation, due time.Time, pulls []AttestationPull) (int, error) {
 	payload := AttestationRecord{
 		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Step: a.Step, Entry: a.Entry,
 		TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
@@ -578,6 +582,14 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 	return nil
 }
 
+// Both boot replay and rename leave a key alone if its batch is still queued.
+const noQueuedAttestationBatchSQL = `not exists (select 1 from outbox o
+	where o.kind = '` + string(OutboxKindAttestationRecord) + `' and o.issue = a.issue
+		and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
+		and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position
+		and coalesce(o.payload->>'task_block_id', '') = a.task_block_id
+		and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id)`
+
 // QueueOpenAttestations sends the current verdicts of open issues without rerunning their steps.
 // A verdict can be present locally without a Dispatch write, for example after a rollback. Skip
 // keys with a pending batch, which the outbox already orders before later writes of that key.
@@ -588,12 +600,8 @@ func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project
 			a.source_head, a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation`+currentAttestationTasks+`
 		where i.project = $1 and i.phase <> 'done'
-			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = a.issue
-				and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
-				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position
-				and coalesce(o.payload->>'task_block_id', '') = a.task_block_id
-				and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id)
-		order by a.issue, a.generation, a.task, a.attester, a.position`, project, string(OutboxKindAttestationRecord))
+			and `+noQueuedAttestationBatchSQL+`
+		order by a.issue, a.generation, a.task, a.attester, a.position`, project)
 	if err != nil {
 		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -318,32 +319,77 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 }
 
 // renamePullReferences changes only pull requests found on the destination under this issue.
-// A zero number selects all of them. Attestation records use lowercase repositories on the wire.
+// A zero number selects all of them. Pending writes move with the pull request. When no batch
+// is pending, publish the current verdict under each changed key in the same transaction.
 func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (int, error) {
 	const pr = `lower(s.pr_repo) = lower($2) and s.pr_number in (select number from moved)`
 	const given = `lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
 	launch := hasMovedAttestationPullSQL("s.attestation_pulls")
-	saved := hasMovedAttestationPullSQL("a.publication_pulls")
-	tag, err := tx.Exec(ctx, `with moved as (
+	const moved = `with moved as (
 		select number from pull_requests where issue = $1 and lower(repo) = lower($3) and ($4::integer = 0 or number = $4)
-	), runs as (
+	)`
+	rows, err := tx.Query(ctx, moved+`, runs as (
 		update step_starts s set
 			pr_repo = case when `+pr+` then $3 else s.pr_repo end,
 			given_pull_repo = case when `+given+` then $3 else s.given_pull_repo end,
 			attestation_pulls = case when `+launch+` then `+renamedAttestationPullsSQL("s.attestation_pulls")+` else s.attestation_pulls end
 		where s.issue = $1 and ((`+pr+`) or (`+given+`) or `+launch+`)
+	), affected as materialized (
+		select a.issue, a.generation, a.task, a.attester, a.position, a.task_block_id, a.attester_block_id,
+			array(select (pull->>'pull_request')::integer from jsonb_array_elements(a.publication_pulls) as refs(pull)
+				where `+movedAttestationPull+`) as numbers
+		from task_attestations a where a.issue = $1 and lower($2) <> lower($3)
 	), publications as (
 		update task_attestations a set publication_pulls = `+renamedAttestationPullsSQL("a.publication_pulls")+`
-		where a.issue = $1 and `+saved+`
+		from affected b where cardinality(b.numbers) > 0
+			and (a.issue, a.generation, a.task, a.attester, a.position, a.task_block_id, a.attester_block_id) =
+				(b.issue, b.generation, b.task, b.attester, b.position, b.task_block_id, b.attester_block_id)
+		returning a.*, b.numbers
 	)
+	select a.generation, now(), a.task, a.attester, a.position, a.entry, a.attempt, a.source_head,
+		a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id,
+		(select jsonb_agg(pull order by ord) from jsonb_array_elements(a.publication_pulls) with ordinality as refs(pull, ord)
+			where pull->>'repo' = lower($3) and (pull->>'pull_request')::integer = any(a.numbers))
+	from publications a `+currentAttestationTasks+`
+	where `+noQueuedAttestationBatchSQL+`
+	order by a.generation, a.task, a.attester, a.position`, issue, from, to, number)
+	if err != nil {
+		return 0, fmt.Errorf("write %s over %s on the saved pull request references of %s: %w", to, from, issue, err)
+	}
+	type publication struct {
+		attestation Attestation
+		at          time.Time
+		pulls       []AttestationPull
+	}
+	batches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (publication, error) {
+		p := publication{attestation: Attestation{Issue: issue}}
+		var generation int64
+		fields := [15]any{&generation, &p.at}
+		err := row.Scan(append(p.attestation.appendScanFields(fields[:2]), &p.pulls)...)
+		p.attestation.Generation = uint64(generation)
+		return p, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the attestations renamed from %s to %s on %s: %w", from, to, issue, err)
+	}
+	tag, err := tx.Exec(ctx, moved+`
 	update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb(lower($3)))
 	where issue = $1 and kind = $5 and lower(payload->>'repo') = lower($2)
 		and (payload->>'pull_request')::integer in (select number from moved)`,
 		issue, from, to, number, string(OutboxKindAttestationRecord))
 	if err != nil {
-		return 0, fmt.Errorf("write %s over %s on the saved pull request references of %s: %w", to, from, issue, err)
+		return 0, fmt.Errorf("write %s over %s on the queued attestations of %s: %w", to, from, issue, err)
 	}
-	return int(tag.RowsAffected()), nil
+	queued := int(tag.RowsAffected())
+	records := NewStore()
+	for _, batch := range batches {
+		n, err := records.enqueueAttestationPublications(ctx, tx, batch.attestation, batch.at, batch.pulls)
+		if err != nil {
+			return 0, err
+		}
+		queued += n
+	}
+	return queued, nil
 }
 
 const movedAttestationPull = `lower(pull->>'repo') = lower($2) and (pull->>'pull_request')::integer in (select number from moved)`

@@ -472,6 +472,56 @@ func TestAttestationPullNamesFollowARepositoryRenameOrPullRequestMove(t *testing
 	}
 }
 
+func TestRenamingAPullRepublishesDeliveredAttestationsWithoutABoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, verdict string
+		move          bool
+	}{
+		{name: "rename after pass", verdict: "pass"},
+		{name: "rename after read", verdict: "read"},
+		{name: "rename after fail", verdict: "fail"},
+		{name: "move after fail", verdict: "fail", move: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const from, to = "acme/widgets", "Acme/Renamed"
+			x := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+			carried := AttestationPull{Repo: from, Number: 42, Head: "previous-read"}
+			unchanged := AttestationPull{Repo: strings.ToLower(to), Number: 43, Head: "read-y"}
+			withAttestationPublications(t, func(f *attestationPublicationFixture) {
+				ctx := t.Context()
+				for _, pull := range []AttestationPull{x, carried, unchanged} {
+					must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: pull.Repo,
+						Number: pull.Number, HeadSHA: pull.Head, State: PullRequestOpen, Branch: fmt.Sprintf("fix/pr-%d", pull.Number)}))
+				}
+				f.report("pass", carried)
+				f.checkQueued("delivery of the previous pass", "pass", carried)
+				f.report(tc.verdict, x, unchanged)
+				sent := []AttestationPull{unchanged, x}
+				if tc.verdict == "fail" {
+					sent = append(sent, carried)
+				}
+				f.checkQueued("delivery before the rename", tc.verdict, sent...)
+
+				if tc.move {
+					must(t, f.records.MovePullRequest(ctx, f.tx, from, x.Number, to))
+				} else {
+					_, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+					must(t, err)
+				}
+				x.Repo = strings.ToLower(to)
+				want := []AttestationPull{x}
+				if tc.verdict == "fail" && !tc.move {
+					carried.Repo = x.Repo
+					want = append(want, carried)
+				}
+				f.checkQueued("republish within the rename transaction", tc.verdict, want...)
+			})
+		})
+	}
+}
+
 type attestationPublicationFixture struct {
 	t        *testing.T
 	tx       pgx.Tx
