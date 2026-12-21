@@ -133,23 +133,30 @@ theorem completedRow_completed (s : State) («at» : Core.Time) (r : Report) :
   unfold completedRow ratedRow
   split <;> split <;> exact hrole
 
-/-- **M3**: the worker's report of the open run, where rule 17 takes it (`Taken`), is the core's answer from rule 17 on
-(`report_afterTaken`: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes the run's
-owe as advanced), some stepping rule 17 reaches (`report_taken`), and meets R9 read from doc.go, the settle read
-through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes is completed at the report's time, so
-not at 0 where that time is not 0. -/
+/-- **M3**: the worker's report of the open run, where rule 17 takes it as `report` reads it (`TakenRead`: a standing
+member's report read at the member's place, R25), finishes as rule 17 does (`C5Reach.report_takenRead`): some stepping
+rule 17 reaches, or, for a standing member of a group of joined steps, that reading under the group's take and then the
+group's take (`FinishesRead`). For a report of no member, the answer is the core's from rule 17 on
+(`report_afterTaken`'s reading: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes
+the run's owe as advanced). The answer meets R9 read from doc.go, the settle read through `settle_moves`
+(`valid_report_advances_rule_settle`); the row it writes is completed at the report's time, so not at 0 where that
+time is not 0. -/
 theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hown : ReportOwed s t)
-    (hT : Taken s r) :
-    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
-      Finishes s «at» r (step s (NewReport «at» r)) ∧
+    (hT : C5Frames.TakenRead s r) :
+    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r)) ∧
+      C5Reach.FinishesRead s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r ∧
       (completedRow s «at» r).completed = «at» ∧ («at» ≠ 0 → (completedRow s «at» r).completed ≠ 0) ∧
       (completedRow s «at» r).role = r.role := by
   rw [step_report]
-  exact ⟨report_afterTaken hT, report_taken hT, by
+  refine ⟨fun h0 => ?_, C5Reach.report_takenRead hT, by
     have := valid_report_advances_rule_settle.at s «at» r
     rwa [ValidReportAdvancesRuleSettleAt, ValidReportAdvancesRuleWithAt, step_report] at this,
     completedRow_completed s «at» r⟩
+  have h := hT.1
+  rw [C5Frames.readState_zero h0] at h
+  rw [report_noMember h0]
+  exact reportOn_afterTaken h
 
 /-! ## M4 -/
 
@@ -506,19 +513,23 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
         rw [ht']
         exact endingOf_task _ _ _ _ _
 
-/-- **M7, the review round**: the reviewer's next report of the open run, where rule 17 takes it, is decided as M3
-decides it (`report_releases`): its round is judged again on the row it completes. `NoticeOwed` has no round case on
-#10082, whose runner drops the round effect: a review idle with its report taken is the SHARED stall
+/-- **M7, the review round**: the reviewer's next report of the open run, where rule 17 takes it as `report` reads it,
+is decided as M3 decides it (`report_releases`): its round is judged again on the row it completes. `NoticeOwed` has
+no round case on #10082, whose runner drops the round effect: a review idle with its report taken is the SHARED stall
 `Close.ReviewRoundOpen` (row "Review round"). -/
 theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hrev : phaseAt t = Reviewing)
-    (hT : Taken s r) :
-    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
-      Finishes s «at» r (step s (NewReport «at» r)) ∧
+    (hT : C5Frames.TakenRead s r) :
+    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r)) ∧
+      C5Reach.FinishesRead s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r := by
   rw [step_report]
-  exact ⟨report_afterTaken hT, report_taken hT, by
+  refine ⟨fun h0 => ?_, C5Reach.report_takenRead hT, by
     have := valid_report_advances_rule_settle.at s «at» r
     rwa [ValidReportAdvancesRuleSettleAt, ValidReportAdvancesRuleWithAt, step_report] at this⟩
+  have h := hT.1
+  rw [C5Frames.readState_zero h0] at h
+  rw [report_noMember h0]
+  exact reportOn_afterTaken h
 
 /-- **M8** and **M7**'s close held: the engine's own move takes the task out of its case: to finished (the take of the
 merge), or to a step where it runs, its start given in the same fact (the sign-off). -/
@@ -717,6 +728,30 @@ theorem startReadyJoin_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   have h := EngineWrite.joinAnswer s1 i head inputs (by rw [hget]; rfl)
   rw [hget] at h
   exact h
+
+/-- The old M3 equation is false for a standing member's report: `step` reads it at the member's place and ends with
+the group's take (`afterMemberReport`, Go's `step.go:84-94`, `group.go:147-168`), so the tester's pass at 3 is taken by
+`a`'s group, which `afterTaken`, reading the report against the task's own place, does not do. The control: the same
+report of a task in no group, where the new text reads the old one. -/
+theorem m3_member_witness :
+    (reportMember Faults.HeldGroupReport.standing Faults.HeldGroupReport.resent).2 ≠ 0 ∧
+      (step Faults.HeldGroupReport.standing (NewReport 210 Faults.HeldGroupReport.resent)).1.tasks.map (·.groupTaken) ≠
+        (report.settleStep (afterTaken Faults.HeldGroupReport.standing 210 Faults.HeldGroupReport.resent)).1.tasks.map
+          (·.groupTaken) := by
+  decide +kernel
+
+theorem m3_serial_control :
+    (reportMember C5Reach.ReportTaken.serialStanding Faults.HeldGroupReport.resent).2 = 0 ∧
+      step C5Reach.ReportTaken.serialStanding (NewReport 210 Faults.HeldGroupReport.resent) =
+        report.settleStep (afterTaken C5Reach.ReportTaken.serialStanding 210 Faults.HeldGroupReport.resent) := by
+  refine ⟨C5Reach.ReportTaken.serial_control.1, ?_⟩
+  rw [step_report, report_noMember C5Reach.ReportTaken.serial_control.1]
+  exact reportOn_afterTaken C5Reach.ReportTaken.serial_control.2
+
+/-- info: 'Workflow.Progress.m3_member_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms m3_member_witness
+/-- info: 'Workflow.Progress.m3_serial_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms m3_serial_control
 
 /--
 info: 'Workflow.Progress.owed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
