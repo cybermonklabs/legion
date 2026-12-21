@@ -10,6 +10,6 @@ body: |-
     Ended log lines add `warm_up` (the decision's largest set size or `none`) and `first=yes|no` before the final quoted executable.
     Controller lines use `warm_up=none`.
     Kernel lines use `warm_up=- first=-` because no guard decision chose those kills.
-    See docs/kubernetes.md, "The memory guard in an issue pod".
+    See docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The memory guard in an issue pod".
 custom:
     Issue: pr7598
