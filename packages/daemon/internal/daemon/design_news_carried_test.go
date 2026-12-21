@@ -132,7 +132,7 @@ func (r *newsPathRig) hello(machine *supervise.Machine) {
 	if err := machine.Handle(r.ctx, supervise.StreamHello{Claim: held.Token, Generation: held.Generation}); err != nil {
 		r.t.Fatalf("hello of %s: %v", held.Token, err)
 	}
-	machine.Wait()
+	testwait.Returns(r.t, string(held.Token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
 // sweepNews is the entry sweep's backstop for news of the approved design, as its tick runs it
@@ -233,7 +233,7 @@ func TestALateTurnOfAFirstPromptLeavesTheOpeningItsResendRenderedOwed(t *testing
 
 	conn.SetStreaming(false)
 	endTurn(r.ctx, t, reviewer, token)
-	reviewer.Wait()
+	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 	before = len(conn.Prompts())
 	r.sweepNews()
 	r.run(ofKind(record.OutboxKindDesignChanges))
@@ -308,7 +308,7 @@ func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing
 	reviewer, conn, token := r.reviewerBetweenTurns(pathRoot)
 	conn.FailPrompt(errors.New("the worker stream closed before receiving the prompt"))
 	r.queueNewsTask(pathRoot)
-	reviewer.Wait()
+	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 	if held := reviewer.Claim().Pending; held == nil || !held.Prompted || !held.ConfirmedAt.IsZero() || !held.DeliveredAt.IsZero() {
 		t.Fatalf("the reviewer holds %+v after the failed send, want an attempted task that is unconfirmed and undelivered", held)
 	}
@@ -328,7 +328,7 @@ func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing
 	if err := restored.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("the agent's own turn ends: %v", err)
 	}
-	restored.Wait()
+	testwait.Returns(t, "the restored reviewer's machine's decisions in flight to end", restored.Wait)
 	sent := r.delivered(restored)
 	if prompted := booted.Prompts(); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID ||
 		!strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
@@ -383,7 +383,7 @@ func TestARestartNeverConfirmsANewsTaskWhoseAdoptionOrIdentityFailedBeforeItsPro
 			if got := r.run(startOf(pathRoot, claim.RoleTester, true)); len(got) != 1 {
 				t.Fatalf("the tester's news-only starts = %d, want the one the reconcile queued", len(got))
 			}
-			tester.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", tester.Wait)
 			if held := tester.Claim().Pending; held == nil || !held.ConfirmedAt.IsZero() {
 				t.Fatalf("the tester holds %+v after the failed send, want its news task unconfirmed", held)
 			}
@@ -407,7 +407,7 @@ func TestARestartNeverConfirmsANewsTaskWhoseAdoptionOrIdentityFailedBeforeItsPro
 			if err := restored.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 				t.Fatalf("the agent's own turn ends: %v", err)
 			}
-			restored.Wait()
+			testwait.Returns(t, "the restored tester's machine's decisions in flight to end", restored.Wait)
 			sent := r.delivered(restored)
 			if prompted := booted.Prompts(); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID ||
 				!strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
@@ -448,7 +448,7 @@ func TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBac
 		Error: "overloaded_error: Overloaded", HTTPStatus: 529}); err != nil {
 		t.Fatalf("the news task's prompt reports its provider error: %v", err)
 	}
-	reviewer.Wait()
+	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 	r.wantTold("after the provider error the fence dropped", pathRoot, record.AudienceHolder, 3, false)
 
 	r.delivered(reviewer)
@@ -541,8 +541,12 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				t.Fatalf("reviewer state after turn end = %s, want idle until the result decides the task", reviewer.Claim().State)
 			}
 			acknowledge := func() {
-				gated.release <- struct{}{}
-				reviewer.Wait()
+				select {
+				case gated.release <- struct{}{}:
+				case <-testwait.Context(t).Done():
+					t.Fatal("the reviewer's news task's send took no acknowledgement before testwait.Context ended")
+				}
+				testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 			}
 			result := func() {
 				if err := reviewer.Handle(r.ctx, supervise.StreamPromptResult{Claim: token, DeliveryID: news, AgentInvoked: true}); err != nil {
@@ -556,7 +560,7 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				acknowledge()
 				result()
 			}
-			reviewer.Wait()
+			testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 			if held := reviewer.Claim().Pending; held != nil {
 				t.Fatalf("the reviewer holds %+v after its news task's result and acknowledgement, want nothing", held)
 			}
@@ -751,7 +755,7 @@ func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(
 	if fired := clock.fireAt(due); fired != 1 {
 		t.Fatalf("timers fired at the bound of the confirmation in doubt = %d, want one", fired)
 	}
-	restored.Wait()
+	testwait.Returns(t, "the restored reviewer's machine's decisions in flight to end", restored.Wait)
 
 	r.wantTold("after the bound took back the unresulted confirmation", pathRoot, record.AudienceHolder, 3, true)
 	told := r.delivered(restored)
@@ -766,7 +770,7 @@ func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(
 	r.wantTold("after the confirmation of the task sent again under its id", pathRoot, record.AudienceHolder, 3, true)
 
 	endTurn(r.ctx, t, restored, token)
-	restored.Wait()
+	testwait.Returns(t, "the restored reviewer's machine's decisions in flight to end", restored.Wait)
 	before := len(conn.Prompts())
 	r.sweepNews()
 	r.run(ofKind(record.OutboxKindDesignChanges))

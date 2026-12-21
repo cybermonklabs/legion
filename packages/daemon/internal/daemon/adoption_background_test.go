@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var backgroundStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
@@ -153,7 +154,7 @@ func (r *backgroundRig) takeTurn(token claim.Token, m *supervise.Machine, length
 	if err := m.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		r.t.Fatalf("the end of %s's turn: %v", token, err)
 	}
-	m.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", m.Wait)
 }
 
 func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displaced bool) {
@@ -168,7 +169,7 @@ func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displa
 	if err != nil && !errors.Is(err, errRelaunchRefused) {
 		r.t.Fatalf("the runtime's report that %s's process is gone: %v", token, err)
 	}
-	m.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", m.Wait)
 }
 
 func (r *backgroundRig) restart() {
@@ -213,7 +214,7 @@ func (r *backgroundRig) deliverTesterTaskIn(branch string) {
 		Phase: phase.Testing, Generation: 1, Branch: branch}); err != nil {
 		r.t.Fatalf("deliver the tester's task: %v", err)
 	}
-	r.waiting.Wait()
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.waiting.Wait)
 }
 
 // workTaskA has the implementer's agent take the phase task of task a, in the issue's own working
@@ -226,7 +227,7 @@ func (r *backgroundRig) workTaskA(length time.Duration) {
 		Phase: phase.Implementing, Generation: 1}); err != nil {
 		r.t.Fatalf("deliver the implementer's task: %v", err)
 	}
-	r.writing.Wait()
+	testwait.Returns(r.t, "the implementer's machine's decisions in flight to end", r.writing.Wait)
 	registered, _ := r.conns.Conn(r.implementer)
 	conn, ok := registered.(*fake.Conn)
 	if !ok {
@@ -261,7 +262,7 @@ func (r *backgroundRig) takeLastPrompt(token claim.Token, m *supervise.Machine, 
 			r.t.Fatalf("handle %T for %s's turn of %q: %v", ev, token, task, err)
 		}
 	}
-	m.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", m.Wait)
 	if p := m.Claim().Pending; p != nil {
 		r.t.Fatalf("%s holds %+v after its turn of %q and its result, want it retired", token, p, task)
 	}
@@ -272,7 +273,7 @@ func (r *backgroundRig) wake() {
 	if err := r.waiting.Handle(r.ctx, supervise.IssueTurnEnded{Claim: r.tester}); err != nil {
 		r.t.Fatalf("wake %s: %v", r.tester, err)
 	}
-	r.waiting.Wait()
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.waiting.Wait)
 }
 
 func (r *backgroundRig) requireHeld(why string) {
@@ -498,7 +499,7 @@ func TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch(t *testing.
 				rig.sayReady(rig.implementer, rig.writing)
 				// Let the non-phase relaunch prompt settle before testing the report hold.
 				// A different claim's send in flight is an independent reason to hold adoption.
-				rig.writing.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end", rig.writing.Wait)
 				rig.clock.advance(time.Second)
 				if c := rig.writing.Claim(); c.State != supervise.StateReady || !c.LastReady.After(c.LastTurnStart) {
 					t.Fatalf("the relaunched implementer is %s, ready at %s after a turn that started at %s; want it ready after that turn",
@@ -612,7 +613,7 @@ func TestAJobOfAClaimWhoseWorkIsOverHoldsNoLaterPhaseTask(t *testing.T) {
 					Phase: phase.Testing, Generation: run}); err != nil {
 					t.Fatalf("deliver the tester's task of run %d: %v", run, err)
 				}
-				rig.waiting.Wait()
+				testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.waiting.Wait)
 			}
 			takeTask := func(task string) {
 				t.Helper()
@@ -643,7 +644,7 @@ func TestAJobOfAClaimWhoseWorkIsOverHoldsNoLaterPhaseTask(t *testing.T) {
 			if err := rig.writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.implementer}); err != nil {
 				t.Fatalf("the start of the implementer's own turn: %v", err)
 			}
-			rig.writing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", rig.writing.Wait)
 			adopted := rig.adoptions()
 			deliver("outbox:11", "test run 2", 2)
 			requireRunTwoHeld := func(why string) {
@@ -665,7 +666,7 @@ func TestAJobOfAClaimWhoseWorkIsOverHoldsNoLaterPhaseTask(t *testing.T) {
 			if err := rig.writing.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: rig.implementer}); err != nil {
 				t.Fatalf("the end of the implementer's own turn: %v", err)
 			}
-			rig.writing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", rig.writing.Wait)
 			jobRuns()
 			rig.wake()
 			if !tc.over {
@@ -731,7 +732,7 @@ func TestAClaimsOwnJobHoldsNoTaskOfItsOwnAndTheCopyItLeavesStillHoldsOthers(t *t
 					Phase: phase.Testing, Generation: 2, Branch: tc.branch}); err != nil {
 					t.Fatalf("deliver the tester's task of run 2: %v", err)
 				}
-				rig.waiting.Wait()
+				testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.waiting.Wait)
 			}
 
 			rig.clock.advance(time.Minute)
@@ -762,7 +763,7 @@ func TestAClaimsOwnJobHoldsNoTaskOfItsOwnAndTheCopyItLeavesStillHoldsOthers(t *t
 					Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy}); err != nil {
 					t.Fatalf("the agent's busy answer to the first send: %v", err)
 				}
-				rig.waiting.Wait()
+				testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.waiting.Wait)
 				if c := rig.waiting.Claim(); c.State != supervise.StateWorking {
 					t.Fatalf("the tester is %s after its agent answered busy, want it recorded working for that turn", c.State)
 				}
@@ -774,7 +775,7 @@ func TestAClaimsOwnJobHoldsNoTaskOfItsOwnAndTheCopyItLeavesStillHoldsOthers(t *t
 				if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.tester}); err != nil {
 					t.Fatalf("the start of the tester's own turn: %v", err)
 				}
-				rig.waiting.Wait()
+				testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.waiting.Wait)
 				deliver()
 			}
 			before := len(rig.testerConn.Prompts())
@@ -784,7 +785,7 @@ func TestAClaimsOwnJobHoldsNoTaskOfItsOwnAndTheCopyItLeavesStillHoldsOthers(t *t
 			if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: rig.tester}); err != nil {
 				t.Fatalf("the end of the tester's turn: %v", err)
 			}
-			rig.waiting.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.waiting.Wait)
 			if prompts := rig.testerConn.Prompts(); len(prompts) != before+1 || prompts[before].Message != "test run 2" {
 				t.Fatalf("the tester was prompted %+v at its turn's end while its own job ran, want its task of run 2 after the %d before it", prompts, before)
 			}
@@ -814,7 +815,7 @@ func TestAClaimsOwnJobHoldsNoTaskOfItsOwnAndTheCopyItLeavesStillHoldsOthers(t *t
 				Phase: phase.Implementing, Generation: 2}); err != nil {
 				t.Fatalf("deliver the implementer's task of the issue's copy: %v", err)
 			}
-			rig.writing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", rig.writing.Wait)
 			if prompts := implementerConn.Prompts(); len(prompts) != 0 || rig.adoptions() != left {
 				t.Fatalf("the implementer was prompted %+v (adoptions %d, %d before) while the tester's job ran in the copy it left, want its task held",
 					prompts, rig.adoptions(), left)
@@ -824,7 +825,7 @@ func TestAClaimsOwnJobHoldsNoTaskOfItsOwnAndTheCopyItLeavesStillHoldsOthers(t *t
 			if err := rig.writing.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: rig.implementer}); err != nil {
 				t.Fatalf("wake the implementer: %v", err)
 			}
-			rig.writing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", rig.writing.Wait)
 			if prompts := implementerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "implement more" {
 				t.Fatalf("the implementer was prompted %+v once the tester's job was reported over, want its task once", prompts)
 			}

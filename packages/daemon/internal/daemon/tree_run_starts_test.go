@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -194,7 +195,7 @@ func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChan
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the root architect's news-only start: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the root architect's machine's decisions in flight to end", machine.Wait)
 	if pending, dropped := machine.Claim().Pending, count(logs, fenceDropLine); pending == nil || dropped != 0 {
 		t.Fatalf("The root architect's news-only start serves generation %d. The root stands at generation %d, and its architect runs on the tree's run %d. "+
 			"The fence finished %d starts without acting, and the architect holds %#v. Want the start to give it its summary",

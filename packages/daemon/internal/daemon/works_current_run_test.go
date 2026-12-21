@@ -182,7 +182,7 @@ func TestAMergersTaskWaitsForNoJobOfTheImplementerInItsRetro(t *testing.T) {
 				Phase: phase.Merging, Generation: 2}); err != nil {
 				t.Fatalf("deliver the merger's task: %v", err)
 			}
-			merging.Wait()
+			testwait.Returns(t, "the merger's machine's decisions in flight to end", merging.Wait)
 			if !tc.retro {
 				if prompts := mergerConn.Prompts(); len(prompts) != 0 {
 					t.Fatalf("the merger was prompted %+v while the implementer, at an open step of the run, reported its job running; want its task held", prompts)
@@ -195,7 +195,7 @@ func TestAMergersTaskWaitsForNoJobOfTheImplementerInItsRetro(t *testing.T) {
 				if err := merging.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: merger}); err != nil {
 					t.Fatalf("wake the merger: %v", err)
 				}
-				merging.Wait()
+				testwait.Returns(t, "the merger's machine's decisions in flight to end", merging.Wait)
 			}
 			if prompts := mergerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "merge the branch" {
 				t.Fatalf("the merger was prompted %+v, want its task once", prompts)

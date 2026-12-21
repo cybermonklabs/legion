@@ -259,7 +259,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}()
 		t.Cleanup(func() {
 			cancel()
-			<-done
+			testwait.Receive(t, "the held outbox run to return", done)
 		})
 		old := testwait.Receive(t, "the old controller publication to hold its lease", entered)
 		if old.session == nil || *old.session != oldSession || old.revision <= 0 {
@@ -396,7 +396,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		string(record.OutboxKindProjectControllerPublish), rigP).Scan(&attempts, &lease); err != nil || attempts != 0 || lease != "" {
 		t.Fatalf("shared-file daemon touched the broker row: attempts=%d, lease=%q, read error=%v", attempts, lease, err)
 	}
-	for _, request := range r.proxy.since(mark) {
+	for _, request := range r.proxy.since(t, mark) {
 		if request.Method == http.MethodPut && request.Route == path {
 			t.Fatalf("shared-file daemon sent a controller publication: %+v", request)
 		}

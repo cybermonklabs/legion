@@ -674,7 +674,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		cancel()
-		<-refused
+		testwait.Receive(t, "run to return after its cancel", refused)
 		t.Errorf("run did not exit within 5s of a refused password")
 	}
 	if n := connections.Load(); n != 1 {
@@ -1461,14 +1461,12 @@ type daemon struct {
 	cancel    context.CancelFunc
 	done      chan error
 	transport *http.Transport
-	client    *http.Client
-	base      string
-	// ctx, where it is set, is the context of every request (request): replyContext's, which the
-	// test's cleanup cancels, for a daemon startDaemonLoggingFor boots and for the idle rig's
-	// (idleWakeRig.boot), rather than a timeout of the client's own. Where it is unset, as in a
-	// daemon a test builds by hand around a client of its own, a request is bounded by that client
-	// alone.
-	ctx context.Context
+	// client sends every request of the test (request, requestAs), each under a replyContext of
+	// its own taken as it is sent, so a rig that serves a test for longer than one span still has
+	// each reply bounded; a daemon a test builds by hand around a client with a timeout of its own
+	// is bounded by the earlier of the two.
+	client *http.Client
+	base   string
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
 	// tell a write the test's own stop failed from one the daemon failed.
@@ -1543,18 +1541,14 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	// One transport for every request, so the test can close its own connections before it asks
 	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
 	// close it, and a connection this client dialled is this client's to clean up. The client sets
-	// no timeout of its own: each request waits for its reply under replies (replyContext), which
-	// ends replySpare before the test binary's deadline and is cancelled after the daemon's stop,
-	// or under a bound of its caller's own. How long a reply takes is no subject of the tests that
-	// share this client.
-	replies, cancelReplies := replyContext(t)
-	t.Cleanup(cancelReplies)
+	// no timeout of its own: each request waits for its reply under a replyContext of its own
+	// (request), or under a bound of its caller's own. How long a reply takes is no subject of the
+	// tests that share this client.
 	transport := &http.Transport{}
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
 		client: &http.Client{Transport: transport},
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
-		ctx:    replies,
 	}
 	serving := make(chan struct{})
 	held := o.beforeServingLatched
@@ -1701,15 +1695,13 @@ func replyContext(t *testing.T, spans ...testwait.Span) (context.Context, contex
 	return context.WithDeadline(context.Background(), end)
 }
 
-// request sends one request under d.ctx, presenting the operator's bearer when requested.
-// A nil body sends none; it returns the status and the body.
+// request sends one request under a replyContext of its own, presenting the operator's bearer when
+// requested. A nil body sends none; it returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return d.requestUnder(ctx, method, path, body, operator)
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	return d.requestUnder(replies, method, path, body, operator)
 }
 
 // requestUnder sends a request under its caller's context.
@@ -1722,14 +1714,12 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 	return d.requestWithBearer(ctx, method, path, body, bearer)
 }
 
-// requestAs sends a request under d.ctx with the given bearer.
+// requestAs sends a request under a replyContext of its own with the given bearer.
 func (d *daemon) requestAs(method, path string, body any, bearer string) (int, []byte) {
 	d.t.Helper()
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return d.requestWithBearer(ctx, method, path, body, bearer)
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	return d.requestWithBearer(replies, method, path, body, bearer)
 }
 
 // requestWithBearer sends a request with its given context and optional bearer.
@@ -2094,7 +2084,7 @@ func (s *shim) serve(answer func()) {
 func (s *shim) end() {
 	close(s.stopping)
 	_ = s.conn.SetReadDeadline(time.Now())
-	s.serving.Wait()
+	testwait.Returns(s.t, "the shim's serving goroutines to return", s.serving.Wait)
 	_ = s.conn.Close()
 }
 
