@@ -13,10 +13,10 @@ held it, and then at the place it stood at, with its line kept. C5 reads that to
 attestation settle, the sign-off pass and then the pass (`Ok.settleAttestations`, `Ok.settleSignOffs`).
 
 This module adds lemmas only; it changes no statement. Its `WaitIn`, `WaitsIn` and the step lemmas
-`waits_holdsStart`, `waits_waitAgent`, `waits_takeMerge`, `waits_enterReady` and `waits_enter` generalise
-`C5Reach`'s `WaitOK`, `Waits`, `waits_holdsStart`, `waits_waitAgent`, `waits_takeMerge`, `waits_enterReady` and
-`waits_enter`, whose source is a report's own task; `C5Reach` keeps its copies, which a cleanup makes corollaries once
-the lines that edit it merge.
+`waits_holdsStart`, `waits_waitAgent`, `waits_takeMerge`, `waits_enterReady`, `waits_enterMember`,
+`waits_enterMembers`, `waits_enterGroup` and `waits_enter` generalise `C5Reach`'s `WaitOK`, `Waits` and its lemmas of
+the same names, whose source is a report's own task; `C5Reach` keeps its copies, which a cleanup makes corollaries
+once the lines that edit it merge.
 -/
 
 namespace Workflow.WaitsFrame
@@ -95,8 +95,12 @@ theorem remember_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : Str
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks :=
   (same_rememberRunningAgent st t step claim).1
 
-theorem rememberHeld_tasks (st : Stepping) (task : String) : (rememberHeldRetroAgent st task).s.tasks = st.s.tasks :=
-  (same_rememberHeldRetroAgent st task).1
+theorem mootAgentMember_tasks' (st : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    (mootAgentMember st task place by_).s.tasks = st.s.tasks := (same_mootAgentMember st task place by_).1
+
+theorem waitMember_tasks (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) : (waitMember st t place step start since).s.tasks = st.s.tasks :=
+  (same_waitMember st t place step start since).1
 
 theorem mootAgentTask_tasks' (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask st task by_).s.tasks = st.s.tasks := (same_mootAgentTask st task by_).1
@@ -120,15 +124,18 @@ set_option hygiene false in
 /-- Closes a `WaitsIn` goal on a list the step helpers build from a `WaitsIn` list. -/
 macro "waitsin_close" : tactic => `(tactic| (
   (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks', owe_tasks, forget_tasks, remember_tasks,
-    rememberHeld_tasks, mootAgentTask_tasks', putTask])
+    mootAgentTask_tasks', putTask])
   repeat (first
     | assumption
     | (apply WaitsIn.set (by assumption); waitin)
     | (apply WaitsIn.set; waitin))))
 
+/-- The hold of a start (`holdsStart`: the terminal wait of the default task on its child inputs, or the ordinary wait
+on the open children, each through `awaitChildren`) writes the entered task awaiting its children, which runs no step;
+a start it does not hold writes nothing. -/
 theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
     (h : WaitsIn l0 x.s.tasks) (ht : WaitIn l0 t) : WaitsIn l0 (holdsStart x t mb c reason n).2.s.tasks := by
-  unfold holdsStart holdRetro awaitChildren
+  unfold holdsStart awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals waitsin_close
@@ -159,6 +166,35 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
   all_goals first
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks', mootAgentTask_tasks']); exact h)
+
+set_option backward.split false in
+theorem waits_enterMember {x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : WaitsIn l0 x.s.tasks) :
+    WaitsIn l0 (enterMember x t p mb c reason told fa fd).s.tasks := by
+  unfold enterMember
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals (try simp only [emit_tasks, tellEnded_tasks, waitMember_tasks, mootOwed_tasks'])
+  all_goals first
+    | exact h
+    | exact waits_enterReady h
+
+theorem waits_enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ (ps : List Int64) (x : Stepping) (told : Notice), WaitsIn l0 x.s.tasks →
+      WaitsIn l0 (enterMembers x t mb c reason ps told).s.tasks
+  | [], _, _, h => h
+  | _ :: ps, _, _, h => by
+    simp only [enterMembers]
+    exact waits_enterMembers ps _ default (waits_enterMember h)
+
+/-- A group's entry writes its task's group record only, and starts its members. -/
+theorem waits_enterGroup {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : WaitsIn l0 x.s.tasks) (ht : WaitIn l0 t) : WaitsIn l0 (enterGroup x t mb c reason n).s.tasks := by
+  unfold enterGroup
+  dsimp only
+  refine waits_enterMembers _ _ _ ?_
+  rw [mootAgentTask_tasks']
+  exact h.set (WaitIn.fields ht rfl rfl rfl)
 
 /-- A pass's record that changes nothing found the task waiting for nothing. -/
 theorem passRecorded_unchanged {st : Stepping} {j : Nat} (h : (passRecorded st j).2 = false) :
@@ -228,8 +264,8 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
       | with_reducible exact h1
       | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks']); exact h1)
       | with_reducible exact waits_enterReady h1
+      | exact waits_enterGroup h1 ht
   · simp only [↓reduceIte]
-    rw [rememberHeld_tasks]
     exact h1
 
 /-- **A move on leaves its task waiting for its attestation only where the merge's gate held it**: the gate is the one

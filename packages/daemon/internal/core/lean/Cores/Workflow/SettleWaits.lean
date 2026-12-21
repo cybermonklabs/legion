@@ -69,24 +69,24 @@ theorem Waits.acceptedMove {a y : Stepping} (h : Waits a y) (p : Phase) (t : Tas
 theorem putTask_getD {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u :=
   getD_set_self h
 
+theorem awaitChildren_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) (kids : List OpenChild) (k : Nat) (hk : k < st.s.tasks.length) :
+    ((awaitChildren st k t mb c reason ended kids).s.tasks.getD k default).wait = t.wait := by
+  unfold awaitChildren
+  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
+  repeat' split
+  all_goals simp only [Rows.emit_tasks, putTask_getD hk]
+
 theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String}
     (k : Nat) (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length)
     (hget : st.s.tasks.getD k default = t) :
     ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = t.wait := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, hkk]
+  rw [Rows.holdsStart_eq, hkk]
   split
-  · unfold holdRetro
-    simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-    split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
-      putTask_getD hkl, ite_self]
+  · exact awaitChildren_wait _ _ _ _ _ _ _ _ (by rw [Rows.tellEnded_tasks]; exact hkl)
   · split
-    · unfold awaitChildren
-      simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
-      split <;> simp only [Rows.emit_tasks, putTask_getD hkl]
-    · split
-      · simp only [putTask_getD hkl]
-      · rw [hget]
+    · exact awaitChildren_wait _ _ _ _ _ _ _ _ hkl
+    · exact congrArg Task.wait hget
 
 /-- `enterReady` leaves the task it enters, at its index, waiting as it did. -/
 theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
@@ -113,36 +113,40 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = t) :
     ((enter st t mb c reason ended).s.tasks.getD k default).wait = t.wait ∨
       ((enter st t mb c reason ended).s.tasks.getD k default).wait = WaitAgent := by
-  have hk : Rows.key t = Rows.key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
-  have hT : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
-    rw [clearSignOff_tasks, Rows.forgetRunningAgent_tasks]
-  have hf := Rows.holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
-    (by rw [hT]; exact hk)
-  rw [hT, hkk] at hf
-  have hH := holdsStart_wait (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason) k
-    (by rw [hT]; exact hkk) (by rw [hT]; exact hkl) (by rw [hT]; exact hget)
+  let x := clearSignOff (forgetRunningAgent st t.id) t
+  have hxt : x.s.tasks = st.s.tasks := by rw [clearSignOff_tasks, Rows.forgetRunningAgent_tasks]
+  have hxk : (taskIndex x.s.tasks t.id).1 = k := by rw [hxt]; exact hkk
+  have hxl : k < x.s.tasks.length := by rw [hxt]; exact hkl
+  have hxget : x.s.tasks.getD k default = t := by rw [hxt]; exact hget
+  have hNo : (holdsStart x t mb c reason ended).1 = false → (holdsStart x t mb c reason ended).2 = x := by
+    rw [Rows.holdsStart_eq]
+    repeat' split <;> simp_all
+  have hH := holdsStart_wait x t mb c ended (reason := reason) k hxk hxl hxget
   unfold enter
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at hf hH ⊢
+  dsimp only [x] at hNo hH
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at hNo hH ⊢
   obtain ⟨holds, st2⟩ := p
-  dsimp only at hf hH ⊢
-  have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
-  have hl2 : k < st2.s.tasks.length := by rw [hf.1]; exact hkl
-  have hself : (taskIndex st2.s.tasks (st2.s.tasks.getD k default).id).1 = k := by
-    rw [← hi]; exact Rows.taskIndex_getD_self st2.s.tasks t.id
-  rw [hi]
-  split
-  · rw [Rows.rememberHeldRetroAgent_tasks]; exact Or.inl hH
-  · split
-    · simp only [Rows.tellEnded_tasks]; exact Or.inl hH
+  dsimp only at hNo hH ⊢
+  cases holds
+  · have he : st2 = x := hNo rfl
+    subst st2
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · rename_i hg
+      have hs := ((Bool.and_eq_true _ _).mp hg).2
+      rw [Rows.enterGroup_tasks _ _ _ _ _ _ hs, hxk, putTask_getD hxl]
+      exact Or.inl rfl
     · split
+      · simp only [Rows.tellEnded_tasks]; exact Or.inl (by rw [hxget])
       · split
-        all_goals
-          simp only [Rows.tellEnded_tasks, Rows.waitAgent_tasks, Rows.mootOwed_tasks]
-          rw [hself, putTask_getD hl2]
-          exact Or.inr rfl
-      · rw [enterReady_wait _ _ _ _ _ _ _ _ _ _ k hself hl2 rfl]
-        exact Or.inl hH
+        · split
+          all_goals
+            simp only [Rows.tellEnded_tasks, Rows.waitAgent_tasks, Rows.mootOwed_tasks]
+            rw [hxk, putTask_getD hxl]
+            exact Or.inr rfl
+        · exact Or.inl (enterReady_wait _ _ _ _ _ _ _ _ _ _ k hxk hxl hxget)
+  · exact Or.inl hH
 
 /-! ## A pass's moves -/
 

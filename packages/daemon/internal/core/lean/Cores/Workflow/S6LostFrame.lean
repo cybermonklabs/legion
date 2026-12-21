@@ -56,17 +56,18 @@ theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {openChildren : List OpenChild} {beneath : List String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {mergeCannotLand : Bool}
     {openStep : StepEntry} {awaitingPerson : Bool} {ownState : String} {effects : List Effect} {at' : Core.Time}
+    {group : Option GroupTake} {carry : List GroupReport}
     (h : Lw W x) :
     Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, mergeCannotLand, openStep,
       x.s.lostWorkers, awaitingPerson, ownState⟩,
-      effects, at'⟩ :=
+      effects, at', group, carry⟩ :=
   h
 
 theorem lw_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Lw W m) (hk : ∀ y, Lw W y → Lw W (k y)) :
@@ -309,10 +310,8 @@ theorem Lw.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {cl
   rw [rememberRunningAgent_spec]
   exact h
 
-theorem Lw.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Lw W st) :
-    Lw W (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
-  rw [hr]
+theorem Lw.clearSignOff {st : Stepping} {t : Task} (h : Lw W st) : Lw W (clearSignOff st t) := by
+  rw [clearSignOff_s]
   exact h
 
 theorem Lw.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Lw W st) :
@@ -333,9 +332,19 @@ theorem Lw.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' lw_step
 
+theorem Lw.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : Lw W st) : Lw W (mootAgentMember st task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' lw_step
+
 theorem Lw.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Lw W st) :
     Lw W (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
+  repeat' lw_step
+
+theorem Lw.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : Lw W st) : Lw W (waitMember st t place step start since) := by
+  ok_unfold [Workflow.waitMember]
   repeat' lw_step
 
 theorem Lw.spend {st : Stepping} {r : Report} (h : Lw W st) : Lw W (spend st r) := h
@@ -374,14 +383,9 @@ theorem Lw.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Lw W 
   ok_unfold [Workflow.mergerCompleted]
   repeat' lw_step
 
-theorem Lw.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Lw W st) :
-    Lw W (holdRetro st ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' lw_step
-
 theorem Lw.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : Lw W st) : Lw W (awaitChildren st ti t mb c reason n) := by
-  ok_unfold [Workflow.awaitChildren]
+    {reason : String} {kids : List OpenChild} (h : Lw W st) : Lw W (awaitChildren st ti t mb c reason n kids) := by
+  simp only [Workflow.awaitChildren, id_run, id_pure, id_bind]
   repeat' lw_step
 
 theorem Lw.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
@@ -458,6 +462,10 @@ theorem Lw.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
+theorem Lw.waitVerifying {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (waitVerifying st ti) := by
+  unfold Workflow.waitVerifying
+  split <;> exact h
+
 theorem Lw.rejoinAttester {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' lw_step
@@ -472,6 +480,38 @@ theorem Lw.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
     Lw W (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   repeat' lw_step
+
+theorem Lw.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Lw W st) : Lw W (enterMember st t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' lw_step
+
+theorem Lw.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Lw W st → Lw W (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: ps, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Lw.enterMembers (ps := ps) (Lw.enterMember h)
+
+theorem Lw.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Lw W st) : Lw W (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  dsimp only
+  exact Lw.enterMembers (Lw.mootAgentTask (lw_update h))
+
+theorem Lw.handMembers {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (st : Stepping), Lw W st → Lw W (handMembers ti start ps st)
+  | [], _, h => h
+  | _ :: ps, st, h => by
+    simp only [Workflow.handMembers]
+    split
+    · exact Lw.handMembers ps st h
+    · exact Lw.handMembers ps _ (Lw.enterMember h)
+
+theorem Lw.handGroup {st : Stepping} {ti : Nat} {start : Owe} (h : Lw W st) : Lw W (handGroup st ti start) := by
+  unfold Workflow.handGroup
+  dsimp only
+  exact Lw.handMembers _ _ h
 
 theorem Lw.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
     (h : Lw W st) : Lw W (enter st t mb c reason n fresh) := by
@@ -493,10 +533,17 @@ theorem Lw.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' lw_step
 
+theorem Lw.holdInputs {st : Stepping} {ids : List String} (h : Lw W st) : Lw W (holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    exact ih (by split <;> first | exact h | exact Lw.waitVerifying h)
+
 theorem Lw.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Lw W st) :
     Lw W (returnAttested st ti c).2 := by
   show LwP W _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnAttestedAt]
   repeat' lw_step
 
 theorem Lw.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
@@ -514,13 +561,14 @@ theorem Lw.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   ok_unfold [Workflow.applyOnMain]
   repeat' lw_step
 
+theorem Lw.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} (h : Lw W st) :
+    Lw W (stuckRound st t row before r) := by
+  ok_unfold [Workflow.stuckRound]
+  repeat' lw_step
+
 theorem Lw.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Lw W st) : Lw W (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
-  repeat' lw_step
-
-theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
-  ok_unfold [Workflow.settlePass]
   repeat' lw_step
 
 theorem Lw.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Lw W st) :
@@ -529,15 +577,17 @@ theorem Lw.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Lw
   rw [acceptedMove_s]
   exact h
 
-/-- The owner's sign-off pass (INFRA-6532 S4) moves tasks on through `moveOn` and writes no point. -/
-theorem Lw.settleSignOffs {st : Stepping} (h : Lw W st) : Lw W (settleSignOffs st) := by
-  ok_unfold [Workflow.settleSignOffs, Std.Legacy.Range.forIn_eq_forIn_range']
+theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' lw_step
 
-/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated until a round changes
-nothing, writes no point, as each round. -/
+/-- The owner's sign-off pass (INFRA-6532 S4) moves tasks on through `moveOn` and writes no point. -/
+theorem Lw.settleSignOffs {st : Stepping} (h : Lw W st) : Lw W (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_of (Lw W) (fun _ _ _ _ _ _ _ _ hK => Lw.acceptedMove (Lw.moveOn hK)) st h
+
+/-- The sign-off pass and the attestation pass each preserve the loss points. -/
 theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
-  SettleRepeat.settle_inv (Lw W) (fun _ hx => Lw.settleSignOffs (Lw.settlePass hx)) st h
+  SettleRepeat.settle_inv_of (Lw W) (fun _ hx => Lw.settlePass hx) (fun _ hx => Lw.settleSignOffs hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : Lw W (endOverRuns st p) := by
@@ -546,8 +596,8 @@ theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : L
   rw [hB]
   exact h
 
-theorem Lw.releaseHeldRetro {st : Stepping} (h : Lw W st) : Lw W (releaseHeldRetro st) := by
-  ok_unfold [Workflow.releaseHeldRetro, Std.Legacy.Range.forIn_eq_forIn_range']
+theorem Lw.releaseVerifying {st : Stepping} (h : Lw W st) : Lw W (releaseVerifying st) := by
+  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' lw_step
 
 theorem Lw.joinCarried {st : Stepping} (h : Lw W st) : Lw W (joinCarried st) := by
@@ -561,8 +611,10 @@ theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st)
   · refine lw_run (lw_forIn h fun t _ y hy => lwStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Lw.returnInput hy
+    · split
+      · exact Lw.waitVerifying hy
+      · rw [← returnInput_moved]
+        exact Lw.returnInput hy
     · split
       · exact Lw.rejoinAttester hy
       · exact hy
@@ -571,6 +623,195 @@ theorem Lw.moveBack {st : Stepping} {ti : Nat} {target : Int64} {reason : String
     (h : Lw W st) : Lw W (moveBack st ti target reason n w) := by
   ok_unfold [Workflow.moveBack]
   repeat' lw_step
+
+/-! ## Reports and pull request facts on joined steps -/
+
+theorem Lw.forgetMember {st : Stepping} {task : String} {place : Int64} (h : Lw W st) :
+    Lw W (forgetMember st task place) := by
+  unfold Workflow.forgetMember
+  split <;> exact h
+
+theorem Lw.startMemberWait {st : Stepping} {ti i : Nat} (h : Lw W st) : Lw W (startMemberWait st ti i) := by
+  ok_unfold [Workflow.startMemberWait]
+  repeat' lw_step
+
+theorem Lw.startWaitingMembers {st : Stepping} {ti : Nat} {inputWaiters : List AgentWaiter} (h : Lw W st) :
+    Lw W (startWaitingMembers st ti inputWaiters) := by
+  ok_unfold [Workflow.startWaitingMembers]
+  repeat' lw_step
+
+private theorem lw_foldl {α : Type} {f : Stepping → α → Stepping} {st : Stepping}
+    (l : List α) (h : Lw W st) (hf : ∀ st a, Lw W st → Lw W (f st a)) : Lw W (l.foldl f st) := by
+  induction l generalizing st with
+  | nil => exact h
+  | cons a l ih => exact ih (hf st a h)
+
+theorem Lw.endRunStopped {st : Stepping} {r : OpenRun} (h : Lw W st) : Lw W (endRunStopped st r) := by
+  ok_unfold [Workflow.endRunStopped]
+  repeat' lw_step
+
+theorem Lw.endRerunRuns {st : Stepping} {task : String} {reruns : List (MemberReport × String)} (h : Lw W st) :
+    Lw W (endRerunRuns st task reruns) := by
+  unfold Workflow.endRerunRuns
+  dsimp only
+  exact lw_foldl (f := endRunStopped) _ h (fun _ _ h => Lw.endRunStopped h)
+
+theorem Lw.rerunEach {ti : Nat} :
+    ∀ (ms : List (MemberReport × String)) (st : Stepping), Lw W st → Lw W (rerunEach st ti ms)
+  | [], _, h => h
+  | (_, _) :: ms, _, h => by
+    simp only [Workflow.rerunEach]
+    exact Lw.rerunEach ms _ (Lw.enterMember h)
+
+theorem Lw.rerunMembers {st : Stepping} {ti : Nat} {reports stale : List MemberReport} {head : String}
+    (h : Lw W st) : Lw W (rerunMembers st ti reports stale head) := by
+  unfold Workflow.rerunMembers
+  dsimp only
+  exact Lw.rerunEach _ _ (Lw.endRerunRuns (lw_update h))
+
+theorem Lw.enterGroupAgain {st : Stepping} {ti : Nat} {place : Int64} (h : Lw W st) :
+    Lw W (enterGroupAgain st ti place) := by
+  ok_unfold [Workflow.enterGroupAgain]
+  repeat' lw_step
+
+theorem Lw.endGroupRunsLoop {t : Task} {carried : MemberReport} {target : Int64} :
+    ∀ (ms : List MemberReport) (acc : Stepping × Notice × StepRecord), Lw W acc.1 →
+      Lw W (endGroupRunsLoop t carried target ms acc).1
+  | [], _, h => h
+  | m :: ms, (st, ended, worked), h => by
+    have ht : ∀ n, Lw W (if ms.isEmpty then st else tellEnded st n) := fun n =>
+      lw_ite h (Lw.tellEnded h)
+    by_cases hp : (m.place == carried.place) = true
+    · simp only [Workflow.endGroupRunsLoop, hp, ↓reduceIte]
+      exact Lw.endGroupRunsLoop ms _ (ht _)
+    · simp only [Workflow.endGroupRunsLoop, hp, Bool.false_eq_true, ↓reduceIte]
+      exact Lw.endGroupRunsLoop ms _ (lw_emit (ht _))
+
+theorem Lw.endGroupRuns {st : Stepping} {t : Task} {reports : List MemberReport} {carried : MemberReport}
+    {target : Int64} (h : Lw W st) : Lw W (endGroupRuns st t reports carried target).1 :=
+  Lw.endGroupRunsLoop reports (st, default, default) h
+
+theorem Lw.endMembersHeld {t : Task} :
+    ∀ (ms : List MemberReport) (st : Stepping), Lw W st → Lw W (endMembersHeld t ms st)
+  | [], _, h => h
+  | _ :: ms, _, h => by
+    simp only [Workflow.endMembersHeld]
+    exact Lw.endMembersHeld ms _ (lw_emit h)
+
+theorem Lw.holdAttestedAt {st : Stepping} {ti : Nat} {place : Int64} (h : Lw W st) :
+    Lw W (holdAttestedAt st ti place).2.2.2 := by
+  simp only [Workflow.holdAttestedAt, id_run, id_pure, id_bind, ↓pairMatch]
+  split
+  · exact h
+  · split
+    · exact h
+    · exact lw_forIn (Lw.waitAttestation h) (fun _ _ _ hy => lwStep_yield (Lw.tellInputHead hy))
+
+theorem Lw.holdMembersAttested {ti : Nat} :
+    ∀ (ms : List MemberReport) (acc : Stepping × Bool × List GroupFailure), Lw W acc.1 →
+      Lw W (holdMembersAttested ti ms acc).1
+  | [], _, h => h
+  | m :: ms, (st, held, failures), h => by
+    by_cases hp : m.passed = true
+    · simp only [Workflow.holdMembersAttested, hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      exact Lw.holdMembersAttested ms _ h
+    · simp only [Workflow.holdMembersAttested, hp, Bool.not_false, ↓reduceIte, Bool.false_eq_true]
+      exact Lw.holdMembersAttested ms _ (Lw.holdAttestedAt h)
+
+theorem Lw.returnFailedInput {st : Stepping} {task : String} {f : GroupFailure} {c : Handoff} (h : Lw W st) :
+    Lw W (returnFailedInput st task f c) := by
+  unfold Workflow.returnFailedInput
+  dsimp only
+  split
+  · exact h
+  · exact Lw.returnInput h
+
+theorem Lw.returnGroupAttested {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Lw W st) :
+    Lw W (returnGroupAttested st ti reports).2 := by
+  unfold Workflow.returnGroupAttested
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · let held := holdMembersAttested ti reports (st, false, [])
+      have hc : Lw W { held.1 with carry := groupReportsOf reports } :=
+        Lw.holdMembersAttested reports (st, false, []) h
+      have hr := lw_foldl held.2.2 hc (fun _ f hf =>
+        Lw.returnFailedInput (task := (st.s.tasks.getD ti default).id)
+          (c := carriedReport (carriedOf reports true)) (f := f) hf)
+      exact Lw.endMembersHeld reports _ (lw_update hr)
+
+theorem Lw.tellGroupFailuresOnMain {st : Stepping} {t : Task} {reports : List MemberReport} (h : Lw W st) :
+    Lw W (tellGroupFailuresOnMain st t reports) := by
+  unfold Workflow.tellGroupFailuresOnMain
+  apply lw_foldl _ h
+  intro st m hm
+  ok_unfold [Workflow.tellGroupFailureOnMain]
+  repeat' lw_step
+
+theorem Lw.returnGroup {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Lw W st) :
+    Lw W (returnGroup st ti reports) := by
+  unfold Workflow.returnGroup
+  dsimp only
+  split
+  · exact Lw.tellGroupFailuresOnMain h
+  · split
+    · exact Lw.returnGroupAttested h
+    · exact Lw.returnWork (lw_update (Lw.endGroupRuns h))
+
+theorem Lw.passGroup {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Lw W st) :
+    Lw W (passGroup st ti reports) := by
+  unfold Workflow.passGroup
+  dsimp only
+  exact Lw.moveOn (lw_update (Lw.endGroupRuns h))
+
+theorem Lw.settleGroup {st : Stepping} {ti : Nat} {inputWaiters : List AgentWaiter} (h : Lw W st) :
+    Lw W (settleGroup st ti inputWaiters) := by
+  unfold Workflow.settleGroup
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  repeat' first
+    | exact h
+    | exact Lw.startWaitingMembers h
+    | exact Lw.rerunMembers h
+    | exact Lw.enterGroupAgain h
+    | exact Lw.returnGroup h
+    | exact Lw.passGroup h
+    | split
+
+theorem Lw.afterMemberReport {st : Stepping} {ti : Nat} {first : Int64} {inputWaiters : List AgentWaiter}
+    (h : Lw W st) : Lw W (afterMemberReport st ti first inputWaiters) := by
+  unfold Workflow.afterMemberReport
+  dsimp only
+  apply lw_ite
+  · exact Lw.settleAttestations (lw_ite (Lw.settleGroup (Lw.forgetMember (lw_update h))) (lw_update h))
+  · exact lw_ite (Lw.settleGroup (Lw.forgetMember (lw_update h))) (lw_update h)
+
+theorem Lw.releaseImplementation {st : Stepping} {ti : Nat} {tells : Bool} (h : Lw W st) :
+    Lw W (releaseImplementation st ti tells) := by
+  ok_unfold [Workflow.releaseImplementation]
+  repeat' lw_step
+
+theorem Lw.releaseGroupMembers {t : Task} {ti : Nat} {tells : Bool} {inputWaiters : List AgentWaiter} :
+    ∀ (ps : List Int64) (st : Stepping), Lw W st → Lw W (releaseGroupMembers t ti tells inputWaiters ps st)
+  | [], _, h => Lw.settleGroup h
+  | p :: ps, st, h => by
+    simp only [Workflow.releaseGroupMembers]
+    split
+    · have hm : Lw W { st with
+          s.tasks := putTask st.s.tasks ti (memberView (st.s.tasks.getD ti default) p),
+          group := some { place := p } } := h
+      split
+      · exact Lw.afterMemberReport (Lw.releaseImplementation hm)
+      · exact Lw.releaseGroupMembers ps _ (Lw.afterMemberReport (Lw.releaseImplementation hm))
+    · exact Lw.releaseGroupMembers ps st h
+
+theorem Lw.releaseGroupImplementation {st : Stepping} {ti : Nat} {tells : Bool} {inputWaiters : List AgentWaiter}
+    (h : Lw W st) : Lw W (releaseGroupImplementation st ti tells inputWaiters) := by
+  unfold Workflow.releaseGroupImplementation
+  split
+  · exact Lw.releaseGroupMembers _ _ h
+  · exact Lw.settleGroup h
 
 /-! ## Every event but the lost worker -/
 
@@ -589,7 +830,7 @@ theorem lwKept_same (s : State) : LwKept s (s, []) := rfl
 theorem Reach.lw {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
     Lw s.lostWorkers st := by
   induction h with
-  | base row h =>
+  | base row g h =>
     subst h
     unfold takenWith
     exact Lw.closeOwed rfl
@@ -604,11 +845,15 @@ theorem Reach.lw {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Lw.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact lw_ite iha ihb
 
-theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (report s t r) := by
-  have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
+private theorem reportOn_lw (s : State) (t : Core.Time) (r : Report) (g : Option GroupTake) :
+    Lw W { s, effects := [], «at» := t, group := g } →
+    Lw W (reportOn { s, effects := [], «at» := t, group := g } r) := by
+  intro h
+  have h0 : Lw s.lostWorkers { s, effects := [], «at» := t, group := g } := rfl
+  suffices hk : LwKept s (reportOn { s, effects := [], «at» := t, group := g } r).out from Eq.trans hk h
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]; exact lwKept_refuse h0
-  · rw [report_noRun h]
+  · rw [reportOn_invalidReturnTo h]; exact lwKept_refuse h0
+  · rw [reportOn_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
@@ -616,47 +861,63 @@ theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (repor
     · split
       · exact lwKept_refuse h0
       · exact lwKept_refuse h0
-  · obtain ⟨w, hw⟩ := report_stale (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) (g := g) h
     rw [hw]; exact lwKept_refuse (Lw.spend h0)
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) (g := g) h
     rw [hw]; exact lwKept_refuse (Lw.spend h0)
-  · obtain ⟨w, hw⟩ := report_author (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) (g := g) h
     rw [hw]; exact lwKept_refuse h0
-  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_superseded (t := t) (g := g) h
     rw [hw]; exact lwKept_refuse h0
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) (g := g) h
     rw [hw]; exact lwKept_refuse h0
-  · obtain ⟨w, hw⟩ := report_behind (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) (g := g) h
     rw [hw]
     exact lwKept_refuse (lw_ite (lw_ite (lw_emit h0) (Lw.owe h0)) h0)
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := g) h
     rw [hw]; exact lwKept_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases reportOn_later (t := t) (g := g) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact lwKept_refuse (Lw.spend h0)
     · rw [hw]; exact lwKept_refuse h0
-  · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
-    rw [hout]
-    exact lwKept_of (Lw.settleAttestations hR.lw)
+  · cases g with
+    | none =>
+      obtain ⟨st, hR, hout⟩ := reportOn_taken (t := t) h
+      rw [hout]
+      exact lwKept_of (Lw.settleAttestations hR.lw)
+    | some g =>
+      obtain ⟨st, hR, hout⟩ := reportOn_takenUnder (t := t) g h
+      rw [hout]
+      exact lwKept_of hR.lw
 
-set_option maxHeartbeats 2000000 in
+theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (report s t r) := by
+  unfold report
+  dsimp only
+  split
+  · exact lwKept_of (reportOn_lw s t r none rfl)
+  · split
+    · unfold lateMember
+      split
+      · exact lwKept_of (reportOn_lw s t r none rfl)
+      · dsimp only
+        split
+        · exact lwKept_of (Lw.afterMemberReport (reportOn_lw _ t r _ rfl))
+        · exact lwKept_refuse (lw_init s t)
+    · exact lwKept_of (Lw.afterMemberReport (reportOn_lw _ t r _ rfl))
+
 theorem pullRequestEvent_lwKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     LwKept s (pullRequestEvent s t p) := by
-  have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
+  have h0 : Lw s.lostWorkers { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } := rfl
   unfold pullRequestEvent
-  simp only [id_pure, id_run]
-  repeat' split
-  all_goals first
-    | (refine lwKept_of ?_
-       first
-         | ((with_reducible apply Lw.applyOnMain); exact h0)
-         | ((with_reducible apply Lw.endHold); exact h0)
-         | ((with_reducible apply Lw.moveOn); exact h0)
-         | ((with_reducible apply Lw.tellPullRequestAtAnotherHead); exact h0))
-    | exact lwKept_same s
-    | exact rfl
-    | exact lwKept_of (Lw.moveOn h0)
-    | exact lwKept_of (Lw.tellPullRequestAtAnotherHead h0)
-    | exact lwKept_of h0
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact lwKept_of (lw_ite (Lw.releaseGroupImplementation h0) h0)
+  · split
+    · exact lwKept_same s
+    · split
+      · exact rfl
+      · split
+        · exact rfl
+        · exact lwKept_of (Lw.releaseImplementation h0)
 
 theorem lwKept_fst {s : State} {out : State × List Effect} {st : Stepping} (hout : out.1 = st.s)
     (h : Lw s.lostWorkers st) : LwKept s out := by
@@ -693,21 +954,21 @@ theorem agentAvailable_lwKept (s : State) (t : Core.Time) (generation : Int64) (
 
 theorem awaitAgent_lwKept (s : State) (t : Core.Time) (start : Owe) : LwKept s (awaitAgent s t start) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, h⟩ | ⟨ti, stp, since, -, -, h⟩ <;>
-    rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, -, h⟩ |
+      ⟨ti, stp, since, -, -, -, h⟩ | ⟨ti, stp, -, -, h⟩ <;> rw [h]
   · exact lwKept_same s
-  · exact lwKept_of (Lw.enterReady h0)
+  · exact lwKept_of (Lw.enterReady (st := { s, effects := [], «at» := t, carry := start.groupReports }) h0)
   · exact lwKept_of (Lw.waitAgent (Lw.forgetRunningAgent (Lw.mootOwed h0)))
+  · exact lwKept_of (Lw.handGroup h0)
 
 theorem settle_lwKept (s : State) (t : Core.Time) : LwKept s (settle s t) :=
-  lwKept_of (Lw.returnLacking (Lw.joinCarried (Lw.releaseHeldRetro (Lw.endOverRuns
-    (Lw.settleAttestations (lw_init s t))))))
+  lwKept_of (Lw.returnLacking (Lw.joinCarried (Lw.endOverRuns
+    (Lw.settleAttestations (Lw.releaseVerifying (lw_init s t))))))
 
 theorem settleStart_lwKept (s : State) (t : Core.Time) (p : StartPlace) : LwKept s (settleStart s t p) :=
   lwKept_of (Lw.endOverRuns (lw_init s t))
 
-/-- The owner's sign-off (INFRA-6532 S4) writes no point: a refusal writes nothing, and otherwise the acceptance's row
-is written and the attestation settle runs, whose rounds end with the sign-off pass. -/
+/-- Sign-off refuses or writes the acceptance row and settles it. Neither path writes a loss point. -/
 theorem signOff_lwKept (s : State) (t : Core.Time) (task : String) : LwKept s (signOff s t task) := by
   unfold signOff
   dsimp only
@@ -724,13 +985,12 @@ theorem backward_lwKept (s : State) (t : Core.Time) (b : Backward) : LwKept s (b
   · refine lwKept_of ?_
     unfold applyBackward
     dsimp only
-    refine lw_ite ?_ (lw_emit ?_) <;> refine Lw.moveBack ?_ <;> split <;> first | exact lw_emit h0 | exact h0
+    refine lw_ite (Lw.moveBack ?_) (lw_emit (Lw.moveBack ?_)) <;> split <;> first | exact lw_emit h0 | exact h0
 
 /-- A retry's decision carries no point of a lost worker: it is no re-owe with a point and no stop. -/
 theorem retryJudge_no_point (s : State) (t : Core.Time) (r : Retry) :
     (∀ o p, retryJudge s t r ≠ .reowe o (some p)) ∧ (∀ o p l, retryJudge s t r ≠ .stopped o p l) := by
-  constructor <;> intros <;> unfold retryJudge <;> dsimp only <;> repeat' split
-  all_goals simp
+  constructor <;> intros <;> unfold retryJudge retryScoped retryEntered <;> dsimp only <;> repeat' split <;> simp
 
 /-- A decision that keeps no point keeps the kept points. -/
 theorem restartOut_lwKept (s : State) (t : Core.Time) (j : Restart) (hr : ∀ o p, j ≠ .reowe o (some p))

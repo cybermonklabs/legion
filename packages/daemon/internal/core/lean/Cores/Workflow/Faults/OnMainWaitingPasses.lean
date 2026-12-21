@@ -14,8 +14,9 @@ passed again at head-a1, and no read of that head and no run of `a` stands in th
 returns it (`unreadable`, `returnLacking`).
 
 The plant, `guardSettle`: the copy's pass of the settle of the attestations (`settlePass`) with a waiting rejoin that
-skips a task on main (`!onMain t`), the single pass that excludes `onMain` tasks from the waiting rejoin; `guardStep`
-is the whole `Settle` with that one pass in place of the copy's repeated settle.
+skips a task on main (`!onMain t`). `guardStep` runs that single pass between the sign-off pass and the rest of
+`Settle`. The stall below is for this one-pass schedule; the current repeated settle can see the stale join again
+before the last pass returns `a`.
 
 - `refutes_guard`: `RejoinsWaitingOnMain` refuses it: at `waitState PullRequestMerged` the waiting rejoin takes `m`,
   and the plant moves `m` on.
@@ -51,28 +52,30 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMain t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-  let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  let (ended, worked) := moveEnding st.s t step.phase row entry
+  return .yield (acceptedMove step.phase t st.effects.length
+    (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
+                     head := row.commit, verdict := row.verdict, summary := row.summary,
+                     body := row.report } ended worked))
 
 /-- One pass of the settle of the attestations with `guardBody`, the waiting rejoin that excludes `onMain` tasks. -/
 def guardSettle (st : Stepping) : Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (guardBody (finishAttested st).s))
 
-/-- The whole `Settle` with the plant's settle of the attestations (`settle`, Step.lean). -/
+/-- The one-pass stall witness: `Settle` with one guarded round instead of the current repeated rounds. -/
 def guardStep (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (guardSettle st) none)))
+  let st := returnLacking (joinCarried (endOverRuns (guardSettle (settleSignOffs (releaseVerifying st))) none))
   (st.s, st.effects)
 
 /-! ## The states -/

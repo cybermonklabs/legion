@@ -42,8 +42,8 @@ def firstStartCase (head : String) : State :=
                completed := 50 }]
     lastEffect := 10 }
 
-/-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`. -/
-def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
+/-- `settlePass` with only the first rejoin's `t.«at» != 0` guard removed. -/
+def oldSettlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -51,7 +51,7 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    if !implements t && !onMain t && ready &&
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t then
       st := rejoinAttester st ti
@@ -63,24 +63,37 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+          (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-    let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    let (ended, worked) := moveEnding st.s t step.phase row entry
+    st := acceptedMove step.phase t st.effects.length
+      (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+                       verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
   return st
+
+def oldSettleRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := oldSettlePass (settleSignOffs st)
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
+    else oldSettleRounds fuel next
+
+def oldSettleAttestations (st : Stepping) : Stepping :=
+  oldSettleRounds (st.s.tasks.length + 1) st
 
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/
 def plant (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (oldSettleAttestations st) none)))
+  let st := returnLacking (joinCarried (endOverRuns (oldSettleAttestations (releaseVerifying st)) none))
   (st.s, st.effects)
 
 def taskIn (s : State) (id : String) : Task := (taskOf s.tasks id).1

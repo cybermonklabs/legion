@@ -136,14 +136,14 @@ theorem count_ac_takeMerge (x : Stepping) (t : Task) (step : LineStep) (claim : 
 set_option maxHeartbeats 2000000 in
 /-- An entry makes no `await_children`. -/
 theorem count_ac_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    Rows.count awaitsChildren (enterReady st t step claim mb c reason ended fromAgent failed) ≤
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (fresh : Bool := false) :
+    Rows.count awaitsChildren (enterReady st t step claim mb c reason ended fromAgent failed fresh) ≤
       Rows.count awaitsChildren st := by
   have hm := awaitsChildren_moot
   have htm := fun x => count_ac_takeMerge x t step claim ended
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, Rows.count_ite, Rows.count_ite', Rows.count_emit,
-    Rows.count_tellEnded, Rows.count_forget, Rows.count_remember, Rows.count_rememberHeld, Rows.count_mootOwed _ hm,
+    Rows.count_tellEnded, Rows.count_forget, Rows.count_remember, Rows.count_mootOwed _ hm,
     Rows.count_mootAgentTask _ hm, Rows.count_mootAgentMember _ hm, Rows.count_mk, htm, count_ac_owe, ite_self]
   simp (config := { decide := true }) only [awaitsChildren, EffectAwaitAgent, EffectOweTask, EffectNotice, EffectOpen,
     EffectTellCloseHolds, EffectAwaitChildren, String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and,
@@ -242,7 +242,7 @@ theorem await_agent_no_children (s : State) (at_ : Core.Time) (start : Owe) :
     · simp
     · have h := count_ac_enterReady { ({ s, effects := [], «at» := at_ } : Stepping) with
         carry := start.groupReports } (s.tasks.getD ti default) step' start.claim start.movedBack start.report
-        start.reason default true start.failed
+        start.reason default true start.failed start.fresh
       simpa [Rows.count] using h
   · exact awaitAgent_main_ac s at_ _ step' start _ _
 

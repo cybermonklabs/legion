@@ -892,16 +892,18 @@ func TestLean_Rows_EnterExact_waitValid_stale(t *testing.T) {
 
 var mrRowsEnterFields = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.EnterFields",
 	"Workflow.Rows.Entered.refl",
-	"Workflow.Rows.enterReady_tasks_eq",
 	"Workflow.Rows.enter_fields",
 	"Workflow.Rows.putTask_getD_same")
+
+var mrRowsFrameReady = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Frame",
+	"Workflow.Rows.enterReady_tasks_eq")
 
 func TestLean_Rows_EnterFields_Rows_Entered_refl(t *testing.T) {
 	mrRowsEnterFields.Check(t, "Workflow.Rows.Entered.refl")
 }
 
 func TestLean_Rows_EnterFields_Rows_enterReady_tasks_eq(t *testing.T) {
-	mrRowsEnterFields.Check(t, "Workflow.Rows.enterReady_tasks_eq")
+	mrRowsFrameReady.Check(t, "Workflow.Rows.enterReady_tasks_eq")
 }
 
 func TestLean_Rows_EnterFields_Rows_enter_fields(t *testing.T) {

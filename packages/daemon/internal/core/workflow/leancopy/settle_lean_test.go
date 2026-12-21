@@ -333,13 +333,6 @@ func TestLean_Faults_RunEndOwnEnds_refutes(t *testing.T) {
 	runEndOwnEnds.Check(t, "Workflow.Faults.RunEndOwnEnds.refutes")
 }
 
-var settleReleaseFirst = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleReleaseFirst",
-	"Workflow.Faults.SettleReleaseFirst.refutes")
-
-func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
-	settleReleaseFirst.Check(t, "Workflow.Faults.SettleReleaseFirst.refutes")
-}
-
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
 	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
 	"Workflow.AddsOwes.joinCarried")

@@ -332,6 +332,11 @@ func codecRoundTrip[T any](kind uint32, some func(*codecGen) T, put func(*leanco
 func TestCodecAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
+	// Kind 27 is reserved. Pin the next kind so a matching renumbering in Go and Lean fails.
+	const inputKind = 28
+	if leancopy.KindInput != inputKind {
+		t.Errorf("Go input kind = %d, want %d", leancopy.KindInput, inputKind)
+	}
 	for _, c := range []struct {
 		name  string
 		check func() error
@@ -387,7 +392,7 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.PutChildrenWait, leancopy.GetChildrenWait, leancopy.MarkChildrenWait)},
 		{"OpenChild", codecRoundTrip(leancopy.KindOpenChild, (*codecGen).openChild, leancopy.PutOpenChild,
 			leancopy.GetOpenChild, leancopy.MarkOpenChild)},
-		{"Input", codecRoundTrip(leancopy.KindInput, (*codecGen).input, leancopy.PutInput, leancopy.GetInput,
+		{"Input", codecRoundTrip(inputKind, (*codecGen).input, leancopy.PutInput, leancopy.GetInput,
 			leancopy.MarkInput)},
 		{"ReviewRead", codecRoundTrip(leancopy.KindReviewRead, (*codecGen).reviewRead, leancopy.PutReviewRead,
 			leancopy.GetReviewRead, leancopy.MarkReviewRead)},

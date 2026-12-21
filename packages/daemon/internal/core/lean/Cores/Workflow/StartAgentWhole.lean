@@ -155,7 +155,7 @@ theorem restartOut_keeps (s : State) (at_ : Core.Time) (j : Restart) (h : AgentI
       ((fixed_keepLost { s, effects := [], «at» := at_ } (some lost)).keeps h)
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact calm_keeps (StartAgentSettle.awaitChildren_calm _ ti _ false default _ reason rfl) h
+    exact calm_keeps (StartAgentSettle.awaitChildren_calm _ ti _ false default _ reason rfl h.2.2) h
 
 /-- A retry keeps the per-agent invariant. -/
 theorem retry_keeps (s : State) (at_ : Core.Time) (r : Retry) (h : AgentInv s) : AgentInv (retry s at_ r).1 := by
@@ -200,25 +200,27 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPosit
   · rw [if_pos h5] at hpos ⊢; exact awaitAgent_keeps s e.«at» e.agentStart h hpos h0
   rw [if_neg h5] at hpos ⊢
   by_cases h6 : (e.kind == EventSettle) = true
-  · rw [if_pos h6]; exact settle_keeps s e.«at» h
+  · rw [if_pos h6] at hpos ⊢
+    exact settle_keeps s e.«at» h (by simpa using Int64.le_iff_toInt_le.mp h0) hpos
   rw [if_neg h6] at hpos ⊢
   by_cases h7 : (e.kind == EventSettleStart) = true
   · rw [if_pos h7]; exact settleStart_keeps s e.«at» e.starting h
   rw [if_neg h7] at hpos ⊢
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
-  rw [if_neg h8]
+  rw [if_neg h8] at hpos ⊢
   by_cases h9 : (e.kind == EventBackward) = true
   · rw [if_pos h9]; exact backward_keeps s e.«at» e.backward h
-  rw [if_neg h9]
+  rw [if_neg h9] at hpos ⊢
   by_cases h10 : (e.kind == EventRetry) = true
   · rw [if_pos h10]; exact retry_keeps s e.«at» e.retry h
-  rw [if_neg h10]
+  rw [if_neg h10] at hpos ⊢
   by_cases h11 : (e.kind == EventWorkerLost) = true
   · rw [if_pos h11]; exact workerLost_keeps s e.«at» e.workerLost h
-  rw [if_neg h11]
+  rw [if_neg h11] at hpos ⊢
   by_cases h12 : (e.kind == EventSignOff) = true
-  · rw [if_pos h12]; exact signOff_keeps s e.«at» e.signOffTask h
+  · rw [if_pos h12] at hpos ⊢
+    exact signOff_keeps s e.«at» e.signOffTask h (by simpa using Int64.le_iff_toInt_le.mp h0) hpos
   rw [if_neg h12]
   exact h
 

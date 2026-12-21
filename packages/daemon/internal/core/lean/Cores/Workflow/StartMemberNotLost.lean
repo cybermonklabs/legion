@@ -79,7 +79,7 @@ theorem count_startAt_enterReady_eq (k : String × Int64) (st : Stepping) (t : T
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
     ↓reduceIte, Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_forget,
-    Rows.count_remember, Rows.count_rememberHeld, Rows.count_mootOwed _ hmo, Rows.count_mootAgentTask _ hmo,
+    Rows.count_remember, Rows.count_mootOwed _ hmo, Rows.count_mootAgentTask _ hmo,
     Rows.count_mootAgentMember _ hmo, Rows.count_mk, count_startAt_owe, ite_self]
   simp (config := { decide := true }) only [startAt, EffectAwaitAgent, EffectOweTask, EffectNotice, EffectOpen,
     EffectTellCloseHolds, String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and, Bool.false_eq_true,

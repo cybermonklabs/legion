@@ -341,30 +341,18 @@ entry's reason (`enter_eq`, `holdsStart_none`, `enterRest_ready` with `enterRead
 `waitAgent_agentWaiters`, `Proofs.lean`; a group's entry, `enterRest_group` with `SettleAttest.enterGroup_head`). -/
 theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff) (reason : String)
     (hti : (taskIndex X.s.tasks T'.id).1 = i) (hget : X.s.tasks.getD i default = T')
-    (hhb : (heldBefore T').2 = false) (hacc : (stepAt T' T'.«at»).1.phase ≠ Accepting)
+    (hretro : (stepAt T' T'.«at»).1.phase ≠ Retro) (hacc : (stepAt T' T'.«at»).1.phase ≠ Accepting)
     (hmerge : (stepAt T' T'.«at»).1.phase ≠ Merging)
     (hp : ∀ e ∈ (enter X T' mb c reason default).effects.drop X.effects.length, 0 < e.id) :
     HasNextMove (enter X T' mb c reason default).s T'.id T'.«at» ∧
       ∃ g ∈ (enter X T' mb c reason default).effects, StartOf T'.id T'.«at» reason g := by
-  have hF : (forgetRunningAgent X T'.id).s.tasks = X.s.tasks := by rw [forgetRunningAgent_spec]
-  have hr : (retroHoldOf (forgetRunningAgent X T'.id).s T').2 = false := by
-    unfold retroHoldOf
-    cases h : heldBefore T' with
-    | mk b a =>
-      rw [h] at hhb
-      dsimp only at hhb ⊢
-      subst hhb
-      rfl
-  have hdp : (default : Notice).phase = "" := rfl
-  have hc : childrenHold (forgetRunningAgent X T'.id) T' (default : Notice).phase = false := by
-    unfold childrenHold openChildHolds
-    simp [hdp, Planning, Implementing, Testing, Reviewing, StepPhase, Accepting]
-  have hti' : (taskIndex (forgetRunningAgent X T'.id).s.tasks T'.id).1 = i := by rw [hF]; exact hti
+  have hr := terminalHold_false_of_phase (forgetRunningAgent X T'.id).s T' hretro hmerge
+  have hc : childrenHold (forgetRunningAgent X T'.id) T' (default : Notice).phase = false :=
+    childrenHold_default _ _
   rw [enter_eq] at hp ⊢
   dsimp only at hp ⊢
-  rw [clearSignOff_of_ne _ T' hacc, holdsStart_none hti' hr hc] at hp ⊢
-  simp only [hhb, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hp ⊢
-  rw [hti', hF, hget] at hp ⊢
+  rw [clearSignOff_of_ne _ T' hacc, holdsStart_none hr hc] at hp ⊢
+  simp only [Bool.false_eq_true, ↓reduceIte] at hp ⊢
   have ha : ((stepAt T' T'.«at»).1.phase == Accepting) = false := by simpa using hacc
   cases hg : (grouped T' && isStepPlace T' T'.«at»)
   · unfold HasNextMove StartOf
@@ -377,7 +365,7 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
       have hmb : ((stepAt T' T'.«at»).1.phase == Merging && T'.pullState == PullRequestMerged &&
           T'.pullMergedIntoIssueBase) = false := by
         simp [hmerge]
-      rw [enterReady_owe _ _ _ _ _ _ _ _ ht hmb]
+      rw [enterReady_owe _ _ _ _ _ _ _ _ ht hmb (grouped_false_of_entry hg)]
       have hcm : ¬ (((stepAt T' T'.«at»).1.phase == Merging && onMainByOwnPullRequest T') = true) := by
         simp [hmerge]
       dsimp only
@@ -493,10 +481,9 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
     rw [hn]
   obtain ⟨hlt, hid⟩ := taskIndex_found_proof (l := s.tasks) (id := p.task) (by rw [hT])
   rw [hT] at hlt hid
-  have hhb : (heldBefore (reentered (s.tasks.getD ti default))).2 = false := by
-    unfold heldBefore
-    rw [hp']
-    simp [Implementing, Retro, Merging]
+  have hretro : (stepAt (reentered (s.tasks.getD ti default)) (reentered (s.tasks.getD ti default)).«at»).1.phase ≠
+      Retro := by
+    rw [hp']; decide
   have hacc : (stepAt (reentered (s.tasks.getD ti default)) (reentered (s.tasks.getD ti default)).«at»).1.phase ≠
       Accepting := by
     rw [hp']; decide
@@ -514,7 +501,7 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
     { s := { PullRequestRules.recorded s p with tasks := putTask s.tasks ti (reentered (s.tasks.getD ti default)) },
       effects := [], «at» := t } ti (reentered (s.tasks.getD ti default)) true default
     (settledPullRequestWords (s.tasks.getD ti default).id
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit p.pullRequest) hti hget hhb hacc hmerge
+      (PullRequestRules.implementerRow s (s.tasks.getD ti default)).commit p.pullRequest) hti hget hretro hacc hmerge
     (fun e he => hids e (by
       unfold PullRequestRules.refused endHold
       dsimp only [Id.run, pure, bind]

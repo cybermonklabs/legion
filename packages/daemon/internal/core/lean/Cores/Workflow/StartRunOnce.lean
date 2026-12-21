@@ -110,7 +110,7 @@ theorem stray_takeMerge (id : String) (place : Int64) (role : String) (st : Step
 set_option maxHeartbeats 4000000 in
 /-- An entry owes no start but its task's at its place and role. -/
 theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) {fresh : Bool} :
     count (stray t.id t.«at» step.role) (enterReady st t step claim mb c reason ended fromAgent failed fresh) =
       count (stray t.id t.«at» step.role) st := by
   have htm := fun x => stray_takeMerge t.id t.«at» step.role x t step claim ended
@@ -120,7 +120,7 @@ theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, hmo, hma,
       stray_owe, count_mk, htm, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     stray_kinds
     repeat' split
@@ -298,7 +298,7 @@ theorem count_badRole_enterReady (T : Task) (q : Int64) (st : Stepping) (claim :
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
     ↓reduceIte, Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_forget,
-    Rows.count_remember, Rows.count_rememberHeld, Rows.count_mootOwed _ hmo, Rows.count_mootAgentTask _ hmo,
+    Rows.count_remember, Rows.count_mootOwed _ hmo, Rows.count_mootAgentTask _ hmo,
     Rows.count_mootAgentMember _ hmo, Rows.count_mk, count_badRole_owe, ite_self]
   simp (config := { decide := true }) only [badRole, memberView, bne_self_eq_false, EffectNotice, EffectOweTask,
     String.reduceBEq, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]

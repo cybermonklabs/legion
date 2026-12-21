@@ -149,7 +149,6 @@ var r3WorkflowCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Cas
 	"Workflow.CaseRules.standing_rule",
 	"Workflow.CaseRules.stepAt_rule",
 	"Workflow.CaseRules.stepOfRole_rule",
-	"Workflow.CaseRules.stoodAt_rule",
 	"Workflow.CaseRules.taskIndex_rule",
 	"Workflow.CaseRules.worker_rule")
 
@@ -251,10 +250,6 @@ func TestLean_CaseRules_stepAt_rule(t *testing.T) {
 
 func TestLean_CaseRules_stepOfRole_rule(t *testing.T) {
 	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.stepOfRole_rule")
-}
-
-func TestLean_CaseRules_stoodAt_rule(t *testing.T) {
-	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.stoodAt_rule")
 }
 
 func TestLean_CaseRules_taskIndex_rule(t *testing.T) {

@@ -46,10 +46,9 @@ def OneAgent (a b : AgentIdentity) : Prop :=
 /-- The task with id `id`: the first one in `s.tasks`. -/
 def firstWithId (s : State) (id : String) : Option Task := s.tasks.find? (·.id == id)
 
-/-- `t` still waits for an agent at `place`, in a state that keeps a held start. -/
+/-- `t` still waits for an agent at `place`, running or awaiting its children. -/
 def WaitKept (t : Task) (place : Int64) : Prop :=
-  t.wait = WaitAgent ∧ t.«at» = place ∧
-    (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld)
+  t.wait = WaitAgent ∧ t.«at» = place ∧ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren)
 
 /-- `t`'s step at `w`'s place still wants `w`: its role and claim, and for a held start the agents and the start
 `w` records. -/
@@ -69,26 +68,16 @@ def WaitValid (s : State) (w : AgentWaiter) : Prop :=
   w.generation = s.generation ∧ ∃ t, firstWithId s w.task = some t ∧
     (WaitKept t w.place ∨ memberStanding t w.place = true) ∧ WaitWanted s t w
 
-/-- The place whose step `u` runs: its own, or, for a task held for its children at the merge outside its owner's
-retro, its last implementing place (no doc.go words; doc.go 115-116 says only that a caller without RunningAgents
-derives the reservations from Tasks). -/
-def runAt (u : Task) : Int64 :=
-  if (stepAt u u.«at»).2 = true ∧ u.state = TaskHeldForChildren ∧ (stepAt u u.«at»).1.phase = Merging ∧
-      u.ownersRetro = false then lastImplementation u
-  else u.«at»
-
 /-- doc.go 602-603 and 112-116: a task other than `except` runs under the agent `a`: one of RunningAgents, where `s`
-knows them; else, derived from Tasks, a task running, held or held for its children, waiting for nothing,
-at a step that is neither the owner's nor the merge. -/
+knows them; else, derived from Tasks, a task running and waiting for nothing at a step of its line that is neither
+the owner's nor the merge. -/
 def RunsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
     ∃ o ∈ s.runningAgents, o.task ≠ except ∧ OneAgent a ⟨o.agent, o.claimAgent⟩
   else
-    ∃ u ∈ s.tasks, (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
-      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      (stepAt u (runAt u)).1.owner = false ∧
-      (stepAt u (runAt u)).1.phase ≠ Merging ∧
-      OneAgent a (agentOn (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
+    ∃ u ∈ s.tasks, (stepAt u u.«at»).2 = true ∧ u.id ≠ except ∧ u.state = TaskRunning ∧ u.wait = "" ∧
+      (stepAt u u.«at»).1.owner = false ∧ (stepAt u u.«at»).1.phase ≠ Merging ∧
+      OneAgent a (agentOn (stepAt u u.«at»).1 (claimOf s u u.«at»))
 
 /-- doc.go 604 and 106-111, 385-386: a task other than `except` reserves the agent `a`: where `s` knows its
 running agents, a valid held start of the current generation that does not belong to the task named by
@@ -313,14 +302,13 @@ theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgen
     · simp [hg]
     · by_cases hm : memberStanding t w.place = true
       · -- A member's own wait (R25): the copy's place test passes for a standing member, as the rule's does.
-        have hst : t.state = TaskRunning ∨ t.state = TaskHeld := by
+        have hst : t.state = TaskRunning := by
           have h := hm
           unfold memberStanding at h
-          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+          simp only [Bool.and_eq_true, beq_iff_eq] at h
           exact h.1.1.1
-        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
-            ¬t.state = TaskHeld) := by
-          rcases hst with h | h <;> simp [h]
+        have hs : ¬ (¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) := by
+          simp [hst]
         simp only [hg, hm, hs, eq_self_iff_true, or_true, not_true_eq_false, ↓reduceIte, Bool.true_eq_false,
           Bool.false_eq_true, false_and, not_false_eq_true]
         by_cases hw : WaitWanted s t w
@@ -356,9 +344,8 @@ theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgen
       simp only [hm, hm', Bool.false_eq_true, or_false, eq_self_iff_true, true_and]
       by_cases hk : WaitKept t w.place
       · obtain ⟨hk1, hk2, hk3⟩ := hk
-        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
-            ¬t.state = TaskHeld) := by
-          rcases hk3 with h | h | h | h <;> simp [h]
+        have hs : ¬ (¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) := by
+          rcases hk3 with h | h <;> simp [h]
         by_cases hw : WaitWanted s t w
         · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
           simp only [agentOn_eq] at hw4
@@ -396,8 +383,7 @@ theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgen
         unfold WaitKept at hk
         by_cases hw1 : t.wait = WaitAgent
         · by_cases ha : t.«at» = w.place
-          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
-                t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
+          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren) := fun h => hk ⟨hw1, ha, h⟩
             simp only [not_or] at hs
             simp [hw1, ha, hs, hm]
           · simp [ha, hm]
@@ -472,11 +458,9 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
       exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, (oneAgent_iff _ _).1 h2]⟩)
   · have hk' : s.runningAgentsKnown = false := by simpa using hk
     simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-    let P := fun u : Task => (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
-      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      (stepAt u (runAt u)).1.owner = false ∧
-      (stepAt u (runAt u)).1.phase ≠ Merging ∧
-      OneAgent a (agentOfStep (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
+    let P := fun u : Task => (stepAt u u.«at»).2 = true ∧ u.id ≠ except ∧ u.state = TaskRunning ∧ u.wait = "" ∧
+      (stepAt u u.«at»).1.owner = false ∧ (stepAt u u.«at»).1.phase ≠ Merging ∧
+      OneAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
       else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
     · by_cases hany : (s.tasks.any fun u => decide (P u)) = true
@@ -488,23 +472,9 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
         rintro ⟨u, hu, hp⟩
         exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
     · intro u b
-      by_cases hm : ((stepAt u u.«at»).snd && u.state == TaskHeldForChildren &&
-          (stepAt u u.«at»).fst.phase == Merging && !u.ownersRetro) = true
-      · have hr : runAt u = lastImplementation u := by
-          unfold runAt
-          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hm
-          simp [hm]
-        simp only [hm, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [oneAgent_iff, bne_iff_ne]; done)
-      · have hr : runAt u = u.«at» := by
-          unfold runAt
-          rw [ite_eq_right]
-          rintro ⟨h1, h2, h3, h4⟩
-          exact hm (by simp [h1, h2, h3, h4])
-        simp only [hm, Bool.false_eq_true, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [oneAgent_iff, bne_iff_ne]; done)
+      simp only [P]
+      rw [skip_or_done]
+      split <;> split <;> first | rfl | (exfalso; simp_all [oneAgent_iff, bne_iff_ne]; done)
 
 /-- The busy rule is the copy's `agentBusy`, asked of `t`'s step under its own claim. -/
 theorem busy_iff (s : State) (t : Task) :
@@ -585,15 +555,6 @@ theorem remember_eq (q : Stepping) (t : Task) (step : LineStep) (claim : String)
   split
   · exact ⟨q.s.runningAgents, rfl⟩
   · exact ⟨_, rfl⟩
-
-theorem rememberHeld_eq (q : Stepping) (task : String) :
-    ∃ ra, rememberHeldRetroAgent q task = { q with s.runningAgents := ra } := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first
-    | exact ⟨q.s.runningAgents, rfl⟩
-    | exact remember_eq _ _ _ _
 
 theorem emit_moot {q X : Stepping} {E : Effect} {P : Effect → Prop} {ow : List Owed} {L : Core.EffectID}
     {ms : List Effect} (hE : P { E with id := L + 1 })
@@ -1401,8 +1362,7 @@ theorem map_beforeWait (runs : List Run) (h : ¬ (runs.any fun run => !run.befor
   simp_all
 
 theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (r : String)
-    (ended : Notice)
-    {reason : String} :
+    (ended : Notice) :
     let out := awaitChildren st ti t mb c r ended
     out.s.tasks = putTask st.s.tasks ti { t with state := TaskAwaitingChildren } ∧
     out.s.childrenWait = { owner := t.id, start := (stepAt t t.«at»).1.phase,
@@ -1789,61 +1749,57 @@ theorem enterReady_counts (q : Stepping) (t : Task) (step : LineStep) (claim : S
     exact readyAfter_counts q t step claim mb c reason ended _ _ _ rfl
       (startWithdrawals_length _ _ _ _ _ _) (List.length_filter_le _ _)
 
-theorem holdsStart_working (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (ended : Notice) {reason : String}
+/-- `holdsStart` at a step that is neither the retro nor the merge: no terminal wait holds it (`terminalHold` reads
+only those places), so the ordinary wait on the open children holds it, or nothing does. -/
+theorem holdsStart_working (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (ended : Notice)
     (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     holdsStart st t mb c r ended = if childrenHold st t ended.phase = true
-      then (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c r ended reason) else (false, st) := by
-  have hheld : (heldBefore t).2 = false := by
-    unfold heldBefore
-    have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
-    have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
-    simp [hr', hm']
-  have hretro : (retroHoldOf st.s t).2 = false := by
-    unfold retroHoldOf
-    simp [hheld]
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
-    Bool.false_and]
+      then (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c r ended) else (false, st) := by
+  rw [holdsStart_eq]
+  simp only [terminalHold_working st.s t hr hm, Bool.false_eq_true, ↓reduceIte]
 
 /-- Entering `t`, moved back, where it stands in a group of joined steps at a step place and no children hold its
 start: `enter`'s group branch (Go's `enter`, `group.go:180-192` through `enterGroup`) on the stepping that forgot the
-task's running agent. -/
+task's running agent and cleared its sign-off (`clearSignOff`, which writes the rows alone). -/
 theorem enter_group_eq (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hget : st.s.tasks.getD k default = t)
     (hg : (grouped t && isStepPlace t t.«at») = true)
     (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging)
     (hc : childrenHold (forgetRunningAgent st t.id) t ended.phase = false) :
-    enter st t true c reason ended = enterGroup (forgetRunningAgent st t.id) t true c reason ended := by
-  have hidx : (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1 = k := by rw [forgetRunningAgent_tasks, hkk]
-  have hre : (forgetRunningAgent st t.id).s.tasks.getD (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1
-      default = t := by rw [hidx, forgetRunningAgent_tasks, hget]
+    enter st t true c reason ended =
+      enterGroup (clearSignOff (forgetRunningAgent st t.id) t) t true c reason ended := by
+  have hcs : childrenHold (clearSignOff (forgetRunningAgent st t.id) t) t ended.phase = false := by
+    obtain ⟨rows, hrows⟩ := clearSignOff_eq (forgetRunningAgent st t.id) t
+    rw [hrows]
+    exact hc
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  rw [holdsStart_working _ t true c reason ended hr hm, hidx]
-  simp only [hc, Bool.false_eq_true, ↓reduceIte, hre, hg]
+  rw [holdsStart_working _ t true c reason ended hr hm]
+  simp only [hcs, Bool.false_eq_true, ↓reduceIte, hg]
 
+/-- An entry at a step that is neither its acceptance, its retro nor its merge, of a task in no group: the ordinary
+wait on the open children, else the busy agent's held start, else the ready entry. The entry enters `t` itself, the
+task the move handed it (Go's `enterFresh`, which reads no task again after the holds). -/
 theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hget : st.s.tasks.getD k default = t) (hG : grouped t = false)
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     enter st t true c reason ended =
       if childrenHold (forgetRunningAgent st t.id) t ended.phase = true then
-        rememberHeldRetroAgent (awaitChildren (forgetRunningAgent st t.id) k t true c reason ended) t.id
+        awaitChildren (forgetRunningAgent st t.id) k t true c reason ended
       else if agentBusy (forgetRunningAgent st t.id).s t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim = true then
         busyBlock (forgetRunningAgent st t.id) t (stepAt t t.«at»).1 c reason ended
       else enterReady (forgetRunningAgent st t.id) t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim true c reason
         ended false default := by
   have hidx : (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1 = k := by rw [forgetRunningAgent_tasks, hkk]
-  have hre : (forgetRunningAgent st t.id).s.tasks.getD (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1
-      default = t := by rw [hidx, forgetRunningAgent_tasks, hget]
   have ha' : ((stepAt t t.«at»).1.phase == Accepting) = false := by simpa using ha
   have hcl := fun s => claimOf_working s t t.«at» hr
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  rw [clearSignOff_of_ne _ t ha, holdsStart_working _ t true c reason ended (reason := reason) hr hm, hidx]
+  rw [clearSignOff_of_ne _ t ha, holdsStart_working _ t true c reason ended hr hm, hidx]
   split
   · rfl
-  · simp only [Bool.false_eq_true, ↓reduceIte, hre, hcl, ha', hG, Bool.false_and]
+  · simp only [Bool.false_eq_true, ↓reduceIte, hcl, ha', hG, Bool.false_and]
     split
     · unfold busyBlock rowsIf
       by_cases h : (enteredRow (forgetRunningAgent st t.id).s t (stepAt t t.«at»).1).2 = true
@@ -2387,12 +2343,8 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     wrong_enter st t c reason ended hk hG ha hr hm, hfr.1, hfr.2.1, fun hc => ?_, fun hc hb => ?_, fun hc hb => ?_⟩
   · simp only [out]
     rw [hcases, ite_eq_left (hch.1 hc), hra]
-    obtain ⟨rh, hrh⟩ :=
-      rememberHeld_eq (awaitChildren { st with s.runningAgents := ra } k t true c reason ended)
-      t.id
-    rw [hrh]
     obtain ⟨a1, a2, a3, a4, a5, a6, aw, n, a7, a8, a9, an, a10, a11, a12⟩ :=
-      awaitChildren_shape { st with s.runningAgents := ra } k t true c reason ended (reason := reason)
+      awaitChildren_shape { st with s.runningAgents := ra } k t true c reason ended
     have hterm : terminalChildPhase (stepAt t t.«at»).1.phase = false := by
       simp [terminalChildPhase, hr, hm]
     simp only [hterm, Bool.false_eq_true, ↓reduceIte] at a3 a4
@@ -3450,7 +3402,7 @@ theorem inputTail_group (st : Stepping) (id : String) (Y : Task) (why : FailedIn
     · exact absurd ((childrenHold_iff st1 Y _ hlen1).2 h) (not_childrenHold_default st1.s Y)
   have hE := enter_group_eq st1 Y carried "" default k hidx hget hg hr hm hc
   obtain ⟨ra, hra, -, -⟩ := forget_eq st1 Y.id
-  rw [hra] at hE
+  rw [clearSignOff_of_ne _ Y ha, hra] at hE
   let F : Stepping := { st1 with s.runningAgents := ra }
   let Y' : Task := { Y with groupTaken := [], groupReturnTo := 0 }
   let X0 := mootAgentTask { F with s.tasks := putTask F.s.tasks (taskIndex F.s.tasks Y.id).1 Y' } Y.id
@@ -3618,7 +3570,7 @@ theorem inputTail_group_keeps (st : Stepping) (id : String) (Y : Task) (why : Fa
     · exact absurd ((childrenHold_iff st1 Y _ hlen1).2 h) (not_childrenHold_default st1.s Y)
   have hE := enter_group_eq st1 Y carried "" default k hidx hget hg hr hm hc
   obtain ⟨ra, hra, -, -⟩ := forget_eq st1 Y.id
-  rw [hra] at hE
+  rw [clearSignOff_of_ne _ Y ha, hra] at hE
   obtain ⟨gm, gc⟩ := enterGroup_waiters { st1 with s.runningAgents := ra } Y true carried "" default hs
   let st2 := enter st1 Y true carried "" default
   have h2w : (∀ y ∈ st.s.agentWaiters, y.task ≠ id → y ∈ st2.s.agentWaiters) ∧
@@ -3974,7 +3926,11 @@ theorem inputTail_group_counts (st : Stepping) (id : String) (Y : Task) (why : F
   have hE := enter_group_eq st1 Y carried "" default k hidx hget hg hr hm hc
   obtain ⟨ra, hra, -, -⟩ := forget_eq st1 Y.id
   rw [hra] at hE
-  obtain ⟨g2, l2, o2, w2⟩ := enterGroup_counts { st1 with s.runningAgents := ra } Y true carried "" default hs
+  -- The entry's sign-off clear writes the rows alone, which no count reads.
+  obtain ⟨rows, hrows⟩ := clearSignOff_eq { st1 with s.runningAgents := ra } Y
+  rw [hrows] at hE
+  obtain ⟨g2, l2, o2, w2⟩ :=
+    enterGroup_counts { { st1 with s.runningAgents := ra } with s.rows := rows } Y true carried "" default hs
   let st2 := enter st1 Y true carried "" default
   have g2' : Grows st st2 := by
     show Grows st (enter st1 Y true carried "" default)

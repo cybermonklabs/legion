@@ -403,11 +403,6 @@ theorem AccIn.rememberRunningAgent {x : Stepping} {t : Task} {step : LineStep} {
   acc_unfold [Workflow.rememberRunningAgent]
   repeat' acc_step
 
-theorem AccIn.rememberHeldRetroAgent {x : Stepping} {task : String} (h : AccIn s x) :
-    AccIn s (rememberHeldRetroAgent x task) := by
-  acc_unfold [Workflow.rememberHeldRetroAgent]
-  repeat' acc_step
-
 theorem AccIn.removeAgentWait {x : Stepping} {i : Nat} (h : AccIn s x) : AccIn s (removeAgentWait x i) := h
 
 theorem AccIn.mootAgentWait {x : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : AccIn s x) :
@@ -473,11 +468,6 @@ theorem AccIn.tellPullRequestAtAnotherHead {x : Stepping} {t : Task} {c : String
 theorem AccIn.tellStuckMergeState {x : Stepping} {t : Task} {row : Row} {r : Round} (h : AccIn s x) :
     AccIn s (tellStuckMergeState x t row r) := by
   acc_unfold [Workflow.tellStuckMergeState]
-  repeat' acc_step
-
-theorem AccIn.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : AccIn s x) :
-    AccIn s (holdRetro x ti t hold n) := by
-  acc_unfold [Workflow.holdRetro]
   repeat' acc_step
 
 theorem AccIn.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
@@ -656,10 +646,6 @@ theorem AccIn.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
     {n : Notice} {w : StepRecord} (h : AccIn s x) : AccIn s (returnWork x ti rt c reason n w) := by
   have hr : AccIn s (Workflow.returnAttested x ti c).2 := AccIn.returnAttested h
   acc_unfold [Workflow.returnWork]
-  repeat' acc_step
-
-theorem AccIn.releaseHeldRetro {x : Stepping} (h : AccIn s x) : AccIn s (releaseHeldRetro x) := by
-  acc_unfold [Workflow.releaseHeldRetro]
   repeat' acc_step
 
 theorem AccIn.tellLateReview {x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row} (h : AccIn s x) :
@@ -941,7 +927,7 @@ theorem accOut_settle (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) : AccOu
   unfold settle
   have hA : AccIn s (Workflow.settleAttestations { s, effects := [], «at» := t }) :=
     AccIn.settleAttestations acc_nil hN rfl
-  exact accOut_of (AccIn.returnLacking (AccIn.joinCarried (AccIn.releaseHeldRetro (AccIn.endOverRuns hA))))
+  exact accOut_of (AccIn.returnLacking (AccIn.joinCarried (AccIn.endOverRuns hA)))
 
 /-- A move back: its refusal, or the move's entry at the earlier place, with its carry and post. -/
 theorem accOut_backward (t : Core.Time) (b : Backward) : AccOut s (backward s t b) := by
@@ -950,34 +936,29 @@ theorem accOut_backward (t : Core.Time) (b : Backward) : AccOut s (backward s t 
   · exact accOut_refuse acc_nil
   · exact accOut_of (AccIn.applyBackward acc_nil)
 
-/-- The owe or re-send a retry decides is the core's own owe of the step (`retryOwe`), which names no accepted place. -/
+/-- The owe a retry's re-send or re-owe decides (`retryEntered`) is a literal that names no accepted place. -/
+theorem retryEntered_accepted {run : Run} {phase : Phase} {r : Retry} {resend : Bool} {o : Owe}
+    {lost : Option LostWorker}
+    (h : retryEntered run phase r resend = .reowe o lost ∨ retryEntered run phase r resend = .resend o) :
+    o.accepted = 0 := by
+  unfold retryEntered at h
+  try dsimp only at h
+  split at h
+  · rcases h with h | h <;> cases h
+    rfl
+  · rcases h with h | h <;> cases h
+    rfl
+
+/-- The owe or re-send a retry decides, ordinary or scoped to one run, is the core's own owe of that run
+(`retryEntered`), which names no accepted place. -/
 theorem retryJudge_accepted {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
     (h : retryJudge s at_ r = .reowe o lost ∨ retryJudge s at_ r = .resend o) : o.accepted = 0 := by
-  unfold retryJudge at h
+  unfold retryJudge retryScoped at h
   dsimp only at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · split at h <;> simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp only [Restart.resend.injEq, reduceCtorEq, false_or] at h
-    subst h
-    rfl
-  · simp only [Restart.reowe.injEq, reduceCtorEq, or_false] at h
-    obtain ⟨rfl, -⟩ := h
-    rfl
+  repeat' split at h
+  all_goals first
+    | exact retryEntered_accepted h
+    | (rcases h with h | h <;> cases h)
 
 /-- The owe a lost worker's re-owe decides is a literal that names no accepted place. -/
 theorem workerLostJudge_accepted {at_ : Core.Time} {w : WorkerLost} {o : Owe} {lost : Option LostWorker}

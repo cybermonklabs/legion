@@ -11,8 +11,8 @@ every other plan's sign-off (`workflow/engine.go:3764-3851`: `signOff`, then `tr
 module states the rule that makes the core decide it on every plan, `settleSignOffs` of [Step.lean](Step.lean), the
 owner's sign-off pass that each round of a `Settle`'s attestation settle runs (`attestRound`):
 
-- Where the tree does not linger, and none of the three holds on the issue's acceptance holds (`AcceptanceHeld`,
-  doc.go:646-647: Beneath, Resting, OpenChildren), each task that stands signed off at its owner's acceptance
+- Where the tree does not linger and no child input holds acceptance (`AcceptanceHeld`: an issue
+  beneath it still in the workflow or an open Dispatch child), each task signed off at its owner's acceptance
   (`SignedOff`: running there with no wait, the acceptance's row completed, which is how the loader presents the
   owner's sign-off, `corerun/workflowcore/load.go:458-475`; an acceptance that is the task's first step too) moves, in
   task order, from the
@@ -26,7 +26,7 @@ owner's sign-off pass that each round of a `Settle`'s attestation settle runs (`
   no phase-finished notice (the engine's `noticeFor` tells none of a sign-off, engine.go:4802-4803); and the start of
   the step it enters names the place of the step it accepted (`markAccepted`, LEGION, 2026-12-18 00:59Z and 01:16Z).
 - A hold refuses every sign-off, as the engine's `signOffRefusal` refuses it (engine.go:3951-3958): nothing moves.
-  A task anywhere else (another place, held, waiting for its children, done, waiting) is left: the sign-off of a place
+  A task anywhere else (another place, stopped, waiting for its children, done, waiting) is left: the sign-off of a place
   is read only while its task stands there.
 
 `signOffs_settled` proves the copy meets the rule for every stepping whose tasks' ids are distinct; `signOffs_unique`
@@ -44,13 +44,12 @@ open SettleFrame SettleAttest
 
 /-! ## The rule -/
 
-/-- doc.go:646-647: one of the three holds on the issue's acceptance holds it: an issue beneath it still in the
-workflow (Beneath), a root that rests on its approval (Resting), an open Dispatch child (OpenChildren). -/
+/-- An issue beneath this one still in the workflow, or an open Dispatch child, can hold acceptance. -/
 def BeneathHolds (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.beneath ≠ []
 
 def OpenChildrenHold (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.openChildren ≠ []
 
-def AcceptanceHeld (s : State) : Prop := BeneathHolds s ∨ s.resting ≠ [] ∨ OpenChildrenHold s
+def AcceptanceHeld (s : State) : Prop := BeneathHolds s ∨ OpenChildrenHold s
 
 /-- `T` stands signed off at its owner's acceptance: running at a place of its line whose step is the acceptance, with
 no wait, and the acceptance's row completed (the owner's sign-off). Go's `SignedOff` (`core/workflow/settle.go`): an
@@ -118,7 +117,7 @@ def SignOffsFor (p : Stepping → Stepping) : Prop :=
 theorem signOffHeld_iff (s : State) : signOffHeld s = true ↔ AcceptanceHeld s := by
   unfold signOffHeld acceptanceHoldOf AcceptanceHeld BeneathHolds OpenChildrenHold
   cases hc : childrenAreTaskInputs s <;> by_cases h1 : s.beneath = [] <;>
-    by_cases h2 : s.resting = [] <;> by_cases h3 : s.openChildren = [] <;> simp [hc, h1, h2, h3]
+    by_cases h3 : s.openChildren = [] <;> simp [hc, h1, h3]
 
 theorem signedOff_iff (s : State) (T : Task) : signedOff s T = true ↔ SignedOff s T := by
   unfold signedOff SignedOff
@@ -368,34 +367,8 @@ theorem refutes_of_differs {p : Stepping → Stepping} (st : Stepping) (hN : (st
 /-- An entry leaves the entered task at the place it enters. -/
 theorem entry_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} (hi : i < B.s.tasks.length)
-    (h : Entry B i T' mb c reason ended suffix s' effs) : (s'.tasks.getD i default).«at» = T'.«at» := by
-  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect} (X : Task),
-      EntryOutput next last ra pre suf s' effs → next.tasks = B.s.tasks.set i X → X.«at» = T'.«at» →
-        (s'.tasks.getD i default).«at» = T'.«at» :=
-    fun {next _ _ _ _} X ho ht hX => by
-      rw [ho.1]
-      show (next.tasks.getD i default).«at» = T'.«at»
-      rw [ht, getD_set_self hi]
-      exact hX
-  unfold Entry at h
-  dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact hout _ (h3 hh hc ha) rfl rfl
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl))) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
-          (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl))) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl)))
-          (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl)))
-    · exact hout _ (h2 hh hc) rfl rfl
-  · have he := h1 hh
-    split at he <;> exact hout _ he rfl rfl
+    (h : Entry B i T' mb c reason ended suffix s' effs) : (s'.tasks.getD i default).«at» = T'.«at» :=
+  SettleAttest.entry_task_at h hi
 
 /-- **The sign-off's move of a task with no wait leaves it waiting for its attestation only where the merge's gate
 held it**, and then at the place it stood at, with its line kept (`WaitsFrame.moveOn_wait`). -/

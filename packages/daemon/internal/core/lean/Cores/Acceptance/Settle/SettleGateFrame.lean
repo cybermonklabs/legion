@@ -22,7 +22,7 @@ reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejec
 through `settle_passes`', by `Acceptance.Settle.Common`'s `SettleMovesFor` and `SettlePassesFor`, which
 `settleMovesFor_copy` and `settlePassesFor_copy` check are the registered statements word for word):
 
-- `heldOut`: `m` is put in the state held (doc.go:69, "held for another cause"), still waiting for attestation.
+- `heldOut`: `m` is stopped while still waiting for attestation.
 - `doneOut`: `m` is made done at its last step, its merge never run and its gate shut.
 - `waiterOut`: the held start of `o` leaves `AgentWaiters` with no moot (doc.go:109-110).
 - `rowOut`: `m`'s completed row is erased, so its work no longer stands (doc.go:653) once the gate opens.
@@ -92,10 +92,10 @@ theorem settled_chain {A : Stepping} (h : MovesBody gateBase A) : RoundsFrame ga
   obtain ⟨-, -, -, -, m, -, -, hr⟩ := h
   exact gate_chain (hr (by decide +kernel) (by decide +kernel)).2
 
-/-- The later passes of a `Settle` at `gateBase` keep what its first pass left: no run is open, no task is held at its
-retro and no join is carried, so each pass changes only the tasks' join marks. -/
-theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (hB : RunsEnded none A B)
-    (hC : HeldReleased B C) (hD : JoinedAgain C D) :
+/-- The later passes of a `Settle` at `gateBase` keep what its first pass left: no run is open and
+no join is carried. -/
+theorem gate_later {A B D : Stepping} (hA : AttestationsRepeated gateBase A) (hB : RunsEnded none A B)
+    (hD : JoinedAgain B D) :
     RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
       D.s.agentWaiters = A.s.agentWaiters ∧ D.s.rows = A.s.rows ∧ D.s.owner = A.s.owner ∧
       D.s.attests = A.s.attests ∧ D.s.told = A.s.told ∧ D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧
@@ -113,14 +113,11 @@ theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (
   have hno' : A.s.openRuns = [] := by rw [hno]; decide +kernel
   have hlin' : A.s.lingers = false := by rw [hlin]; decide +kernel
   have hcj : SettleKeeps.carriedJoins A.s.tasks = [] := by rw [hT]; decide +kernel
-  have hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default) := by rw [hT]; decide +kernel
   have hrun : SettleRules.runEnds A.s A.effects none = ([], A.s.owed, A.s.lastEffect) := by
     unfold SettleRules.runEnds
     rw [hno']
     rfl
   subst hB
-  have hCB := later_same hC (fun k hk => hn k hk)
-  subst hCB
   rw [hD.2 hlin']
   simp only [hrun, hcj]
   refine ⟨hRW, hT, ?_⟩
@@ -143,10 +140,10 @@ theorem gate_kept {A : Stepping} (h : RoundsFrame gateBase A) :
 
 /-! ## The planted outputs -/
 
-/-- `m` held, still waiting for attestation. -/
+/-- `m` stopped while still waiting for attestation. -/
 def heldOut : Stepping :=
   { gateBase with
-    s.tasks := [{ gateBase.s.tasks.getD 0 default with state := TaskHeld }, gateBase.s.tasks.getD 1 default] }
+    s.tasks := [{ gateBase.s.tasks.getD 0 default with state := TaskStopped }, gateBase.s.tasks.getD 1 default] }
 
 /-- `m` made done at its last step, still waiting for attestation: its merge never runs. -/
 def doneOut : Stepping :=
@@ -219,7 +216,7 @@ theorem planted_moves_rejected :
   · obtain ⟨h1, h2⟩ := key _ h; exact (chain_rejects h1 h2).2.2.2.2.2.2.2 rfl
 
 /-- The later passes of the copy's `Settle`, run on a planted first pass's output at `gateBase`. -/
-def later (out : Stepping) : Stepping := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+def later (out : Stepping) : Stepping := returnLacking (joinCarried (endOverRuns out none))
 
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
 left, so the `Settle` keeps each planted field, which no held move writes. -/
@@ -238,11 +235,11 @@ theorem planted_passes_rejected :
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
-    obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    obtain ⟨R, A, B, D, hR0, hA, hB, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
     rw [show R = releaseVerifying { s := gateBase.s, effects := [], «at» := gateBase.«at» } from hR0,
       releaseVerifying_of_none _ (by decide +kernel)] at hA
     rw [settleWith_patchedSettle_at gateBase out rfl (releaseVerifying_of_none _ (by decide +kernel))] at hS
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
     rw [hD0] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
@@ -292,7 +289,7 @@ theorem copy_facts :
 /-- Each planted `Settle` differs from the copy's in its one field: the dropped start is neither closed nor mooted,
 the next effect after the planted allocator takes id 3, the dropped start's episode, and the spurious tell is sent. -/
 theorem planted_differ :
-    ((settleWith (patchedSettle gateBase heldOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).state = TaskHeld ∧
+    ((settleWith (patchedSettle gateBase heldOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).state = TaskStopped ∧
     ((settleWith (patchedSettle gateBase doneOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).state = TaskDone ∧
     ((settleWith (patchedSettle gateBase doneOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).«at» = 1 ∧
     (settleWith (patchedSettle gateBase waiterOut) gateBase.s gateBase.«at»).1.agentWaiters = [] ∧

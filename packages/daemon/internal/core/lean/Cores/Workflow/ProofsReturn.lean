@@ -295,12 +295,6 @@ theorem WriteShape.rememberRunningAgent {st q : Stepping} {k : Nat} {t : Task} (
   rw [hr]
   exact WriteShape.upd _ h rfl rfl rfl
 
-theorem WriteShape.rememberHeldRetroAgent {st q : Stepping} {k : Nat} {t : Task} (task : String)
-    (h : WriteShape st q k t) : WriteShape st (Workflow.rememberHeldRetroAgent q task) k t := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq q task
-  rw [hr]
-  exact WriteShape.upd _ h rfl rfl rfl
-
 theorem WriteShape.mootAgentTask {st q : Stepping} {k : Nat} {t : Task} (task : String) (by_ : Core.Withdrawal)
     (h : WriteShape st q k t) : WriteShape st (Workflow.mootAgentTask q task by_) k t := by
   obtain ⟨ws, L, m, hr⟩ := mootAgentTask_eq q task by_
@@ -347,7 +341,6 @@ macro "write_shape" base:term : tactic => `(tactic| repeat (first
   | with_reducible apply WriteShape.mootOwed
   | with_reducible apply WriteShape.forgetRunningAgent
   | with_reducible apply WriteShape.rememberRunningAgent
-  | with_reducible apply WriteShape.rememberHeldRetroAgent
   | with_reducible apply WriteShape.mootAgentTask
   | with_reducible apply WriteShape.mootAgentMember
   | with_reducible apply WriteShape.waitMember
@@ -356,17 +349,9 @@ macro "write_shape" base:term : tactic => `(tactic| repeat (first
   | (refine WriteShape.replace _ ?_ rfl rfl rfl rfl rfl rfl)
   | (refine WriteShape.upd _ $base ?_ ?_ ?_ <;> rfl)))
 
-theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
-    WriteShape st (holdRetro st ti t hold ended) ti t := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals write_shape WriteShape.refl st ti t
-
 theorem WriteShape.awaitChildren {st q : Stepping} {ti : Nat} {t : Task} (h : WriteShape st q ti t)
-    (mb : Bool) (c : Handoff) (r : String)
-    (ended : Notice) (reason : String) (kids : List OpenChild) : WriteShape st (Workflow.awaitChildren q ti t mb c r ended kids) ti t := by
+    (mb : Bool) (c : Handoff) (r : String) (ended : Notice) (kids : List OpenChild) :
+    WriteShape st (Workflow.awaitChildren q ti t mb c r ended kids) ti t := by
   unfold Workflow.awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -377,19 +362,26 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     (ended : Notice) : WriteShape st (awaitChildren st ti t mb c reason ended) ti t :=
   (WriteShape.refl st ti t).awaitChildren mb c reason ended st.s.openChildren
 
+/-- `holdsStart` writes at most the task at its id's index, in each of its cases (Go's `holdsStart`, `tree.go`): the
+terminal wait of the default task on its child inputs, the ordinary wait on the open children, or no hold. -/
 theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
     WriteShape st (holdsStart st t mb c reason ended).2 (taskIndex st.s.tasks t.id).1 t := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t ended.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      split
-      all_goals write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      exact awaitChildren_shape _ _ _ _ _ _ _
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
-    split
-    · exact holdRetro_shape _ _ _ _ _
-    · exact ((WriteShape.refl _ _ _).tellEnded ended).awaitChildren mb c reason ended _
+  have he : holdsStart st t mb c reason ended =
+      if terminalHold st.s t = true then
+        (true, awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c reason ended
+          (completionChildren st.s))
+      else if childrenHold st t ended.phase = true then
+        (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c reason ended)
+      else (false, st) := by
+    first
+      | rfl
+      | simp only [holdsStart]
+  rw [he]
+  split
+  · exact ((WriteShape.refl _ _ _).tellEnded ended).awaitChildren mb c reason ended _
+  · split
+    · exact awaitChildren_shape _ _ _ _ _ _ _
+    · exact WriteShape.refl _ _ _
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
 place and line. -/
@@ -509,20 +501,19 @@ theorem WriteShape.compose {st q p : Stepping} {k : Nat} {t u : Task} (h1 : Writ
     · rw [c1]
     · rw [c1, List.set_set]
 
-/-- `enter` holds the start, writing `t` at its index, or then enters the task it reloads from that index. -/
+/-- `enter` holds the start, writing `t` at its index, or then enters `t`, the task the move handed it, which it reads
+from no index again (Go's `enterFresh`). -/
 theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (fresh : Bool := false) :
     ∃ st' : Stepping, WriteShape st st' (taskIndex st.s.tasks t.id).1 t ∧
       (taskIndex st'.s.tasks t.id).1 = (taskIndex st.s.tasks t.id).1 ∧
       (WriteShape st (enter st t mb c reason ended fresh) (taskIndex st.s.tasks t.id).1 t ∨
-        WriteShape st' (enter st t mb c reason ended fresh)
-          (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
-          (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
+        WriteShape st' (enter st t mb c reason ended fresh) (taskIndex st'.s.tasks t.id).1 t) := by
   obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
   have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended).2
       (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
-    exact holdsStart_shape { st with s.runningAgents := ra } t mb c reason ended (reason := reason)
+    exact holdsStart_shape { st with s.runningAgents := ra, s.rows := rows } t mb c reason ended
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
   generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = r at h ⊢
@@ -532,18 +523,17 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   cases b <;> dsimp only at h hidx ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
     right
-    generalize st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default = t'
-    have h0 := WriteShape.refl st' (taskIndex st'.s.tasks t'.id).1 t'
-    by_cases hgrp : (grouped t' && isStepPlace t' t'.«at») = true
+    have h0 := WriteShape.refl st' (taskIndex st'.s.tasks t.id).1 t
+    by_cases hgrp : (grouped t && isStepPlace t t.«at») = true
     · rw [ite_eq_left hgrp]
-      exact WriteShape.enterGroup st' t' mb c reason ended ((Bool.and_eq_true _ _).mp hgrp).2
+      exact WriteShape.enterGroup st' t mb c reason ended ((Bool.and_eq_true _ _).mp hgrp).2
     rw [ite_eq_right hgrp]
-    by_cases haccept : ((stepAt t' t'.«at»).1.phase == Accepting) = true
+    by_cases haccept : ((stepAt t t.«at»).1.phase == Accepting) = true
     · rw [ite_eq_left haccept]
       dsimp only [Id.run, pure]
       write_shape h0
     · rw [ite_eq_right haccept]
-      by_cases hbusy : agentBusy st'.s t' (stepAt t' t'.«at»).1 (claimOf st'.s t' t'.«at») = true
+      by_cases hbusy : agentBusy st'.s t (stepAt t t.«at»).1 (claimOf st'.s t t.«at») = true
       · rw [ite_eq_left hbusy]
         dsimp only [Id.run, pure]
         split <;>
@@ -561,7 +551,7 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           | write_shape h0
   · simp only [ite_true]
     left
-    exact WriteShape.rememberHeldRetroAgent _ h
+    exact h
 
 /-- What `enter` keeps whatever the task at `t`'s index: the applied keys and `movedAt`, its effects appended. -/
 theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
@@ -585,10 +575,8 @@ theorem enter_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     EnterShape st (enter st t mb c reason ended) t := by
   obtain ⟨st', h1, hidx, h2 | h2⟩ := enter_parts st t mb c reason ended
   · exact h2
-  · have hu := WriteShape.getD h1 hput
-    rw [hidx] at h2
-    rw [hu.1, hidx] at h2
-    exact WriteShape.compose h1 h2 hu
+  · rw [hidx] at h2
+    exact WriteShape.compose h1 h2 ⟨rfl, rfl, rfl⟩
 
 /-! ## `enter` keeps whether the plan attests -/
 
@@ -614,7 +602,7 @@ theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : S
 
 theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (ended : Notice) :
     (holdsStart st t mb c r ended).2.s.attests = st.s.attests := by
-  unfold holdsStart holdRetro awaitChildren
+  unfold holdsStart awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals first
@@ -629,11 +617,6 @@ theorem forgetRunningAgent_attests (q : Stepping) (task : String) :
 theorem rememberRunningAgent_attests (q : Stepping) (u : Task) (step : LineStep) (claim : String) :
     (rememberRunningAgent q u step claim).s.attests = q.s.attests := by
   obtain ⟨ra, h⟩ := rememberRunningAgent_eq q u step claim
-  rw [h]
-
-theorem rememberHeldRetroAgent_attests (q : Stepping) (task : String) :
-    (rememberHeldRetroAgent q task).s.attests = q.s.attests := by
-  obtain ⟨ra, h⟩ := rememberHeldRetroAgent_eq q task
   rw [h]
 
 theorem mootAgentTask_attests (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
@@ -693,7 +676,7 @@ theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : (enter st t mb c reason n fresh).s.attests = st.s.attests := by
-  have h := holdsStart_attests (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n (reason := reason)
+  have h := holdsStart_attests (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n
   rw [clearSignOff_attests, forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
@@ -706,7 +689,6 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
     all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
       mootOwed_attests, waitAgent_attests, enterReady_attests, enterGroup_attests]
   · simp only [↓reduceIte, ite_true]
-    rw [rememberHeldRetroAgent_attests]
     exact h
 
 /-! ## One pass of the loop that returns the failed inputs -/

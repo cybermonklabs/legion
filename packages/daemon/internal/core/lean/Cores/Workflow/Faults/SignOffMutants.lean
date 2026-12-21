@@ -6,13 +6,17 @@ import Cores.Workflow.SignOffRules
 Each is the copy's `settleSignOffs` with one change; the rule (`SignOffRules.SignOffsFor`) refutes each, at a stepping
 where it differs from the copy (`refutes_of_differs`); `Faults.SignOffIgnored.copy_meets` is the control.
 
-- `pastHold`: a hold on the acceptance does not refuse the sign-off. At `beneathAt`, with an issue beneath `L-7` still
-  in the workflow, it moves task `a` into its retro, where the hold holds it; the copy leaves it (the engine's
-  `signOffRefusal` refuses the sign-off, engine.go:3951-3958).
+- `pastHold`: a hold on the acceptance does not refuse the sign-off. At `beneathAt`, with an issue beneath `L-7`
+  (`L-9`) still in the workflow, it moves task `a` into its retro, the default terminal start, which the runtime saves
+  behind that included work as the issue's native child wait (`holdsStart`, `core/workflow/tree.go:46-55`;
+  `awaitChildren`, 106-136): task `a` awaits its children (`TaskAwaitingChildren`), the wait is owned by `a`, starts
+  at the retro and names `L-9`, and an `await_children` effect carries the saved start. The copy leaves the stepping
+  as it is: its pass reads the hold first and refuses every sign-off (`signOffHeld`, `core/workflow/settle.go:122-124`).
 - `acceptanceReport`: the move carries the acceptance's own row, an empty report of the architect's, as the attestation
-  settle carries it (attest.go:864-871); the copy carries the reviewer's report, the accepted step's (engine.go:3820-3827).
-- `tellsEnd`: the move tells the owner phase-finished; the engine's `noticeFor` tells none of a sign-off
-  (engine.go:4802-4803).
+  settle carries it (`core/workflow/attest.go:1164-1165`); the copy carries the reviewer's report, the accepted step's
+  (`acceptedReport`, `core/workflow/settle.go:135, 162-174`).
+- `tellsEnd`: the move tells the owner phase-finished; the copy's pass tells none (`core/workflow/settle.go:135`), as
+  the engine's `noticeFor` tells none of a sign-off (`workflow/engine_transition.go:507-508`).
 - `attestingLeft`: the pass leaves a signed-off task of a plan that attests where it stands, as the engine's attesting
   branch left it for the attestation settle. At `attestingAt` the merge's gate holds task `a`: the copy's move leaves it
   at its acceptance waiting for its attestation (`attestingLeft_differs`, the control of the held move), and
@@ -68,7 +72,18 @@ def attestingLeft : Stepping → Stepping :=
 def beneathAt : Stepping := { s := beneathState, effects := [], «at» := 300 }
 
 theorem pastHold_differs :
-    ((pastHold beneathAt).s.tasks.getD 0 default).state = TaskHeldForChildren ∧
+    ((pastHold beneathAt).s.tasks.getD 0 default).state = TaskAwaitingChildren ∧
+    ((pastHold beneathAt).s.tasks.getD 0 default).«at» = 4 ∧
+    (pastHold beneathAt).s.childrenWait.owner = "a" ∧ (pastHold beneathAt).s.childrenWait.start = Retro ∧
+    (pastHold beneathAt).s.childrenWait.since = 300 ∧ (pastHold beneathAt).s.childrenWait.children = ["L-9"] ∧
+    (pastHold beneathAt).effects.map (·.kind) = [EffectAwaitChildren, EffectNotice, EffectEndStep] ∧
+    ((pastHold beneathAt).effects.getD 0 default).owe.task = "a" ∧
+    ((pastHold beneathAt).effects.getD 0 default).owe.place = 4 ∧
+    ((pastHold beneathAt).effects.getD 0 default).owe.phase = Retro ∧
+    ((pastHold beneathAt).effects.getD 0 default).owe.movedBack = false ∧
+    ((pastHold beneathAt).effects.getD 0 default).owe.reason = "" ∧
+    ((pastHold beneathAt).effects.getD 0 default).owe.report =
+      acceptedReport beneathState (beneathState.tasks.getD 0 default) ∧
     (settleSignOffs beneathAt).s = beneathState ∧ (settleSignOffs beneathAt).effects = [] ∧
     (pastHold beneathAt).s ≠ (settleSignOffs beneathAt).s := by
   decide +kernel
@@ -92,8 +107,9 @@ theorem attestingLeft_differs :
     (attestingLeft attestingAt).s ≠ (settleSignOffs attestingAt).s := by
   decide +kernel
 
-theorem refutes_pastHold : ¬ SignOffsFor pastHold :=
-  refutes_of_differs beneathAt (by decide) fun h => pastHold_differs.2.2.2 (congrArg Stepping.s h)
+theorem refutes_pastHold : ¬ SignOffsFor pastHold := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hne⟩ := pastHold_differs
+  exact refutes_of_differs beneathAt (by decide) fun h => hne (congrArg Stepping.s h)
 
 theorem refutes_acceptanceReport : ¬ SignOffsFor acceptanceReport :=
   refutes_of_differs signedAt (by decide) fun h => acceptanceReport_differs.2.2 (congrArg Stepping.effects h)

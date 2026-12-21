@@ -516,7 +516,7 @@ of `Entry` read of it: the task list, the effects, and the rows, owed starts and
 
 /-- The task the group's entry puts at the entered index: `T'` as `Entry` waits it, its group's take cleared. -/
 abbrev groupWaiting (T' : Task) : Task :=
-  { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with groupTaken := [], groupReturnTo := 0 }
+  { T' with groupTaken := [], groupReturnTo := 0 }
 
 /-- The stepping the group's entry leaves (`Entry`'s eighth case). -/
 abbrev groupEntry (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
@@ -525,33 +525,19 @@ abbrev groupEntry (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff)
       s.runningAgents := leftAgents B.s T'.id } T'.id Core.EntrySuperseded)
     (groupWaiting T') mb c reason (groupOf (groupWaiting T')) ended
 
-theorem groupWaiting_id (T' : Task) : (groupWaiting T').id = T'.id := by
-  show (if HoldPoint T' then { T' with retroHeldTold := [] } else T').id = T'.id
-  split <;> rfl
+theorem groupWaiting_id (T' : Task) : (groupWaiting T').id = T'.id := rfl
 
-theorem groupWaiting_line (T' : Task) : (groupWaiting T').line = T'.line := by
-  show (if HoldPoint T' then { T' with retroHeldTold := [] } else T').line = T'.line
-  split <;> rfl
+theorem groupWaiting_line (T' : Task) : (groupWaiting T').line = T'.line := rfl
 
-theorem groupWaiting_at (T' : Task) : (groupWaiting T').«at» = T'.«at» := by
-  show (if HoldPoint T' then { T' with retroHeldTold := [] } else T').«at» = T'.«at»
-  split <;> rfl
+theorem groupWaiting_at (T' : Task) : (groupWaiting T').«at» = T'.«at» := rfl
 
-theorem groupWaiting_state (T' : Task) : (groupWaiting T').state = T'.state := by
-  show (if HoldPoint T' then { T' with retroHeldTold := [] } else T').state = T'.state
-  split <;> rfl
+theorem groupWaiting_state (T' : Task) : (groupWaiting T').state = T'.state := rfl
 
-theorem groupWaiting_wait (T' : Task) : (groupWaiting T').wait = T'.wait := by
-  show (if HoldPoint T' then { T' with retroHeldTold := [] } else T').wait = T'.wait
-  split <;> rfl
+theorem groupWaiting_wait (T' : Task) : (groupWaiting T').wait = T'.wait := rfl
 
-theorem groupWaiting_needs (T' : Task) : (groupWaiting T').needs = T'.needs := by
-  show (if HoldPoint T' then { T' with retroHeldTold := [] } else T').needs = T'.needs
-  split <;> rfl
+theorem groupWaiting_needs (T' : Task) : (groupWaiting T').needs = T'.needs := rfl
 
-theorem groupWaiting_pass (T' : Task) : (groupWaiting T').pass = T'.pass := by
-  show (if HoldPoint T' then { T' with retroHeldTold := [] } else T').pass = T'.pass
-  split <;> rfl
+theorem groupWaiting_pass (T' : Task) : (groupWaiting T').pass = T'.pass := rfl
 
 theorem groupWaiting_stepPlace {T' : Task} (hg : (grouped T' && isStepPlace T' T'.«at») = true) :
     isStepPlace (groupWaiting T') (groupWaiting T').«at» = true := by
@@ -567,7 +553,7 @@ theorem groupWaiting_grouped {T' : Task} (hg : (grouped T' && isStepPlace T' T'.
 is the group's entry. -/
 theorem entry_group {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) (hh : (retroHoldOf B.s T').2 = false)
+    (h : Entry B i T' mb c reason ended suffix s' effs) (hh : terminalHold B.s T' = false)
     (hc : childrenHold B T' ended.phase = false) (hg : (grouped T' && isStepPlace T' T'.«at») = true) :
     EntryOutput (groupEntry B i T' mb c reason ended).s (groupEntry B i T' mb c reason ended).s.lastEffect
       (groupEntry B i T' mb c reason ended).s.runningAgents (groupEntry B i T' mb c reason ended).effects suffix s'
@@ -1189,7 +1175,7 @@ writes no other task. -/
 theorem entry_group_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    (retroHoldOf B.s T').2 = false → childrenHold B T' ended.phase = false →
+    terminalHold B.s T' = false → childrenHold B T' ended.phase = false →
       (grouped T' && isStepPlace T' T'.«at») = true → s'.tasks = B.s.tasks.set i (groupWaiting T') := by
   intro hh hc hg
   rw [(entry_group h hh hc hg).1]
@@ -1199,7 +1185,7 @@ theorem entry_group_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : 
 theorem entry_group_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    (retroHoldOf B.s T').2 = false → childrenHold B T' ended.phase = false →
+    terminalHold B.s T' = false → childrenHold B T' ended.phase = false →
       (grouped T' && isStepPlace T' T'.«at») = true → s'.attests = B.s.attests := by
   intro hh hc hg
   rw [(entry_group h hh hc hg).1]
@@ -1211,7 +1197,7 @@ theorem entry_group_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c 
 theorem entry_group_effects {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    (retroHoldOf B.s T').2 = false → childrenHold B T' ended.phase = false →
+    terminalHold B.s T' = false → childrenHold B T' ended.phase = false →
       (grouped T' && isStepPlace T' T'.«at») = true → ∃ m, effs = B.effects ++ m := by
   intro hh hc hg
   obtain ⟨-, he⟩ := entry_group h hh hc hg
@@ -1222,7 +1208,7 @@ theorem entry_group_effects {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c 
 theorem entry_group_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    (retroHoldOf B.s T').2 = false → childrenHold B T' ended.phase = false →
+    terminalHold B.s T' = false → childrenHold B T' ended.phase = false →
       (grouped T' && isStepPlace T' T'.«at») = true →
       ∀ x, x ≠ T'.id → ∀ p r, rowOf s'.rows x p r = rowOf B.s.rows x p r := by
   intro hh hc hg
@@ -1233,7 +1219,7 @@ theorem entry_group_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : H
 theorem entry_group_owed {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    (retroHoldOf B.s T').2 = false → childrenHold B T' ended.phase = false →
+    terminalHold B.s T' = false → childrenHold B T' ended.phase = false →
       (grouped T' && isStepPlace T' T'.«at») = true → ∀ o : Owed, o.task ≠ T'.id → (o ∈ s'.owed ↔ o ∈ B.s.owed) := by
   intro hh hc hg
   rw [(entry_group h hh hc hg).1]
@@ -1244,7 +1230,7 @@ theorem entry_group_owed {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : H
 theorem entry_group_waiters {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    (retroHoldOf B.s T').2 = false → childrenHold B T' ended.phase = false →
+    terminalHold B.s T' = false → childrenHold B T' ended.phase = false →
       (grouped T' && isStepPlace T' T'.«at») = true →
       ∀ w ∈ B.s.agentWaiters, w.task ≠ T'.id → w ∈ s'.agentWaiters := by
   intro hh hc hg
@@ -1256,7 +1242,7 @@ entered task's start owed at its place, or held for its agent there (`enterMembe
 effect, with the entry's reason. -/
 theorem entry_group_start {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) (hh : (retroHoldOf B.s T').2 = false)
+    (h : Entry B i T' mb c reason ended suffix s' effs) (hh : terminalHold B.s T' = false)
     (hc : childrenHold B T' ended.phase = false) (hg : (grouped T' && isStepPlace T' T'.«at») = true)
     (ha : (stepAt T' T'.«at»).1.phase ≠ Accepting) (hp : ∀ e ∈ effs.drop B.effects.length, 0 < e.id) :
     ((∃ o ∈ s'.owed, o.task = T'.id ∧ o.place = T'.«at» ∧ o.role = (stepAt T' T'.«at»).1.role) ∨
@@ -1302,7 +1288,7 @@ theorem entry_waiters_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c 
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
@@ -1338,6 +1324,18 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     split
     · exact rowOf_putRow_ne (by rw [enteredRow_task]; exact Ne.symm hx) p r
     · rfl
+  let clear := fun row : Row =>
+    if row.task == T'.id && row.place == T'.«at» && row.role == (stepAt T' T'.«at»).1.role then
+      { row with completed := 0 } else row
+  have hclear : rowOf (B.s.rows.map clear) x p r = rowOf B.s.rows x p r := by
+    refine rowOf_map_fix clear (fun row => ?_) (fun row hr => ?_) p r _
+    · dsimp only [clear]
+      split <;> exact ⟨rfl, rfl, rfl⟩
+    · have hne : (row.task == T'.id) = false := by rw [hr]; exact beq_eq_false_iff_ne.mpr hx
+      simp [clear, hne]
+  have hcleared : rowOf (if (stepAt T' T'.«at»).1.phase = Accepting then B.s.rows.map clear else B.s.rows)
+      x p r = rowOf B.s.rows x p r := by
+    split <;> first | exact hclear | rfl
   have hG := entry_group_rows h
   unfold Entry at h
   dsimp only at h
@@ -1348,11 +1346,11 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     intro next last ra pre suf ho hn
     rw [hout ho]
     exact hn
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-        · exact fin (h3 hh hc hg ha) rfl
+        · exact fin (h3 hh hc hg ha) hcleared
         · refine by_prop (h4 hh hc hg ha)
             (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
             (fun ho => fin ho (hput _ _)) (fun hr => ?_)
@@ -1361,7 +1359,7 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
           obtain ⟨j6, j7⟩ := hr
           exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
       · exact hG hh hc hg x hx p r
-    · exact fin (h2 hh hc) rfl
+    · exact fin (h2 hh hc) hcleared
   · exact fin (h1 hh) rfl
 
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
@@ -2755,7 +2753,7 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
@@ -2769,8 +2767,7 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
           exact by_bool j6 j7 (fun ho => ⟨_, hout ho⟩) (fun ho => ⟨_, hout ho⟩)
       · exact ⟨_, hG hh hc hg⟩
     · exact ⟨_, hout (h2 hh hc)⟩
-  · have he := hout (h1 hh)
-    split at he <;> exact ⟨_, he⟩
+  · exact ⟨_, hout (h1 hh)⟩
 
 /-- A move from `B` of the task at index `k` leaves every other task of `B`. -/
 theorem movesFrom_other {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -3543,7 +3540,7 @@ theorem entry_unique {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   dsimp only at h1 h2
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩ := h1
   obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8⟩ := h2
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
@@ -3753,7 +3750,6 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     (s'.tasks.getD i default).«at» = T'.«at» := by
   have hw : ∀ X : Task, X.«at» = T'.«at» → ((B.s.tasks.set i X).getD i default).«at» = T'.«at» := fun X hX => by
     rw [getD_set_self hi]; exact hX
-  have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').«at» = T'.«at» := by split <;> rfl
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
@@ -3761,24 +3757,23 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
         · rw [hout (h3 hh hc hg ha)]; exact hw _ rfl
         · refine by_prop (h4 hh hc hg ha)
             (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
-            (fun ho => by rw [hout ho]; exact hw _ hwait) (fun hr => ?_)
+            (fun ho => by rw [hout ho]; exact hw _ rfl) (fun hr => ?_)
           obtain ⟨i5, i6, i7⟩ := hr
-          refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hwait)
+          refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ rfl)
             (fun hr => ?_)
           obtain ⟨j6, j7⟩ := hr
-          exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
-            (fun ho => by rw [hout ho]; exact hw _ hwait)
+          exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ rfl)
+            (fun ho => by rw [hout ho]; exact hw _ rfl)
       · rw [hG hh hc hg]; exact hw _ (groupWaiting_at T')
     · rw [hout (h2 hh hc)]; exact hw _ rfl
-  · rw [hout (h1 hh)]
-    split <;> exact hw _ rfl
+  · rw [hout (h1 hh)]; exact hw _ rfl
 
 /-- A move from `B` of the task at index `k`, its pass `T` with its wait left: past the last place it waits for
 nothing; else it stands at the next place. -/

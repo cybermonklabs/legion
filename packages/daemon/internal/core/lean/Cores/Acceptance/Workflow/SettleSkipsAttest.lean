@@ -1,4 +1,5 @@
-import Cores.Workflow.SettlePasses
+import Cores.Acceptance.Settle.Common
+import Cores.Acceptance.Workflow.SettleForgedCauses
 
 /-!
 # Acceptance: a `Settle` that runs no attestation settle fails `settle_passes`
@@ -15,13 +16,10 @@ run of which stands in the current generation (LEGION's decision of 2026-12-17 0
 
 namespace AccWf.SettleSkipsAttest
 
-open Workflow SettleRules SettleKeeps SettlePasses SettleAttest
+open Workflow SettleKeeps SettlePasses Workflow.Acceptance.Settle
 
-/-- `settle` without its first pass: no attestation settle. -/
-def skipAttest (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (releaseHeldRetro (endOverRuns st none))
-  (st.s, st.effects)
+/-- `settle` with only the attestation and sign-off rounds skipped. -/
+def skipAttest (s : State) (at_ : Core.Time) : State × List Effect := settleWith id s at_
 
 /-- On the attesting `soloCase` (one task waiting for its attestation, its row completed), the copy's `settle` moves
 the task on (its `end_step`), and, as no run of it stands, returns it to its implementation step, running, its count of
@@ -42,53 +40,18 @@ theorem joinedTask_wait (t : Task) : (joinedTask t).wait = t.wait := by
   split <;> rfl
 
 /-- `settle_passes`' statement, with `skipAttest` for `settle`, fails on `soloCase`. -/
-theorem skip_fails_settle_passes :
-    ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ R A B C D : Stepping,
-        VerifyingReleased { s, effects := [], «at» := t } R ∧
-        AttestationsSettled R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
+theorem skip_fails_settle_passes : ¬ SettlePassesFor skipAttest := by
   intro h
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
-  rw [show R = releaseVerifying { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } from hR0,
-    releaseVerifying_of_none _ (by decide +kernel)] at hA
-  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  have hAc : A = settlePass { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
-    chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
-  have hAw : (A.s.tasks.getD 0 default).wait = "" := by
-    rw [hAc]
-    decide +kernel
-  have hAs : (A.s.tasks.getD 0 default).state ≠ TaskHeldForChildren := by
-    rw [hAc]
-    decide +kernel
-  have hAl : A.s.tasks.length = 1 := by
-    have := congrArg List.length hid
-    simp only [List.length_map] at this
-    rw [this]
-    rfl
-  have hB' : B = _ := hB
-  have hBt : B.s.tasks = A.s.tasks := by rw [hB']
-  have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.2.2.1
-  have hBl : B.s.lingers = false := by rw [hB']; exact hK.2.2.2.1
-  have hBw : B.s.treeWaits = false := by rw [hB']; exact hK.2.2.2.2.2.2
-  obtain ⟨-, -, hC2⟩ := hC
-  obtain ⟨X', hX0, hXn, hXr⟩ := hC2 hBo hBl hBw
-  have hBlen : B.s.tasks.length = 1 := by rw [hBt, hAl]
-  rw [hBlen] at hXn
-  have hR0 := hXr 0 (by rw [hBlen]; decide)
-  have hnot : ¬ HeldAtRetro ((X' 0).s.tasks.getD 0 default) := by
-    rw [hX0, hBt]; exact fun hh => hAs hh.2.1
-  have hCB : C = B := by rw [← hXn, hR0.1 hnot, hX0]
-  have hCl : C.s.lingers = false := by rw [hCB]; exact hBl
-  have hDw : (D.s.tasks.getD 0 default).wait = "" := by
-    rw [hD.2 hCl]
-    show ((C.s.tasks.map joinedTask).getD 0 default).wait = ""
-    rw [getD_map_task _ _ (by rw [hCB, hBlen]; decide), joinedTask_wait, hCB, hBt]
-    exact hAw
-  have hT := skip_differs.2.2.2.2.2.1
-  rw [hS] at hT
-  rw [hDw] at hT
-  exact absurd hT (by decide)
+  have hAt : SettlePassesAt (fun s e => skipAttest s e.«at») := fun s e _ hN => h s e.«at» hN
+  have he := AccWf.SettleForgedCauses.settle_fixed hAt SettleFrame.soloCase.s (NewSettle 300) rfl (by decide)
+  have hw := congrArg (fun out : State × List Effect => (out.1.tasks.getD 0 default).wait) he
+  rw [step_settle_at] at hw
+  have hSkip := skip_differs.2.2.2.2.2.1
+  have hReal := skip_differs.2.2.2.1
+  change ((skipAttest SettleFrame.soloCase.s 300).1.tasks.getD 0 default).wait =
+    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).wait at hw
+  rw [hSkip, hReal] at hw
+  exact absurd hw (by decide)
 
 /--
 info: 'AccWf.SettleSkipsAttest.skip_fails_settle_passes' depends on axioms: [propext, Classical.choice, Quot.sound]

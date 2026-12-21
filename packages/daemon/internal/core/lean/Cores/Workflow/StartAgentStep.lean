@@ -343,9 +343,6 @@ theorem startIdentity_none {s : State} {t : Task} (hn : ∀ y ∈ s.runningAgent
       simp only [h0, Bool.false_and, Bool.false_eq_true, not_false_eq_true]
     rw [this]
 
-theorem heldForChildren_ne_running : TaskHeldForChildren ≠ TaskRunning := by
-  unfold TaskHeldForChildren TaskRunning; decide
-
 theorem awaitingChildren_ne_running : TaskAwaitingChildren ≠ TaskRunning := by
   unfold TaskAwaitingChildren TaskRunning; decide
 
@@ -361,20 +358,12 @@ theorem startedAgents_cases (s : State) (t : Task) (step : LineStep) (claim : St
   · exact Or.inr ⟨_, rfl, rfl⟩
   · exact Or.inl rfl
 
-theorem heldRetroAgents_cases (s : State) (t : Task) :
-    heldRetroAgents s t = s.runningAgents ∨
-      ∃ v : AgentOccupant, v.task = t.id ∧ heldRetroAgents s t = put s.runningAgents v byTaskPlace := by
-  unfold heldRetroAgents
-  split
-  · exact startedAgents_cases _ _ _ _
-  · exact Or.inl rfl
-
 /-! ## A move's entry of a group of joined steps -/
 
-/-- The task a move's group entry writes at its index (`Entry`'s case 8): the entering task, its retro holds told
-cleared where it stands at a hold point, and what its group took cleared. -/
+/-- The task a move's group entry writes at its index (`Entry`'s eighth case), with the group's taken
+members and return place cleared. -/
 def groupEntryTask (T' : Task) : Task :=
-  { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with groupTaken := [], groupReturnTo := 0 }
+  { T' with groupTaken := [], groupReturnTo := 0 }
 
 /-- The stepping a move's group entry enters its members from: the task written at its index, its occupants forgotten
 and its held starts withdrawn. -/
@@ -414,9 +403,9 @@ theorem group_entry_keeps {B : Stepping} {i : Nat} {T' : Task} {S : State} {L : 
   obtain ⟨hS, -⟩ := hG
   have hk : B.s.runningAgentsKnown = true := hsnap.1
   -- the task the entry writes
-  have hWid : (groupEntryTask T').id = T'.id := by unfold groupEntryTask; split <;> rfl
-  have hWat : (groupEntryTask T').«at» = T'.«at» := by unfold groupEntryTask; split <;> rfl
-  have hWline : (groupEntryTask T').line = T'.line := by unfold groupEntryTask; split <;> rfl
+  have hWid : (groupEntryTask T').id = T'.id := rfl
+  have hWat : (groupEntryTask T').«at» = T'.«at» := rfl
+  have hWline : (groupEntryTask T').line = T'.line := rfl
   have hgr2 : grouped T' = true ∧ isStepPlace T' T'.«at» = true := by simpa using hgr
   have hgW : grouped (groupEntryTask T') = true := by rw [grouped_congr hWline hWat]; exact hgr2.1
   have hsW : isStepPlace (groupEntryTask T') (groupEntryTask T').«at» = true := by
@@ -654,17 +643,13 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     intro hS u _
     unfold OwedAt
     rw [hS]
-  -- the hold of a retro
-  by_cases hh : (retroHoldOf B.s T').snd = true
+  -- a terminal wait for included work
+  by_cases hh : terminalHold B.s T' = true
   · obtain ⟨hs, -⟩ := hHold hh
     subst hs
-    refine entered_quiet (frame _ (by rfl) rfl rfl rfl rfl (unchangedOwed rfl) (SameWaitsBut.of_eq rfl _)) ?_ hsnap
-      hap (notRunning _ heldForChildren_ne_running)
-    show EntryAgents B.s.runningAgents (heldRetroAgents _ _) T'.id
-    rcases heldRetroAgents_cases _ _ with h | ⟨v, hv, h⟩
-    · rw [h]; exact hLE
-    · rw [h]; exact hLE.put hv
-  have hh' : (retroHoldOf B.s T').snd = false := by simpa using hh
+    exact entered_quiet (frame _ rfl rfl rfl rfl rfl (unchangedOwed rfl) (SameWaitsBut.of_eq rfl _)) hLE
+      hsnap hap (notRunning _ awaitingChildren_ne_running)
+  have hh' : terminalHold B.s T' = false := by simpa using hh
   -- a wait for the children
   by_cases hc : childrenHold B T' ended.phase = true
   · obtain ⟨hs, -⟩ := hChildren hh' hc
@@ -688,16 +673,11 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     exact entered_quiet (frame _ (by rfl) rfl rfl rfl rfl (unchangedOwed rfl) (SameWaitsBut.of_eq rfl _)) hLE hsnap
       hap (fun h => h.2.2.2.2.2.2 ha)
   -- the agent is busy: the task waits for it
-  let waiting : Task := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
-  have hwid : waiting.id = T'.id := by simp only [waiting]; split <;> rfl
-  have hwat : waiting.«at» = T'.«at» := by simp only [waiting]; split <;> rfl
-  have hwstep : stepAt waiting waiting.«at» = stepAt T' T'.«at» := by simp only [waiting]; split <;> rfl
-  have hwor : waiting.ownersRetro = T'.ownersRetro := by simp only [waiting]; split <;> rfl
-  let working : State := { B.s with tasks := B.s.tasks.set i waiting }
+  let working : State := { B.s with tasks := B.s.tasks.set i T' }
   by_cases hb : AgentBusy working T' (stepAt T' T'.«at»).fst (claimOf working T' T'.«at»)
   · obtain ⟨hs, -⟩ := hBusy hh' hc' hgr' ha hb
     subst hs
-    refine entered_quiet (frame _ (by exact hwid) rfl rfl rfl rfl
+    refine entered_quiet (frame _ rfl rfl rfl rfl rfl
       (owedFilter (fun o : Owed => o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).fst.role)
         (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) [] (by simp)
         (by rw [List.append_nil]))
@@ -707,52 +687,47 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     · simp only at hw
       exact absurd hw (by decide)
     · simp only [List.mem_filter, Bool.not_eq_true'] at ho
-      have hor' : o.role = (stepAt T' T'.«at»).fst.role := by
-        rw [hor]; show (stepAt waiting waiting.«at»).1.role = _; rw [hwstep]
-      have hot' : o.task = T'.id := by rw [hot]; exact hwid
-      have hop' : o.place = T'.«at» := by rw [hop]; exact hwat
-      rw [hot', hop', hor'] at ho
+      rw [hot, hop, hor] at ho
       simp at ho
   have mOwed : ∀ o : Owed, (o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).fst.role) = true →
       o.task = T'.id := fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1
   -- a merge the move takes
-  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = true
+  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working T') = true
   · obtain ⟨hs, -⟩ := hTake hh' hc' hgr' ha hb htk
     subst hs
-    exact entered_quiet (frame _ (by exact hwid) rfl rfl rfl rfl (owedFilter _ mOwed [] (by simp)
+    exact entered_quiet (frame _ rfl rfl rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil])) (sameWaits_filter B.s.agentWaiters T'.id B.s _ rfl rfl)) hLE hsnap hap
       (notRunning _ verifying_ne_running)
-  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = false := by
+  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working T') = false := by
     simpa using htk
   -- a merge already made into the issue's base
-  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
-      waiting.pullMergedIntoIssueBase) = true
+  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && T'.pullState == PullRequestMerged &&
+      T'.pullMergedIntoIssueBase) = true
   · obtain ⟨hs, -⟩ := hBase hh' hc' hgr' ha hb htk' hmb
     subst hs
-    refine entered_quiet (frame _ (by exact hwid) rfl rfl rfl rfl (owedFilter _ mOwed [] (by simp)
+    refine entered_quiet (frame _ rfl rfl rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil])) (sameWaits_filter B.s.agentWaiters T'.id B.s _ rfl rfl)) hLE hsnap hap ?_
     rintro ⟨-, -, -, -, -, hm, -⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
-    exact hm (by rw [hwstep]; exact hmb.1.1)
-  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
-      waiting.pullMergedIntoIssueBase) = false := by simpa using hmb
+    exact hm hmb.1.1
+  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && T'.pullState == PullRequestMerged &&
+      T'.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start owed at once
   obtain ⟨hs, -⟩ := hReady hh' hc' hgr' ha hb htk' hmb'
   have hSarch : S.ownArchitect = B.s.ownArchitect := by rw [hs]
   have hSk : S.runningAgentsKnown = B.s.runningAgentsKnown := by rw [hs]
-  have hSt : S.tasks = B.s.tasks.set i waiting := by rw [hs]
+  have hSt : S.tasks = B.s.tasks.set i T' := by rw [hs]
   have hSw : S.agentWaiters = B.s.agentWaiters.filter (·.task != T'.id) := by rw [hs]
   have hRS : S.runningAgents = startedAgents { B.s with runningAgents := leftAgents B.s T'.id } T'
       (stepAt T' T'.«at»).fst (claimOf working T' T'.«at») := by rw [hs]
-  have hclaimS : claimOf S waiting waiting.«at» = claimOf working T' T'.«at» := by
-    unfold claimOf
-    rw [hwstep, hwor, hSarch]
+  have hclaimS : claimOf S T' T'.«at» = claimOf working T' T'.«at» :=
+    claimOf_frame hSarch _ _
   obtain ⟨extra, hSo, hx⟩ : ∃ extra : List Owed,
       S.owed = B.s.owed.filter (fun o => !(o.task == T'.id && o.place == T'.«at» &&
         o.role == (stepAt T' T'.«at»).fst.role)) ++ extra ∧ ∀ o ∈ extra, o.task = T'.id :=
     ⟨_, by rw [hs], by simp⟩
   have hSg : S.generation = B.s.generation := by rw [hs]
-  have hF := frame waiting (by exact hwid) hSt hSk hSarch hSg (owedFilter _ mOwed extra hx hSo)
+  have hF := frame T' rfl hSt hSk hSarch hSg (owedFilter _ mOwed extra hx hSo)
     (sameWaits_filter B.s.agentWaiters T'.id B.s S rfl hSw)
   by_cases hcond : B.s.runningAgentsKnown = true ∧ T'.id ≠ "" ∧ claimOf working T' T'.«at» ≠ "" ∧
       (stepAt T' T'.«at»).fst.owner = false ∧ (stepAt T' T'.«at»).fst.phase ≠ Merging
@@ -777,19 +752,19 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
       have := startIdentity_claim_ne ({ B.s with runningAgents := leftAgents B.s T'.id } : State) T'
         (stepAt T' T'.«at»).fst hcne
       rwa [hI] at this
-    refine entered_started hF (v := vOcc) rfl hwat.symm hEA hvmem ?_ ?_ hsnap hap
+    refine entered_started hF (v := vOcc) rfl rfl hEA hvmem ?_ ?_ hsnap hap
     · -- the occupant holds the agent the start runs as
       unfold agentOf
-      rw [hwstep, hclaimS]
+      rw [hclaimS]
       unfold startIdentity
       rw [hSk, hk]
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       rw [find?_unique hsorted' hvmem
-        (p := fun o => o.task == waiting.id && o.place == waiting.«at» && o.claimAgent != "")
-        (by simp only [vOcc, hwid, hwat, beq_self_eq_true, Bool.true_and, bne_iff_ne, ne_eq]; exact hcl)
+        (p := fun o => o.task == T'.id && o.place == T'.«at» && o.claimAgent != "")
+        (by simp only [vOcc, beq_self_eq_true, Bool.true_and, bne_iff_ne, ne_eq]; exact hcl)
         (fun y hy => by
           simp only [Bool.and_eq_true, beq_iff_eq] at hy
-          exact ⟨hy.1.1.trans hwid, hy.1.2.trans hwat⟩)]
+          exact ⟨hy.1.1, hy.1.2⟩)]
       exact ⟨rfl, rfl⟩
     · -- the busy read found the agent free
       intro b hb' hbt
@@ -810,10 +785,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
       exact hLE
     · rintro ⟨-, hid, -, hcl, how, hm, -⟩
       apply hcond
-      refine ⟨hk, hwid ▸ hid, ?_, ?_, ?_⟩
-      · rw [← hclaimS]; exact hcl
-      · rw [← hwstep]; exact how
-      · rw [← hwstep]; exact hm
+      exact ⟨hk, hid, hclaimS ▸ hcl, how, hm⟩
 
 end StartAgentStep
 

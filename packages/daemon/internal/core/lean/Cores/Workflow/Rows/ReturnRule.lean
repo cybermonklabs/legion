@@ -134,7 +134,7 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit, count_ite_emit_id, count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, hmm,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, hmo, hma, hmm,
       count_mk, hn, owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ite_self]
     told_kinds
     repeat' split
@@ -156,7 +156,8 @@ theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c :
         count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c r n).2) ∨
       ((holdsStart st t mb c r n).1 = false ∧
         count (isTold n t.id) (holdsStart st t mb c r n).2 = count (isTold n t.id) st) := by
-  unfold holdsStart holdRetro awaitChildren
+  rw [holdsStart_eq]
+  unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
   all_goals
@@ -178,25 +179,15 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
   have hw := fun x a b d e => told_waitAgent n t.id x a b d e
   have hr := fun a b c' d e f g h i => told_enterReady n t.id a b c' d e f g h i hn
   have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason n
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at hf
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n = p at hs hf ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n = p at hs ⊢
   obtain ⟨holds, st2⟩ := p
-  dsimp only at hs hf ⊢
-  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := hf.taskIndex t.id
-  have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
-    rw [hi, hf.key_eq, hk]
-  have hat := congrArg (fun k => k.2.1) hkey
-  have hline := congrArg (fun k => k.2.2.2) hkey
-  simp only [key] at hat hline
-  have hgu : grouped (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = false := by
-    rw [grouped_congr hline hat]; exact hG
+  dsimp only at hs ⊢
+  -- Past the holds, the entry enters the task the move handed it, which stands in no group.
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
-  · simp only [↓reduceIte, count_rememberHeld]; exact hc
-  · simp only [Bool.false_eq_true, ↓reduceIte, hgu, Bool.false_and]
+  · simp only [↓reduceIte]; exact hc
+  · simp only [Bool.false_eq_true, ↓reduceIte, hG, Bool.false_and]
     repeat' split
     all_goals
       first

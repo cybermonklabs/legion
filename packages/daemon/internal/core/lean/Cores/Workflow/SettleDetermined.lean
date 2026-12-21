@@ -274,7 +274,7 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
@@ -289,7 +289,7 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
           exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
       · exact hG hh hc hg
     · exact (hout (h2 hh hc)).trans rfl
-  · exact (hout (h1 hh)).trans (by split <;> rfl)
+  · exact (hout (h1 hh)).trans rfl
 
 /-- A move keeps whether the plan attests. -/
 theorem movesFrom_attests {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -889,13 +889,6 @@ theorem free_openRuns :
       ¬ MovesBody soloCase (soloWith fun s => { s with openRuns := [default] }) :=
   moves_pair (fun A => A.s.openRuns) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
 
-/-- TreeWaits: doc.go:197-199, the tree runs nothing yet for a cause other than its linger. -/
-theorem free_treeWaits :
-    OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with treeWaits := true }) ∧
-      soloOut.s.treeWaits ≠ (soloWith fun s => { s with treeWaits := true }).s.treeWaits ∧
-      ¬ MovesBody soloCase (soloWith fun s => { s with treeWaits := true }) :=
-  moves_pair (fun A => A.s.treeWaits) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-
 /-- MergeCannotLand: doc.go:200-206, the issue's merge can no longer land in the tree. -/
 theorem free_mergeCannotLand :
     OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with mergeCannotLand := true }) ∧
@@ -1279,10 +1272,6 @@ info: 'Workflow.SettleDetermined.free_outOfWorkflow' depends on axioms: [propext
 info: 'Workflow.SettleDetermined.free_openRuns' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_openRuns
-/--
-info: 'Workflow.SettleDetermined.free_treeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_treeWaits
 /--
 info: 'Workflow.SettleDetermined.free_mergeCannotLand' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -18,10 +18,10 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The run end -/
 
-/-- doc.go: a task stands in a step at `place` where it is running, or held for a cause other than its children, its
-Wait is "", and `place` is its At and a place of its line. -/
+/-- A task stands in a step at `place` where it is running, its wait is empty, and `place` is
+its current place and a place of its line. -/
 def StandsAt (t : Task) (place : Int64) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ t.«at» = place ∧ (stepAt t place).2 = true
+  t.state = TaskRunning ∧ t.wait = "" ∧ t.«at» = place ∧ (stepAt t place).2 = true
 
 instance (t : Task) (place : Int64) : Decidable (StandsAt t place) := by unfold StandsAt; infer_instance
 
@@ -35,12 +35,12 @@ instance (starting : Option StartPlace) (r : OpenRun) : Decidable (Restarts star
   cases starting <;> unfold Restarts <;> infer_instance
 
 /-- A run of an active member of the group of joined steps its task stands at stands beside the other members' runs
-while the group runs (Go's `memberStanding`): the task runs or is held, waits for nothing (as `StandsAt` reads a
+while the group runs (Go's `memberStanding`): the task runs, waits for nothing (as `StandsAt` reads a
 step's standing), at a group of more than one step, and `place` is an active member of it (`groupOf`: the members from
 the task's place on). A task that stands in no group has no member standing; a group its pass or return holds at the
 gate waits for its attestation, so none of its members stands (CHECK, 2026-12-20 03:21Z). -/
 def MemberStands (t : Task) (place : Int64) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ grouped t = true ∧ place ∈ groupOf t
+  t.state = TaskRunning ∧ t.wait = "" ∧ grouped t = true ∧ place ∈ groupOf t
 
 instance (t : Task) (place : Int64) : Decidable (MemberStands t place) := by unfold MemberStands; infer_instance
 
@@ -138,7 +138,7 @@ def RunsEnded (starting : Option StartPlace) (A B : Stepping) : Prop :=
 
 theorem memberStanding_iff (t : Task) (place : Int64) : memberStanding t place = true ↔ MemberStands t place := by
   unfold memberStanding MemberStands
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, and_assoc]
+  simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
   constructor
   · rintro ⟨h1, h2, h3, h4⟩
     exact ⟨h1, h2, h3, List.mem_of_elem_eq_true h4⟩
@@ -148,27 +148,20 @@ theorem memberStanding_iff (t : Task) (place : Int64) : memberStanding t place =
 theorem stepStanding_iff (t : Task) (place : Int64) :
     ((stepStanding t).2 = true ∧ (stepStanding t).1 = place) ↔ StandsAt t place := by
   unfold stepStanding StandsAt
-  by_cases h1 : (t.state != TaskRunning && t.state != TaskHeld || t.wait != "") = true
+  by_cases h1 : (t.state != TaskRunning || t.wait != "") = true
   · simp only [h1, ↓reduceIte]
-    simp only [Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq] at h1
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq] at h1
     constructor
     · rintro ⟨h, -⟩; exact absurd h (by decide)
     · rintro ⟨hs, hw, -, -⟩
-      rcases h1 with ⟨ha, hb⟩ | h
-      · rcases hs with hs | hs
-        · exact absurd hs ha
-        · exact absurd hs hb
-      · exact absurd hw h
+      exact h1.elim (fun h => h hs) (fun h => h hw)
   · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    simp only [Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq, not_or, not_and, Decidable.not_not] at h1
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h1
     by_cases h2 : (stepAt t t.«at»).2 = true
     · simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte, true_and]
       constructor
       · rintro rfl
-        refine ⟨?_, h1.2, rfl, h2⟩
-        by_cases hr : t.state = TaskRunning
-        · exact Or.inl hr
-        · exact Or.inr (h1.1 hr)
+        exact ⟨h1.1, h1.2, rfl, h2⟩
       · rintro ⟨-, -, h, -⟩; exact h
     · simp only [h2, Bool.not_false, ↓reduceIte, Bool.false_eq_true, false_and, false_iff]
       rintro ⟨-, -, rfl, h⟩

@@ -143,14 +143,13 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
       (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed →
         t'.pullState = PullRequestOpen ∨ t'.pullState = PullRequestClosed ∨ t'.pullState = PullRequestMerged))
 
-/-- The record's running steps (`pods.RunningColumn`): one occupant per task and place, in that order. Each occupant
-is at its task's own idle step or a standing member's place. `RunningSteps` drops the children-wait owner before
-the loader sets the occupant's hold flag (`TestRunningStepsOmitsTheChildrenWaitOwner`). -/
+/-- The record's running steps (`pods.RunningColumn`): one occupant per task and place, in that
+order. Each is at its task's own idle step or a standing member's place. The running-step reader
+does not include a task waiting for child input. -/
 def SnapshotOf (s : State) (ra : List AgentOccupant) : Prop :=
   ra.Pairwise OccBefore ∧
     (∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧
-      ((a.place = t.«at» ∧ Idle t ∧ (stepAt t t.«at»).2 = true) ∨ memberStanding t a.place = true)) ∧
-    (∀ a ∈ ra, a.childrenHeld = false)
+      ((a.place = t.«at» ∧ Idle t ∧ (stepAt t t.«at»).2 = true) ∨ memberStanding t a.place = true))
 
 instance (s : State) (ra : List AgentOccupant) : Decidable (SnapshotOf s ra) := by
   unfold SnapshotOf
@@ -226,8 +225,8 @@ def Readmitted (s s' : State) : Prop :=
     WaitersReadAgain s s' ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
                   outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
-                  openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
-                  treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
+                  openChildren := s'.openChildren, beneath := s'.beneath,
+                  movedAt := s'.movedAt, told := s'.told,
                   childrenWait := s'.childrenWait, agentWaiters := s'.agentWaiters,
                   runningAgents := s'.runningAgents }
 
@@ -452,15 +451,10 @@ def childrenHeld (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (
   { (withTask s i { (s.tasks.getD i default) with «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf })
     with childrenWait := cw, childrenWaitedAt := since }
 
-/-- A task state the loader gives outside a hold: running, passed, verifying or done. The loader maps each record
-state of a task to one of the core's states (`line.state`, `corerun/workflowcore/line.go:191-224`: waiting and running
-to running, passed to passed, done to done or, its issue's close waiting, verifying, left to done, and held and stopped
-to the holds; `TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold`, `corerun/workflowcore/line_state_test.go`), and
-`NoHolds` excludes the holds: on main a held or stopped task still loads as held, so this premise reads the loader only
-where no hold stands, which p-core-holds' Go makes every state, pending t-g1-ho (INFRA-6532 plan task, INV-F10): the
-merge order, not a gap. No record state loads as another (`""` is no state the loader writes). -/
+/-- The task states the workflow core's loader emits (`corerun/workflowcore/line.go`, `line.state`). -/
 def LoadedState (t : Task) : Prop :=
   t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone
+    ∨ t.state = TaskStopped ∨ t.state = TaskAwaitingChildren
 
 instance (t : Task) : Decidable (LoadedState t) := by unfold LoadedState; infer_instance
 
@@ -515,8 +509,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
   /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
   run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from
-  `corerun/workflowcore/carry.go:446-470` and `workflow/run_end.go:425-475`; a task stop, `run_end.go:540-560`, ends the
-  run of a held task, which `NoHolds` excludes). -/
+  `corerun/workflowcore/carry.go:446-470` and `workflow/run_end.go:425-475`; a task stop also ends its run
+  (`run_end.go:540-560`). -/
   | runEnd (s : State) (r : OpenRun) : r ∈ s.openRuns → RunOver s r →
       EngineWrite s { s with openRuns := s.openRuns.erase r } [] []
   /-- GitHub's state (`GitHubWrite`): the engine's `putPullRequest` (`workflow/pullrequest.go:60-83`,
@@ -598,15 +592,15 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The stop of a ready task whose first step's role the deployment no longer defines (`stopLostRole`,
   `workflow/engine_phase_start.go:454`, from `startReady`, `workflow/tasks.go:145-153`, at #10082's head 0d2156a2):
   `record.StopTask` writes the task stopped at its place, its step waiting for nothing (`record/plan.go:1715-1734`),
-  which the loader reads as held (`corerun/workflowcore/line.go:209-210`). A hold: no state it leaves meets `NoHolds`. -/
+  which the loader reads as `TaskStopped`. -/
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }) [] []
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskStopped, wait := "" }) [] []
   /-- The hold of a ready task's first start on the issue's open Dispatch children (`holdFirstStep`,
   `workflow/tasks.go:170-183, 224-255` at #10082's head 0d2156a2): the task moves to its first step, running (`moveTask`,
   `:237`), the issue's wait on its children holds that start (`awaitChildren`, `workflow/awaiting_children.go:182-249`:
   the wait and the moment it began, which the loader reads, `corerun/workflowcore/load.go:86-89`), so the loader reads
-  the task as awaiting its children (`line.go:221-222`), and the merge forward of its pull request is dropped
-  (`awaiting_children.go:255-263`). A hold: no state it leaves meets `NoHolds`. -/
+  the task as awaiting its children, and the merge forward of its pull request is dropped
+  (`awaiting_children.go`). -/
   | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
       i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (childrenHeld s i cw since mf) [] []
@@ -615,7 +609,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `Workflow.reviewHandler`, `ReviewHandler.lean`, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`,
   so a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
   off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
-  reviewed task's state is a state the loader gives outside a hold (`LoadedState`); the starts the write hands off are
+  reviewed task's state is a state the loader gives (`LoadedState`); the starts the write hands off are
   left owed to the fact (`handedOff`). A request for changes on a task whose own pull request merged returns nothing:
   no input returns, no fail or wait is written, and the reviewer is told once (the spec's work on main;
   `engineRejectedAttestation`, `engineTellOwnOnMain`; Go `attestation.go:480-492`, `tellOwnWorkOnMain` `:587-614`). A
@@ -624,16 +618,13 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `engineWait`; Go `attestation.go:257-259`, `waitAttestation` `:331-345`), and the core's settle rejoins it on its
   rejected or unreported row (`settleAttestations`, `Step.lean`). An approval moves
   no task that waits (trigger (2b): `approveAttestation` answers false while any wait stands, Go `attestation.go:169`,
-  the copy's `Review.lean` `approveAttestation`). On main the review path still has the linger guards, the children's
-  hold of a returned input and the stop of a task with no step to return to, which `ReviewHandler.lean` drops as
-  decided, pending t-g1-ho; a write of theirs leaves a hold or changes nothing, and the handler's write is main's
-  elsewhere. -/
+  the copy's `Review.lean` `approveAttestation`). `ReviewHandler.lean` models the shell path outside
+  a lingering tree, a native child wait on a new start, or a stop for lack of a return step. -/
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
       LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) →
       EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
   /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
-  one the loader gives outside a hold (`LoadedState`), and the starts it hands off are left owed to the fact
-  (`handedOff`). -/
+  one the loader gives (`LoadedState`), and the starts it hands off are left owed to the fact (`handedOff`). -/
   | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
       LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) →
       EngineWrite s (roundSettle s «at» task before said answered).1
@@ -730,7 +721,7 @@ inductive CloseAct : State → Act → Prop
       CloseAct s (.write (mergeForwarded s i pm tm))
   /-- The stop of a ready task whose first step's role is lost (`EngineWrite.stopTask`): a hold. -/
   | stop (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }))
+      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with state := TaskStopped, wait := "" }))
   /-- The hold of a ready task's first start on the issue's open children (`EngineWrite.childrenHold`): a hold. -/
   | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
       i < s.tasks.length → Unstarted (s.tasks.getD i default) →

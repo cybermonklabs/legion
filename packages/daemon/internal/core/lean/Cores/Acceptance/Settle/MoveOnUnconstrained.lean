@@ -56,7 +56,7 @@ def stayOut : Stepping := { enterCase with effects := copyEnd }
 /-- `x` held at place 9, with the end_step. -/
 def stopOut : Stepping :=
   { enterCase with
-    s.tasks := [{ enterCase.s.tasks.getD 0 default with state := TaskHeld, «at» := 9, wait := "" }],
+    s.tasks := [{ enterCase.s.tasks.getD 0 default with state := TaskStopped, «at» := 9, wait := "" }],
     effects := copyEnd }
 
 /-- Along any chain from `enterCase`, `x` moves on to place 2: the chain is the copy's pass of the settle

@@ -1,4 +1,4 @@
-import Cores.Workflow.C5Frames
+import Cores.Workflow.ProgressReportFrame
 
 /-!
 # What the S6 requests decide, read once for every statement over them
@@ -178,6 +178,29 @@ theorem backwardJudge_applied {s : State} {b : Backward} {ti : Nat} {target : In
 
 /-! ## The retry and the lost worker -/
 
+theorem retryScoped_shape (s : State) (r : Retry) :
+    (∃ status code words, retryScoped s r = .refused status code words) ∨
+    (∃ o, retryScoped s r = .reowe o none) ∨ (∃ o, retryScoped s r = .resend o) := by
+  unfold retryScoped
+  dsimp only
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  · split
+    · exact Or.inl ⟨_, _, _, rfl⟩
+    · unfold retryEntered
+      dsimp only
+      split
+      · exact Or.inr (Or.inr ⟨_, rfl⟩)
+      · exact Or.inr (Or.inl ⟨_, rfl⟩)
+
+private theorem retry_works {s : State} {t : Task} {r : Retry}
+    (h : ¬ (s.outOfWorkflow || !((stepAt t t.«at»).2 && (stepAt t t.«at»).1.role == r.role &&
+      t.state == TaskRunning)) = true) :
+    (stepAt t t.«at»).2 = true ∧ (stepAt t t.«at»).1.role = r.role ∧ t.state = TaskRunning := by
+  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.2.1.1, h.2.1.2, h.2.2⟩
+
 /-- What a retry that holds a start again reads: a task of the input at `ti`, running at a step of its line whose role
 the retry names, waiting for its agent; the retry asks for a fresh session, and the start it holds again is fresh, of
 that task at its place, the step's role and phase, on the claim its line gives. -/
@@ -201,11 +224,10 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
   unfold retryJudge at h
   dsimp only at h
   split at h
-  · exact absurd h (by simp)
-  rename_i h1
+  · rcases retryScoped_shape s r with ⟨_, _, _, hs⟩ | ⟨_, hs⟩ | ⟨_, hs⟩ <;> rw [hs] at h <;> cases h
   split at h
   · exact absurd h (by simp)
-  rename_i h2
+  rename_i hworks
   split at h
   · exact absurd h (by simp)
   split at h
@@ -219,34 +241,145 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
     obtain ⟨hti, hst, -⟩ := h
     subst hti
     subst hst
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
-    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
-    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
-      rcases hrun with hrun | hrun
-      · exact hrun
-      · exact absurd (by simpa using hrun) h2
+    obtain ⟨hon, hrole, hrun⟩ := retry_works (s := s) (r := r) (t := s.tasks.getD (retryScope s r) default) hworks
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hf
-    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
-        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
-      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
-      unfold retryRole at hrole
-      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
-      exact hrole
-    exact ⟨index_of_onLine hon, hon, hrun', by simpa using hw, hrole', rfl, hf.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · repeat' (split at h)
-    all_goals exact absurd h (by simp)
+    exact ⟨index_of_onLine hon, hon, hrun, by simpa using hw, hrole, rfl, hf.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split at h
+    · cases h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    unfold retryEntered at h
+    dsimp only at h
+    split at h <;> cases h
 
-/-- What an owe or a re-send of a retry reads: the task the owe names runs free at the owe's place, and the owe is one
-the core makes, of the retry's role and Fresh. -/
-theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
+/-- A selected scoped run is the current run at the named task's own place or its unreported member. -/
+private theorem scopedRetryRun_read {s : State} {t : Task} {r : Retry} {run : Run} {phase : Phase}
+    (h : scopedRetryRun s t r = some (run, phase)) :
+    r.task ≠ "" ∧ t.id = r.task ∧ r.generation = s.generation ∧
+      (t.«at» = r.place ∨ memberStanding t r.place = true) ∧ tookReport t r.place = false ∧
+      t.state = TaskRunning ∧ t.wait = "" ∧ isStepPlace t r.place = true ∧
+      run ∈ s.runs ∧ run.task = r.task ∧ run.place = r.place ∧ run.role = r.role ∧
+      run.claim = r.claim ∧ run.entry = r.entry ∧ (stepAt t r.place).1.phase = phase := by
+  unfold scopedRetryRun at h
+  dsimp only [Id.run, pure, bind, memberView] at h
+  split at h
+  · cases h
+  rename_i htask
+  split at h
+  · cases h
+  rename_i hrun
+  split at h
+  · cases h
+  simp only [Option.some.injEq, Prod.mk.injEq] at h
+  obtain ⟨hr, hp⟩ := h
+  subst run
+  subst phase
+  simp only [Bool.or_eq_true, not_or, Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true,
+    beq_iff_eq, bne_iff_ne, ne_eq, Decidable.not_not] at htask hrun
+  have hf : (entryRun s.runs t.id r.place r.role).2 = true := by tauto
+  obtain ⟨hm, ht, hpl, hrole⟩ := (ProgressReport.entryRun_spec _ _ _ _).2 hf
+  have hid : t.id = r.task := by tauto
+  have hstand : t.«at» = r.place ∨ memberStanding t r.place = true := by
+    by_cases ha : t.«at» = r.place
+    · exact Or.inl ha
+    · cases hs : memberStanding t r.place
+      · exact False.elim (by tauto)
+      · exact Or.inr rfl
+  exact ⟨by tauto, hid, by tauto, hstand, by tauto, by tauto, by tauto, by tauto,
+    hm, ht.trans hid, hpl, hrole, by tauto, by tauto, rfl⟩
+
+private theorem retryEntered_owe_eq {run : Run} {phase : Phase} {r : Retry} {resent : Bool} {o : Owe}
+    {lost : Option LostWorker}
+    (h : retryEntered run phase r resent = .reowe o lost ∨ retryEntered run phase r resent = .resend o) :
+    o = { (default : Owe) with
+      claim := run.claim, role := run.role, task := run.task, place := run.place, phase,
+      entry := run.entry, movedBack := run.movedBack, reason := r.reason, fresh := r.fresh } := by
+  unfold retryEntered at h
+  dsimp only at h
+  split at h <;> rcases h with h | h <;> cases h <;> rfl
+
+/-- What an owe of an explicitly selected run names. The selected place need not be the stored task's place. -/
+structure ScopedRetryOwe (s : State) (r : Retry) (o : Owe) : Prop where
+  taskFound : (taskIndex s.tasks r.task).2 = true
+  namedTask : r.task ≠ ""
+  generation : r.generation = s.generation
+  standing : (s.tasks.getD (taskIndex s.tasks r.task).1 default).«at» = r.place ∨
+    memberStanding (s.tasks.getD (taskIndex s.tasks r.task).1 default) r.place = true
+  unreported : tookReport (s.tasks.getD (taskIndex s.tasks r.task).1 default) r.place = false
+  running : (s.tasks.getD (taskIndex s.tasks r.task).1 default).state = TaskRunning
+  freeOfWait : (s.tasks.getD (taskIndex s.tasks r.task).1 default).wait = ""
+  stepPlace : isStepPlace (s.tasks.getD (taskIndex s.tasks r.task).1 default) r.place = true
+  task : o.task = r.task
+  place : o.place = r.place
+  role : o.role = r.role
+  claim : o.claim = r.claim
+  entry : o.entry = r.entry
+  phase : o.phase = (stepAt (s.tasks.getD (taskIndex s.tasks r.task).1 default) r.place).1.phase
+  selected : ∃ run ∈ s.runs,
+    scopedRetryRun s (s.tasks.getD (taskIndex s.tasks r.task).1 default) r = some (run, o.phase) ∧
+      run.task = o.task ∧ run.place = o.place ∧ run.role = o.role ∧ run.claim = o.claim ∧
+      run.entry = o.entry ∧ run.movedBack = o.movedBack
+
+theorem retryScoped_owes {s : State} {r : Retry} {o : Owe} {lost : Option LostWorker}
+    (h : retryScoped s r = .reowe o lost ∨ retryScoped s r = .resend o) :
+    ScopedRetryOwe s r o ∧ o.resent = false ∧ o.fresh = r.fresh := by
+  let ti := (taskIndex s.tasks r.task).1
+  let t := if (taskIndex s.tasks r.task).2 then s.tasks.getD ti default else default
+  have hdef : retryScoped s r = match scopedRetryRun s t r with
+    | none => .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (Workflow.standing t))
+    | some (run, phase) =>
+      if s.lingers then .refused 409 "TREE_LINGERING" (restartLingeringWords s.tree r.role s.issue)
+      else retryEntered run phase r (s.owed.any fun o =>
+        o.claim == run.claim && o.task == run.task && o.place == run.place &&
+          o.role == run.role && o.entry == run.entry) := rfl
+  rw [hdef] at h
+  cases hs : scopedRetryRun s t r with
+  | none => rcases h with h | h <;> rw [hs] at h <;> cases h
+  | some selected =>
+    obtain ⟨run, phase⟩ := selected
+    simp only [hs] at h
+    by_cases hl : s.lingers = true
+    · simp only [if_pos hl] at h
+      rcases h with h | h <;> cases h
+    · simp only [if_neg hl] at h
+      have ho := retryEntered_owe_eq h
+      subst o
+      obtain ⟨hn, hid, hg, hstand, hu, hrun, hw, hstep, hm, ht, hp, hr, hc, he, hphase⟩ := scopedRetryRun_read hs
+      have hf : (taskIndex s.tasks r.task).2 = true := by
+        cases hb : (taskIndex s.tasks r.task).2
+        · have hd : t = default := by simp [t, hb]
+          rw [hd] at hid
+          exact (hn hid.symm).elim
+        · rfl
+      have hd : t = s.tasks.getD (taskIndex s.tasks r.task).1 default := by simp [t, ti, hf]
+      rw [hd] at hs hstand hu hrun hw hstep hphase
+      exact ⟨⟨hf, hn, hg, hstand, hu, hrun, hw, hstep, ht, hp, hr, hc, he, hphase.symm,
+        ⟨run, hm, hs, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, rfl, rfl⟩
+
+private theorem retryScope_named {s : State} {r : Retry} (hn : r.task ≠ "")
+    (hf : (taskIndex s.tasks r.task).2 = true) : retryScope s r = (taskIndex s.tasks r.task).1 := by
+  rcases hti : taskIndex s.tasks r.task with ⟨i, ok⟩
+  have hok : ok = true := by simpa [hti] using hf
+  subst ok
+  have hn' : (r.task != "") = true := by simpa using hn
+  simp [retryScope, hn', hti]
+
+private theorem retryJudge_owes_read {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
     (h : retryJudge s at_ r = .reowe o lost ∨ retryJudge s at_ r = .resend o) :
-    runsFreeAt s o.task o.place = true ∧ o.resent = false ∧ o.fresh = r.fresh ∧ o.role = r.role ∧
-      o.task = (s.tasks.getD (retryScope s r) default).id := by
+    (runsFreeAt s o.task o.place = true ∨ ScopedRetryOwe s r o) ∧
+      o.resent = false ∧ o.fresh = r.fresh ∧ o.role = r.role ∧
+      o.task = (s.tasks.getD (retryScope s r) default).id ∧
+      ∃ run ∈ s.runs, run.task = o.task ∧ run.place = o.place ∧ run.role = o.role ∧ run.entry = o.entry := by
   unfold retryJudge at h
   dsimp only at h
   split at h
-  · simp at h
+  · obtain ⟨hs, hr, hf⟩ := retryScoped_owes h
+    rw [retryScope_named hs.namedTask hs.taskFound]
+    obtain ⟨run, hm, _, ht, hp, hrole, _, he, _⟩ := hs.selected
+    exact ⟨Or.inr hs, hr, hf, hs.role, hs.task.trans (C5Frames.taskIndex_found hs.taskFound).2.2.symm,
+      run, hm, ht, hp, hrole, he⟩
   split at h
   · simp at h
   split at h
@@ -264,13 +397,68 @@ theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {los
   · simp at h
   split at h
   · simp at h
-  split at h
-  · simp only [Restart.resend.injEq, reduceCtorEq, false_or] at h
-    subst h
-    exact ⟨hfree', rfl, rfl, rfl, rfl⟩
-  · simp only [Restart.reowe.injEq, reduceCtorEq, or_false] at h
-    obtain ⟨rfl, -⟩ := h
-    exact ⟨hfree', rfl, rfl, rfl, rfl⟩
+  rename_i hfound
+  simp only [Bool.or_eq_true, not_or, Bool.not_eq_true', Bool.not_eq_false] at hfound
+  have ho := retryEntered_owe_eq h
+  subst o
+  obtain ⟨hm, ht, hp, hr⟩ := (ProgressReport.entryRun_spec _ _ _ _).2 hfound.1
+  exact ⟨Or.inl (by simpa only [ht, hp] using hfree'), rfl, rfl, hr, ht, _, hm, rfl, rfl, rfl, rfl⟩
+
+/-- An ordinary retry owes the run at the task's own free place. A scoped retry may owe its active member instead.
+In either case the judge's owe has the retry's role and freshness and is not yet marked as a re-send. -/
+theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
+    (h : retryJudge s at_ r = .reowe o lost ∨ retryJudge s at_ r = .resend o) :
+    (runsFreeAt s o.task o.place = true ∨ ScopedRetryOwe s r o) ∧
+      o.resent = false ∧ o.fresh = r.fresh ∧ o.role = r.role ∧
+      o.task = (s.tasks.getD (retryScope s r) default).id := by
+  obtain ⟨hs, hr, hf, hrole, ht, _⟩ := retryJudge_owes_read h
+  exact ⟨hs, hr, hf, hrole, ht⟩
+
+/-- Either retry mode owes or re-sends an existing run of the entry it names. -/
+theorem retryJudge_owe_run {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
+    (h : retryJudge s at_ r = .reowe o lost ∨ retryJudge s at_ r = .resend o) :
+    ∃ run ∈ s.runs, run.task = o.task ∧ run.place = o.place ∧ run.role = o.role ∧ run.entry = o.entry :=
+  (retryJudge_owes_read h).2.2.2.2.2
+
+private def memberRetryRun : Run :=
+  { default with task := "a", place := 4, role := Reviewer, claim := "review-claim", entry := 1 }
+
+private def memberRetryState : State :=
+  { default with
+    generation := 1
+    tasks := [{ default with id := "a", «at» := 3, state := TaskRunning, line :=
+      [{ default with phase := Planning, role := Planner },
+       { default with phase := Implementing, role := Implementer },
+       { default with phase := Testing, role := Tester },
+       { default with phase := Reviewing, role := Reviewer, together := true }] }]
+    runs := [{ default with task := "a", place := 3, role := Tester, claim := "test-claim", entry := 1 },
+      memberRetryRun] }
+
+private def memberRetry : Retry :=
+  { default with task := "a", place := 4, role := Reviewer, claim := "review-claim", generation := 1, entry := 1,
+    fresh := true, reason := "retry the reviewer" }
+
+private def memberRetryOwe : Owe :=
+  { default with task := "a", place := 4, role := Reviewer, claim := "review-claim", phase := Reviewing, entry := 1,
+    fresh := true, reason := "retry the reviewer" }
+
+private def retryRefusalCode (s : State) (r : Retry) : String :=
+  match retryJudge s 0 r with
+  | .refused _ code _ => code
+  | _ => ""
+
+/-- The task stands at the join's lead (3), and the retry re-owes the reviewer at 4, where `runsFreeAt` is false.
+An identical outstanding owe selects re-send. A stale generation or a report already taken at 4 refuses the retry. -/
+theorem scopedRetry_member_counterexample :
+    (memberRetryState.tasks.getD 0 default).«at» = 3 ∧
+    memberStanding (memberRetryState.tasks.getD 0 default) 4 = true ∧
+    retryJudge memberRetryState 0 memberRetry = .reowe memberRetryOwe none ∧
+    runsFreeAt memberRetryState memberRetryOwe.task memberRetryOwe.place = false ∧
+    retryJudge { memberRetryState with owed := [memberRetryOwe] } 0 memberRetry = .resend memberRetryOwe ∧
+    retryRefusalCode memberRetryState { memberRetry with generation := 2 } = "PHASE_NOT_RESTARTED" ∧
+    retryRefusalCode { memberRetryState with tasks := memberRetryState.tasks.map
+      fun task => { task with groupTaken := [4] } } memberRetry = "PHASE_NOT_RESTARTED" := by
+  decide +kernel
 
 /-- What a retry that enters its task's step reads: a task of the input at `ti`, running at a step of its line whose
 role the retry names, free at its place; the entry is fresh as the retry asks, for the retry's reason. -/
@@ -289,11 +477,10 @@ theorem retryJudge_enter {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {f
   unfold retryJudge at h
   dsimp only at h
   split at h
-  · exact absurd h (by simp)
-  rename_i h1
+  · rcases retryScoped_shape s r with ⟨_, _, _, hs⟩ | ⟨_, hs⟩ | ⟨_, hs⟩ <;> rw [hs] at h <;> cases h
   split at h
   · exact absurd h (by simp)
-  rename_i h2
+  rename_i hworks
   split at h
   · exact absurd h (by simp)
   split at h
@@ -309,22 +496,11 @@ theorem retryJudge_enter {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {f
   · simp only [Restart.enter.injEq] at h
     obtain ⟨hti, hfr, hre⟩ := h
     subst hti
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
-    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
-    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
-      rcases hrun with hrun | hrun
-      · exact hrun
-      · exact absurd (by simpa using hrun) h2
-    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
-        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
-      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
-      unfold retryRole at hrole
-      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
-      exact hrole
-    exact ⟨index_of_onLine hon, hon, hrun', by simpa using hfree, hrole', hfr.symm, hre.symm, rfl⟩
-  · repeat' (split at h)
-    all_goals exact absurd h (by simp)
+    obtain ⟨hon, hrole, hrun⟩ := retry_works (s := s) (r := r) (t := s.tasks.getD (retryScope s r) default) hworks
+    exact ⟨index_of_onLine hon, hon, hrun, by simpa using hfree, hrole, hfr.symm, hre.symm, rfl⟩
+  · unfold retryEntered at h
+    dsimp only at h
+    split at h <;> cases h
 
 /-- What a retry that holds its task's start for the children reads: a task of the input at `ti`, running at a step of
 its line whose role the retry names, free at its place, whose step an open child holds (`childrenHold`); the hold's
@@ -345,11 +521,10 @@ theorem retryJudge_awaitChildren {s : State} {at_ : Core.Time} {r : Retry} {ti :
   unfold retryJudge at h
   dsimp only at h
   split at h
-  · exact absurd h (by simp)
-  rename_i h1
+  · rcases retryScoped_shape s r with ⟨_, _, _, hs⟩ | ⟨_, hs⟩ | ⟨_, hs⟩ <;> rw [hs] at h <;> cases h
   split at h
   · exact absurd h (by simp)
-  rename_i h2
+  rename_i hworks
   split at h
   · exact absurd h (by simp)
   split at h
@@ -364,22 +539,13 @@ theorem retryJudge_awaitChildren {s : State} {at_ : Core.Time} {r : Retry} {ti :
     simp only [Restart.awaitChildren.injEq] at h
     obtain ⟨hti, hre⟩ := h
     subst hti
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
-    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
-    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
-      rcases hrun with hrun | hrun
-      · exact hrun
-      · exact absurd (by simpa using hrun) h2
-    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
-        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
-      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
-      unfold retryRole at hrole
-      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
-      exact hrole
-    exact ⟨index_of_onLine hon, hon, hrun', by simpa using hfree, hrole', hch, hre.symm, rfl⟩
-  · repeat' (split at h)
-    all_goals exact absurd h (by simp)
+    obtain ⟨hon, hrole, hrun⟩ := retry_works (s := s) (r := r) (t := s.tasks.getD (retryScope s r) default) hworks
+    exact ⟨index_of_onLine hon, hon, hrun, by simpa using hfree, hrole, hch, hre.symm, rfl⟩
+  · split at h
+    · cases h
+    · unfold retryEntered at h
+      dsimp only at h
+      split at h <;> cases h
 
 /-- Over tasks of distinct ids, the task a retry enters is the one `runsFreeAt` reads: it waits for nothing. -/
 theorem Enters.wait {s : State} {r : Retry} {ti : Nat} {fresh : Bool} {reason : String}

@@ -165,7 +165,7 @@ set_option hygiene false in
 /-- Closes a `Waits` goal on a list built from a `Waits` list by the step helpers. -/
 macro "waits_close" : tactic => `(tactic| (
   (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
-    rememberHeld_tasks, mootAgentTask_tasks', putTask])
+    mootAgentTask_tasks', putTask])
   repeat (first
     | assumption
     | (apply Waits.set (by assumption); waitok)
@@ -574,9 +574,6 @@ theorem remember_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : Str
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks :=
   (SettleFrame.same_rememberRunningAgent st t step claim).1
 
-theorem rememberHeld_tasks (st : Stepping) (task : String) : (rememberHeldRetroAgent st task).s.tasks = st.s.tasks :=
-  (SettleFrame.same_rememberHeldRetroAgent st task).1
-
 theorem mootAgentTask_tasks' (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask st task by_).s.tasks = st.s.tasks := (SettleFrame.same_mootAgentTask st task by_).1
 
@@ -591,9 +588,11 @@ theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning :=
   unfold doneState
   split <;> decide
 
+/-- The hold of a start (`holdsStart`: the issue's wait on its children, `awaitChildren`) writes the entered task
+awaiting its children, which runs no step; a start it does not hold writes nothing. -/
 theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {rs : String} {n : Notice}
-    (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (holdsStart x t mb c rs n).2.s.tasks := by
-  unfold holdsStart holdRetro awaitChildren
+    (h : Waits s src x.s.tasks) : Waits s src (holdsStart x t mb c rs n).2.s.tasks := by
+  unfold holdsStart awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals waits_close
@@ -668,7 +667,7 @@ theorem Waits.getD' {l : List Task} (h : Waits s src l) (i : Nat) : WaitOK s src
 theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
     (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (enter x t mb c reason n fresh).s.tasks := by
   have h1 : Waits s src (holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n).2.s.tasks :=
-    waits_holdsStart (by rw [clearSignOff_tasks, forget_tasks]; exact h) ht
+    waits_holdsStart (by rw [clearSignOff_tasks, forget_tasks]; exact h)
   unfold enter
   simp only []
   generalize holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n = q at h1 ⊢
@@ -681,9 +680,8 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
       | with_reducible exact h1
       | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
       | with_reducible exact waits_enterReady h1
-      | exact waits_enterGroup h1 (h1.getD' _)
+      | exact waits_enterGroup h1 ht
   · simp only [↓reduceIte]
-    rw [rememberHeld_tasks]
     exact h1
 
 /-- `ti`'s task in `st`, if there is one, stands at the id and place of the task `src` names. -/

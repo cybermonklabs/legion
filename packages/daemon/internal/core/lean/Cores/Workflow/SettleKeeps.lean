@@ -4,14 +4,11 @@ import Cores.Workflow.SignOffRest
 /-!
 # What the passes of a `Settle` keep, and the join of the carried joins
 
-No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
-`Kept.releaseHeldRetro` prove it of the
-attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
-time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
+`Kept` tracks the event's time, open runs, generation, linger, merge availability and workflow
+membership, which the attestation and sign-off rounds leave unchanged. The proofs follow `Al` of
+Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
-`JoinedAgain` states doc.go's fourth pass (lines 693-695) and `joinedAgain_joinCarried` proves the copy's
-`joinCarried` meets it.
+`JoinedAgain` states the carried-join pass; `joinedAgain_joinCarried` proves the copy meets it.
 -/
 
 namespace Workflow.SettleKeeps
@@ -20,17 +17,16 @@ open Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- `st` keeps `a`'s time, open runs, Generation, Lingers, MergeCannotLand, OutOfWorkflow and TreeWaits. -/
+/-- `st` keeps `a`'s time, open runs, generation, linger, merge availability and workflow membership. -/
 def Kept (a st : Stepping) : Prop :=
   st.«at» = a.«at» ∧ st.s.openRuns = a.s.openRuns ∧ st.s.generation = a.s.generation ∧ st.s.lingers = a.s.lingers ∧
-    st.s.mergeCannotLand = a.s.mergeCannotLand ∧ st.s.outOfWorkflow = a.s.outOfWorkflow ∧
-    st.s.treeWaits = a.s.treeWaits
+    st.s.mergeCannotLand = a.s.mergeCannotLand ∧ st.s.outOfWorkflow = a.s.outOfWorkflow
 
-theorem Kept.refl (a : Stepping) : Kept a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem Kept.refl (a : Stepping) : Kept a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Kept.trans {a b c : Stepping} (h1 : Kept a b) (h2 : Kept b c) : Kept a c :=
   ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1,
-    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2⟩
+    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.trans h1.2.2.2.2.2⟩
 
 def KeptP (a : Stepping) (p : Bool × Stepping) : Prop := Kept a p.2
 
@@ -63,7 +59,7 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
+    {openChildren : List OpenChild} {beneath : List String}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect}
@@ -71,8 +67,8 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, x.s.explicitPlan, openChildren, beneath, resting, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
+      ownArchitect, childrenWait, childrenWaitedAt, x.s.explicitPlan, openChildren, beneath, linked, closeHeld,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.mergeCannotLand, openStep,
       lostWorkers, x.s.awaitingPerson, x.s.ownState⟩,
       effects, x.«at», g, cy⟩ :=
   h
@@ -287,7 +283,7 @@ elab "kept_step" : tactic => do
     | none => throwError "kept_step: no step for {x}" : TacticM (TSyntax `tactic))
   evalTactic t
 
-/-! ## The functions the attestation settle and the release call -/
+/-! ## The functions the attestation and sign-off rounds call -/
 
 theorem Kept.tellEnded {st : Stepping} {n : Notice} (h : Kept a st) : Kept a (tellEnded st n) := by
   unfold Workflow.tellEnded
@@ -320,11 +316,6 @@ theorem Kept.clearSignOff {st : Stepping} {t : Task} (h : Kept a st) : Kept a (c
 theorem Kept.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} (h : Kept a st) :
     Kept a (rememberRunningAgent st t step claim) := by
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim
-  rw [hr]; exact h
-
-theorem Kept.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Kept a st) :
-    Kept a (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
   rw [hr]; exact h
 
 theorem Kept.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Kept a st) :
@@ -368,22 +359,19 @@ theorem Kept.waitAttestation {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a
   kept_unfold [Workflow.waitAttestation]
   repeat' kept_step
 
-theorem Kept.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Kept a st) :
-    Kept a (holdRetro st ti t hold n) := by
-  kept_unfold [Workflow.holdRetro]
-  repeat' kept_step
-
 theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
-    (h : Kept a st) : Kept a (awaitChildren st ti t mb c r n) := by
+    {kids : List OpenChild} (h : Kept a st) : Kept a (awaitChildren st ti t mb c r n kids) := by
   kept_unfold [Workflow.awaitChildren]
   repeat' kept_step
 
 theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
-   
     (h : Kept a st) : Kept a (holdsStart st t mb c r n).2 := by
-  show KeptP a _
-  kept_unfold [Workflow.holdsStart]
-  repeat' kept_step
+  unfold Workflow.holdsStart
+  split
+  · exact Kept.awaitChildren (Kept.tellEnded h)
+  · split
+    · exact Kept.awaitChildren h
+    · exact h
 
 theorem Kept.finishPass {st : Stepping} (h : Kept a st) : Kept a (finishPass st) := by
   kept_unfold [Workflow.finishPass]
@@ -484,10 +472,6 @@ theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSign
 
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
   SettleRepeat.settle_inv_of (Kept a) (fun _ hx => Kept.settlePass hx) (fun _ hx => Kept.settleSignOffs hx) st h
-
-theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
-  kept_unfold [Workflow.releaseHeldRetro]
-  repeat' kept_step
 
 /-! ## The join of the carried joins -/
 
@@ -633,7 +617,5 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
 #guard_msgs in #print axioms Kept.settleAttestations
 /-- info: 'Workflow.SettleKeeps.Kept.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.settleSignOffs
-/-- info: 'Workflow.SettleKeeps.Kept.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kept.releaseHeldRetro
 
 end Workflow.SettleKeeps

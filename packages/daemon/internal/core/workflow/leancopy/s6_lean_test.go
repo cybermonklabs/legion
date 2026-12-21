@@ -13,7 +13,7 @@ import (
 
 var s6Judge = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Judge",
 	"Workflow.S6Judge.backwardJudge_applied", "Workflow.S6Judge.retryJudge_rehold", "Workflow.S6Judge.retryJudge_owes",
-	"Workflow.S6Judge.workerLostJudge_reowe")
+	"Workflow.S6Judge.workerLostJudge_reowe", "Workflow.S6Judge.scopedRetry_member_counterexample")
 
 func TestLean_S6Judge_backwardJudge_applied(t *testing.T) {
 	s6Judge.Check(t, "Workflow.S6Judge.backwardJudge_applied")
@@ -23,6 +23,9 @@ func TestLean_S6Judge_retryJudge_rehold(t *testing.T) {
 }
 func TestLean_S6Judge_retryJudge_owes(t *testing.T) {
 	s6Judge.Check(t, "Workflow.S6Judge.retryJudge_owes")
+}
+func TestLean_S6Judge_scopedRetry_member_counterexample(t *testing.T) {
+	s6Judge.Check(t, "Workflow.S6Judge.scopedRetry_member_counterexample")
 }
 func TestLean_S6Judge_workerLostJudge_reowe(t *testing.T) {
 	s6Judge.Check(t, "Workflow.S6Judge.workerLostJudge_reowe")
@@ -50,11 +53,17 @@ func TestLean_workerLost_keeps(t *testing.T) { s6Agents.Check(t, "Workflow.worke
 
 var s6Guarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Guarantees",
 	"Workflow.on_main_unchanged", "Workflow.fresh_retry_reaches_start", "Workflow.fresh_held_start_kept",
-	"Workflow.lost_worker_owed", "Workflow.return_counted_once")
+	"Workflow.lost_worker_owed", "Workflow.return_counted_once", "Workflow.scoped_retry_effects", "Workflow.scoped_retry_stale")
 
 func TestLean_on_main_unchanged(t *testing.T) { s6Guarantees.Check(t, "Workflow.on_main_unchanged") }
 func TestLean_fresh_retry_reaches_start(t *testing.T) {
 	s6Guarantees.Check(t, "Workflow.fresh_retry_reaches_start")
+}
+func TestLean_scoped_retry_effects(t *testing.T) {
+	s6Guarantees.Check(t, "Workflow.scoped_retry_effects")
+}
+func TestLean_scoped_retry_stale(t *testing.T) {
+	s6Guarantees.Check(t, "Workflow.scoped_retry_stale")
 }
 func TestLean_fresh_held_start_kept(t *testing.T) {
 	s6Guarantees.Check(t, "Workflow.fresh_held_start_kept")
@@ -252,4 +261,111 @@ func TestLean_Faults_S6StepNamedByRole_control(t *testing.T) {
 }
 func TestLean_Faults_S6StepNamedByRole_refutes(t *testing.T) {
 	s6StepNamedByRole.Check(t, "Workflow.Faults.S6StepNamedByRole.refutes")
+}
+
+var childWaitMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.ChildWaitMove",
+	"Workflow.ChildWaitMove.holdsStart_sets_move", "Workflow.ChildWaitMove.holdsStart_words",
+	"Workflow.ChildWaitMove.retell_after_hold", "Workflow.ChildWaitMove.deleted_retro_shape_refuted")
+
+func TestLean_ChildWaitMove_holdsStart_sets_move(t *testing.T) {
+	childWaitMove.Check(t, "Workflow.ChildWaitMove.holdsStart_sets_move")
+}
+func TestLean_ChildWaitMove_holdsStart_words(t *testing.T) {
+	childWaitMove.Check(t, "Workflow.ChildWaitMove.holdsStart_words")
+}
+func TestLean_ChildWaitMove_retell_after_hold(t *testing.T) {
+	childWaitMove.Check(t, "Workflow.ChildWaitMove.retell_after_hold")
+}
+func TestLean_ChildWaitMove_deleted_retro_shape_refuted(t *testing.T) {
+	childWaitMove.Check(t, "Workflow.ChildWaitMove.deleted_retro_shape_refuted")
+}
+
+var migratedTerminal = leanlink.NewTheorems("../../lean", "Cores.Workflow.MigratedTerminal",
+	"Workflow.MigratedTerminal.entered_delivery", "Workflow.MigratedTerminal.entered_run",
+	"Workflow.MigratedTerminal.missing_owed_refuted", "Workflow.MigratedTerminal.stale_terminal_wait_refuted",
+	"Workflow.MigratedTerminal.stale_promotion_veto_refuted")
+
+func TestLean_MigratedTerminal_entered_delivery(t *testing.T) {
+	migratedTerminal.Check(t, "Workflow.MigratedTerminal.entered_delivery")
+}
+func TestLean_MigratedTerminal_entered_run(t *testing.T) {
+	migratedTerminal.Check(t, "Workflow.MigratedTerminal.entered_run")
+}
+func TestLean_MigratedTerminal_missing_owed_refuted(t *testing.T) {
+	migratedTerminal.Check(t, "Workflow.MigratedTerminal.missing_owed_refuted")
+}
+func TestLean_MigratedTerminal_stale_terminal_wait_refuted(t *testing.T) {
+	migratedTerminal.Check(t, "Workflow.MigratedTerminal.stale_terminal_wait_refuted")
+}
+func TestLean_MigratedTerminal_stale_promotion_veto_refuted(t *testing.T) {
+	migratedTerminal.Check(t, "Workflow.MigratedTerminal.stale_promotion_veto_refuted")
+}
+
+var stagedLinger = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldLinger",
+	"Workflow.Faults.HoldLinger.witness", "Workflow.Faults.HoldLinger.control",
+	"Workflow.Faults.HoldLinger.plant_refuted")
+
+func TestLean_Faults_HoldLinger_witness(t *testing.T) {
+	stagedLinger.Check(t, "Workflow.Faults.HoldLinger.witness")
+}
+func TestLean_Faults_HoldLinger_control(t *testing.T) {
+	stagedLinger.Check(t, "Workflow.Faults.HoldLinger.control")
+}
+func TestLean_Faults_HoldLinger_plant_refuted(t *testing.T) {
+	stagedLinger.Check(t, "Workflow.Faults.HoldLinger.plant_refuted")
+}
+
+var holdCutover = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldCutover",
+	"Workflow.Faults.HoldCutover.unrelated_terminal_child_refuted",
+	"Workflow.Faults.HoldCutover.blanket_child_veto_refuted",
+	"Workflow.Faults.HoldCutover.resting_root_veto_refuted",
+	"Workflow.Faults.HoldCutover.terminal_occupant_refuted",
+	"Workflow.Faults.HoldCutover.generic_held_loader_refuted",
+	"Workflow.Faults.HoldCutover.stop_unreturned_refuted",
+	"Workflow.Faults.HoldCutover.selected_wait_withdrawal",
+	"Workflow.Faults.HoldCutover.other_wait_withdrawal_refuted",
+	"Workflow.Faults.HoldCutover.stopped_report_reads_held")
+
+func TestLean_Faults_HoldCutover_unrelated_terminal_child_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.unrelated_terminal_child_refuted")
+}
+func TestLean_Faults_HoldCutover_blanket_child_veto_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.blanket_child_veto_refuted")
+}
+func TestLean_Faults_HoldCutover_resting_root_veto_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.resting_root_veto_refuted")
+}
+func TestLean_Faults_HoldCutover_terminal_occupant_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.terminal_occupant_refuted")
+}
+func TestLean_Faults_HoldCutover_generic_held_loader_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.generic_held_loader_refuted")
+}
+func TestLean_Faults_HoldCutover_stop_unreturned_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.stop_unreturned_refuted")
+}
+func TestLean_Faults_HoldCutover_selected_wait_withdrawal(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.selected_wait_withdrawal")
+}
+func TestLean_Faults_HoldCutover_other_wait_withdrawal_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.other_wait_withdrawal_refuted")
+}
+
+func TestLean_Faults_HoldCutover_stopped_report_reads_held(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.stopped_report_reads_held")
+}
+
+var noObsoleteHold = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHold",
+	"Workflow.NoObsoleteHold.explicit_start_no_child_wait",
+	"Workflow.NoObsoleteHold.own_merged_start_no_child_wait",
+	"Workflow.NoObsoleteHold.saved_child_start_not_standing")
+
+func TestLean_NoObsoleteHold_explicit_start_no_child_wait(t *testing.T) {
+	noObsoleteHold.Check(t, "Workflow.NoObsoleteHold.explicit_start_no_child_wait")
+}
+func TestLean_NoObsoleteHold_own_merged_start_no_child_wait(t *testing.T) {
+	noObsoleteHold.Check(t, "Workflow.NoObsoleteHold.own_merged_start_no_child_wait")
+}
+func TestLean_NoObsoleteHold_saved_child_start_not_standing(t *testing.T) {
+	noObsoleteHold.Check(t, "Workflow.NoObsoleteHold.saved_child_start_not_standing")
 }

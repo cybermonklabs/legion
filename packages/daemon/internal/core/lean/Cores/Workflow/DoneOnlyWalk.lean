@@ -239,12 +239,6 @@ theorem KeepsDone.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsDone.mk h rfl rfl rfl
 
-theorem KeepsDone.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsDone a x) :
-    KeepsDone a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsDone.mk h rfl rfl rfl
-
 theorem KeepsDone.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsDone a x) :
     KeepsDone a (removeAgentWait x i) :=
   KeepsDone.mk h rfl rfl rfl
@@ -636,14 +630,6 @@ theorem KeepsDone.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
   ok_unfold [Workflow.stuckRound]
   repeat' kd_step
 
-theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kd_step
-  all_goals first
-    | exact TaskOK.notDone ht rfl (by dsimp only; decide)
-    | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
-
 theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String}
     {n : Notice} {kids : List OpenChild} (h : KeepsDone a x) (ht : TaskOK a.s ti t) :
     KeepsDone a (awaitChildren x ti t mb c r n kids) := by
@@ -657,9 +643,7 @@ theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
   show KeepsDoneP a _
   ok_unfold [Workflow.holdsStart]
   repeat' kd_step
-  all_goals first
-    | exact hti
-    | exact TaskOK.congr hti rfl rfl rfl
+  all_goals exact hti
 
 theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (takeMerge x t step claim n) := by
@@ -746,7 +730,6 @@ theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   repeat' kd_step
   all_goals first
     | (guard_target =ₛ EnterOK a t; exact ht)
-    | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.clearSignOff (KeepsDone.forgetRunningAgent h)) ht) t.id
     | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
     | exact (by assumption : _ ∧ _).2
 
@@ -961,8 +944,8 @@ theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : Ste
   repeat' kd_step
   all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
 
-/-- What an entry (`Entry`, `enters`) leaves of the entered task's state: its own, or one that is not done (held for
-its children at its retro, awaiting them, or verifying at the merge's take). -/
+/-- What an entry (`Entry`, `enters`) leaves of the entered task's state: its own, or one that is not done (awaiting its
+children, or verifying at the merge's take). -/
 theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
@@ -970,19 +953,10 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
   have hw : ∀ X : Task, (X.state = T'.state ∨ X.state ≠ TaskDone) →
       ((B.s.tasks.set i X).getD i default).state = T'.state ∨ ((B.s.tasks.set i X).getD i default).state ≠ TaskDone :=
     fun X hX => by rw [getD_set_self hi]; exact hX
-  have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').state = T'.state ∨
-      (if HoldPoint T' then { T' with retroHeldTold := [] } else T').state ≠ TaskDone := by
-    split <;> exact Or.inl rfl
-  have hbusy : ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } : Task).state =
-      T'.state ∨
-      ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } : Task).state ≠
-        TaskDone := by
-    split <;> exact Or.inl rfl
-  have hverify :
-      ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } : Task).state =
-        T'.state ∨
-      ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } : Task).state ≠
-        TaskDone :=
+  have hbusy : ({ T' with wait := WaitAgent } : Task).state = T'.state ∨
+      ({ T' with wait := WaitAgent } : Task).state ≠ TaskDone := Or.inl rfl
+  have hverify : ({ T' with state := TaskVerifying } : Task).state = T'.state ∨
+      ({ T' with state := TaskVerifying } : Task).state ≠ TaskDone :=
     Or.inr (show TaskVerifying ≠ TaskDone by decide)
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
@@ -991,7 +965,7 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
@@ -1003,14 +977,12 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
           refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
             (fun ho => by rw [hout ho]; exact hw _ hverify) (fun hr => ?_)
           obtain ⟨j6, j7⟩ := hr
-          exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
-            (fun ho => by rw [hout ho]; exact hw _ hwait)
+          exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ (Or.inl rfl))
+            (fun ho => by rw [hout ho]; exact hw _ (Or.inl rfl))
       · rw [hG hh hc hg]; exact hw _ (Or.inl (SettleAttest.groupWaiting_state T'))
     · rw [hout (h2 hh hc)]; exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
   · rw [hout (h1 hh)]
-    split
-    · exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
-    · exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
+    exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
 
 /-- A move of a task the gate of the walk did not make done leaves it done only where the reference holds it done, it
 merges, or the plan does not attest (`DoneBefore`): the merge's gate a move reads (`passAttested`) runs only for a
@@ -1089,17 +1061,6 @@ theorem KeepsDone.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
   have hdm := DoneOnly.moveOn_doneBefore (c := c) (n := n) (w := w) h' hti hd
   unfold Workflow.applyOnMain
   exact KeepsDone.put hm rfl rfl rfl (DoneOnly.TaskOK.recorded (hm.task ti) hdm rfl rfl)
-
-theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kd_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact EnterOK.notDone (KeepsDone.fresh_at hy hti) rfl (by dsimp only; decide)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by decide)
 
 /-- The sign-off pass moves tasks on through `moveOn` and writes nothing else a task's done reads (INFRA-6532 S4).
 Each moves a task signed off, which runs, so the gate of the walk did not make it done. -/

@@ -6,7 +6,7 @@ import Cores.Workflow.Step
 The proofs of the design rows (`Rows/*.lean`) read a task after a move enters it. `enter`, and each
 function it calls, writes the list of tasks only at the index of the task it enters (`taskIndex` of
 its id), and there keeps the task's id, place, count of returns, count of rounds and line (`key`):
-it changes only the task's state, its wait or its told retro holds. `enter_frame` says so.
+it changes only the task's state, its wait or what its group took. `enter_frame` says so.
 
 These lemmas read the copy alone: they import `Step.lean` and no other proof module.
 -/
@@ -259,13 +259,6 @@ theorem rememberRunningAgent_tasks (st : Stepping) (t : Task) (step : LineStep) 
   unfold rememberRunningAgent
   split <;> rfl
 
-theorem rememberHeldRetroAgent_tasks (st : Stepping) (task : String) :
-    (rememberHeldRetroAgent st task).s.tasks = st.s.tasks := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first | rfl | exact rememberRunningAgent_tasks _ _ _ _
-
 theorem mootOwed_tasks (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed st m by_).s.tasks = st.s.tasks := by
   unfold mootOwed
@@ -327,49 +320,56 @@ macro "tasks_kept" : tactic =>
   `(tactic| (repeat' (first
     | simp only [emit_tasks, tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks,
         mootAgentTask_tasks, mootAgentMember_tasks, waitMember_tasks, closeOwed_tasks, forgetRunningAgent_tasks,
-        rememberHeldRetroAgent_tasks, id_pure, id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self]
+        id_pure, id_run, id_bind, ite_s_tasks, ite_id_s_tasks, ite_self]
     | split)))
 
-theorem holdRetro_tasks (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
-    ∃ u, key u = key t ∧ (holdRetro st ti t hold ended).s.tasks = putTask st.s.tasks ti u := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  split
-  · exact ⟨{ t with state := TaskHeldForChildren, retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) },
-      rfl, by tasks_kept⟩
-  · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by tasks_kept⟩
-
 theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice)
-    {reason : String} («open» : List OpenChild := st.s.openChildren) :
+    (ended : Notice) («open» : List OpenChild := st.s.openChildren) :
     ∃ u, key u = key t ∧ (awaitChildren st ti t mb c reason ended «open»).s.tasks = putTask st.s.tasks ti u := by
   refine ⟨{ t with state := TaskAwaitingChildren }, rfl, ?_⟩
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   tasks_kept
 
+/-- No terminal child wait holds a start at a place that is neither the retro nor the merge: `terminalHold` reads
+only those two places. -/
+theorem terminalHold_working (s : State) (t : Task) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
+    (hm : (stepAt t t.«at»).1.phase ≠ Merging) : terminalHold s t = false := by
+  have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
+  have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
+  unfold terminalHold
+  simp [hr', hm']
+
+/-- `holdsStart` in its three cases (Go's `holdsStart`, `tree.go`), read at the index of its task's id: the terminal
+wait of the default task on its child inputs, which tells the move's notice first and names the completion's
+children; the ordinary wait on the open children; or no hold, which leaves the stepping as it was. -/
+theorem holdsStart_eq (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+    holdsStart st t mb c reason ended =
+      if terminalHold st.s t = true then
+        (true, awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c reason ended
+          (completionChildren st.s))
+      else if childrenHold st t ended.phase = true then
+        (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c reason ended)
+      else (false, st) := by
+  first
+    | rfl
+    | simp only [holdsStart]
+
 /-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
-theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) {reason : String}
+theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
     Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (holdsStart st t mb c reason ended).2.s.tasks := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  rw [holdsStart_eq]
   split
+  · obtain ⟨u, hu, h⟩ := awaitChildren_tasks (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c reason ended
+      (completionChildren st.s)
+    rw [h, tellEnded_tasks]
+    exact Frame.put (hu.trans hk)
   · split
-    · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended
+    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c reason ended
       rw [h]
       exact Frame.put (hu.trans hk)
-    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
-        (reason := reason) (completionChildren st.s)
-      rw [h, tellEnded_tasks]
-      exact Frame.put (hu.trans hk)
-  · split
-    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c reason ended (reason := reason)
-      rw [h]
-      exact Frame.put (hu.trans hk)
-    · split
-      · exact Frame.put hk
-      · exact Frame.refl _ _
+    · exact Frame.refl _ _
 
 theorem waitAgent_tasks (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     (waitAgent st t step start since).s.tasks =
@@ -395,10 +395,11 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
     takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
-/-- `enterReady` at a step that is no merge writes no task. -/
+/-- `enterReady` at a step that is no merge writes no task, whether or not its start is fresh. -/
 theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks = st.s.tasks := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) :
+    (enterReady st t step claim mb c reason ended fromAgent failed fresh).s.tasks = st.s.tasks := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
@@ -459,7 +460,7 @@ theorem enterGroup_tasks (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
     Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (enter st t mb c reason ended).s.tasks := by
-  have h1 := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended (reason := reason)
+  have h1 := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended
     (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
   rw [clearSignOff_tasks, forgetRunningAgent_tasks] at h1
   unfold enter
@@ -468,17 +469,16 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id
-  have hself := taskIndex_getD_self st2.s.tasks t.id
-  rw [hi] at hself
-  rw [hi]
+  -- The entry after the holds reads the task the move entered, whose key `st2` keeps at its index.
+  have hk2 : key t = key (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := hk.trans h1.2.2.symm
   split
-  · rw [rememberHeldRetroAgent_tasks]; exact h1
+  · exact h1
   · apply h1.trans
     split
     · rename_i hg
       have hsp := ((Bool.and_eq_true _ _).mp hg).2
-      rw [enterGroup_tasks _ _ _ _ _ _ hsp, hself]
-      exact Frame.put rfl
+      rw [enterGroup_tasks _ _ _ _ _ _ hsp, hi]
+      exact Frame.put hk2
     split
     · apply Frame.of_eq
       simp only [tellEnded_tasks]
@@ -486,15 +486,11 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
       · split
         all_goals
           simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
-          rw [hself]
-          exact Frame.put rfl
-      · have := enterReady_frame st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
-          (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
-          mb c reason ended false default (by rw [hself])
-        rw [hself] at this
+          rw [hi]
+          exact Frame.put hk2
+      · have := enterReady_frame st2 t (stepAt t t.«at»).1 (claimOf st2.s t t.«at») mb c reason ended false default
+          (by rw [hi]; exact hk2)
+        rw [hi] at this
         exact this
 
 end Workflow.Rows

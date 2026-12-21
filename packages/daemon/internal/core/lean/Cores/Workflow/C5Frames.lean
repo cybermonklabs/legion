@@ -20,10 +20,11 @@ theorem isStepPlace_of_grouped {t : Task} (h : grouped t = true) : isStepPlace t
     simp [grouped, hw] at h
   · rfl
 
-/-- A member's wait stands beside its task, which waits for nothing in a group of joined steps. -/
+/-- A member's wait stands beside its task, which runs and waits for nothing in a group of joined steps (Go's
+`memberStanding`, `group.go`: a running task alone stands). -/
 theorem memberStanding_parts {t : Task} {p : Int64} (h : memberStanding t p = true) :
-    (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ grouped t = true ∧ p ∈ groupOf t := by
-  simp only [memberStanding, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at h
+    t.state = TaskRunning ∧ t.wait = "" ∧ grouped t = true ∧ p ∈ groupOf t := by
+  simp only [memberStanding, Bool.and_eq_true, beq_iff_eq, List.contains_iff_mem] at h
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
 
 end Workflow
@@ -369,14 +370,6 @@ def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
     (stepAt t place).2 = true ∧ (stepAt t place).1.role = o.role ∧ (stepAt t place).1.phase = o.phase ∧
     claimOf s t place = o.claim
 
-/-- A `Settle` can release a task held for its children where it stands: at its retro or, on a line whose retro is
-beside the merge, at its merge (`doc.go`, "A Settle at time t"). The place is one where an input task of that id
-has its retro, or its merge on a line with no retro step. It reads no hold, so it is exact only together with the
-settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes which tasks a `Settle` releases. -/
-def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
-  ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
-    (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
-
 /-- A move back enters a task of the input at an earlier place of its line: the place of the step `returnTo` names, or
 the one earlier place that runs as the phase it names. -/
 def BackwardEntry (s : State) (task : String) (place : Int64) : Prop :=
@@ -406,8 +399,9 @@ group's settle returns (a failed member's attested input sent back to its last i
 `pullRequestEvent` → `group.go:541` `settleGroup` → `group.go:845` `returnGroupAttested` → `group.go:874`/
 `attest.go:899-901` `returnFailedInput` → `attest.go:919-922` `returnInput`, which moots the starts owed at the input's
 place, no longer wanted; CHECK's ruling of 2026-12-20 18:59Z, `pull_request_input_return_witness`); a held start
-started; the start an `AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for attestation, its releases of
-held tasks, its returns of passed tasks whose own head's read lacks an input, and its sign-offs; a move back's return to
+started; the start an `AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for attestation, its returns of
+passed tasks whose own head's read lacks an input, and its sign-offs (no `Settle` releases a task held for its children:
+INFRA-3570 R29 removed that hold, so the release's entry at a retro or merge place is gone); a move back's return to
 an earlier place; a retry's start held again or its step entered; and the sign-off event's sign-offs and the moves of
 the tasks waiting for attestation of the attestation settle it runs, whose every round runs the sign-off pass
 (`attestRound`, INFRA-6532 S4). A report is taken as the state it is read against reads it (`ReadState`: a
@@ -420,8 +414,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
       (PullRequestPlaceCandidate s e.pullRequest task place ∨ InputReturnEntry s task place) ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
-    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
-      InputReturnEntry s task place ∨ SignOffEntry s task place) ∨
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ InputReturnEntry s task place ∨
+      SignOffEntry s task place) ∨
     e.kind = EventBackward ∧ BackwardEntry s task place ∨
     e.kind = EventRetry ∧ RetryEntry s task place ∨
     e.kind = EventSignOff ∧ (WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place)

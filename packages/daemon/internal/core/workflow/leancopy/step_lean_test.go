@@ -6308,6 +6308,246 @@ func TestChildWaitOwnerDoesNotReserveAgent(t *testing.T) {
 	t.Logf("reservation plant detected: %v", d)
 }
 
+func TestStagedLingerRefusesCurrentReportAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	s := workflow.State{
+		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h1"},
+		Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Planning, Role: workflow.Planner, Claim: "p"},
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},
+		}}},
+		Runs:     []workflow.Run{{Task: "a", Place: 1, Role: workflow.Planner, Claim: "p", Entry: 1, Given: true}},
+		OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "a", Place: 1, Role: workflow.Planner, Claim: "p", Entry: 1}},
+	}
+	report := workflow.Report{
+		Key: "planner-1", Claim: "p", Role: workflow.Planner, Task: "a", Generation: 3, Serving: 3, Entry: 1,
+		Commit: "h1", Body: "{}", Record: "rec", Version: 1, Session: "s",
+	}
+	event := workflow.NewReport(200, report)
+	events := []workflow.Event{event}
+
+	next, effects := workflow.Step(s, event)
+	if next.Tasks[0].At != 2 || !slices.ContainsFunc(next.Owed, func(o workflow.Owed) bool {
+		return o.Task == "a" && o.Place == 2 && o.Role == workflow.Implementer && o.Claim == "i" && o.Entry == 1
+	}) {
+		t.Fatalf("the same report without linger must owe the implementer's first entry: %+v", effects)
+	}
+
+	lingering := s
+	lingering.Lingers = true
+	next, effects = workflow.Step(lingering, event)
+	wantKinds(t, "report while lingering", effects, workflow.EffectRefuse)
+	if next.Tasks[0].At != 1 || !slices.Contains(next.Applied, workflow.Applied{Key: report.Key, Report: report.Body}) ||
+		effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != "TREE_LINGERING" || effects[0].Refuse.Unspent {
+		t.Fatalf("current report must be refused and spent without moving the task: %+v", effects)
+	}
+
+	for _, state := range []workflow.State{s, lingering} {
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, state, events, nil); err != nil || d != nil {
+			t.Fatalf("linger=%t: copy comparison: difference=%v error=%v", state.Lingers, d, err)
+		}
+	}
+}
+
+func TestStoppedTaskLateReportReadsHeldAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	s := workflow.State{
+		Issue: "L-7", Generation: 3,
+		Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskStopped, Line: []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},
+		}}},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1,
+			Phase: workflow.Implementing, Given: true}},
+	}
+	event := workflow.NewReport(200, workflow.Report{
+		Key: "late-report", Claim: "i", Role: workflow.Implementer, Task: "a", Generation: 3, Serving: 3,
+		Entry: 1, Body: "{}", Record: "rec",
+	})
+	_, effects := workflow.Step(s, event)
+	wantKinds(t, "report after stop", effects, workflow.EffectRefuse)
+	if got := effects[0].Refuse; got.Code != "HANDOFF_NOT_CURRENT_PHASE" ||
+		got.Words != "the implementer does not run phase held of L-7; this completion changed nothing" {
+		t.Fatalf("late report must read the stopped task as held: %+v", got)
+	}
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event}, nil); err != nil || d != nil {
+		t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+	}
+}
+
+func TestRetrySelectsOpenJoinedMemberAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+
+	const testerEntry, reviewerEntry = 7, 11
+	tester, reviewer := genClaim(workflow.Tester), genClaim(workflow.Reviewer)
+	fixture := func() workflow.State {
+		s := caseAt(3, false)
+		s.Tasks[0].Line[3].Together = true
+		s.Runs[2].Entry, s.Runs[2].Phase = testerEntry, workflow.Testing
+		v := caseRun("a", 4, workflow.Reviewer, reviewerEntry)
+		v.Phase = workflow.Reviewing
+		s.Runs = append(s.Runs, v)
+		s.Rows = []workflow.Row{
+			{Task: "a", Place: 3, Role: workflow.Tester, Claim: tester},
+			{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: reviewer},
+		}
+		s.Owed = []workflow.Owed{{Effect: 5, Claim: tester, Task: "a", Place: 3, Role: workflow.Tester, Entry: testerEntry}}
+		s.LastEffect = 6
+		return s
+	}
+	r := workflow.Retry{Task: "a", Generation: 3, Place: 4, Entry: reviewerEntry, Role: workflow.Reviewer, Claim: reviewer}
+	for _, tc := range []struct {
+		name  string
+		taken []int64
+	}{
+		{name: "both_members_open"},
+		{name: "tester_reported", taken: []int64{3}},
+		{name: "reviewer_reported", taken: []int64{4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixture()
+			s.Tasks[0].GroupTaken = tc.taken
+			if slices.Contains(tc.taken, int64(3)) {
+				s.Owed = nil
+			}
+			event := workflow.NewRetry(200, r)
+			next, effects := workflow.Step(s, event)
+			events := []workflow.Event{event}
+			if slices.Contains(tc.taken, r.Place) {
+				wantKinds(t, "retry after reviewer report", effects, workflow.EffectRefuse)
+				if effects[0].Refuse.Code != "PHASE_NOT_RESTARTED" || !slices.Equal(next.Owed, s.Owed) {
+					t.Fatalf("reported member restarted or disturbed its sibling: %+v", effects)
+				}
+			} else {
+				wantKinds(t, "retry open reviewer", effects, workflow.EffectOweEntry, workflow.EffectOpen)
+				owe := effects[0].Owe
+				if owe.Task != r.Task || owe.Place != r.Place || owe.Entry != r.Entry || owe.Role != r.Role ||
+					owe.Claim != r.Claim || owe.Resent || next.Tasks[0].At != 3 ||
+					len(next.Owed) != len(s.Owed)+1 || !slices.Equal(next.Owed[:len(s.Owed)], s.Owed) {
+					t.Fatalf("retry must owe only the existing reviewer entry and preserve the tester: %+v", effects)
+				}
+				again := workflow.NewRetry(201, r)
+				repeated, effects := workflow.Step(next, again)
+				wantKinds(t, "retry owed reviewer", effects, workflow.EffectOweEntry)
+				if !effects[0].Owe.Resent || !slices.Equal(next.Owed, repeated.Owed) {
+					t.Fatalf("retry of an owed reviewer must resend the same entry: %+v", effects)
+				}
+				events = append(events, again)
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+				t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+			}
+		})
+	}
+}
+
+func TestMigratedRetroKeepsItsOwedEntryThroughSettleAndDeliveryAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	s := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"},
+		workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7,
+			MergeState: workflow.MergeStateClean}, false)
+	s.Applied = nil
+	s.Tasks[0].At = 5
+	claim := genClaim(workflow.Implementer)
+	s.Runs = append(s.Runs, caseRun("a", 5, workflow.Implementer, 2))
+	s.OpenRuns = []workflow.OpenRun{{Generation: s.Generation, Task: "a", Place: 5, Role: workflow.Implementer, Claim: claim, Entry: 2}}
+	s.Owed = []workflow.Owed{{Effect: 7, Claim: claim, Task: "a", Place: 5, Role: workflow.Implementer, Entry: 2}}
+	s.LastEffect = 8
+
+	const subject = "LEG-7/a/5/implementer/2"
+	settle := workflow.NewSettle(300)
+	t.Run("linger_still_ends_the_open_run", func(t *testing.T) {
+		lingering := s
+		lingering.Lingers = true
+		next, effects := workflow.Step(lingering, settle)
+		wantKinds(t, "settle while lingering", effects, workflow.EffectMoot, workflow.EffectEndStep)
+		if m, end := effects[0].Moot, effects[1].Step; m.Kind != workflow.ObligationStep ||
+			m.Subject != subject || m.Episode != 7 || m.By != core.RunEnd ||
+			end.Entry != 2 || end.Result != workflow.ResultStopped || len(next.Owed) != 0 || len(next.OpenRuns) != 0 {
+			t.Fatalf("linger must end the retro and moot episode 7: owed %+v, runs %+v, effects %+v", next.Owed, next.OpenRuns, effects)
+		}
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, lingering, []workflow.Event{settle}, nil); err != nil || d != nil {
+			t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+		}
+	})
+
+	deliver := workflow.NewDelivered(400, 7)
+	events := []workflow.Event{settle, deliver, deliver}
+	states, effects := goAnswers(s, events)
+	if len(effects[0]) != 0 || !slices.Equal(states[0].Owed, s.Owed) || !slices.Equal(states[0].OpenRuns, s.OpenRuns) {
+		t.Fatalf("settle must keep the owed retro without a new start: owed %+v, runs %+v, effects %+v",
+			states[0].Owed, states[0].OpenRuns, effects[0])
+	}
+	wantKinds(t, "deliver the kept entry", effects[1], workflow.EffectClose)
+	wantClose := core.Close{Kind: workflow.ObligationStep, Subject: subject, Episode: 7, Outcome: core.Delivered}
+	if close := effects[1][0]; close.ID != 9 || close.Close != wantClose ||
+		len(states[1].Owed) != 0 || !slices.Equal(states[1].OpenRuns, s.OpenRuns) {
+		t.Fatalf("delivery must consume episode 7 and keep the open retro: owed %+v, runs %+v, effects %+v",
+			states[1].Owed, states[1].OpenRuns, effects[1])
+	}
+	if len(effects[2]) != 0 || !reflect.DeepEqual(states[2], states[1]) {
+		t.Fatalf("repeat delivery changed the workflow: effects %+v", effects[2])
+	}
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+		t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+	}
+}
+
+func TestTerminalChildWaitLeavesAnotherTasksAgentFreeAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, phase := range []workflow.Phase{workflow.Retro, workflow.Merging} {
+		t.Run(string(phase), func(t *testing.T) {
+			s := agentWaitStart()
+			// The tester has passed, but the waiting reviewer has never entered its step.
+			s.Runs = s.Runs[:3]
+			s.MovedAt, s.LastEffect = 200, 4
+			s.Applied = []workflow.Applied{{Key: "tester-pass", Report: caseTestBody}}
+			s.Rows[2].Completed = 200
+			s.Tasks[0].Line[3].Agent = "shared"
+			waiter := &s.AgentWaiters[0]
+			waiter.Agent, waiter.Episode = "shared", 1
+			waiter.Start.Failed = workflow.FailedInput{}
+			waiter.Start.Report = workflow.Handoff{Word: "test", Version: 1, Role: workflow.Tester, Session: "s-tester",
+				Head: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: caseTestBody}
+			implementer := genClaim(workflow.Implementer)
+			terminal := workflow.LineStep{Phase: phase, Role: workflow.Implementer, Claim: implementer, Agent: "shared"}
+			if phase == workflow.Merging {
+				terminal = workflow.LineStep{Phase: phase, Role: workflow.Merger, Claim: genClaim(workflow.Merger)}
+			}
+			s.Tasks = append(s.Tasks, workflow.Task{ID: "m", At: 2, State: workflow.TaskAwaitingChildren,
+				Line: []workflow.LineStep{
+					{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: implementer, Agent: "shared", Implements: true},
+					terminal,
+				}})
+			s.ChildrenWait = workflow.ChildrenWait{Owner: "m", Start: phase, Since: 150, Children: []string{"LEG-8"}}
+
+			events := []workflow.Event{workflow.NewAgentAvailable(300, s.Generation), workflow.NewAgentAvailable(400, s.Generation)}
+			states, effects := goAnswers(s, events)
+			wantKinds(t, "agent becomes available", effects[0], workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen)
+			if started := effects[0][1].Owe; started.Task != "a" || started.Place != 4 || started.Role != workflow.Reviewer ||
+				started.Claim != genClaim(workflow.Reviewer) || started.Entry != 1 {
+				t.Fatalf("want only a/4/reviewer/1 to start, got %+v", effects[0])
+			}
+			next := states[0]
+			if next.Tasks[0].Wait != "" || len(next.AgentWaiters) != 0 || !reflect.DeepEqual(next.Tasks[1], s.Tasks[1]) ||
+				!reflect.DeepEqual(next.ChildrenWait, s.ChildrenWait) {
+				t.Fatalf("want the reviewer to start and m's terminal wait unchanged: tasks %+v, wait %+v", next.Tasks, next.ChildrenWait)
+			}
+			if len(effects[1]) != 0 || !reflect.DeepEqual(states[1], next) {
+				t.Fatalf("repeat agent-available changed the workflow: effects %+v", effects[1])
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+				t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+			}
+		})
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

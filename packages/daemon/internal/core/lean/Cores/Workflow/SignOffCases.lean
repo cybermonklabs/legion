@@ -16,7 +16,7 @@ not attest, unless the case says otherwise.
 - `unsigned_stays`: with no sign-off, nothing moves.
 - `lingering_stays`: in a tree that lingers, nothing moves.
 - `last_step_done`: an acceptance that is the last place of a line with no retro and no merge leaves the task done.
-- `held_stays`: a task held at its acceptance is left.
+- `held_stays`: a stopped task at its acceptance is left.
 - `acceptance_first_moves`: an acceptance that is the task's first step moves the task on, with no report.
 - `join_waiting_refused`: a sign-off while the task's join waits is refused SIGNOFF_JOIN_WAITING before the holds.
 - `attesting_held`: on an attesting plan the pass moves the task as every move on moves it; on the default steps' line
@@ -87,9 +87,9 @@ theorem last_step_done :
     out.2.map (·.kind) = [EffectEndStep] ∧ (out.2.getD 0 default).step.result = ResultPassed := by
   decide +kernel
 
-/-- Task `a` held at its acceptance. -/
+/-- Task `a` stopped at its acceptance. -/
 def heldState : State := { signedState with
-  tasks := [{ (default : Task) with id := "a", «at» := 3, state := TaskHeld, line := defaultLine }] }
+  tasks := [{ (default : Task) with id := "a", «at» := 3, state := TaskStopped, line := defaultLine }] }
 
 theorem held_stays : step heldState (NewSettle 300) = (heldState, []) := by decide +kernel
 

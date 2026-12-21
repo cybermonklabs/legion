@@ -251,8 +251,8 @@ theorem ready_found {s : State} {i : Nat} (h : StartReady s i) :
   invalidAgentWait_found ((staleWait_eq _ _).symm.trans h.2.2.1)
 
 set_option maxHeartbeats 4000000 in
-/-- Each way a start ends leaves its frame: an own wait's start puts its task in waiting for nothing; a standing
-member's start leaves its task as it stood, waiting for nothing (`memberStanding`), or verifying at a merge. -/
+/-- An own wait clears the task's agent wait, including when the task enters a terminal child wait.
+A member begins with no task-wide wait; taking a merge at the member's place can put it in verification. -/
 theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List Effect} (h : StartFrom B i s' effs)
     (hi : StartReady B.s i) : ∃ X, StartFrame B.s s' i (B.s.agentWaiters.getD i default).task X := by
   have hf := ready_found hi
@@ -268,59 +268,28 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
     dsimp only at h
     rw [hT] at h
     obtain ⟨h1, h2, h3, h4⟩ := h
-    rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-    · rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" })) with _ | _
-      · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-            (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-              else { T with wait := "" }).pullState == PullRequestMerged &&
-            (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-              else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
-        · obtain ⟨hs, -⟩ := h4 hr ht hm
-          subst hs
-          refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
-          · show (if _ then _ else _ : Task).id = _
-            split <;> exact hid
-          · show (if _ then _ else _ : Task).wait = _
-            split <;> rfl
-          · rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
-              he | ⟨v, hv, he⟩
-            · exact Or.inl he
-            · exact Or.inr ⟨v, hv.trans hid, he⟩
-        · obtain ⟨hs, -⟩ := h3 hr ht hm
-          subst hs
-          refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-          · show (if _ then _ else _ : Task).id = _
-            split <;> exact hid
-          · show (if _ then _ else _ : Task).wait = _
-            split <;> rfl
-      · obtain ⟨hs, -⟩ := h2 hr ht
-        subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-        · show (if _ then _ else _ : Task).id = _
-          split <;> exact hid
-        · show (if _ then _ else _ : Task).wait = _
-          split <;> rfl
-    · obtain ⟨hs, -⟩ := h1 hr
-      subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-      · show (if _ then _ else _ : Task).id = _
-        split <;> exact hid
-      · show (if _ then _ else _ : Task).wait = _
-        split <;> rfl
-  · obtain ⟨hs, -⟩ := h1 hr
-    by_cases hrest : ((retroHoldOf B.s { T with wait := "" }).1.code == signOffRestingRoot) = true
-    · simp only [hrest, ↓reduceIte] at hs
-      subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
-      rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
-      · exact Or.inl he
-      · exact Or.inr ⟨v, hv.trans hid, he⟩
-    · simp only [hrest, ↓reduceIte, childWaitState] at hs
-      subst hs
-      exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
-  · -- A standing member's start: its task waits for nothing and is left as it stood.
+    let T₀ : Task := { T with wait := "" }
+    let phase := (stepAt T T.«at»).1.phase
+    cases hh : terminalHold B.s T₀
+    · cases ht : (phase == Merging && takesMergeAtMove B.s T₀)
+      · cases hm : (phase == Merging && T₀.pullState == PullRequestMerged && T₀.pullMergedIntoIssueBase)
+        · obtain ⟨hs, -⟩ := h4 hh ht hm
+          rw [hs]
+          refine ⟨T₀, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
+          rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
+            he | ⟨v, hv, he⟩
+          · exact Or.inl he
+          · exact Or.inr ⟨v, hv.trans hid, he⟩
+        · obtain ⟨hs, -⟩ := h3 hh ht hm
+          rw [hs]
+          exact ⟨T₀, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
+      · obtain ⟨hs, -⟩ := h2 hh ht
+        rw [hs]
+        exact ⟨{ T₀ with state := TaskVerifying }, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
+    · obtain ⟨hs, -⟩ := h1 hh
+      rw [hs]
+      exact ⟨{ T₀ with state := TaskAwaitingChildren }, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
+  · -- A standing member's task has no task-wide wait.
     have hw : T.wait = "" := by
       have h := hms
       unfold memberStanding at h
@@ -333,25 +302,23 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
     dsimp only at h
     rw [hT] at h
     obtain ⟨m1, m2, m3⟩ := h
-    rcases ht : ((stepAt T (B.s.agentWaiters.getD i default).place).1.phase == Merging &&
-        takesMergeAtMove B.s (memberView T (B.s.agentWaiters.getD i default).place)) with _ | _
-    · rcases hm : ((stepAt T (B.s.agentWaiters.getD i default).place).1.phase == Merging &&
-          (memberView T (B.s.agentWaiters.getD i default).place).pullState == PullRequestMerged &&
-          (memberView T (B.s.agentWaiters.getD i default).place).pullMergedIntoIssueBase) with _ | _
+    let w := B.s.agentWaiters.getD i default
+    let M := memberView T w.place
+    let phase := (stepAt T w.place).1.phase
+    cases ht : (phase == Merging && takesMergeAtMove B.s M)
+    · cases hm : (phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase)
       · obtain ⟨hs, -⟩ := m3 ht hm
-        subst hs
+        rw [hs]
         refine ⟨T, rfl, rfl, rfl, rfl, hf, hself, hid, hw, ?_⟩
-        rcases startedAgents_cases B.s (memberView T (B.s.agentWaiters.getD i default).place)
-            (stepAt T (B.s.agentWaiters.getD i default).place).1 (B.s.agentWaiters.getD i default).claim with
-          he | ⟨v, hv, he⟩
+        rcases startedAgents_cases B.s M (stepAt T w.place).1 w.claim with he | ⟨v, hv, he⟩
         · exact Or.inl he
         · exact Or.inr ⟨v, hv.trans hid, he⟩
       · obtain ⟨hs, -⟩ := m2 ht hm
-        subst hs
+        rw [hs]
         exact ⟨T, rfl, rfl, rfl, rfl, hf, hself, hid, hw, Or.inl rfl⟩
     · obtain ⟨hs, -⟩ := m1 ht
-      subst hs
-      exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, hw, Or.inl rfl⟩
+      rw [hs]
+      exact ⟨{ M with state := TaskVerifying }, rfl, rfl, rfl, rfl, hf, rfl, hid, hw, Or.inl rfl⟩
 
 theorem getD_erase_lt {l : List AgentWaiter} {i k : Nat} (hk : k < i) (hi : i < l.length) :
     (l.take i ++ l.drop (i + 1)).getD k default = l.getD k default := by

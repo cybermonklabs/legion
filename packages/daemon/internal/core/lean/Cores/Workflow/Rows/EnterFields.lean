@@ -31,25 +31,16 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     (hget : st.s.tasks.getD k default = t)
     (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     Entered t ((enter st t mb c reason ended).s.tasks.getD k default) := by
-  have hheld : (heldBefore t).2 = false := by
-    unfold heldBefore
-    have hr' : ((stepAt t t.«at»).1.phase == Retro) = false := by simpa using hr
-    have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hm
-    simp [hr', hm']
-  have hretro : ∀ x : Stepping, (retroHoldOf x.s t).2 = false := fun x => by
-    unfold retroHoldOf
-    simp [hheld]
   have hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
   have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended
-    (reason := reason)
     (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
   rw [clearSignOff_tasks, forgetRunningAgent_tasks, hkk] at hf
-  -- the task at `k` after the holds
+  -- the task at `k` after the holds: no terminal wait holds a step that is neither the retro nor the merge
   have hH : Entered t
       ((holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended).2.s.tasks.getD k default) := by
-    unfold holdsStart
-    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
-      Bool.false_and, clearSignOff_tasks, forgetRunningAgent_tasks, hkk]
+    rw [holdsStart_eq]
+    simp only [terminalHold_working _ t hr hm, Bool.false_eq_true, ↓reduceIte, clearSignOff_tasks,
+      forgetRunningAgent_tasks, hkk]
     split
     · unfold awaitChildren
       simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
@@ -61,37 +52,28 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     · rw [clearSignOff_tasks, forgetRunningAgent_tasks, hget]; exact Entered.refl t
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize hp : holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at hf hH ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
   have hl2 : k < st2.s.tasks.length := by rw [hf.1]; exact hkl
-  rw [hi]
+  -- Past the holds, the entry writes the task the move handed it, `t`, at its index.
   split
-  · rw [rememberHeldRetroAgent_tasks]; exact hH
+  · exact hH
   · split
     · rename_i hg
       have hsp := ((Bool.and_eq_true _ _).mp hg).2
-      rw [enterGroup_tasks _ _ _ _ _ _ hsp, show (taskIndex (st2.s.tasks) (st2.s.tasks.getD k default).id).1 = k from by
-        rw [← hi]; exact (taskIndex_getD_self st2.s.tasks t.id), putTask_getD_same hl2]
-      exact ⟨hH.1, hH.2.1, hH.2.2⟩
+      rw [enterGroup_tasks _ _ _ _ _ _ hsp, hi, putTask_getD_same hl2]
+      exact ⟨rfl, Or.inl rfl, Or.inl rfl⟩
     split
     · simp only [tellEnded_tasks]; exact hH
     · split
       · split
         all_goals
           simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
-          rw [show (taskIndex (st2.s.tasks) (st2.s.tasks.getD k default).id).1 = k from by
-            rw [← hi]; exact (taskIndex_getD_self st2.s.tasks t.id)]
-          rw [putTask_getD_same hl2]
-          exact ⟨hH.1, hH.2.1, Or.inr rfl⟩
-      · have hs : stepAt (st2.s.tasks.getD k default) (st2.s.tasks.getD k default).«at» = stepAt t t.«at» := by
-          have hkey := hf.key_eq k
-          rw [hget] at hkey
-          simp only [key, Prod.mk.injEq] at hkey
-          unfold stepAt
-          rw [hkey.2.1, hkey.2.2.2]
-        rw [enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ (by rw [hs]; exact hm)]
+          rw [hi, putTask_getD_same hl2]
+          exact ⟨rfl, Or.inl rfl, Or.inr rfl⟩
+      · rw [enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm]
         exact hH
 
 end Workflow.Rows

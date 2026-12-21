@@ -11,9 +11,9 @@ import Cores.Workflow.SettlePasses
 
 The nineteen C5-side statements over a step function, of `C5.lean`, `AwaitAgentRepeat.lean`, `C5Settle.lean`,
 `C5Answers.lean`, `C5Starts.lean`, `C5Points.lean` and `C5Queue.lean`, and beside them the settle statement
-`SettlePassesAt` (`SettlePasses.lean`): at a `Settle` of a state whose task ids are distinct, C5's join cause and its
-release entry are exact only together with it, so every module that checks a planted step against C5 checks it against
-the settle too. At a taken report the join cause and the input-return entry are exact only together with the report
+`SettlePassesAt` (`SettlePasses.lean`): at a `Settle` of a state whose task ids are distinct, the settle
+statement fixes the answer, including any join. Every module that checks a planted step against C5 checks it
+against the settle too. At a taken report the join cause and the input-return entry are exact only together with the report
 statement `ValidReportAdvances`, which is not in this list and states a taken report's cases rather than fixing its
 answer whole. Both statements read every event of their kind. The entry's
 other statements over a step function (the report rule, `PullRequestEventRule`) are not in the list.

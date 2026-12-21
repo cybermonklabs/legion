@@ -404,26 +404,36 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
     ∃ rest, effs = B.effects ++ startedClose B j :: rest := by
   unfold StartFrom at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3 h4
-  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-  · -- The take rule (LEGION 2026-12-18 01:51Z): the move into a merge reads the moving task's own pull request.
-    rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-          else { T with wait := "" })) with _ | _
-    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
-      · obtain ⟨-, he⟩ := h4 hr ht hm
-        exact ⟨_, he⟩
-      · obtain ⟨-, he⟩ := h3 hr ht hm
-        exact ⟨_, he⟩
-    · obtain ⟨-, he⟩ := h2 hr ht
-      exact ⟨_, he⟩
-  · obtain ⟨-, he⟩ := h1 hr
-    exact ⟨_, he⟩
+  obtain ⟨hown, hmem⟩ := h
+  let w := B.s.agentWaiters.getD j default
+  generalize hT : B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default = T at hown hmem
+  cases hms : memberStanding T w.place
+  · have h := hown hms
+    unfold StartFromOwn at h
+    dsimp only at h
+    rw [hT] at h
+    obtain ⟨h1, h2, h3, h4⟩ := h
+    let T₀ : Task := { T with wait := "" }
+    let phase := (stepAt T T.«at»).1.phase
+    cases hh : terminalHold B.s T₀
+    · cases ht : (phase == Merging && takesMergeAtMove B.s T₀)
+      · cases hm : (phase == Merging && T₀.pullState == PullRequestMerged && T₀.pullMergedIntoIssueBase)
+        · exact ⟨_, (h4 hh ht hm).2⟩
+        · exact ⟨_, (h3 hh ht hm).2⟩
+      · exact ⟨_, (h2 hh ht).2⟩
+    · exact ⟨_, (h1 hh).2⟩
+  · have h := hmem hms
+    unfold StartFromMember at h
+    dsimp only at h
+    rw [hT] at h
+    obtain ⟨h1, h2, h3⟩ := h
+    let M := memberView T w.place
+    let phase := (stepAt T w.place).1.phase
+    cases ht : (phase == Merging && takesMergeAtMove B.s M)
+    · cases hm : (phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase)
+      · exact ⟨_, (h3 ht hm).2⟩
+      · exact ⟨_, (h2 ht hm).2⟩
+    · exact ⟨_, (h1 ht).2⟩
 
 /-- A starting pass keeps every effect it starts with. -/
 theorem startPass_keeps {p : Option WorkPoint} :

@@ -177,6 +177,16 @@ def retryAt (s : State) (r : Retry) : State × List Effect := step s (NewRetry 2
 
 def testerRetry : Retry := { (default : Retry) with role := Tester, claim := "t", reason := "again" }
 
+/-- A refusal emits only its answer; the effect counter is the only state it changes. -/
+private def retryRefusedUnchanged (s : State) (r : Retry) (code : String) : Prop :=
+  let out := retryAt s r
+  out.2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) = [(EffectRefuse, 409, code)] ∧
+  { out.1 with lastEffect := s.lastEffect } = s
+
+private instance (s : State) (r : Retry) (code : String) : Decidable (retryRefusedUnchanged s r code) := by
+  unfold retryRefusedUnchanged
+  infer_instance
+
 /-- `entry_test.go:179` `TestAHeldPhasesRetryRaisesNoEntry`: a retry of a step that runs free owes its entry again,
 raising none, fresh where it asks for a fresh session; where the core owes it already, it re-sends it with no second
 open. -/
@@ -191,12 +201,14 @@ theorem retry_owes_entry :
 /-- `claims_of_a_task_test.go:68`: a retry asked of a claim that no longer works the step restarts nothing. -/
 theorem retry_other_claim_refused :
     (retryAt (at_ 3) { testerRetry with claim := "u" }).2.map (·.refuse.words) =
-      [stepMovedWords Tester "L-7" "t" "u"] := by
+      [stepMovedWords Tester "L-7" "t" "u"] ∧
+    retryRefusedUnchanged (at_ 3) { testerRetry with claim := "u" } "PHASE_NOT_RESTARTED" := by
   decide +kernel
 
-/-- `hold_test.go:309` `TestARetryInALingeringTreeKeepsTheHoldAndItsReason`: a lingering tree restarts nothing. -/
+/-- A retry of the step's real worker in a lingering tree is refused without changing the saved state. -/
 theorem retry_lingering_refused :
-    (retryAt { at_ 3 with lingers := true } testerRetry).2.map (·.refuse.code) = ["TREE_LINGERING"] := by
+    (retryAt { at_ 3 with lingers := true } testerRetry).2.map (·.refuse.code) = ["TREE_LINGERING"] ∧
+    retryRefusedUnchanged { at_ 3 with lingers := true } testerRetry "TREE_LINGERING" := by
   decide +kernel
 
 /-- Task `a` holding its implementer start for its busy agent (`StartHandedOff.busy_waits`). -/
@@ -232,6 +244,95 @@ theorem retry_enters_unentered :
     (entryRun (retryAt unentered testerRetry).1.runs "a" 3 Tester).2 = true ∧
     (entryRun (retryAt unentered { testerRetry with fresh := true }).1.runs "a" 3 Tester).1.entry = 1 ∧
     (entryRun (retryAt unentered { testerRetry with fresh := true }).1.runs "a" 3 Tester).2 = true := by
+  decide +kernel
+
+/-! ## Recovery of one named member of a join -/
+
+private def reviewMember : LineStep := { (stepOf Reviewing Reviewer "v") with together := true, agent := "shared" }
+
+private def reviewJoinTask : Task :=
+  { task with «at» := 3, line := line.take 3 ++
+      [reviewMember, { (stepOf StepPhase "checker" "c") with together := true }] ++ line.drop 4 }
+
+private def leadDebt : Owed := { effect := 5, claim := "t", task := "a", place := 3, role := Tester, entry := 7 }
+private def siblingDebt : Owed := { effect := 6, claim := "c", task := "a", place := 5, role := "checker", entry := 9 }
+private def reviewRun : Run := { (run 4 Reviewer "v" 11) with phase := Reviewing }
+
+/-- The tester leads at place 3; the reviewer has an unreported run at place 4, and the checker
+has a separate start owed at place 5. Only the reviewer's entry needs recovery. -/
+private def reviewJoin : State :=
+  { at_ 3 with
+    tasks := [reviewJoinTask],
+    runs := (at_ 2).runs ++ [{ (run 3 Tester "t" 7) with phase := Testing }, reviewRun,
+      { (run 5 "checker" "c" 9) with phase := StepPhase }],
+    rows := [{ (default : Row) with task := "a", place := 3, role := Tester, claim := "t" },
+      { (default : Row) with task := "a", place := 4, role := Reviewer, claim := "v" }],
+    openRuns := [{ generation := 3, task := "a", place := 4, role := Reviewer, claim := "v", entry := 11,
+      retroOpen := false }],
+    owed := [leadDebt, siblingDebt], lastEffect := 6,
+    lostWorkers := [{ claim := "v", task := "a", place := 4, entry := 11, n := 1, «at» := 100 }] }
+
+private def reviewRetry : Retry :=
+  { (default : Retry) with task := "a", role := Reviewer, claim := "v", generation := 3, place := 4, entry := 11 }
+
+/-- A scoped retry owes the existing member's entry, then only resends it on a second request.
+Neither retry withdraws the tester's or checker's start or changes any run or loss point. -/
+theorem scoped_retry_owes_only_named_member :
+    let out := retryAt reviewJoin reviewRetry
+    let again := step out.1 (NewRetry 201 reviewRetry)
+    let start := out.2.getD 0 default
+    let opened := (out.2.getD 1 default).open
+    let wanted := [leadDebt, siblingDebt, { effect := 7, claim := "v", task := "a", place := 4, role := Reviewer,
+      entry := 11 }]
+    out.2.map (·.kind) = [EffectOweEntry, EffectOpen] ∧
+    start.owe =
+      { (default : Owe) with task := "a", place := 4, phase := Reviewing, role := Reviewer, claim := "v", entry := 11 } ∧
+    (opened.kind, opened.subject, opened.episode) = (ObligationStep, "L-7/a/4/reviewer/11", 7) ∧
+    out.1 = { reviewJoin with owed := wanted, lastEffect := 8 } ∧
+    again.2.map (·.kind) = [EffectOweEntry] ∧
+    (again.2.getD 0 default).owe = { start.owe with resent := true } ∧
+    again.1 = { out.1 with lastEffect := 9 } := by
+  decide +kernel
+
+/-- The ordinary tester retry on the same join still resends the lead's owed entry alone. -/
+theorem retry_join_lead_control :
+    let out := retryAt reviewJoin testerRetry
+    out.2.map (·.kind) = [EffectOweEntry] ∧
+    (out.2.getD 0 default).owe =
+      { (default : Owe) with task := "a", place := 3, phase := Testing, role := Tester, claim := "t", entry := 7,
+        reason := "again", resent := true } ∧
+    out.1 = { reviewJoin with lastEffect := 7 } := by
+  decide +kernel
+
+private def waitingReview : State :=
+  { reviewJoin with lastEffect := 7, agentWaiters := [{
+      generation := 3, task := "a", place := 4, role := Reviewer, claim := "v", agent := "shared", claimAgent := "v",
+      since := 150, episode := 7,
+      start := { (default : Owe) with task := "a", place := 4, role := Reviewer, claim := "v", phase := Reviewing } }] }
+
+/-- Wrong selectors, a missing or superseded run, a reported member and a member waiting for its
+agent cannot restart. Even the matching member is refused while the tree lingers. -/
+theorem scoped_retry_refuses_ineligible_members :
+    retryRefusedUnchanged reviewJoin { reviewRetry with generation := 2 } "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged reviewJoin { reviewRetry with task := "left" } "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged reviewJoin { reviewRetry with place := 3 } "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged reviewJoin { reviewRetry with claim := "v-old" } "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged reviewJoin { reviewRetry with entry := 0 } "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged { reviewJoin with tasks := [{ task with «at» := 3 }] } reviewRetry "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged { reviewJoin with runs := reviewJoin.runs.filter (·.place != 4) }
+      reviewRetry "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged { reviewJoin with runs := reviewJoin.runs.map fun u =>
+        if u.place == 4 then { u with entry := 12 } else u } reviewRetry "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged { reviewJoin with lastEffect := 7, owed := reviewJoin.owed ++
+        [{ effect := 7, claim := "v", task := "a", place := 4, role := Reviewer, entry := 12 }] }
+      reviewRetry "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged { reviewJoin with tasks := [{ reviewJoinTask with groupTaken := [4] }] }
+      reviewRetry "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged { reviewJoin with rows := reviewJoin.rows.map fun row =>
+        if row.place == 4 then { row with completed := 150, commit := "h2", decision := approved } else row }
+      reviewRetry "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged waitingReview reviewRetry "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged { reviewJoin with lingers := true } reviewRetry "TREE_LINGERING" := by
   decide +kernel
 
 /-! ## The lost worker -/
@@ -327,6 +428,24 @@ theorem worker_lost_reowes_other_entry :
     (lostThird lostAtOtherEntry).1.lostWorkers = lostAtOtherEntry.lostWorkers ++ [testerEntryPoint 1 2 0] := by
   decide +kernel
 
+/-- The controller can retry the same entry after automatic restarts stop. Its delivery preserves
+the loss count, so the next loss still stops automatic restarts and tells the architect. -/
+theorem retry_at_loss_limit_keeps_count :
+    let capped := (lostThird lostRecently).1
+    let retried := step capped (NewRetry (lostAt + 100) testerRetry)
+    let delivered := (step retried.1 (NewDelivered (lostAt + 500) (retried.2.getD 0 default).id)).1
+    let again := step delivered (NewWorkerLost (lostAt + 1000) { lostTester with limit := 3 })
+    capped.tasks = lostRecently.tasks ∧ capped.runs = lostRecently.runs ∧ capped.owed = [] ∧
+    retried.2.map (fun f => (f.kind, f.owe.claim, f.owe.task, f.owe.place, f.owe.role, f.owe.entry, f.owe.resent)) =
+      [(EffectOweEntry, "t", "a", 3, Tester, 1, false), (EffectOpen, "", "", 0, "", 0, false)] ∧
+    retried.1.tasks = capped.tasks ∧ retried.1.runs = capped.runs ∧ retried.1.lostWorkers = capped.lostWorkers ∧
+    delivered.owed = [] ∧ delivered.lostWorkers = capped.lostWorkers ∧
+    again.2.map (fun f => (f.kind, f.notice.kind, f.notice.to, f.notice.place, f.notice.why)) =
+      [(EffectNotice, NoticeRestartsStopped, "L-1/architect", 3, restartsStoppedWords "L-7" testerOwe 3)] ∧
+    again.1.tasks = capped.tasks ∧ again.1.runs = capped.runs ∧ again.1.owed = [] ∧
+    again.1.lostWorkers = capped.lostWorkers ++ [{ (testerPoint 4 3 0) with «at» := lostAt + 1000 }] := by
+  decide +kernel
+
 /-! ## A start held for the issue's open children -/
 
 /-- Task `a` at its tester's step, place 3, while the Dispatch child `L-11` of the issue is open. -/
@@ -398,120 +517,37 @@ theorem fail_names_acceptance :
     (step ownerAfterTester (NewReport 200 failToAcceptance)).1.tasks = ownerAfterTester.tasks := by
   decide +kernel
 
-/-! ## A retry of a parent held for its children
+/-! ## A retry cannot bypass a saved terminal start -/
 
-A parent held for its children waits before its retro on either line, so a retry reads it as the retro's, the
-implementer's (`retryRole`): the implementer is told its hold, and every other role that its step is
-not its own. -/
+/-- A default task with included child work, about to enter its retro or its merge. The merge
+line has no separate retro place. The same entry guard that handles the ordinary start saves it. -/
+private def waitingTerminal (phase : Phase) : State :=
+  let line := if phase == Retro then line else line.filter (·.phase != Retro)
+  let t := { task with line, «at» := 5 }
+  let s := { at_ 4 with tasks := [t], beneath := ["L-9"] }
+  (enter { s, effects := [], «at» := 150 } t false default "" default).s
 
-/-- The runs of task `a`'s steps before its retro, each entered once. -/
-def heldRuns : List Run := [run 1 Planner "p" 1, run 2 Implementer "i" 1, run 3 Tester "t" 1, run 4 Reviewer "v" 1]
-
-/-- Task `a` held for its children at its retro's own place 5, `L-9` beneath it still in the workflow. -/
-def heldAtRetro : State :=
-  { at_ 5 with tasks := [{ task with «at» := 5, state := TaskHeldForChildren }], runs := heldRuns, beneath := ["L-9"] }
-
-/-- The same parent on the line of the retro beside the merge, which holds no retro place: held at its merge, place 5. -/
-def heldBesideMerge : State :=
-  { heldAtRetro with
-    tasks := [{ task with
-      «at» := 5, state := TaskHeldForChildren,
-      line := [stepOf Planning Planner "p", stepOf Implementing Implementer "i" true, stepOf Testing Tester "t",
-        stepOf Reviewing Reviewer "v", stepOf Merging Merger "m"] }] }
-
-/-- The operator's retry of the claim of `role`. -/
-def roleRetry (role claim : String) : Retry := { (default : Retry) with role, claim, reason := "again" }
-
-/-- The roles of `TestAParentHeldForItsChildrenIsReadAsOnTheOldLine`'s retries, each with its claim. -/
-def retriedRoles : List (String × String) :=
-  [(Planner, "p"), (Implementer, "i"), (Tester, "t"), (Reviewer, "v"), (Merger, "m")]
-
-/-- The code of `stepFn`'s answer to the retry of each of `retriedRoles` on `s`, "" for none. -/
-def retryCodes (stepFn : State → Event → State × List Effect) (s : State) : List String :=
-  retriedRoles.map fun (role, claim) => ((stepFn s (NewRetry 200 (roleRetry role claim))).2.map (·.refuse.code)).headD ""
-
-/-- Each retry of a held parent moves no task of `s`. -/
-def retriesMoveNothing (s : State) : Bool :=
-  retriedRoles.all fun (role, claim) => (retryAt s (roleRetry role claim)).1.tasks == s.tasks
-
-/-- `held_for_children_lines_test.go:1157` `TestAParentHeldForItsChildrenIsReadAsOnTheOldLine`, its row of the
-operator's retry of each role's claim: on both lines, the parent held at its retro and the parent held at its merge
-beside the retro, the implementer is refused `HELD_FOR_CHILDREN` in the hold's words, which name what the parent waits
-before, the one difference of the lines; the planner, tester, reviewer and merger are refused `PHASE_NOT_RESTARTED`;
-no retry moves a task. -/
-theorem held_parent_retried_on_both_lines :
-    retryCodes step heldAtRetro =
-      ["PHASE_NOT_RESTARTED", "HELD_FOR_CHILDREN", "PHASE_NOT_RESTARTED", "PHASE_NOT_RESTARTED", "PHASE_NOT_RESTARTED"] ∧
-    retryCodes step heldBesideMerge = retryCodes step heldAtRetro ∧
-    (retryAt heldAtRetro (roleRetry Implementer "i")).2.map (·.refuse.words) =
-      [retryHeldParentWords heldAtRetro (heldAtRetro.tasks.getD 0 default)] ∧
-    (retryAt heldBesideMerge (roleRetry Implementer "i")).2.map (·.refuse.words) =
-      [retryHeldParentWords heldBesideMerge (heldBesideMerge.tasks.getD 0 default)] ∧
-    (heldBefore (heldAtRetro.tasks.getD 0 default)).1 = "its retro" ∧
-    (heldBefore (heldBesideMerge.tasks.getD 0 default)).1 = "its merge and its retro" ∧
-    retriesMoveNothing heldAtRetro = true ∧ retriesMoveNothing heldBesideMerge = true := by
+/-- The ordinary retry of the real role at either saved terminal start leaves the native child
+wait intact. It neither enters the start nor retries the obsolete implementer projection of a merge. -/
+theorem retry_refuses_terminal_child_wait :
+    let retro := waitingTerminal Retro
+    let merge := waitingTerminal Merging
+    retro.tasks.map (·.state) = [TaskAwaitingChildren] ∧
+    merge.tasks.map (·.state) = [TaskAwaitingChildren] ∧
+    retro.childrenWait.start = Retro ∧ merge.childrenWait.start = Merging ∧
+    retryRefusedUnchanged retro { implementerRetry with task := "a" } "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged merge { (default : Retry) with task := "a", role := Merger, claim := "m" }
+      "PHASE_NOT_RESTARTED" ∧
+    retryRefusedUnchanged merge { implementerRetry with task := "a" } "PHASE_NOT_RESTARTED" := by
   decide +kernel
 
-/-! ## A parent moved back out of merging is told the move that held it -/
-
-/-- `implementer reviewer` with its retro and its merge: a plan with no acceptance step. -/
-def mergeLine : List LineStep :=
-  [stepOf Implementing Implementer "i" true, stepOf Reviewing Reviewer "v", stepOf Retro Implementer "i",
-   stepOf Merging Merger "m"]
-
-/-- Task `a` at its merge, place 4, each place before it entered once, `L-9` beneath it in the workflow. -/
-def mergingParent : State :=
-  { at_ 4 with
-    tasks := [{ (default : Task) with id := "a", line := mergeLine, «at» := 4, state := TaskRunning }],
-    runs := [run 1 Implementer "i" 1, run 2 Reviewer "v" 1, run 3 Implementer "i" 2, run 4 Merger "m" 1],
-    beneath := ["L-9"] }
-
-/-- The merger's move back into the retro. -/
-def mergerBack : Backward :=
-  { (default : Backward) with role := Merger, to := Retro, reason := "the retro missed a finding" }
-
-/-- The move back, which holds the parent before its retro for `L-9`. -/
-def movedBackHeld : State × List Effect := step mergingParent (NewBackward 200 mergerBack)
-
-/-- `L-9` left, and `L-11`, a Dispatch child never released, holds the parent. -/
-def childLeft : State :=
-  { movedBackHeld.1 with beneath := [], openChildren := [{ key := "L-11", status := "backlog", cycle := "" }] }
-
-/-- The settle after the child's leave, which tells the hold of `L-11` again for the same run. -/
-def retold : State × List Effect := step childLeft (NewSettle 300)
-
-/-- The settle once no child holds the parent: the release. -/
-def releasedAfterMove : State × List Effect := step { retold.1 with openChildren := [] } (NewSettle 400)
-
-/-- The words of each retro-held notice of `effs`. -/
-def heldNoticeWords (effs : List Effect) : List String :=
-  (effs.filter (·.notice.kind == NoticeRetroHeld)).map (·.notice.why)
-
-/-- The engine's first notice of `TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt`, on `L-7` and `L-9`. -/
-def movedBackBeneathWords : String :=
-  "L-7 moved back from merging, and Legion holds it before its retro while these issues beneath it are still in the " ++
-    "workflow: L-9. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. " ++
-    "Run each one to done, or end it. " ++ heldParentRetroStarts ++ " " ++ endChildWords
-
-/-- Its second notice, of the open Dispatch child `L-11`. -/
-def movedBackOpenWords : String :=
-  "L-7 moved back from merging, and Legion holds it before its retro while these Dispatch children of it are open: " ++
-    "L-11 (backlog). A parent is accepted after its children, a child that runs as a tree of its own included: run " ++
-    "each one to done, releasing one that was never released. A child of another project is not yours to release or " ++
-    "end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own " ++
-    "architect or a person moves it. A child that runs as a tree of its own is moved by its own architect or a person. " ++
-    heldParentRetroStarts ++ " " ++ endChildWords
-
-/-- `retro_hold_test.go:325` `TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt`: the merger's move back holds
-the parent before its retro, the task carrying the move (`retroHeldMovedBack`), and its owner's notice names the move
-back out of merging; the settle after the child's leave tells the hold of the open child for the same run in the words
-of the same move; the release, once nothing holds the parent, clears the move. -/
-theorem moved_back_hold_told :
-    movedBackHeld.1.tasks.map (fun t => (t.«at», t.state, t.retroHeldMovedBack)) = [(3, TaskHeldForChildren, true)] ∧
-    heldNoticeWords movedBackHeld.2 = [movedBackBeneathWords] ∧
-    retold.1.tasks.map (fun t => (t.state, t.retroHeldMovedBack)) = [(TaskHeldForChildren, true)] ∧
-    heldNoticeWords retold.2 = [movedBackOpenWords] ∧
-    releasedAfterMove.1.tasks.map (fun t => (t.«at», t.state, t.retroHeldMovedBack)) = [(3, TaskRunning, false)] := by
+/-- Settle restores task `b`'s attestation wait once no task verifies. It keeps the saved terminal
+start for admission even when its child is gone, and it keeps the loss points. -/
+theorem settle_releases_verifying_keeps_terminal_wait_and_losses :
+    let terminal := waitingTerminal Retro
+    let b := { task with id := "b", «at» := 3, wait := WaitVerifying }
+    let s := { terminal with beneath := [], tasks := terminal.tasks ++ [b], lostWorkers := lostRecently.lostWorkers }
+    step s (NewSettle 300) = ({ s with tasks := terminal.tasks ++ [{ b with wait := WaitAttestation }] }, []) := by
   decide +kernel
 
 /-- info: 'Workflow.S6Cases.tester_moves_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -526,10 +562,16 @@ theorem moved_back_hold_told :
 #guard_msgs in #print axioms keyed_steps_listed
 /-- info: 'Workflow.S6Cases.fail_names_acceptance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fail_names_acceptance
-/-- info: 'Workflow.S6Cases.held_parent_retried_on_both_lines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_parent_retried_on_both_lines
-/-- info: 'Workflow.S6Cases.moved_back_hold_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moved_back_hold_told
+/-- info: 'Workflow.S6Cases.retry_refuses_terminal_child_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms retry_refuses_terminal_child_wait
+/-- info: 'Workflow.S6Cases.scoped_retry_owes_only_named_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms scoped_retry_owes_only_named_member
+/-- info: 'Workflow.S6Cases.scoped_retry_refuses_ineligible_members' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms scoped_retry_refuses_ineligible_members
+/-- info: 'Workflow.S6Cases.retry_at_loss_limit_keeps_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms retry_at_loss_limit_keeps_count
+/-- info: 'Workflow.S6Cases.settle_releases_verifying_keeps_terminal_wait_and_losses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_releases_verifying_keeps_terminal_wait_and_losses
 /-- info: 'Workflow.S6Cases.outside_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms outside_refused
 /-- info: 'Workflow.S6Cases.retry_enters_unentered' depends on axioms: [propext, Classical.choice, Quot.sound] -/

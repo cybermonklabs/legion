@@ -3,36 +3,17 @@ import Cores.Workflow.Stepping
 /-!
 # `Workflow` tree: the exact copy of `internal/core/workflow/tree.go` and `words_tree.go`
 
-`AwaitingChildren`, `TaskHeldForChildren` and `TaskAwaitingChildren` are in `Stepping.lean`, which
-`standing` reads them from.
+`AwaitingChildren` and `TaskAwaitingChildren` are in `Stepping.lean`, which `standing` reads them from.
 -/
 
 namespace Workflow
 
 def EffectAwaitChildren : EffectKind := "await_children"
 
-def NoticeRetroHeld : String := "retro-held"
 def NoticeAwaitingChildren : String := "awaiting-children"
 
 def signOffChildInWorkflow : String := "SIGNOFF_CHILD_IN_WORKFLOW"
-def signOffRestingRoot : String := "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
 def signOffChildOpen : String := "SIGNOFF_CHILD_OPEN"
-
-/-- Go's `retroHold`. -/
-structure RetroHold where
-  code : String
-  names : String
-  before : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Go's `slices.Sort` of a `[]string`: Go orders strings by their bytes, and on UTF-8 text that is
-the order of their characters, which `compare` reads. -/
-def sortStrings (xs : List String) : List String :=
-  xs.foldr insert []
-where
-  insert (x : String) : List String → List String
-    | [] => [x]
-    | y :: ys => if compare x y == .gt then y :: insert x ys else x :: y :: ys
 
 def claimOf (s : State) (t : Task) (place : Int64) : String :=
   let (step, _) := stepAt t place
@@ -89,14 +70,6 @@ def endChildRule : String :=
 
 def endChildWords : String := statusNotTakenYet ++ " " ++ endChildRule
 
-def heldParentRetroStarts : String :=
-  "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " ++
-  "by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " ++
-  "no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
-
-def heldBeforeRetro : String := "its retro"
-def heldBeforeMerge : String := "its merge and its retro"
-
 def otherProjectChild : String :=
   "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " ++
   "once it has the legion label, and its own architect or a person moves it."
@@ -105,48 +78,6 @@ def childrenLeave : String :=
   otherProjectChild ++ " A child you released and a child you did not release leave by the same status write. " ++ endChildRule
 
 def waitingOnChildren : String := "WAITING_ON_CHILDREN"
-
-def retroHoldTexts (code : String) : String × String × Bool :=
-  if code == signOffChildInWorkflow then
-    ("these issues beneath it are still in the workflow",
-      "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)
-  else if code == signOffRestingRoot then
-    ("these roots that rest on its approval are still in the workflow",
-      "The design-gate step of each rests on an approval of %[1]s, so %[1]s is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)
-  else
-    ("these Dispatch children of it are open",
-      "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " ++
-        otherProjectChild ++ " A child that runs as a tree of its own is moved by its own architect or a person.", true)
-
-/-- What Go's `fmt.Sprintf` makes of the `%[1]s` verbs a hold's text carries, which `retroHeldWords`
-splices into its format: the hold texts hold no other verb. -/
-def fillFirst (arg : List Char) : List Char → List Char
-  | '%' :: '[' :: '1' :: ']' :: 's' :: rest => arg ++ fillFirst arg rest
-  | c :: rest => c :: fillFirst arg rest
-  | [] => []
-
-/-- Go's `retroHeldWords` (the engine's `retroHeldNotice`, `workflow/retro_hold.go:56-68`): the move that entered the
-hold, the pass of the task's last step or, where `movedBack`, a move back out of merging; what the hold holds the parent
-before, the issues of the hold, what to do about them, and what starts the retro. -/
-def retroHeldWords (parent : String) (hold : RetroHold) (movedBack : Bool) : String := Id.run do
-  let (holding, retro, childRules) := retroHoldTexts hold.code
-  let entered := if movedBack then s!"{parent} moved back from merging" else s!"{parent} passed its last step"
-  let mut words :=
-    s!"{entered}, and Legion holds it before {hold.before} while {holding ++ ": " ++ hold.names}. " ++
-      String.ofList (fillFirst parent.toList retro.toList) ++ s!" {heldParentRetroStarts}"
-  if childRules then
-    words := words ++ " " ++ endChildWords
-  return words
-
-def stepsPhrase (steps : List String) : String :=
-  if steps.length == 0 then ""
-  else if steps.length == 1 then steps.headD "" ++ " step"
-  else ", ".intercalate (steps.take (steps.length - 1)) ++ " and " ++ steps.getLastD "" ++ " steps"
-
-def restingNames (roots : List RestingRoot) : String :=
-  ", ".intercalate (roots.map fun root =>
-    let steps := stepsPhrase root.steps
-    if steps != "" then s!"{root.key} (its {steps}, in {root.phase})" else s!"{root.key} (in {root.phase})")
 
 def openChildNames («open» : List OpenChild) : String :=
   ", ".intercalate («open».map fun child =>
@@ -194,12 +125,6 @@ def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open�
 
 /-! ## Holds on a start -/
 
-def heldBefore (t : Task) : String × Bool :=
-  let phase := (stepAt t t.«at»).1.phase
-  if phase == Retro then (heldBeforeRetro, true)
-  else if phase == Merging && !(t.line.any fun step => step.phase == Retro) then (heldBeforeMerge, true)
-  else ("", false)
-
 /-- A merge into another issue's branch does not count as the issue's own merge. -/
 def mergedToMain (pr : PullRequest) : Bool :=
   pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
@@ -207,48 +132,28 @@ def mergedToMain (pr : PullRequest) : Bool :=
 def childrenAreTaskInputs (s : State) (ownMerged : Bool := mergedToMain s.pullRequest) : Bool :=
   !s.explicitPlan && !ownMerged
 
-/-- The first of the three holds on the issue's acceptance, in R8's order, with the issues it names (the engine's
-`acceptanceHeld`, `workflow/engine.go:3704-3731`): the one reader of the holds the sign-off reads, the settle's pass
-(`signOffHeld`) and the sign-off event alike. -/
+/-- The first hold on the issue's acceptance: included work still in the workflow, then an open child.
+Neither holds a task that needs no child inputs. -/
 def acceptanceHoldOf (s : State) (ownMerged : Bool := mergedToMain s.pullRequest) : String × String × Bool :=
-  if childrenAreTaskInputs s ownMerged && !s.beneath.isEmpty then
-    (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
-  else if !s.resting.isEmpty then (signOffRestingRoot, restingNames s.resting, true)
-  else if childrenAreTaskInputs s ownMerged && !s.openChildren.isEmpty then
-    (signOffChildOpen, openChildNames s.openChildren, true)
+  if !childrenAreTaskInputs s ownMerged then ("", "", false)
+  else if !s.beneath.isEmpty then (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
+  else if !s.openChildren.isEmpty then (signOffChildOpen, openChildNames s.openChildren, true)
   else ("", "", false)
-def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
-  let (before, at_) := heldBefore t
-  if !at_ then (default, false)
-  else
-    -- An existing legacy hold keeps its release condition until the row is translated.
-    let merged := t.state != TaskHeldForChildren && mergedToMain s.pullRequest
-    let (code, names, holds) := acceptanceHoldOf s merged
-    if holds then ({ code, names, before }, true) else (default, false)
 
-/-- Go's `holdRetro`: `t` held for its children at its retro, which starts nothing: the owner is told the step finished,
-and told the hold once for each hold and each run of the retro, in the words of the move that entered the hold, which
-`t` carries (`retroHeldMovedBack`, set by `holdsStart` from its move and kept by the settle's later tells). -/
-def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do
-  let mut st := st
-  let mut t := { t with state := TaskHeldForChildren }
-  let tells := !t.retroHeldTold.contains hold.code
-  if tells then
-    t := { t with retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) }
-  st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := tellEnded st ended
-  if tells then
-    st := (emit st { (default : Effect) with
-      kind := EffectNotice
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeRetroHeld, task := t.id, place := t.«at», role := Implementer, phase := Retro,
-        why := retroHeldWords st.s.issue hold t.retroHeldMovedBack } }).2
-  return st
+/-- The selected task's pull request takes precedence over the issue's own pull request. -/
+def ownTaskPullMerged (s : State) (t : Task) : Bool :=
+  if t.pullState == "" then mergedToMain s.pullRequest
+  else t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
+
+def terminalHold (s : State) (t : Task) : Bool :=
+  let phase := (stepAt t t.«at»).1.phase
+  (phase == Retro || (phase == Merging && !(t.line.any fun step => step.phase == Retro))) &&
+    s.childrenWait.start == "" && (acceptanceHoldOf s (ownTaskPullMerged s t)).2.2
 
 def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   let s := st.s
   s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase &&
-    childrenAreTaskInputs s && s.childrenWait.start == ""
+    childrenAreTaskInputs s (mergedToMain s.pullRequest) && s.childrenWait.start == ""
 
 /-- Go's `awaitChildren`: `t`'s start held at its place on the issue's wait on its open children. The wait's reason
 names what the held start was for (`heldCause`, the move's notice words first); the await_children effect carries the
@@ -298,34 +203,26 @@ def completionChildren (s : State) : List OpenChild :=
 entering it, and makes that hold; `carried` and `reason` are the report and the reason the move would start the step
 with, and `ended` is the move's notice of the step it ended. -/
 def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
-    Bool × Stepping := Id.run do
+    Bool × Stepping :=
   let (ti, _) := taskIndex st.s.tasks t.id
-  let (hold, ok) := retroHoldOf st.s t
-  if ok then
-    return (true, if hold.code == signOffRestingRoot then
-        holdRetro st ti { t with retroHeldMovedBack := movedBack } hold ended
-      else awaitChildren (tellEnded st ended) ti t movedBack carried reason ended (completionChildren st.s))
-  if childrenHold st t ended.phase then
-    return (true, awaitChildren st ti t movedBack carried reason ended)
-  let mut st := st
-  if (heldBefore t).2 && t.retroHeldTold != [] then
-    st := { st with s.tasks := putTask st.s.tasks ti { t with retroHeldTold := [] } }
-  return (false, st)
+  if terminalHold st.s t then
+    (true, awaitChildren (tellEnded st ended) ti t movedBack carried reason ended (completionChildren st.s))
+  else if childrenHold st t ended.phase then
+    (true, awaitChildren st ti t movedBack carried reason ended st.s.openChildren)
+  else (false, st)
 
 /-! ## The owner's sign-off (INFRA-6532 S4): the issue's standing, the holds and the refusals' words -/
 
 def AwaitingPerson : Phase := "awaiting_person"
 
-/-- Where `t` stands as the engine reads a task of the plan (`record.StandingOfTask`, `record/record.go:1014-1027`,
-over `record.PhaseAt` and `record.TaskStanding`): done when passed or done, verifying for the task that merges while
-the issue's close waits, held when held for any cause, awaiting_children for the task whose start the issue's wait
-holds, else the phase of its place (admitted at no place); and an admitted task stands in awaiting_person where the
-issue's root waits on a person, in done where the issue's own state is done. -/
+/-- The task's standing for sign-off: passed or done, verifying, stopped (rendered as held), waiting for
+children, or the phase at its place. At no place, the issue's own state can make its standing
+awaiting_person or done instead of admitted. -/
 def taskStandingOf (s : State) (t : Task) : Phase :=
   let base :=
     if t.state == TaskPassed || t.state == TaskDone then Done
     else if t.state == TaskVerifying then Verifying
-    else if t.state == TaskHeld || t.state == TaskHeldForChildren then Held
+    else if t.state == TaskStopped then Held
     else if t.state == TaskAwaitingChildren then AwaitingChildren
     else if (stepAt t t.«at»).2 then (stepAt t t.«at»).1.phase
     else Admitted
@@ -358,7 +255,7 @@ def tasksPhaseBesides (tasks : List Task) (besides : Option Nat) : Phase × Bool
         let p := (stepAt t t.«at»).1.phase
         if running.all (fun r => orderRank p < r.1) then
           running := some (orderRank p, p)
-      else if t.state == TaskHeld || t.state == TaskHeldForChildren then
+      else if t.state == TaskStopped then
         holding := true
       else
         waits := true
@@ -397,8 +294,6 @@ def signOffHoldWords (code issue names : String) : String :=
   if code == signOffChildInWorkflow then
     s!"{issue} is not accepted while these issues beneath it are still in the workflow: {names}. The default task waits for their included work. Sign off again once that work finishes. " ++
       endChildrenFirst "acceptance"
-  else if code == signOffRestingRoot then
-    s!"{issue} is not accepted while these roots that rest on its approval are still in the workflow: {names}. The design-gate step of each rests on an approval of {issue}, so {issue} is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. Sign off again once each one is done or out of the workflow"
   else
     s!"{issue} is not accepted while these Dispatch children of it are open: {names}. The default task waits for those children. Sign off again once they finish. " ++
       otherProjectChild ++ " " ++ ownTreeChildMover ++ " " ++ endChildrenFirst "acceptance"

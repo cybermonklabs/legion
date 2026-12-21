@@ -16,12 +16,12 @@ copy's `step` over every state it names:
   merged outside it); `retry_entry_writes`: a retry of a step no run of it has entered (Go's
   `restartEnter`), or of a step an open child holds, writes no other task, and its own only as an entry's outcomes do
   (`EntryOutcome`): at its place, entered as it was, waiting for its busy agent, verifying where it takes a merge
-  already made, held at its retro or awaiting its children.
+  already made, or awaiting its children (an ordinary wait or a terminal wait).
 - G2 one live start per agent: `step_keeps_one_live_start` (`StartAgentWhole.lean`) over the three events.
-- G3 a fresh retry is never lost: `FreshRetryReachesStart` (it re-sends or owes the step's entry fresh, holds its start
-  fresh, owes the start of the step it enters fresh, or finds it held fresh already; or its entry or its hold for the
-  children holds the task, at its retro or for its children, or enters the owner's acceptance or a merge), and
-  `heldAs_fresh` with `held_starts_kept`: a held start keeps its Fresh until a step ends it.
+- G3 `FreshRetryReachesStart`: a fresh retry re-sends or owes the step's entry fresh, holds it fresh,
+  finds it held fresh already, or enters a step that needs no worker start. An unentered group refutes the
+  universal claim at this base (`fresh_retry_group_counterexample`).
+  `heldAs_fresh` with `held_starts_kept` still shows that a held start keeps its Fresh until a step ends it.
 - G4 `LostWorkerOwed`: a failed claim's task always has an owner
   told: the entry owed again below the lost worker's bound, and at the bound `LostWorkerStopped`: no owe,
   the architect told that the restarts stopped, the end's point kept.
@@ -233,8 +233,8 @@ theorem on_main_unchanged : OnMainUnchanged step := by
 
 /-- What an entry writes of the task it enters (`Entry`), `T'` the task it puts at the index and `X` the task there
 after: its place, its count of returns and its id kept, and its state and wait as one of the entry's own outcomes
-leaves them: entered as it was, waiting for its busy agent, verifying where it takes a merge already made, held at its
-retro, or awaiting its children. -/
+leaves them: entered as it was, waiting for its busy agent, verifying where it takes a merge already made, or
+awaiting its children. -/
 def EntryOutcome (T' X : Task) : Prop :=
   X.«at» = T'.«at» ∧ X.pass = T'.pass ∧ X.id = T'.id ∧
     (X.state = T'.state ∧ X.wait = T'.wait ∨ X.state = T'.state ∧ X.wait = WaitAgent ∨
@@ -247,35 +247,40 @@ theorem entry_outcome {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     EntryOutcome T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryOutcome T' X → EntryOutcome T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [Workflow.getD_set_self hi]; exact hX
-  have hwait : EntryOutcome T' (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
-    unfold EntryOutcome; split <;> exact ⟨rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
-  have hbusy :
-      EntryOutcome T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } := by
-    unfold EntryOutcome; split <;> exact ⟨rfl, rfl, rfl, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
-  have hverify : EntryOutcome T'
-      { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } := by
-    unfold EntryOutcome; split <;> exact ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))⟩
+  have hwait : EntryOutcome T' T' := ⟨rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
+  have hbusy : EntryOutcome T' { T' with wait := WaitAgent } :=
+    ⟨rfl, rfl, rfl, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
+  have hverify : EntryOutcome T' { T' with state := TaskVerifying } :=
+    ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))⟩
+  have hchildren : EntryOutcome T' { T' with state := TaskAwaitingChildren } :=
+    ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [hout (h3 hh hc ha)]; exact hw _ ⟨rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
-      · refine SettleAttest.by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
-          (fun ho => by rw [hout ho]; exact hw _ hverify) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
-          (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))⟩
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
+      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+        · rw [hout (h3 hh hc hg ha)]; exact hw _ hwait
+        · refine SettleAttest.by_prop (h4 hh hc hg ha)
+            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
+            (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
+          obtain ⟨i5, i6, i7⟩ := hr
+          refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
+            (fun ho => by rw [hout ho]; exact hw _ hverify) (fun hr => ?_)
+          obtain ⟨j6, j7⟩ := hr
+          exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
+            (fun ho => by rw [hout ho]; exact hw _ hwait)
+      · have hs := SettleAttest.groupWaiting_stepPlace hg
+        rw [hout (h8 hh hc hg),
+          Rows.enterMembers_tasks _ _ _ _ _ _ _ (fun _ hp => mem_groupOf_isStepPlace hs hp),
+          Rows.mootAgentTask_tasks]
+        exact hw _ ⟨rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
+    · rw [hout (h2 hh hc)]; exact hw _ hchildren
+  · rw [hout (h1 hh)]; exact hw _ hchildren
 
 /-- A stepping whose task at `i` is put there again is the stepping. -/
 theorem set_self_stepping (B : Stepping) {i : Nat} (hi : i < B.s.tasks.length) :
@@ -286,7 +291,7 @@ theorem set_self_stepping (B : Stepping) {i : Nat} (hi : i < B.s.tasks.length) :
 start for the children (the engine's retry of a phase an open child holds): from a state of distinct task ids, it
 writes no task but the one it retries, and that one only as an entry's own outcomes do (`EntryOutcome`): at its place,
 with its count of returns, entered as it was, waiting for its busy agent, verifying where it takes a merge already
-made, held at its retro, or awaiting its children. -/
+made, or awaiting its children. -/
 theorem retry_entry_writes (s : State) (e : Event) (he : e.kind = EventRetry) (hN : (s.tasks.map (·.id)).Nodup)
     (hj : entersOrHolds (retryJudge s e.«at» e.retry) = true) :
     (∀ j, retryScope s e.retry ≠ j → (step s e).1.tasks.getD j default = s.tasks.getD j default) ∧
@@ -309,15 +314,97 @@ theorem retry_entry_writes (s : State) (e : Event) (he : e.kind = EventRetry) (h
   case awaitChildren ti reason =>
     have hA := S6Judge.retryJudge_awaitChildren hd
     rw [← hA.scope, S6Judge.restartOut_awaitChildren_eq]
-    obtain ⟨hT, -⟩ := StartAgentRelease.awaitChildren_fields { s, effects := [], «at» := e.«at» } ti
-      (s.tasks.getD ti default) false default (S6Judge.childrenNotice s ti reason) reason
-    dsimp only
-    rw [hT]
+    rw [awaitChildren_spec]
+    change (∀ j, ti ≠ j →
+      (s.tasks.set ti { s.tasks.getD ti default with state := TaskAwaitingChildren }).getD j default =
+        s.tasks.getD j default) ∧ _
     try dsimp only
     refine ⟨fun j hne => Workflow.getD_set_ne hne, ?_⟩
     rw [Workflow.getD_set_self hA.index]
     exact ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
   all_goals simp [entersOrHolds] at hj
+
+private theorem step_retry_scoped (s : State) (t : Core.Time) (r : Retry)
+    (h : (r.generation != 0 || r.place != 0 || r.entry != 0) = true) :
+    step s (NewRetry t r) = restartOut s t (retryScoped s r) := by
+  rw [step_retry_eq s (e := NewRetry t r) rfl, retry]
+  simp only [retryJudge, h, ↓reduceIte]
+
+private theorem scoped_retry_debt {s : State} {r : Retry} {o : Owe} {resent : Bool}
+    (hs : S6Judge.ScopedRetryOwe s r o)
+    (hj : retryScoped s r = if resent then .resend o else .reowe o none) :
+    (s.owed.any fun d => d.claim == o.claim && d.task == o.task && d.place == o.place &&
+      d.role == o.role && d.entry == o.entry) = resent ∧ o.reason = r.reason := by
+  obtain ⟨run, _, hrun, ht, hp, hr, hc, he, _⟩ := hs.selected
+  unfold retryScoped at hj
+  dsimp only at hj
+  simp only [hs.taskFound, ↓reduceIte, hrun] at hj
+  split at hj
+  · cases resent <;> cases hj
+  · unfold retryEntered at hj
+    dsimp only at hj
+    rw [← hc, ← ht, ← hp, ← hr, ← he]
+    split at hj
+    · rename_i hd
+      cases resent
+      · cases hj
+      · cases hj
+        exact ⟨hd, rfl⟩
+    · rename_i hd
+      cases resent
+      · cases hj
+        exact ⟨by simpa using hd, rfl⟩
+      · cases hj
+
+/-- An explicit selector can only refuse, owe its exact run once, or resend that run. A refusal
+or resend changes only the effect counter. A new owe also appends one debt and opens it; no
+other state changes in any branch, including the other members of a joined group. -/
+theorem scoped_retry_effects (s : State) (t : Core.Time) (r : Retry)
+    (h : (r.generation != 0 || r.place != 0 || r.entry != 0) = true) :
+    let out := step s (NewRetry t r)
+    let id := s.lastEffect + 1
+    let alreadyOwed := fun o : Owe => s.owed.any fun d => d.claim == o.claim && d.task == o.task &&
+      d.place == o.place && d.role == o.role && d.entry == o.entry
+    (∃ status code words, out =
+      ({ s with lastEffect := id },
+        [{ (default : Effect) with id, kind := EffectRefuse, refuse := { status, code, words } }])) ∨
+    (∃ o, S6Judge.ScopedRetryOwe s r o ∧ o.resent = false ∧ o.fresh = r.fresh ∧ o.reason = r.reason ∧
+      alreadyOwed o = false ∧
+      out = ({ s with lastEffect := id + 1, owed := s.owed ++
+        [{ effect := id, claim := o.claim, task := o.task, place := o.place, role := o.role, entry := o.entry }] },
+        owedEffects s EffectOweEntry id o)) ∨
+    (∃ o, S6Judge.ScopedRetryOwe s r o ∧ o.resent = false ∧ o.fresh = r.fresh ∧ o.reason = r.reason ∧
+      alreadyOwed o = true ∧
+      out = ({ s with lastEffect := id },
+        [{ (default : Effect) with id, kind := EffectOweEntry, owe := { o with resent := true } }])) := by
+  dsimp only
+  rw [step_retry_scoped s t r h]
+  rcases S6Judge.retryScoped_shape s r with ⟨status, code, words, hj⟩ | ⟨o, hj⟩ | ⟨o, hj⟩
+  · exact Or.inl ⟨status, code, words, by rw [hj] <;> rfl⟩
+  · obtain ⟨hs, hr, hf⟩ := S6Judge.retryScoped_owes (Or.inl hj)
+    obtain ⟨hd, hw⟩ := scoped_retry_debt (resent := false) hs hj
+    exact Or.inr (Or.inl ⟨o, hs, hr, hf, hw, hd, by
+      rw [hj, S6Judge.restartOut_reowe_eq, keepLost, owe_eq] <;> rfl⟩)
+  · obtain ⟨hs, hr, hf⟩ := S6Judge.retryScoped_owes (lost := none) (Or.inr hj)
+    obtain ⟨hd, hw⟩ := scoped_retry_debt (resent := true) hs hj
+    exact Or.inr (Or.inr ⟨o, hs, hr, hf, hw, hd, by rw [hj] <;> rfl⟩)
+
+/-- If a selector no longer names an eligible run, the core refuses without withdrawing any
+debt or touching any task or run. -/
+theorem scoped_retry_stale (s : State) (t : Core.Time) (r : Retry)
+    (h : (r.generation != 0 || r.place != 0 || r.entry != 0) = true)
+    (stale : scopedRetryRun s
+      (if (taskIndex s.tasks r.task).2 then s.tasks.getD (taskIndex s.tasks r.task).1 default else default) r = none) :
+    let task := if (taskIndex s.tasks r.task).2 then s.tasks.getD (taskIndex s.tasks r.task).1 default else default
+    let out := step s (NewRetry t r)
+    out = ({ s with lastEffect := s.lastEffect + 1 },
+      [{ (default : Effect) with id := s.lastEffect + 1, kind := EffectRefuse,
+        refuse := { status := 409, code := "PHASE_NOT_RESTARTED",
+          words := phaseNotRestartedWords r.role s.issue (standing task) } }]) := by
+  dsimp only
+  rw [step_retry_scoped s t r h]
+  unfold retryScoped
+  rw [stale] <;> rfl
 
 /-! ## G3: a fresh retry is never lost -/
 
@@ -371,7 +458,8 @@ theorem retryJudge_nothing {s : State} {at_ : Core.Time} {r : Retry} (h : retryJ
   unfold retryJudge at h
   dsimp only at h
   split at h
-  · exact absurd h (by simp)
+  · rcases S6Judge.retryScoped_shape s r with ⟨_, _, _, hs⟩ | ⟨_, hs⟩ | ⟨_, hs⟩ <;>
+      rw [hs] at h <;> cases h
   split at h
   · exact absurd h (by simp)
   split at h
@@ -387,6 +475,7 @@ theorem retryJudge_nothing {s : State} {at_ : Core.Time} {r : Retry} (h : retryJ
       · exact absurd h0 (by simp)
       · exact ⟨w, hw, hep, hfr, htask⟩
     · exact absurd h (by simp)
+  unfold retryEntered at h
   repeat' (split at h)
   all_goals exact absurd h (by simp)
 
@@ -394,7 +483,7 @@ theorem retryJudge_nothing {s : State} {at_ : Core.Time} {r : Retry} (h : retryJ
 theorem retryJudge_ne_stopped (s : State) (at_ : Core.Time) (r : Retry) (o : Owe) (p : LostWorker) (l : Int64) :
     retryJudge s at_ r ≠ .stopped o p l := by
   intro h
-  unfold retryJudge at h
+  unfold retryJudge retryScoped retryEntered at h
   dsimp only at h
   repeat' (split at h)
   all_goals exact absurd h (by simp)
@@ -408,10 +497,11 @@ theorem by_bool_of {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = fal
   · exact hr hb (h2 hb)
   · exact hq hb (h1 hb)
 
-/-- What a fresh entry (`Entry`, its start fresh) emits or writes: the start of its task owed or held for its busy agent,
-fresh; or the task held at its retro or for its children; or the step is the owner's acceptance or a merge. -/
-theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s' : State} {effs : List Effect}
-    (h : Entry B i T' false default reason default [] s' effs true) (hi : i < B.s.tasks.length) :
+/-- An ordinary fresh entry owes or holds its start fresh, holds the start for the children, or
+enters the owner's acceptance or a merge. -/
+private theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s' : State} {effs : List Effect}
+    (h : Entry B i T' false default reason default [] s' effs true) (hi : i < B.s.tasks.length)
+    (hg : (grouped T' && isStepPlace T' T'.«at») = false) :
     (∃ f ∈ effs, (f.kind = EffectOweEntry ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask) ∧
         f.owe.fresh = true ∧ f.owe.task = T'.id) ∨
       ((s'.tasks.getD i default).state = TaskHeldForChildren ∨
@@ -423,13 +513,13 @@ theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s'
     fun ho => ⟨by rw [ho.1], ho.2⟩
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' (default : Notice).phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact Or.inr (Or.inr (Or.inr (Or.inl ha)))
-      · refine by_prop_of (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
+      · refine by_prop_of (h4 hh hc hg ha)
+          (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
           (fun _ ho => ?_) (fun _ hr => ?_)
         · left
           rw [(hout ho).2]
@@ -452,13 +542,25 @@ theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s'
     · right; right; left
       rw [(hout (h2 hh hc)).1]
       exact (congrArg Task.state (hw _)).trans rfl
-  · right; left
+  · right; right; left
     rw [(hout (h1 hh)).1]
     exact (congrArg Task.state (hw _)).trans rfl
 
-/-- G3: the copy meets `FreshRetryReachesStart`. -/
-theorem fresh_retry_reaches_start : FreshRetryReachesStart step := by
-  intro s t r hf hn
+/-- G3 for every retry except the ordinary `.enter` of a previously unentered group. This
+includes retries of exact group members whose entries already exist. -/
+theorem fresh_retry_reaches_start_without_group_entry (s : State) (t : Core.Time) (r : Retry)
+    (hf : r.fresh = true)
+    (hn : ∀ f ∈ (step s (NewRetry t r)).2, f.kind ≠ EffectRefuse)
+    (hg : ∀ ti reason, retryJudge s t r = .enter ti true reason →
+      let task := s.tasks.getD ti default
+      (grouped task && isStepPlace task task.«at») = false) :
+    (∃ f ∈ (step s (NewRetry t r)).2,
+      (f.kind = EffectOweEntry ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask) ∧ f.owe.fresh = true ∧
+      f.owe.task = (s.tasks.getD (retryScope s r) default).id) ∨
+    ((step s (NewRetry t r)) = (s, []) ∧ ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ w.start.fresh = true ∧
+      w.task = (s.tasks.getD (retryScope s r) default).id) ∨
+    (entersOrHolds (retryJudge s t r) = true ∧
+      ((s.tasks.map (·.id)).Nodup → EntryOwesNoStart s r (step s (NewRetry t r)).1)) := by
   have hn' : ∀ f ∈ (retry s t r).2, f.kind ≠ EffectRefuse := by
     rw [step_retry_eq s (e := NewRetry t r) rfl] at hn
     exact hn
@@ -506,7 +608,7 @@ theorem fresh_retry_reaches_start : FreshRetryReachesStart step := by
         hE.index false default reason default true
       rw [set_self_stepping { s, effects := [], «at» := t } hE.index] at hEn
       rw [S6Judge.restartOut_enter_eq]
-      rcases entry_reaches hEn hE.index with hA | hB
+      rcases entry_reaches hEn hE.index (hg _ _ hj) with hA | hB
       · exact Or.inl hA
       · exact Or.inr (Or.inr ⟨rfl, fun _ => hB⟩)
     · exact Or.inr (Or.inr ⟨rfl, fun h => absurd h hN⟩)
@@ -515,11 +617,33 @@ theorem fresh_retry_reaches_start : FreshRetryReachesStart step := by
     have hA := S6Judge.retryJudge_awaitChildren hj
     refine Or.inr (Or.inr ⟨rfl, fun _ => Or.inr (Or.inl ?_)⟩)
     rw [← hA.scope, S6Judge.restartOut_awaitChildren_eq]
-    obtain ⟨hT, -⟩ := StartAgentRelease.awaitChildren_fields { s, effects := [], «at» := t } ti
-      (s.tasks.getD ti default) false default (S6Judge.childrenNotice s ti reason) reason
-    dsimp only
-    rw [hT]
+    rw [awaitChildren_spec]
+    change ((s.tasks.set ti { s.tasks.getD ti default with state := TaskAwaitingChildren }).getD ti default).state =
+      TaskAwaitingChildren
     exact (congrArg Task.state (Workflow.getD_set_self hA.index)).trans rfl
+
+private def freshGroupState : State :=
+  { (default : State) with issue := "L-7", generation := 1, tasks := [
+    { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [
+      { (default : LineStep) with phase := Testing, role := Tester, claim := "t" },
+      { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", together := true }] }] }
+
+private def freshGroupRetry : Retry :=
+  { (default : Retry) with task := "a", role := Tester, claim := "t", fresh := true }
+
+private theorem fresh_group_witness :
+    retryJudge freshGroupState 200 freshGroupRetry = .enter 0 true "" ∧
+    ((step freshGroupState (NewRetry 200 freshGroupRetry)).2.filter (·.kind == EffectOweTask)).map
+      (fun f => (f.owe.place, f.owe.fresh)) = [(1, false), (2, false)] := by
+  decide +kernel
+
+/-- A fresh ordinary retry enters both members of a group with no runs, but `enterGroup`
+does not pass Fresh to either member's start. The task stands at Testing without a child wait. -/
+theorem fresh_retry_group_counterexample : ¬ FreshRetryReachesStart step := by
+  intro h
+  have bad := h freshGroupState 200 freshGroupRetry rfl (by decide +kernel)
+  revert bad
+  decide +kernel
 
 /-- G3, kept: a held start the step keeps as it was keeps its Fresh, so with `held_starts_kept` a start held fresh
 stays fresh until a step ends it (`Moot`, or `Close` started, whose release owes it fresh: `enterReady`'s `fresh`). -/
@@ -706,8 +830,8 @@ theorem return_counted_once : ReturnCountedOnce step := by
 
 /-- info: 'Workflow.on_main_unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms on_main_unchanged
-/-- info: 'Workflow.fresh_retry_reaches_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fresh_retry_reaches_start
+/-- info: 'Workflow.fresh_retry_reaches_start_without_group_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fresh_retry_reaches_start_without_group_entry
 /-- info: 'Workflow.fresh_held_start_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fresh_held_start_kept
 /-- info: 'Workflow.lost_worker_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/

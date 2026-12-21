@@ -56,13 +56,10 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
     EntryKept T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryKept T' X → EntryKept T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [getD_set_self hi]; exact hX
-  have hwait : EntryKept T' (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
-    unfold EntryKept; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
-  have hbusy : EntryKept T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } := by
-    unfold EntryKept; split <;> exact ⟨rfl, rfl, Or.inr rfl⟩
-  have hverify :
-      EntryKept T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } := by
-    unfold EntryKept; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
+  have hwait : EntryKept T' T' := ⟨rfl, rfl, Or.inl rfl⟩
+  have hbusy : EntryKept T' { T' with wait := WaitAgent } := ⟨rfl, rfl, Or.inr rfl⟩
+  have hverify : EntryKept T' { T' with state := TaskVerifying } := ⟨rfl, rfl, Or.inl rfl⟩
+  have hchildren : EntryKept T' { T' with state := TaskAwaitingChildren } := ⟨rfl, rfl, Or.inl rfl⟩
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
@@ -70,7 +67,7 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · cases hg : (grouped T' && isStepPlace T' T'.«at»)
       · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
@@ -86,9 +83,8 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
             (fun ho => by rw [hout ho]; exact hw _ hwait)
       · rw [hG hh hc hg]
         exact hw _ ⟨groupWaiting_needs T', groupWaiting_line T', Or.inl (groupWaiting_wait T')⟩
-    · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-  · rw [hout (h1 hh)]
-    split <;> exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+    · rw [hout (h2 hh hc)]; exact hw _ hchildren
+  · rw [hout (h1 hh)]; exact hw _ hchildren
 
 /-- A task whose line has no owner's acceptance stands at no acceptance, at any place. -/
 theorem stepAt_not_accepting {X : Task} (h : ∀ x ∈ X.line, x.phase ≠ Accepting) (p : Int64) :
