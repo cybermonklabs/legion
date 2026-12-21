@@ -557,11 +557,11 @@ func TestAnAtCallNamesTheRulesOfItsEntry(t *testing.T) {
 		reported(judges, 19, "atcall", "api.server.judgeA", "Census.AtCalls names its ruleAtCallOf call 8, and it makes 7 ruleAtCallOf calls"),
 		reported(judges, 21, "atcall", "api.server.judgeA", "names at-call api.checkProvedByCI with 409 ISSUE_CLOSED, which the census finds nowhere beneath it"),
 		reported(judges, 24, "atcall", "api.server.judgeA", "names at-call api.server.decideBeneath with 409 CHECK_PROVED_BY_CI, which the census finds nowhere beneath it"),
-		reported(judges, 55, "atcall", "api.server.judgeA", "its ruleAtCallOf call 3 has no entry in Census.AtCalls"),
-		reported(judges, 56, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 4 in Census.AtCalls names api.renamedAway, which is no function of package api"),
-		reported(judges, 57, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 5 in Census.AtCalls names no rule"),
-		reported(judges, 58, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check, an unexported function of another package"),
-		reported(judges, 59, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue with 410 ARTIFACT_DELETED, which the census finds nowhere beneath it"),
+		reported(judges, 83, "atcall", "api.server.judgeA", "its ruleAtCallOf call 3 has no entry in Census.AtCalls"),
+		reported(judges, 84, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 4 in Census.AtCalls names api.renamedAway, which is no function of package api"),
+		reported(judges, 85, "atcall", "api.server.judgeA", "the entry of its ruleAtCallOf call 5 in Census.AtCalls names no rule"),
+		reported(judges, 86, "atcall", "api.server.judgeA", "names at-call plantstore.checker.Check, an unexported function of another package"),
+		reported(judges, 87, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue with 410 ARTIFACT_DELETED, which the census finds nowhere beneath it"),
 	)
 }
 
