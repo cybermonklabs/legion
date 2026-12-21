@@ -284,7 +284,8 @@ It does so again for each commit the next read lists that `origin` names, while 
 It weighs only the commits each read lists, the first 20, so a commit held only through a ref that names a commit no read lists, such as a descendant past the list or a commit the clone does not hold, stays work.
 A read of `origin` that fails, or a read again that fails, leaves the read as the last read that succeeded made it.
 The daemon reads `origin` once for each workspace read that lists work, which is once for each read a round or a launch makes before a replacement, and once for each idle release, left-pod close or pause check that finds work; a read that lists none reads nothing of `origin`.
-The read is bounded by `slow_command_timeout_seconds` (300 s by default), the budget the daemon gives the role's shim or the pod's launcher, which an adoption of a working copy also has, and one sweep interval more for the request and its answer; a read that runs out of it has failed.
+The round's workspace read has at least 30 minutes, or `slow_command_timeout_seconds` when that is longer, and one sweep interval more for the request and answer.
+A read that runs out of its bound has failed; the daemon never treats it as a clean read.
 Each replacement makes its read on the goroutine of its own that the scheduler starts for it after its walk, so a slow read holds no other issue's round and no pass of the scheduler or of the orphan sweep, and a launch into the round's pod makes its read under the pod's launch turn.
 A launcher built before the read says nothing of it in its hello, and the daemon sends it no read.
 For a shim built before the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
@@ -425,7 +426,7 @@ The full walk considers every issue before dispatching its replacement candidate
 The operation rechecks fresh claims and pause holds before deciding, and rechecks under the runtime's per-pod launch turn before suspension.
 An active issue is excluded from recovery and another replacement until its workspace read, runtime call, record finish and all round-end posts have returned.
 This registration begins before the runtime takes its launch turn, so recovery cannot mistake a still-active call for an abandoned act that took nothing.
-A replacement's workspace read and runtime call retain their existing bounds and retry policy, but neither blocks scheduling another issue.
+A replacement's workspace read keeps the round's workspace-read budget, and its runtime call its bound and retry policy, but neither blocks scheduling another issue.
 Launches into a round's pod after its bound retain their existing behavior; timely decisions do not guarantee preservation of work from those later launches.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
