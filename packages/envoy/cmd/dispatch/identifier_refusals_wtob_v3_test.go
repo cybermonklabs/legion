@@ -157,6 +157,49 @@ func wtobDirectReplyReplay(c *identifierWToBCase, want expectedWriteRecipients) 
 	return person != "" && want.Known && len(want.EventIDs) > 0 && len(want.Items) == 1 && wtobPersonItem(want.Items[0]) && want.Items[0].ID == person
 }
 
+// ---- WB-5 (amended): a B-created replay of a session's reply in an issue thread ----
+
+// wtobIssueReplyReplay is whether want, the audience a B-created replay's fixture gives as the first
+// write stored it, is the one list v3 admits on a replay of a session's reply in an issue's thread:
+// exactly the person who posted the root on the issue (identifierWToBFixture.IssueRoot) in her
+// Inbox, beside the first write's one event. B's replay re-runs writeRecipients over the stored
+// event (replayStoredAnswer, api/request_keys.go:1528-1535; refreshWriteRecipients and
+// replayedWriteRecipients, api/write_recipients.go:505,528 at B), whose read (1) of
+// addHumanWriteRecipients names the person whose user_threads row the reply moved
+// (api/write_recipients.go:597-639), the root's author.
+func wtobIssueReplyReplay(c *identifierWToBCase, want expectedWriteRecipients) bool {
+	root := c.Fixture.IssueRoot
+	return root != nil && root.Author != "" && want.Known && len(want.EventIDs) == 1 && len(want.Items) == 1 &&
+		wtobPersonItem(want.Items[0]) && want.Items[0].ID == root.Author
+}
+
+// wtobIssueReplySubjects is the owner subjects of the event a reply to root appends, which B's replay
+// reads the interests of (api/write_recipients.go:263-293 at B): the issue's key-only subject and
+// its project-keyed one, WB-10a's two forms.
+func wtobIssueReplySubjects(root identifierWToBIssueRoot) []string {
+	return []string{
+		wtobFxIssueSubjectPrefix + root.Issue + "." + root.Event,
+		wtobFxIssueSubjectPrefix + root.Project + "." + root.Issue + "." + root.Event,
+	}
+}
+
+// wtobIssueReplyReads takes out of B's side the replay's two interest reads of the stored event's
+// owner subjects (wtobIssueReplySubjects), each with one listener_requests; B reading another
+// number of them is an error naming WB-5.
+func wtobIssueReplyReads(c *identifierWToBCase, out *identifierWToBRules) error {
+	_, b, ok := wtobFxObserved(c)
+	if !ok {
+		return errors.New("WB-5: the replay of a reply in an issue thread needs both sides' request effects for its interest reads")
+	}
+	subjects := wtobIssueReplySubjects(*c.Fixture.IssueRoot)
+	takeOut, _ := wtobInterestReads("WB-5", "interests-read", b, subjects)
+	if len(takeOut.Calls) != len(subjects) {
+		return fmt.Errorf("WB-5: B's replay read the interests of %d of the stored event's owner subjects %q", len(takeOut.Calls), subjects)
+	}
+	out.TakeOuts = append(out.TakeOuts, takeOut)
+	return nil
+}
+
 // ---- WB-9d: the agreements read answers where W had no route ----
 
 var wtobWB9dPatterns = []string{"/api/v1/me/agreements"}

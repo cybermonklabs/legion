@@ -184,6 +184,9 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-48", wtobWB48Answer, wtobWB48Observation},
 	{"WB-49", wtobWB49Answer, wtobWB49Observation},
 	{"WB-50", wtobWB50Answer, wtobWB50Observation},
+	{"WB-51", wtobWB51Answer, wtobWB51Observation},
+	{"WB-52", wtobWB52Answer, wtobWB52Observation},
+	{"WB-53", wtobWB53Answer, wtobWB53Observation},
 }
 
 // identifierWToBAfterTables are the tables whose rows after a request the list's builders bind
@@ -309,6 +312,40 @@ type identifierWToBFixture struct {
 	// Vary those headers hold.
 	RereadRoutes  map[identifierWToBRouteKey]bool
 	StoredHeaders http.Header
+	// IssueRoot is the root a reply case's seed posted on an issue, as the case sent it, which WB-5
+	// reads on a replay of the reply (wtobIssueReplyReplay); nil where the root is on no issue.
+	IssueRoot *identifierWToBIssueRoot
+	// KeptReply is a step of a reply case whose seed sent its item to a role no session held, as the
+	// case sent it, which WB-51 is built from; nil on every other case.
+	KeptReply *identifierWToBKeptReply
+	// DefinitionSeed is, on a step of a reply case that answers a definition, the definition the
+	// case's seed created on B, which WB-52 and WB-53 are built from; nil on every other case.
+	DefinitionSeed *identifierWToBDefinitionSeed
+}
+
+// identifierWToBIssueRoot is a root a case posted on an issue: the login of the person it was sent
+// as (Author), the issue's key and its project's, and the type of the event a reply to it appends
+// (Event: comment.answered or message.answered).
+type identifierWToBIssueRoot struct {
+	Author, Issue, Project, Event string
+}
+
+// identifierWToBKeptReply is a reply step whose seed sent its item to role:<Role> while no session
+// held the role, waited until the attempt settled and then had the session Replier claim the role
+// with no previous holder: the step's name (lf, crlf, first, replay or repeat, in the order the
+// case sends them), whether the item is a comment mention (else a message), and the item W's seed
+// sent and B's, by side.
+type identifierWToBKeptReply struct {
+	Role, Replier, Step string
+	Comment             bool
+	Items               [2]string
+}
+
+// identifierWToBDefinitionSeed is a definition a case's seed created on B: the span of its POST
+// from the harness's send to its answer, and the endpoint the stacks run Define's model group at.
+type identifierWToBDefinitionSeed struct {
+	Span          identifierTimeWindow
+	ModelEndpoint string
 }
 
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,
