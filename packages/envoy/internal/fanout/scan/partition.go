@@ -253,7 +253,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	contender, err := store.NewContender(ctx, conn, store.Config{
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew,
+		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
 		p.Close()
@@ -1056,6 +1056,11 @@ func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) 
 			return nil
 		}
 		return p.takeBehind(ctx)
+	}
+	if hold := p.cfg.BeforePull; hold != nil {
+		if err := hold(ctx); err != nil {
+			return err
+		}
 	}
 	first, err := p.durable.Next(jetstream.FetchMaxWait(wait))
 	switch {

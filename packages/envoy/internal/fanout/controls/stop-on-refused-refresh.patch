@@ -1,0 +1,21 @@
+Control stop-on-refused-refresh of fanout-v-soft-limit: an owner whose copy-fence refresh ENVOY_NOTIFICATIONS
+refuses for room stops, as at any other refused fence write, rather than storing it again each retry
+interval while it goes on copying and committing.
+It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -481,9 +481,9 @@
+ 	alerted := false
+ 	for {
+ 		seq, replaced, err := install(ctx, o.h, f, o.mailboxes, version, budget)
+-		if !refusedForRoom(err) {
+-			return seq, replaced, err
+-		}
++		// Control stop-on-refused-refresh: a store refused for room fails the refresh, which stops
++		// the owner as any other refused fence write does.
++		return seq, replaced, err
+ 		now := o.clock.Now()
+ 		if since.IsZero() {
+ 			since = now

@@ -188,6 +188,11 @@ type Config struct {
 	// (store.ClockSkew), which every owner the replica runs shares; nil for one of the arm's own,
 	// or of the owner's own where Activate runs one alone.
 	ClockSkew *store.ClockSkew
+	// BeforePull, which only a test sets, runs before each pull of an owner's durable, which goes
+	// out once it answers nil: a test holds the owner's pulls back with it.
+	BeforePull func(ctx context.Context) error
+	// AfterOwnerKey, which only a test sets, is each owner's contender's store.Config.AfterOwnerKey.
+	AfterOwnerKey func(ctx context.Context, partition uint32) error
 }
 
 // DefaultRetryEvery is Config.RetryEvery's default.

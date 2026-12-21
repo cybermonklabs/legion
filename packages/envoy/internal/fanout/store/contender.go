@@ -41,6 +41,9 @@ type Config struct {
 	// writes hold while it is past contracts.ClockSkewBound (ClockSkew.Held); nil for one of the
 	// contender's own.
 	ClockSkew *ClockSkew
+	// AfterOwnerKey, which only a test sets, runs right after the contender's write of the owner
+	// key, with its partition, before any read the takeover makes after that write.
+	AfterOwnerKey func(ctx context.Context, partition uint32) error
 }
 
 // maxAttempts is how often a contender writes a key or a fence version again after the stream
@@ -292,6 +295,11 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			return fmt.Errorf("store: write partition %d's owner key at term %d: %w", c.cfg.Partition, record.Term, err)
 		}
 		c.record, c.revision = record, written
+		if hook := c.cfg.AfterOwnerKey; hook != nil {
+			if err := hook(ctx, c.cfg.Partition); err != nil {
+				return err
+			}
+		}
 		// A created owner key rewrote the checkpoint it read; only an update keeps that read current.
 		var opening *storedCheckpoint
 		if revision != 0 {
