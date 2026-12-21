@@ -16,7 +16,7 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 		return nil, unreadablePrivateHistoryContent()
 	}
 	endpoint, err := url.Parse(api.Endpoint)
-	if err != nil || ghGraphQLPlaceholder(endpoint.RawQuery) {
+	if err != nil || ghAPIPlaceholder.MatchString(endpoint.RawQuery) {
 		return nil, unreadablePrivateHistoryContent()
 	}
 	parts := strings.SplitN(strings.TrimPrefix(path.Clean("/"+endpoint.Path), "/"), "/", 4)
@@ -103,7 +103,7 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 				return nil, unreadablePrivateHistoryContent()
 			}
 		} else if typed {
-			if ghGraphQLPlaceholder(text) {
+			if ghAPIPlaceholder.MatchString(text) {
 				return nil, unreadablePrivateHistoryContent()
 			}
 			// gh preserves the type in JSON but formats typed scalars in the URL.
@@ -156,11 +156,14 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 	return []Record{{Label: "the gh call's decoded history content", Text: decoded}}, nil
 }
 
-func (op ghPrivateOperation) commitAdditions(variables map[string]any) ([]Record, error) {
+func (op ghPrivateOperation) commitAdditions(variables map[string]any, unprovenVariables bool) ([]Record, error) {
 	var records []Record
 	ok := op.visitFields(variables, func(field string, args map[string]any) bool {
 		if field != ghCreateCommitOnBranch {
 			return true
+		}
+		if unprovenVariables {
+			return false
 		}
 		input, ok := args["input"].(map[string]any)
 		if !ok {

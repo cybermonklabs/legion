@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -60,7 +61,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 		if err != nil {
 			return ghPrivateGraphQL{}, false
 		}
-		unreadableVariables = ghGraphQLPlaceholder(rawQuery)
+		unreadableVariables = ghAPIPlaceholder.MatchString(rawQuery)
 		for key, values := range pairs {
 			for _, text := range values {
 				record := Record{Label: label, Text: text}
@@ -78,6 +79,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 		}
 		path, fromFile := strings.CutPrefix(text, "@")
 		fromFile = typed && fromFile
+		expanded := typed && !fromFile && ghAPIPlaceholder.MatchString(text)
 		if fromFile {
 			if path == "-" {
 				if usedStdin {
@@ -89,7 +91,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 			if text, ok = privateGraphQLInput(path, stdin, files); !ok {
 				return ghPrivateGraphQL{}, false
 			}
-		} else if typed && ghGraphQLPlaceholder(text) {
+		} else if expanded {
 			if api.Input == "" && (key == graphQLQuery || key == operationName) {
 				return ghPrivateGraphQL{}, false
 			}
@@ -104,7 +106,11 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 			extra = append(extra, record)
 			continue
 		}
-		if !putPrivateGraphQLField(fields, key, text, valued) {
+		var value any = text
+		if expanded {
+			value = ghPrivateUnexpandedText{}
+		}
+		if !putPrivateGraphQLField(fields, key, value, valued) {
 			// An odd bracket form can still set the query or the operation name in gh.
 			root := strings.TrimLeft(key, "[]")
 			if at := strings.IndexAny(root, "[]"); at >= 0 {
@@ -174,18 +180,15 @@ func privateGraphQLScansQuery(path string, sent *GhSent) bool {
 	return false
 }
 
-func ghGraphQLPlaceholder(text string) bool {
-	for _, name := range []string{"owner", "repo", "branch"} {
-		if strings.Contains(text, "{"+name+"}") || strings.Contains(text, ":"+name) {
-			return true
-		}
-	}
-	return false
-}
+// The pinned gh API only expands these three names. An unbraced form must end
+// at a word boundary, so :repository is not an expansion of :repo.
+var ghAPIPlaceholder = regexp.MustCompile(`:(owner|repo|branch)\b|\{(owner|repo|branch)\}`)
 
-// putPrivateGraphQLField accepts ordinary gh fields, nested object keys and arrays of scalars.
-// Reject duplicate scalars and unrecognized bracket forms instead of guessing how gh merges them.
-func putPrivateGraphQLField(fields map[string]any, key, text string, valued bool) bool {
+type ghPrivateUnexpandedText struct{}
+
+// putPrivateGraphQLField builds nested objects and both forms of gh arrays.
+// Reject duplicate scalars and unrecognized bracket forms instead of guessing.
+func putPrivateGraphQLField(fields map[string]any, key string, value any, valued bool) bool {
 	name, tail, nested := strings.Cut(key, "[")
 	if !privateGraphQLName(name) {
 		return false
@@ -204,22 +207,37 @@ func putPrivateGraphQLField(fields map[string]any, key, text string, valued bool
 				return false
 			}
 			if valued {
-				values = append(values, text)
+				values = append(values, value)
 			}
 			fields[name] = values
 			return true
 		}
-		if !privateGraphQLName(part) {
-			return false
-		}
-		child, exists := fields[name]
-		if !exists {
-			child = make(map[string]any)
-			fields[name] = child
-		}
-		var ok bool
-		if fields, ok = child.(map[string]any); !ok {
-			return false
+		if part == "" {
+			next, ok := strings.CutPrefix(rest, "[")
+			if !ok {
+				return false
+			}
+			part, rest, closed = strings.Cut(next, "]")
+			if !closed || !privateGraphQLName(part) {
+				return false
+			}
+			fields, ok = privateGraphQLArrayObject(fields, name, part)
+			if !ok {
+				return false
+			}
+		} else {
+			if !privateGraphQLName(part) {
+				return false
+			}
+			child, exists := fields[name]
+			if !exists {
+				child = make(map[string]any)
+				fields[name] = child
+			}
+			var ok bool
+			if fields, ok = child.(map[string]any); !ok {
+				return false
+			}
 		}
 		name = part
 		tail, nested = strings.CutPrefix(rest, "[")
@@ -230,8 +248,29 @@ func putPrivateGraphQLField(fields map[string]any, key, text string, valued bool
 	if _, duplicate := fields[name]; duplicate || !valued {
 		return false
 	}
-	fields[name] = text
+	fields[name] = value
 	return true
+}
+
+// gh's addParamsSlice fills the last object until a scalar property repeats.
+// It then starts the next object. A repeated array property stays in the same object.
+func privateGraphQLArrayObject(fields map[string]any, name, property string) (map[string]any, bool) {
+	items, array := fields[name].([]any)
+	if _, found := fields[name]; found && !array {
+		return nil, false
+	}
+	if len(items) != 0 {
+		if last, object := items[len(items)-1].(map[string]any); object {
+			previous, exists := last[property]
+			_, array := previous.([]any)
+			if !exists || array {
+				return last, true
+			}
+		}
+	}
+	item := make(map[string]any)
+	fields[name] = append(items, item)
+	return item, true
 }
 
 const privateGraphQLDepth = 128

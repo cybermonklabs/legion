@@ -19,12 +19,13 @@ The operator names those two checks, which run in four combinations (a pod's pus
 In addition to those checks, `legion gh` scans text before a covered write to `cybermonklabs/legion` or its former name, `sjawhar/legion`.
 It checks `pr create`, `pr edit`, `pr comment`, `pr review`, `pr revert`, `issue create`, `issue edit`, `issue comment`, close or reopen with a comment, pull request merges with a subject or body, and REST API writes to the corresponding endpoints.
 It also checks REST writes that upload or delete repository contents, create Git blobs, trees, commits, tags or refs, or write merge commit text.
-It decodes base64 contents, blobs, and file additions in `createCommitOnBranch` before scanning them.
+It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`, including additions supplied as arrays of fields.
 For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
 It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
 On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
 It refuses an explicitly named Legion repository without a read.
 It refuses the mutation unless the read proves that every destination is outside Legion.
+If a typed field expands a placeholder, the wrapper also requires proof that every destination is outside Legion. Use `--raw-field` to send the complete text instead.
 This check does not apply to the daemon's own GitHub client.
 It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
 Install the deployment's rules file at that path before deploying workers with this check.

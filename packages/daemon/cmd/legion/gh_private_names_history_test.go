@@ -207,6 +207,42 @@ func TestLegionGhChecksGraphQLCommitText(t *testing.T) {
 	}
 }
 
+func TestLegionGhChecksGraphQLCommitAdditionsFromFields(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	const expected = "0123456789abcdef0123456789abcdef01234567"
+	const query = `mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid}}}`
+	for _, tc := range []struct {
+		name, additions, content, diagnostic string
+	}{
+		{"planted in second addition", "[]", fakePrivateName, "private-name rules match"},
+		{"unsupported array form", "[][]", fakePrivateName, "cannot read the history content"},
+		{"clean additions", "[]", "Public text", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			additions := "input[fileChanges][additions]" + tc.additions
+			args := []string{"api", "graphql", "-f", "query=" + query,
+				"-f", "input[branch][repositoryNameWithOwner]=cybermonklabs/legion",
+				"-f", "input[branch][branchName]=main",
+				"-f", "input[expectedHeadOid]=" + expected,
+				"-f", "input[message][headline]=Example",
+				"-f", additions + "[path]=clean.md", "-f", additions + "[contents]=Y2xlYW4=",
+				"-f", additions + "[path]=second.md", "-f", additions + "[contents]=" + base64.StdEncoding.EncodeToString([]byte(tc.content)),
+			}
+			code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, "", args...)
+			if tc.diagnostic == "" {
+				if code != 0 || sent == "" || stderr != "" {
+					t.Errorf("exit %d, sent %q, stderr %q; want the clean write forwarded", code, sent, stderr)
+				}
+			} else if code != 2 || sent != "" || !strings.Contains(stderr, tc.diagnostic) || strings.Contains(stderr, fakePrivateName) {
+				t.Errorf("exit %d, sent %q, stderr %q; want a redacted refusal containing %q", code, sent, stderr, tc.diagnostic)
+			}
+		})
+	}
+}
+
 func TestLegionGhChecksEveryGraphQLCommitDestination(t *testing.T) {
 	t.Parallel()
 	run := privateNamesGh(t)

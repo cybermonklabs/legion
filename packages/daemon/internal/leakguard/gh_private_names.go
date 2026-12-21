@@ -56,17 +56,17 @@ func (g *Guard) checkPrivateGraphQL(ctx context.Context, req GhRequest, sent *Gh
 	if op.kind != "mutation" {
 		return nil
 	}
-	if body.unreadableVariables {
-		return unreadablePrivateGraphQL()
-	}
 	rules, problem := privateNamesRules(g.base())
+	if problem == nil && body.unreadableVariables {
+		problem = unreadablePrivateGraphQL()
+	}
 	if problem == nil {
 		problem = rules.checkPrivateNames(ctx, records, sent.AttachedText)
 		if problem == nil && len(body.extraRecords) != 0 {
 			problem = rules.checkPrivateNames(ctx, body.extraRecords, nil)
 		}
 		if problem == nil && strings.Contains(body.query, ghCreateCommitOnBranch) {
-			content, err := op.commitAdditions(body.variables)
+			content, err := op.commitAdditions(body.variables, body.unprovenVariables)
 			if err != nil {
 				return err
 			}

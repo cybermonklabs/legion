@@ -479,6 +479,10 @@ func collectPrivateGraphQLDestinations(ids, repos map[string]struct{}, value any
 			repos[repo] = struct{}{}
 		}
 		for key, child := range value {
+			if _, unexpanded := child.(ghPrivateUnexpandedText); unexpanded &&
+				len(key) >= 2 && strings.EqualFold(key[len(key)-2:], "id") {
+				return false
+			}
 			// Encoded file text must not escape as a node lookup variable.
 			if key == "contents" {
 				if text, ok := child.(string); ok && privateGraphQLLooksLikeID(text) {

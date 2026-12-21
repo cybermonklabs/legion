@@ -400,6 +400,46 @@ func TestLegionGhUsesSuppliedGraphQLIDAfterAttachedBoolean(t *testing.T) {
 	}
 }
 
+func TestLegionGhScopesTypedGraphQLPlaceholders(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	const issueID = "I_kgDOExampleIssue"
+	const query = `mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){clientMutationId}}`
+	for _, tc := range []struct {
+		name, repo, flag, value, id string
+		refuse, lookup              bool
+	}{
+		{"outside typed interpolation", "cybermonklabs/other", "-F", "see {owner}", issueID, false, true},
+		{"protected typed interpolation", "cybermonklabs/legion", "-F", "see {owner}", issueID, true, true},
+		{"literal prefixes are not placeholders", "cybermonklabs/legion", "-F", "see :owners and :repository", issueID, false, false},
+		{"raw fields do not interpolate", "cybermonklabs/legion", "-f", "see {owner}", issueID, false, false},
+		{"interpolated destination proves nothing", "cybermonklabs/other", "-f", "Clean text", "{owner}", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record := filepath.Join(t.TempDir(), "lookup")
+			args := []string{"api", "graphql", "-f", "query=" + query, "-F", "id=" + tc.id, tc.flag, "body=" + tc.value}
+			env := map[string]string{
+				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": record,
+				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"` + tc.repo + `"}}]}}`,
+			}
+			code, sent, stderr := run(t, env, "", args...)
+			if tc.refuse {
+				if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the GraphQL request") {
+					t.Errorf("exit %d, sent %q, stderr %q; want a refusal before the write", code, sent, stderr)
+				}
+			} else if want := strings.Join(args, " ") + "\n"; code != 0 || sent != want || stderr != "" {
+				t.Errorf("exit %d, sent %q, stderr %q; want exit 0 and %q", code, sent, stderr, want)
+			}
+			read := readRecord(t, record)
+			if (read != "") != tc.lookup || (tc.lookup && (strings.Count(read, issueID) != 1 || strings.Contains(read, tc.value))) {
+				t.Errorf("lookup %q; want lookup=%t using only the issue ID", read, tc.lookup)
+			}
+		})
+	}
+}
+
 // The stand-in records only the final call, not help or visibility reads.
 func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[string]string, string, ...string) (int, string, string) {
 	t.Helper()
