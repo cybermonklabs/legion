@@ -97,6 +97,20 @@ daemon_go_main() {
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
   export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
+  # The leak guard's push tests record with LEGION_PREPUSH_STRACE: the install-strace build that the
+  # client copied into the Job's input. It is set only once the copy has the digest the client read
+  # beside that build.
+  local strace
+  strace=$(jq -c '.prepush_strace // empty' "$config")
+  if [ -n "$strace" ]; then
+    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$strace")" "$scratch/bin/prepush-strace"
+    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$strace")" "$scratch/bin/prepush-strace" | sha256sum --check --status; then
+      echo "the prepush strace recorder is not the build of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
+      return 3
+    fi
+    chmod 0555 "$scratch/bin/prepush-strace"
+    export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
+  fi
   daemon_go_postgres "$config" postgres_settings "$dsn" || return 3
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
   daemon_go_postgres "$config" postgres_pg_stat_settings "$pg_stat_dsn" || return 3

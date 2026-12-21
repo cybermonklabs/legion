@@ -31,8 +31,8 @@ const (
 // at offset 0 and the page after it from the first page's next_after, each on a server whose one
 // connection runs every statement under the plan made for its arguments and then under the
 // generic plan (newForcedPlan). The statement the server sent must be the page's own
-// (priorityPageQuery), and its plan, read under EXPLAIN (ANALYZE, BUFFERS) on that connection, is
-// held in its two parts:
+// (priorityPageQuery), and its plan, read under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) on that
+// connection, is held in its two parts:
 //
 //   - the rows (`CTE priority_page`): an Index Scan of priority_members_order read forward, at most
 //     the page's 200 rows and the one past it that says more follow read of the index in all, the

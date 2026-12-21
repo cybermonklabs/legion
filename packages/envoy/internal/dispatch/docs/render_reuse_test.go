@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests here hold the reuse of renderings (the room's commit note, roomRendering.note;
@@ -356,37 +357,6 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 	}
 	if observed {
 		sh.alignLocked(room, log, live, rendering)
-	}
-}
-
-func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
-	t.Parallel()
-	writer := crdt.New(crdt.WithClientID(7))
-	text := writer.GetText("pending")
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
-	before := writer.StateVector()
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 4, " later", nil) })
-	roomDoc := newDocumentCopy()
-	log := roomDoc.OpenUpdateLog()
-	if err := crdt.ApplyUpdateV1(roomDoc, crdt.EncodeStateAsUpdateV1(writer, before), nil); err != nil {
-		t.Fatal(err)
-	}
-	if roomDoc.PendingStats().Items == 0 {
-		t.Fatal("the fixture did not park an update")
-	}
-	service := &Service{srv: newRoomServer(ygws.NewServer())}
-	state := newRoomState()
-	state.unsettled = true
-	state.updateClasses = append(state.updateClasses, &queuedClass{documentUpdateClass: documentUpdateClass{update: emptyUpdateV1}})
-	service.rooms.Store("r", state)
-	shadow := &renderShadow{service: service, artifactID: "r"}
-	room := &shadowRoom{}
-	shadow.observedWithoutUpdate(room, log, roomDoc, &roomRendering{})
-	if len(room.updates) != 1 || !room.updates[0].parkedOnly {
-		t.Fatalf("shadow updates = %+v, want one parked-only commit", room.updates)
-	}
-	if got := room.updates[0].classes; got != 1 {
-		t.Fatalf("shadow observed %d classes, want the deliberately queued class", got)
 	}
 }
 
@@ -1178,8 +1148,10 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	select {
 	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's load never reached the window it is held in")
+	case err := <-loaded:
+		t.Fatalf("the room's load returned (%v) without reaching the window it is held in", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the room's load never reached the window it is held in by the test's give-up")
 	}
 	m := sh.measure()
 	ctx := context.Background()

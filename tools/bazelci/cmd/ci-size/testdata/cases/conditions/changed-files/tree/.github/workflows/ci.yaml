@@ -1,0 +1,8 @@
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: gated
+        if: contains(toJSON(github.event.commits), 'docs/')
+        run: echo gated

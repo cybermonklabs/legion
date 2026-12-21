@@ -6,10 +6,10 @@ go_library(
         "dispatch.go",
         "failed_targets.go",
         "github.go",
-        "github_groups.go",
         "goal.go",
         "goal_runs.go",
         "main.go",
+        "main_history.go",
         "native_cache.go",
         "private_names.go",
         "record.go",
@@ -22,6 +22,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
@@ -41,9 +42,6 @@ go_test(
         "evidence_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
-        "github_groups_live_test.go",
-        "github_groups_standin_test.go",
-        "github_groups_test.go",
         "goal_runs_test.go",
         "goal_test.go",
         "live_test.go",
@@ -68,4 +66,11 @@ go_test(
 exports_files(
     ["testdata/staging/synthetic-pass.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# .github/scripts/workflow-expressions.test.sh holds its stagingVerdicts to ci.yaml's job names.
+# keep
+exports_files(
+    ["staging.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

@@ -1,0 +1,11 @@
+# unbounded-scan-delay: let clock ticks expire a continuously subscribed record before its periodic scan; violates subscriberLeaseLive.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -672,7 +672,6 @@
+   /// it read before the next tick (a stated bound).
+   action tick: bool = all {
+     PRS.forall(i => inflight.get(i).length() == 0),
+-    env.limits.scanDeadline implies scanBeforeLeaseExpiry,
+     PRS.exists(i => rec.get(i).interest > 0 or rec.get(i).ladder or (rec.get(i).first.head >= 0 and rec.get(i).first.age < CONFIRM_TICKS)),
+     rec' = rec.keys().mapBy(i => {
+       val x = rec.get(i)
