@@ -246,8 +246,19 @@ func deliverSubjectOf(t *testing.T, client *bus.Client, durable string) string {
 // exported field, and only the address of one it reaches through an unexported field.
 func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	t.Helper()
+	failIfReturnedWithin(context.Background(), t, call, what, answered)
+}
+
+// failIfReturnedWithin is failIfReturned for a call made on ctx, which ends where the wait gives
+// up: an answer read from that moment on is the call's end at the give-up, not a return before
+// what, and counts as none, so the wait names its give-up (testwait.PastGiveUp).
+func failIfReturnedWithin[A any](ctx context.Context, t *testing.T, call, what string, answered <-chan A) {
+	t.Helper()
 	select {
 	case answer := <-answered:
+		if testwait.PastGiveUp(ctx) {
+			return
+		}
 		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
 	default:
 	}

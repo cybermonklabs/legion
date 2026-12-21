@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -120,6 +121,7 @@ func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer strin
 		t.Fatalf("testnats: open JetStream to read consumer %s on stream %s: %v", consumer, stream, err)
 	}
 	end := boundOf(t)
+	last := "no read of the consumer answered"
 	until(t, end, fmt.Sprintf("%s to hold the position the server reports for consumer %s", path, consumer), func() (string, bool) {
 		// Each read waits for what is left of the wait (end.left), measured again as it is sent,
 		// as main's measured MaxWait for each read: a MaxWait set once on the JetStream context
@@ -129,10 +131,17 @@ func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer strin
 			return "the server holds no such consumer", true
 		}
 		if err != nil {
+			// until asks once more after end, where the read's MaxWait has run out: a read that
+			// fails from end on failed because the wait gave up, which until names.
+			if end.bounded && !time.Now().Before(end.end) {
+				return fmt.Sprintf("%s; the next read of the consumer had no answer by the end of the wait: %v", last, err), false
+			}
 			t.Fatalf("testnats: read the info of consumer %s on stream %s: %v", consumer, stream, err)
 		}
 		want := positionOf(info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, info.NumAckPending)
-		return stateFileHolds(t, path, stream, consumer, want)
+		found, holds := stateFileHolds(t, path, stream, consumer, want)
+		last = found
+		return found, holds
 	})
 }
 

@@ -4491,14 +4491,19 @@ func TestHealthzConsumerLag(t *testing.T) {
 			}
 		}
 		want := fmt.Sprintf("%d awaiting acknowledgement and %d pending", observation.ackPending, observation.pending)
+		var last *natsgo.ConsumerInfo
 		before := testwait.Until(t, observation.name+": the route's durable to hold "+want, func() (*natsgo.ConsumerInfo, bool) {
 			info, err := client.JS().ConsumerInfo(bus.Stream, routeConsumer, natsgo.Context(ctx))
 			if err != nil {
+				if testwait.PastGiveUp(ctx) {
+					return last, false
+				}
 				t.Fatalf("%s: read the route's durable before /healthz: %v", observation.name, err)
 			}
 			if info == nil {
 				t.Fatalf("%s: the read of the route's durable before /healthz answered no info", observation.name)
 			}
+			last = info
 			return info, info.NumAckPending == observation.ackPending && info.NumPending == observation.pending
 		})
 		if observation.breakView {

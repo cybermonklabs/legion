@@ -618,6 +618,28 @@ func (s *Server) FreezeReplies(t testing.TB) func() {
 // its timer and cleanup on every attempt.
 func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject string) uint64 {
 	t.Helper()
+	stored, err := s.storedOn(t, ctx, stream, subject)
+	if err != nil {
+		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+	}
+	return stored
+}
+
+// StoredOnInWait is StoredOn for a wait's read on ctx, which ends where that wait gives up: a read
+// that fails from that moment on answers its error, for the wait to give up on and name
+// (testwait.PastGiveUp). An earlier failure fails t, as StoredOn's does.
+func (s *Server) StoredOnInWait(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
+	t.Helper()
+	stored, err := s.storedOn(t, ctx, stream, subject)
+	if err != nil && !testwait.PastGiveUp(ctx) {
+		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+	}
+	return stored, err
+}
+
+// storedOn is StoredOn's read, which answers its error.
+func (s *Server) storedOn(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
+	t.Helper()
 	srv := s.natsServer()
 	if srv == nil {
 		t.Fatalf("read stream %s of a NATS server that is not running", stream)
@@ -630,9 +652,9 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 	}
 	info, err := js.StreamInfo(stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+		return 0, err
 	}
-	return info.State.Subjects[subject]
+	return info.State.Subjects[subject], nil
 }
 
 // ConsumersOn is how many consumers stream has, read beside the relay as StoredOn reads, so it

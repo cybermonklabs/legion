@@ -246,6 +246,18 @@ type tradeAnswer struct {
 // renewing the login's own token first when it is near its 30 s end.
 func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
+	answer, gaveUp := r.tradeInWait(t, s)
+	if gaveUp != nil {
+		t.Fatalf("trade %s's device login: %v", s.id, gaveUp)
+	}
+	return answer
+}
+
+// tradeInWait is trade for a wait's trade, on a context that ends where the waits give up: a trade
+// that fails from that moment on answers its error, for the wait to report its give-up
+// (testwait.PastGiveUp). An earlier failure fails the row at once, as trade's does.
+func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
+	t.Helper()
 	if time.Since(s.renewed) > relayLiveTokenLife/2 {
 		renewed, err := s.login.Refresh(t, s.key, s.machine)
 		if err != nil {
@@ -261,8 +273,9 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 		"session":              {s.id},
 		oauthwire.FormProjects: {relayLiveProject},
 	}
+	ctx := testwait.Context(t)
 	request, err := http.NewRequestWithContext(
-		testwait.Context(t),
+		ctx,
 		http.MethodPost,
 		r.broker.URL+"/v1/oauth/token",
 		strings.NewReader(form.Encode()),
@@ -274,6 +287,9 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	asked := time.Now()
 	response, err := s.signer.Do(request)
 	if err != nil {
+		if testwait.PastGiveUp(ctx) {
+			return tradeAnswer{}, err
+		}
 		t.Fatalf("trade %s's device login: %v", s.id, err)
 	}
 	defer response.Body.Close()
@@ -283,10 +299,13 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 		Description string `json:"error_description"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		if testwait.PastGiveUp(ctx) {
+			return tradeAnswer{}, err
+		}
 		t.Fatalf("decode the trade's answer (%d): %v", response.StatusCode, err)
 	}
 	return tradeAnswer{status: response.StatusCode, token: answer.AccessToken,
-		expires: asked.Add(time.Duration(answer.ExpiresIn) * time.Second), description: answer.Description}
+		expires: asked.Add(time.Duration(answer.ExpiresIn) * time.Second), description: answer.Description}, nil
 }
 
 // mustTrade is trade, failing the row unless the broker minted the token.
@@ -339,8 +358,22 @@ func (r *relayLiveRig) revokeLogin(t *testing.T, s *relayLiveSession, person str
 // signs one, and answers the status and the body.
 func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
+	status, answer, gaveUp := r.callInWait(t, s, edge, token, method, path, body)
+	if gaveUp != nil {
+		t.Fatalf("%s %s: %v", method, path, gaveUp)
+	}
+	return status, answer
+}
+
+// callInWait is call for a wait's call, on a context that ends where the waits give up: a call that
+// fails, or whose answer's read fails, from that moment on answers its error, for the wait to report
+// its give-up (testwait.PastGiveUp). An earlier failure of the call fails the row at once, as call's
+// does.
+func (r *relayLiveRig) callInWait(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
 	request, err := http.NewRequestWithContext(
-		testwait.Context(t),
+		ctx,
 		method,
 		"http://127.0.0.1:"+strconv.Itoa(edge.port)+path,
 		strings.NewReader(body),
@@ -354,11 +387,17 @@ func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerPro
 	request.Header.Set("Authorization", "DPoP "+token)
 	response, err := s.signer.Do(request)
 	if err != nil {
+		if testwait.PastGiveUp(ctx) {
+			return 0, "", err
+		}
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer response.Body.Close()
-	answer, _ := io.ReadAll(response.Body)
-	return response.StatusCode, string(answer)
+	answer, err := io.ReadAll(response.Body)
+	if err != nil && testwait.PastGiveUp(ctx) {
+		return 0, "", err
+	}
+	return response.StatusCode, string(answer), nil
 }
 
 // register registers s on replica A with token at epoch, so A holds its consumer and relays it. It
@@ -589,10 +628,13 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	rig.register(t, s, token, "epoch-1")
 	senderToken := rig.mustTrade(t, sender).token
 
-	send := func() string {
+	send := func() (string, error) {
 		t.Helper()
-		status, body := rig.call(t, sender, rig.a, senderToken, http.MethodPost, "/v1/messages/send",
+		status, body, gaveUp := rig.callInWait(t, sender, rig.a, senderToken, http.MethodPost, "/v1/messages/send",
 			`{"target_session":"`+s.id+`","source_session":"`+sender.id+`","source":"agent","message":"are you there?"}`)
+		if gaveUp != nil {
+			return "", gaveUp
+		}
 		if status != http.StatusOK {
 			t.Fatalf("the send to %s was answered %d %s", s.id, status, body)
 		}
@@ -602,9 +644,13 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &answer); err != nil {
 			t.Fatalf("decode the send's answer %s: %v", body, err)
 		}
-		return answer.State
+		return answer.State, nil
 	}
-	if state := send(); state != sessionStateConnected {
+	state, gaveUp := send()
+	if gaveUp != nil {
+		t.Fatalf("POST /v1/messages/send: %v", gaveUp)
+	}
+	if state != sessionStateConnected {
 		t.Fatalf("a send to %s, whose socket subscribes its relay subject, read %q, want %q", s.id, state, sessionStateConnected)
 	}
 	frame := client.next(testwait.UntilGiveUp(t))
@@ -621,11 +667,17 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 		t.Fatalf("close the socket: %v", err)
 	}
 	testwait.Receive(t, "B's answer to the client's close frame on client.closed", client.closed)
-	var state string
 	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
-		state = send()
+		if read, err := send(); err != nil {
+			gaveUp = err
+		} else {
+			state = read
+		}
 		return state == sessionStateStopped
 	}) {
+		if gaveUp != nil {
+			t.Fatalf("a send to %s, whose socket closed, read %q until the give-up, where its next send had no answer (%v), want %q", s.id, state, gaveUp, sessionStateStopped)
+		}
 		t.Fatalf("a send to %s, whose socket closed, read %q for the time it was given, want %q", s.id, state, sessionStateStopped)
 	}
 	rig.requireNoViolation(t)
@@ -754,12 +806,15 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	}
 	requireClosed(t, keptClient, time.Until(keptToken.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
 
-	refused := rig.trade(t, removed)
-	for deadline := removedAt.Add(projectaccess.CacheTTL + 5*time.Second); refused.status != http.StatusBadRequest || !strings.Contains(refused.description, relayLiveProject); refused = rig.trade(t, removed) {
+	refused, gaveUp := rig.tradeInWait(t, removed)
+	for deadline := removedAt.Add(projectaccess.CacheTTL + 5*time.Second); gaveUp == nil && (refused.status != http.StatusBadRequest || !strings.Contains(refused.description, relayLiveProject)); refused, gaveUp = rig.tradeInWait(t, removed) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the reopen's trade for %s was answered %d %q %s after the removal, want 400 naming %s within %s", relayLivePerson, refused.status, refused.description, time.Since(removedAt).Round(time.Second), relayLiveProject, projectaccess.CacheTTL)
 		}
 		time.Sleep(time.Second)
+	}
+	if gaveUp != nil {
+		t.Fatalf("gave up waiting for the reopen's trade for %s to be refused naming %s: the trade %s after the removal had no answer by the give-up: %v", relayLivePerson, relayLiveProject, time.Since(removedAt).Round(time.Second), gaveUp)
 	}
 	t.Logf("the reopen's trade was refused %s after the removal", time.Since(removedAt).Round(time.Millisecond))
 	rig.open(t, kept, rig.mustTrade(t, kept).token)

@@ -408,6 +408,17 @@ func Context(t testing.TB) context.Context {
 	return ctx
 }
 
+// PastGiveUp reports whether ctx, a context that ends where the waits give up (Context, or one
+// with GiveUpAt's deadline), has reached its deadline. A wait asks once more after that moment, so
+// a read under ctx that fails from then on failed because the wait gave up: its caller hands the
+// failure back to the wait, which names the give-up, rather than failing the test with the read's
+// error. The bus can end such a read on a timer of its own, set to the same deadline, while
+// ctx.Err() is still nil, so the moment is read from the clock.
+func PastGiveUp(ctx context.Context) bool {
+	deadline, bounded := ctx.Deadline()
+	return bounded && !time.Now().Before(deadline)
+}
+
 // Span holds the test for d, for the reason why. It is the one named span of a wait that proves
 // an absence, for code that neither the test's state, synctest.Wait nor a later action's effect
 // reaches, and why says which of them does not and why; an empty why fails the test. A span that

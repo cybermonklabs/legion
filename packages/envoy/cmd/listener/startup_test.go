@@ -291,14 +291,20 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		echoEach()
 		for _, p := range tasks {
 			url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/metrics"
+			last := "no scrape was answered"
 			testwait.Until(t, "the task on port "+strconv.Itoa(p.port)+" to hold no role forward without its outcome", func() (string, bool) {
-				status, scrape := do(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
+				status, scrape, gaveUp := doInWait(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
+				if gaveUp != nil {
+					return last + "; the next scrape had no answer by the give-up: " + gaveUp.Error(), false
+				}
 				for line := range strings.SplitSeq(scrape, "\n") {
 					if strings.HasPrefix(line, "envoy_role_forwards_outstanding ") {
+						last = line
 						return line, status == http.StatusOK && line == "envoy_role_forwards_outstanding 0"
 					}
 				}
-				return "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample", false
+				last = "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample"
+				return last, false
 			})
 		}
 		echoEach()
@@ -388,6 +394,15 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	ctx, cancel := callContext(t)
 	defer cancel()
 	return callListenerWithinTest(t, ctx, port, method, path, body)
+}
+
+// callListenerInWait is callListener for a call a wait makes: its context ends where the wait gives
+// up, and a call that fails from then on answers its error, for the wait to give up on (doInWait).
+func callListenerInWait(t *testing.T, port int, method, path, body string) (int, string, error) {
+	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
+	return doInWait(t, listenerRequest(t, ctx, port, method, path, body))
 }
 
 // listenerRequest builds a request to the listener on ctx as the test's shared-token caller.
@@ -672,6 +687,30 @@ func do(t *testing.T, request *http.Request) (int, string) {
 		t.Fatalf("%s %s: read the answer: %v", request.Method, request.URL.Path, err)
 	}
 	return response.StatusCode, string(answer)
+}
+
+// doInWait is do for a request a wait sends, on a context that ends where the wait gives up. A
+// request that fails, or whose answer's read fails, from that moment on answers that error with no
+// status, for the wait to give up on and name (testwait.PastGiveUp); an earlier failure fails the
+// test at once, as do's does.
+func doInWait(t *testing.T, request *http.Request) (int, string, error) {
+	t.Helper()
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		if testwait.PastGiveUp(request.Context()) {
+			return 0, "", err
+		}
+		t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		if testwait.PastGiveUp(request.Context()) {
+			return 0, "", err
+		}
+		t.Fatalf("%s %s: read the answer: %v", request.Method, request.URL.Path, err)
+	}
+	return response.StatusCode, string(answer), nil
 }
 
 // Two packages the listener calls into log two different ways, and both are load-bearing.

@@ -161,7 +161,11 @@ func checkSendWaitsForTheReconnect(t *testing.T, path reconnectWeighPath) {
 	answers := make(chan error, 1)
 	go func() {
 		sender.Store(goroutinetest.ID())
-		answers <- path.send(ctx, client, path.subject, item, data)
+		// A send that fails from ctx's end at the give-up on answers nothing, so each wait on
+		// answers names its own give-up rather than a failure the give-up caused.
+		if err := path.send(ctx, client, path.subject, item, data); err == nil || !testwait.PastGiveUp(ctx) {
+			answers <- err
+		}
 	}()
 	testwait.Until(t, "the "+path.name+" send to wait for the reconnect", func() (string, bool) {
 		select {
@@ -234,7 +238,13 @@ func checkSentAgainPastTheNewLimit(t *testing.T, path reconnectWeighPath) {
 
 	held := hold.Hold(path.subject)
 	answers := make(chan error, 1)
-	go func() { answers <- path.send(ctx, client, path.subject, item, data) }()
+	go func() {
+		// A send that fails from ctx's end at the give-up on answers nothing, so the wait on
+		// answers names its give-up rather than a failure the give-up caused.
+		if err := path.send(ctx, client, path.subject, item, data); err == nil || !testwait.PastGiveUp(ctx) {
+			answers <- err
+		}
+	}()
 	testwait.Receive(t, "the hold to withhold the acknowledgement of the "+path.name+" send's first send", held.Withheld())
 	gate.Open()
 	hold.Cut()
