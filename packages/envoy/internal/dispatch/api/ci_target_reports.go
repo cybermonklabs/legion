@@ -84,6 +84,10 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := setCIReportMembers(&header, input.Members); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	header.Unit, header.Configuration, header.Invocation = input.Unit, *input.Configuration, input.Invocation
 	id, err := cireports.AppendTarget(r.Context(), s.deps.Store.Pool, r.PathValue("key"), citarget.Report{
 		Header: header, Records: input.Records, Summaries: input.Summaries,
@@ -99,6 +103,9 @@ func validCITargetReport(input ciTargetReportBody, members map[string]json.RawMe
 		return errorf(apicode.ResultInput, "a target report names commit ("+commitid.Words+"), unit, configuration and invocation")
 	}
 	if invalid := citarget.ValidateReport(input.Records, input.Summaries); invalid != nil {
+		return errorf(apicode.ResultInput, "%v", invalid)
+	}
+	if invalid := citarget.ValidateGroupMembers(input.Members); invalid != nil {
 		return errorf(apicode.ResultInput, "%v", invalid)
 	}
 	return nil
@@ -120,6 +127,10 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.TestedTree != header.TestedTree {
 		writeError(w, r, apicode.CommitNotTheRuns, "tested_tree is not the verified run's tested tree")
+		return
+	}
+	if err := setCIReportMembers(&header, input.Members); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	switch header.EventName {
@@ -159,6 +170,17 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	s.writeCIReport(w, r, id, err)
 }
 
+func setCIReportMembers(header *citarget.Header, members []citarget.GroupMember) error {
+	if len(members) == 0 {
+		return nil
+	}
+	if header.EventName != "push" || !strings.HasPrefix(header.Ref, "refs/heads/"+mergeBotStagingBranches) {
+		return errorf(apicode.ResultInput, "only the merge bot's staging push reports group members")
+	}
+	header.Members = members
+	return nil
+}
+
 func validCISelectionReport(input ciSelectionReportBody, members map[string]json.RawMessage) error {
 	if hasUndeclaredReportMember[ciSelectionReportBody](members) {
 		return errorf(apicode.ResultInput, "selection reports take observations only, not caller-selected identity")
@@ -174,6 +196,9 @@ func validCISelectionReport(input ciSelectionReportBody, members map[string]json
 		return errorf(apicode.ResultInput, "a selection names the check run of ci.yaml's targets job in producer.check_run_id")
 	}
 	if invalid := citarget.ValidateSelection(input.Universe, input.Reached, input.NotSelected); invalid != nil {
+		return errorf(apicode.ResultInput, "%v", invalid)
+	}
+	if invalid := citarget.ValidateGroupMembers(input.Members); invalid != nil {
 		return errorf(apicode.ResultInput, "%v", invalid)
 	}
 	return nil

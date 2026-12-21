@@ -6,17 +6,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
-	targetReportPath    = "/api/v2/projects/" + actionsProject + "/ci-targets"
-	selectionReportPath = "/api/v2/projects/" + actionsProject + "/ci-selections"
-	reportedTarget      = "//example:checks_test"
+	targetReportPath        = "/api/v2/projects/" + actionsProject + "/ci-targets"
+	selectionReportPath     = "/api/v2/projects/" + actionsProject + "/ci-selections"
+	reportedTarget          = "//example:checks_test"
+	unreportedStagingTarget = "//example:unreported_test"
 )
 
 func targetReportBody(commit string) map[string]any {
@@ -137,6 +140,102 @@ func TestAPushRunOnTheMergeBotsBranchIsAdmitted(t *testing.T) {
 	if stored != commit {
 		t.Fatalf("push report stored at %q, want %q", stored, commit)
 	}
+}
+
+func storeStagingReportPair(t *testing.T, members []citarget.GroupMember) *actionsResultsRig {
+	t.Helper()
+	rig := newActionsResultsRig(t)
+	commit := actionsStagingCommit
+	rig.github.workflows[commit][actionsCIWorkflowPath] = actionsCIWorkflow + reportRelayJobs
+	rig.github.checkRuns[actionsStagingCheckRun] = specCheckRunAnswer{name: "go-checks", headSHA: commit}
+	rig.github.checkRuns[reportRelayCheckRun] = specCheckRunAnswer{name: "selection-report", headSHA: commit}
+	rig.github.reportJobs = map[int64]reportJobFixture{
+		reportTargetsCheckRun: {runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: commit},
+	}
+	report := targetReportBody(commit)
+	selection := selectionReportBody(commit, commit, "")
+	selection["universe"] = append(selection["universe"].([]any),
+		map[string]any{"label": unreportedStagingTarget, "tags": []string{}})
+	selection["reached"], selection["not_selected"] = []string{reportedTarget, unreportedStagingTarget}, []string{}
+	if len(members) != 0 {
+		report["members"] = members
+		selection["members"] = members
+	}
+	for _, row := range []struct {
+		path string
+		body map[string]any
+		job  int64
+	}{
+		{targetReportPath, report, actionsStagingCheckRun},
+		{selectionReportPath, selection, reportRelayCheckRun},
+	} {
+		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("push", actionsStagingRef, commit, row.job))
+		assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, row.path, row.body, token))
+	}
+	return rig
+}
+
+func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
+	t.Parallel()
+	members := []citarget.GroupMember{{Number: 30, Head: actionsPullHead}, {Number: 12, Head: strings.Repeat("c", 64)}}
+	rig := storeStagingReportPair(t, members)
+	commit := actionsStagingCommit
+	response := rig.asPerson(t, http.MethodGet, targetReportPath+"?"+url.Values{"commit": {commit}, "target": {reportedTarget}}.Encode(), nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read staging reports: %d %s", response.Code, response.Body.String())
+	}
+	listed := decodeBody[ciTargetReports](t, response).Reports
+	if len(listed) != 1 || !slices.Equal(listed[0].Members, members) {
+		t.Fatalf("stored target report lost its member list: %s", response.Body.String())
+	}
+	run := cireports.GroupRun{Repository: actionsRepository, Commit: commit, ID: reportProbeRunID, Attempt: 1}
+	for _, member := range members {
+		evidence, _, err := cireports.GroupEvidenceAt(t.Context(), rig.database.Pool, run, member, reportedTarget)
+		if err != nil || len(evidence.Reports) != 1 || !slices.Equal(evidence.Reports[0].Members, members) ||
+			len(evidence.Selections) != 1 || !slices.Equal(evidence.Selections[0].Members, members) {
+			t.Fatalf("member %+v: evidence %+v, error %v; want one report and selection with members %+v", member, evidence, err, members)
+		}
+		reached, found, err := cireports.GroupReachedTargets(t.Context(), rig.database.Pool, run, member)
+		if err != nil || !found || len(reached) != 2 || !slices.Contains(reached, reportedTarget) || !slices.Contains(reached, unreportedStagingTarget) {
+			t.Fatalf("member %+v reached %v (found=%t, error=%v), want both the reported and unreported targets", member, reached, found, err)
+		}
+		missing, _, err := cireports.GroupEvidenceAt(t.Context(), rig.database.Pool, run, member, unreportedStagingTarget)
+		if err != nil || len(missing.Reports) != 0 || len(missing.Selections) != 1 {
+			t.Fatalf("member %+v read unreported evidence %+v (%v), want selection without a target report", member, missing, err)
+		}
+		answer := citarget.DeriveAt(missing, commit, citarget.Selector{Target: unreportedStagingTarget})
+		if answer.State != citarget.StateNoResult {
+			t.Fatalf("member %+v unreported reached target = %+v, want no result, not not_selected", member, answer)
+		}
+	}
+}
+
+func TestPreviousProducerReportsDoNotProveStagingMembers(t *testing.T) {
+	t.Parallel()
+	rig := storeStagingReportPair(t, nil)
+	run := cireports.GroupRun{Repository: actionsRepository, Commit: actionsStagingCommit, ID: reportProbeRunID, Attempt: 1}
+	member := citarget.GroupMember{Number: 30, Head: actionsPullHead}
+	evidence, _, err := cireports.GroupEvidenceAt(t.Context(), rig.database.Pool, run, member, reportedTarget)
+	if err != nil || len(evidence.Reports) != 0 || len(evidence.Selections) != 0 {
+		t.Fatalf("previous producer proved member %+v: evidence %+v, error %v", member, evidence, err)
+	}
+	reached, found, err := cireports.GroupReachedTargets(t.Context(), rig.database.Pool, run, member)
+	if err != nil || found || len(reached) != 0 {
+		t.Fatalf("previous producer's reached set = %v, found %t, error %v; want no member selection", reached, found, err)
+	}
+}
+
+func TestOrdinaryReportCannotNameStagingMembers(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	relay := relayToken(t, rig, "selection-report")
+	members := []citarget.GroupMember{{Number: 30, Head: actionsPullHead}}
+	report := targetReportBody(actionsPullHead)
+	report["members"] = members
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, report, ownTargetToken(t, rig)), http.StatusBadRequest, "RESULT_INPUT")
+	selection := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+	selection["members"] = members
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, selection, relay), http.StatusBadRequest, "RESULT_INPUT")
 }
 
 func TestAPushRunOfAnotherBranchIsRefused(t *testing.T) {

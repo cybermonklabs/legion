@@ -21,7 +21,7 @@ Block schema version 20 reads the three attributes and creates none of them, so 
 A target report holds the Bazel records and test summaries of one invocation of one CI job, and a selection report says, for one configuration, which test targets a run reached and which it did not select.
 Dispatch stores both append-only in five tables, `ci_target_reports`, `ci_target_rows`, `ci_selection_reports`, `ci_selection_rows` and `ci_report_overflow`, whose triggers refuse every update and delete ([migration `20261221121746`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221121746_ci_target_reports.up.sql)).
 No retention deletes a report or an overflow mark.
-`cireports.AppendTarget` and `cireports.AppendSelection` are the writers, and no route of this server calls them.
+`cireports.AppendTarget` and `cireports.AppendSelection` write the reports accepted by the routes below.
 
 Each report keeps the repository name GitHub gave the verified run, and every bound and read compares that name without case.
 The store holds at most 64 target rows of one target at one commit (`citarget.MaxTargetRows`) and at most 128 selection reports of one commit (`citarget.MaxSelectionReports`).
@@ -39,6 +39,8 @@ Dispatch verifies the token, checks that the run is for the project's default re
 A pull request run must target the default branch and its head must be in the same repository.
 Commit IDs use 40 lowercase hexadecimal characters, or 64 for a SHA-256 repository.
 Merge-group runs, scheduled runs and staging pushes under `refs/heads/automation/merge-bot/` report at the commit the token names.
+Only a verified staging push can supply `members`.
+Each entry names a pull request number and the exact head the staged commit tested.
 
 Only ci.yaml's `selection-report` job can relay a snapshot, and the snapshot must name the `targets` job of that same run and attempt at the same head.
 A write returns `201` with the report ID.
@@ -49,7 +51,7 @@ If GitHub's run or job identity conflicts with the report, Dispatch refuses the 
 `dispatch ci-targets --project ACME --commit 4086481cc79380029ef5fc9c399356917316a22e --target //example:checks_test` lists the stored reports as JSON without needing an existing check.
 It calls `GET /api/v2/projects/{key}/ci-targets?commit=<commit>&target=<label>` with the caller's normal project read credential.
 It lists only reports that CI stored under the named project for that project's default repository.
-Each report shows its job, run, attempt, check run, unit, Bazel configuration, recording time and target observations.
+Each report shows its job, run, attempt, check run, unit, Bazel configuration, recording time, target observations, and the staging members when they were supplied.
 The newest report comes first; no matching report gives `{"reports":[]}`.
 
 ## The answer at one commit
