@@ -65,6 +65,49 @@ class ReportTest(unittest.TestCase):
             self.assertIn('Raw-only fields are UNKNOWN in 101 episodes.', text)
             self.assertIn('`legion-example`', text)
 
+    def test_preparation_resumes_without_pulling_or_rebuilding_the_saved_episodes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import report
+        from pull import PullReceipt
+        from sources import SourceError
+
+        cases = [dict(episode(i), source='transcript-store') for i in range(105)]
+        book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+        args = SimpleNamespace(start=START, end=END, workers=1, resume_prepare=False)
+        gateway = SimpleNamespace(reader=lambda *_: None)
+
+        def pull(_, __, output):
+            write_rows(output / 'words.jsonl', [])
+            write_json(output / 'prior-dispatch.json', [])
+            write_json(output / 'direct-deliveries.json', {})
+            return PullReceipt({'dispatch': 'read', 'transcripts': 'read'}, {}, len(cases), {}, {})
+
+        def episodes(_, output, **kwargs):
+            write_rows(output / 'episodes.jsonl', cases)
+            write_json(output / 'episode-loads.json', {})
+            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 0, 'raw_journal_unread_episodes': 0}
+
+        with (TemporaryDirectory() as d, patch.dict(os.environ, {'ANALYSIS_SOURCE_COMMIT': 'fixture'}),
+              patch.object(report, 'pull_words', side_effect=pull) as pull_once,
+              patch.object(report, 'build_episodes', side_effect=episodes) as episodes_once,
+              patch.object(report, 'freeze_codebook', side_effect=[SourceError('truncated'), book]) as freeze):
+            path = Path(d)
+            with self.assertRaisesRegex(SourceError, 'truncated'):
+                report._prepare(args, path, gateway, None)
+            holdout = (path / 'held-out.json').read_bytes()
+            args.resume_prepare = True
+            report._prepare(args, path, gateway, None)
+            self.assertEqual(pull_once.call_count, 1)
+            self.assertEqual(episodes_once.call_count, 1)
+            self.assertEqual(freeze.call_args_list[0].args[0], freeze.call_args_list[1].args[0])
+            self.assertEqual((path / 'held-out.json').read_bytes(), holdout)
+            with (path / 'episodes.jsonl').open('ab') as stream:
+                stream.write(b'\n')
+            with self.assertRaisesRegex(SourceError, 'episode bytes changed'):
+                report._prepare(args, path, gateway, None)
+            self.assertEqual(freeze.call_count, 2)
+
     def test_recount_refuses_duplicate_episode_identity(self):
         from report import verify_report
         with TemporaryDirectory() as d:
