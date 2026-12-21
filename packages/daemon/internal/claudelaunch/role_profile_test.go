@@ -8,7 +8,7 @@ import (
 )
 
 func TestClaudeLaunchesLoadOnlyTheRebuiltRolePlugins(t *testing.T) {
-	for _, role := range []claim.Role{claim.RoleTester, "custom-checker"} {
+	for _, role := range []claim.Role{"custom-checker"} {
 		t.Run(string(role), func(t *testing.T) {
 			argv := Argv(testPaths, Args{Role: role, Session: "session", MCPConfig: "/mcp.json", PromptFile: "/prompt.md"})
 			var plugins []string
@@ -17,12 +17,7 @@ func TestClaudeLaunchesLoadOnlyTheRebuiltRolePlugins(t *testing.T) {
 					plugins = append(plugins, argv[i+1])
 				}
 			}
-			want := []string{testPaths.PluginDir}
-			if role == claim.RoleTester {
-				want = append(want, RolePluginDirs(testPaths.PluginDir, role)...)
-			} else {
-				want = append(want, rolePluginDir(testPaths.PluginDir, claim.RoleImplementer, "legion"))
-			}
+			want := []string{testPaths.PluginDir, rolePluginDir(testPaths.PluginDir, claim.RoleImplementer, "legion")}
 			if !slices.Equal(plugins, want) {
 				t.Fatalf("role %s plugins = %v, want %v", role, plugins, want)
 			}

@@ -67,6 +67,7 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
+import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
@@ -165,16 +166,21 @@ function stateWriteFailed(problem: string): string {
  *  `dispatch: ` and its reason: a spec command's, and `dispatch proxy`'s refusal of its session
  *  or of Dispatch's configuration. The proxy's own refusals (`dispatch proxy: …`) and
  *  `dispatch login`'s answers at the broker (`dispatch login: …`) are of neither form. The CLI's
- *  other `dispatch: ` lines refuse nothing: a result's warning (`dispatch: warning: `), the note
- *  that the session's state was not written (STATE_WRITE_FAILED), the notice of a file that is
- *  not read, printed beside a result, and the line that says how many pictures of a result are
- *  not written to a file where no host runs the command (`unwrittenPicturesText`). */
+ *  other `dispatch: ` lines refuse nothing: a warning (`dispatch: warning: `, including every
+ *  physical line of a file-not-read notice), the note that the session's state was not written
+ *  (STATE_WRITE_FAILED), older file-not-read notices matched by their form's start and fixed
+ *  ending, and the line that says how many pictures of a result are not written to a file where
+ *  no host runs the command (`unwrittenPicturesText`). File-not-read notices can precede a result
+ *  or a refusal. */
 const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
-  "dispatch: warning: ",
+  DISPATCH_WARNING_PREFIX,
   STATE_WRITE_FAILED,
-  // readEnvoyConfig's warnings: the OpenCode-era `.opencode/envoy.json` beside a checkout.
-  /^dispatch: \S+ is not read(?:: | for this profile| under | and is on another filesystem )/,
+  // An older checkout notice on one line, of either form. A path-led refusal also starts with
+  // `dispatch: /`, and a path can hold the other form's words, so each form is held to its own
+  // fixed ending.
+  /^dispatch: \/.+? is not read: mkdir -p .*\/\.envoy\/envoy\.json'?$/,
+  /^dispatch: \/.+? is not read, and is on another filesystem than .* on the machine that owns it$/,
   /^dispatch: \d+ pictures? of this result (?:is|are) not written to a file: /,
 ];
 
@@ -265,31 +271,6 @@ export function fitOutput(
   return room >= 0 ? `${text.slice(0, room)}\n${after}` : after.slice(0, limit);
 }
 
-/**
- * One spec command: parses `argv` into a Dispatch tool's arguments, runs that tool once as
- * the host session the environment names, and prints what the model reads. The host plugin sets
- * `DISPATCH_HOST`, `ENVOY_CONFIG_FILE` (the envoy.json it chose) and the session's id in the
- * agent's shell (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's QA override
- * `ENVOY_SESSION_ID` wins over it as it does on the session's claim; `DISPATCH_SESSION_ID`
- * elsewhere); an empty variable counts as unset. With `DISPATCH_HOST` unset,
- * `CLAUDE_CODE_CHILD_SESSION=1`, which Claude Code sets in every Bash and hook process it runs, is
- * host `claude`: a Claude Code subagent's Bash can lack what the bridge's `SessionStart` hook
- * writes to `CLAUDE_ENV_FILE` (Claude Code issue 46696). Under Codex the session's id is
- * `CODEX_THREAD_ID`, which Codex sets in every shell command it runs; no Codex hook can export a
- * variable into those shells, so the Codex plugin's own `dispatch` shim sets `DISPATCH_HOST=codex`,
- * and with `DISPATCH_HOST` unset a shell that carries `CODEX_THREAD_ID` and not
- * `CLAUDE_CODE_CHILD_SESSION=1` is host `codex` too (`fallbackHost`).
- *
- * The envoy.json it reads is the one its session's plugin chose: with `DISPATCH_HOST` set, the file
- * `ENVOY_CONFIG_FILE` names (each plugin sets the two together), else its host's own rule
- * (`envoyConfigPath(host)`); with `DISPATCH_HOST` unset and `CLAUDE_CODE_CHILD_SESSION=1`, Claude
- * Code's rule. Recomputing the file from a shell's other variables would follow ones a launcher or
- * an outer session left there. Memory a long-lived host kept across calls lives in the session's
- * state directory.
- *
- * The one call that runs as no session is a CI job's `dispatch result --project`
- * (`jobResultCommand`, dispatch-commands/job-result.ts), which reads none of the above.
- */
 /**
  * The host this command runs under. `DISPATCH_HOST` names it, else Claude Code's
  * `CLAUDE_CODE_CHILD_SESSION=1` or the Codex CLI's `CODEX_THREAD_ID`, which each sets in every
@@ -401,6 +382,32 @@ async function runProxyCommand(
   });
 }
 
+/**
+ * One spec command: parses `argv` into a Dispatch tool's arguments, runs that tool once as
+ * the host session the environment names, and prints what the model reads. The host plugin sets
+ * `DISPATCH_HOST`, `ENVOY_CONFIG_FILE` (the envoy.json it chose) and the session's id in the
+ * agent's shell (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's QA override
+ * `ENVOY_SESSION_ID` wins over it as it does on the session's claim; `DISPATCH_SESSION_ID`
+ * elsewhere); an empty variable counts as unset. With `DISPATCH_HOST` unset,
+ * `CLAUDE_CODE_CHILD_SESSION=1`, which Claude Code sets in every Bash and hook process it runs, is
+ * host `claude`: a Claude Code subagent's Bash can lack what the bridge's `SessionStart` hook
+ * writes to `CLAUDE_ENV_FILE` (Claude Code issue 46696). Under Codex the session's id is
+ * `CODEX_THREAD_ID`, which Codex sets in every shell command it runs; no Codex hook can export a
+ * variable into those shells, so the Codex plugin's own `dispatch` shim sets `DISPATCH_HOST=codex`,
+ * and with `DISPATCH_HOST` unset a shell that carries `CODEX_THREAD_ID` and not
+ * `CLAUDE_CODE_CHILD_SESSION=1` is host `codex` too (`commandHost`).
+ *
+ * The envoy.json it reads is the one its session's plugin chose: with `DISPATCH_HOST` set, the file
+ * `ENVOY_CONFIG_FILE` names (each plugin sets the two together), else its host's own rule
+ * (`envoyConfigPath(host)`); with `DISPATCH_HOST` unset, the rule of whichever host `commandHost`
+ * found (`sessionConfigFile(host, env)`), Codex's included. Recomputing the file from a shell's other
+ * variables would follow ones a launcher or an outer session left there. Memory a long-lived host
+ * kept across calls lives in the session's state directory.
+ *
+ * Calls that no host session runs: a CI job's `dispatch result --project` (`jobResultCommand`,
+ * dispatch-commands/job-result.ts), `dispatch login`, and, where no host is found, each command
+ * that `DispatchCommand.hostless` marks (table.ts).
+ */
 export async function runDispatchCli(
   argv: readonly string[],
   rawEnv: Readonly<Record<string, string | undefined>>,
@@ -731,7 +738,8 @@ export async function runDispatchCli(
     else if (parsed.tool === "dispatch_api") held.push(line);
     else print(line);
   };
-  // A checkout's OpenCode-era file, which is not read, is said on every call while it is there.
+  // A checkout's OpenCode-era file, which is not read, is said on every call that reads this
+  // session's Dispatch.
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;

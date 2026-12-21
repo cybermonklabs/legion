@@ -29,19 +29,6 @@ go_test_part(
     args = ["-test.run=G"],
 )
 
-go_test(
-    name = "job_of_test",
-    srcs = ["job_of_test.go"],
-    job_services = ["postgres"],
-    services = ["nats_jetstream"],
-)
-
-go_test_part(
-    name = "job_part_test",
-    of = "job_of_test",
-    args = ["-test.run=H"],
-)
-
 harness_test(
     name = "checkout_test",
     src = "checkout.test.sh",
