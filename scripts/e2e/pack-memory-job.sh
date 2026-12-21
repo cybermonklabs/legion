@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The measurement Job of the pack-memory checks: c-git-rows, c-jj-snapshot-memory,
-# c-handoff-head-read-memory, c-shim-adoption-memory and c-budget-under-gvisor, and the Job's
+# c-handoff-head-read-memory and c-budget-under-gvisor, and the Job's
 # halves of c-pack-window-config and c-release-source. One Kubernetes Job, on the worker image the
 # caller names by digest, under gVisor, makes a large repository's clone and jj workspace with
 # the image's own code (`legion workspace-init cache` and `provision`) on a disk volume, as an
@@ -9,7 +9,7 @@
 # the default branch into a clone that lacks them, each jj row of R3 to R5 with the image's jj and
 # with jj 0.45.1-sami.20260910-043938, the control, and R10's rows with the released jj at each
 # JJ_PACK_MAPPED_LIMIT budget and with jj 0.46.0-sami.20261008-234600, their control, each on a
-# copy of its own. Each copy's describedArgs, the shim's, runs right after an unmeasured `git fetch`
+# copy of its own. Each R10 copy's describedArgs runs right after an unmeasured `git fetch`
 # of the provisioned clone's heads into that copy's clone as remote-tracking refs it does not hold,
 # and an unmeasured `git commit` in its workspace, with both dates fixed, so describedArgs imports
 # new refs and a new HEAD, as a role's jj does after git fetched a named branch and committed; its
@@ -31,10 +31,9 @@
 #     packages/daemon, prints sandbox.GitConfigPairs() as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and
 #     GIT_CONFIG_VALUE_<n>, the block a role's start command carries, and this sets each of them on
 #     the Job's container, so the git rows "with the role's settings" read that head's block;
-#   - a check that the commands the probe copies are still the ones the code builds: the shim's
-#     describedArgs and adoptionArgs (packages/daemon/internal/shim/commands.go) and
-#     handoff-record.ts's STANDING read (packages/pi-shared/src/handoff-record.ts). A change to
-#     any of them is a refusal here, naming the line, until the probe is changed with it;
+#   - a check that the command the probe copies is still the one the code builds: handoff-record.ts's
+#     STANDING read (packages/pi-shared/src/handoff-record.ts). A change to it is a refusal here,
+#     naming the line, until the probe is changed with it;
 #   - the jj release this checkout's image installs: the version that the one `ARG
 #     JJ_TOOL=<source>@<version>` line of packages/daemon/docker/worker.Dockerfile names, set on
 #     the container as PACK_MEMORY_JJ_TOOL_VERSION, which the image's `jj --version` must print
@@ -321,10 +320,6 @@ python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "
 holds_line() { # holds_line <file> <line>
   grep -qxF -- "$2" "$repo_root/$1" || refuse "$1 no longer holds the line the probe copies: [${2#"${2%%[![:space:]]*}"}]; change the probe with it"
 }
-holds_line packages/daemon/internal/shim/commands.go \
-  $'\treturn []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}'
-holds_line packages/daemon/internal/shim/commands.go \
-  $'\treturn []string{jj, "metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", dir}'
 holds_line packages/pi-shared/src/handoff-record.ts \
   'const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;'
 
