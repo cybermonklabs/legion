@@ -93,6 +93,11 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 		return false, err
 	}
 	if statusesOnly {
+		for _, gap := range head.Missing {
+			if gap.Reason == cievents.GapStatusBeforeLaneGap {
+				return false, nil
+			}
+		}
 		return head.Known && !head.Whole(), nil
 	}
 	return !head.Known || !head.Whole(), nil
