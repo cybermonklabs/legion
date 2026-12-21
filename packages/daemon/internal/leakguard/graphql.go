@@ -76,20 +76,13 @@ func graphQLStrings(source string) ([]string, bool) {
 			for i < len(source) && source[i] != '\n' && source[i] != '\r' {
 				i++
 			}
-		case strings.HasPrefix(source[i:], `"""`):
-			value, length, ok := graphQLBlockString(source[i+len(`"""`):])
-			if !ok {
-				return nil, false
-			}
-			literals = append(literals, value)
-			i += len(`"""`) + length
 		case source[i] == '"':
-			value, length, ok := graphQLString(source[i+len(`"`):])
+			value, length, ok := graphQLString(source[i:])
 			if !ok {
 				return nil, false
 			}
 			literals = append(literals, value)
-			i += len(`"`) + length
+			i += length
 		default:
 			i++
 		}
@@ -97,10 +90,20 @@ func graphQLStrings(source string) ([]string, bool) {
 	return literals, true
 }
 
-// graphQLString is the value of the `"…"` literal whose text, past its opening quote, begins s,
+// graphQLString decodes a string token beginning at its opening quote and returns its full width.
+func graphQLString(token string) (string, int, bool) {
+	if rest, block := strings.CutPrefix(token, `"""`); block {
+		value, length, ok := graphQLBlockString(rest)
+		return value, len(`"""`) + length, ok
+	}
+	value, length, ok := graphQLQuotedString(token[1:])
+	return value, len(`"`) + length, ok
+}
+
+// graphQLQuotedString is the value of the `"…"` literal whose text, past its opening quote, begins s,
 // and the length of that text with its closing quote. A literal with no escape is its own text,
 // and one with escapes is its runs of plain text with each escape decoded between them.
-func graphQLString(s string) (string, int, bool) {
+func graphQLQuotedString(s string) (string, int, bool) {
 	var value strings.Builder
 	escaped := false
 	// run is where the plain text not yet written to value starts.
@@ -214,6 +217,11 @@ func graphQLBlockString(s string) (string, int, bool) {
 	for i := 0; i < len(s); {
 		switch {
 		case strings.HasPrefix(s[i:], `\"""`):
+			if next := i + len(`\"""`); next < len(s) && s[next] == '"' {
+				// GitHub leaves the backslash in the value and closes at the first three quotes.
+				i++
+				continue
+			}
 			i += len(`\"""`)
 		case strings.HasPrefix(s[i:], `"""`):
 			return graphQLBlockValue(strings.ReplaceAll(s[:i], `\"""`, `"""`)), i + len(`"""`), true

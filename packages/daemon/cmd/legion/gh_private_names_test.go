@@ -161,21 +161,28 @@ func TestLegionGhRefusesUnseenPrivateNamesInput(t *testing.T) {
 func TestLegionGhRequiresPrivateNamesRulesForProtectedWrites(t *testing.T) {
 	t.Parallel()
 	run := privateNamesGh(t)
-	for _, tc := range []struct{ name, state string }{
-		{"missing", ""},
-		{"invalid TOML", "[[rules\n"},
-		{"invalid expression", "[[rules]]\nid = 'bad'\nregex = '" + fakePrivateName + "['\n"},
+	for _, tc := range []struct{ name, contents, reason string }{
+		{"missing", "", "is missing"},
+		{"invalid TOML", "[[rules\n", "is invalid"},
+		{"invalid expression", "[[rules]]\nid = 'bad'\nregex = '" + fakePrivateName + "['\n", "is invalid"},
+		{"no rules", "rules = []\n", "is invalid"},
+		{"cannot be read", "", "cannot be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "rules.toml")
-			if tc.state != "" {
-				writeGhPrivateNamesTestFile(t, path, tc.state)
+			if tc.name == "cannot be read" {
+				// A directory fails the byte read even when the test runs as root.
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.contents != "" {
+				writeGhPrivateNamesTestFile(t, path, tc.contents)
 			}
 			args := []string{"pr", "comment", "42", "-R", "cybermonklabs/legion", "--body", "Clean body"}
 			code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": path}, "", args...)
-			if code != 2 || sent != "" || !strings.Contains(stderr, path) || !strings.Contains(stderr, "Install a valid gitleaks rules file") {
-				t.Errorf("exit %d, sent %q, stderr %q; want a refusal naming %q and how to fix it", code, sent, stderr, path)
+			if code != 2 || sent != "" || !strings.Contains(stderr, path+" "+tc.reason) || !strings.Contains(stderr, "Install a valid gitleaks rules file") {
+				t.Errorf("exit %d, sent %q, stderr %q; want a refusal naming %q, %q and how to fix it", code, sent, stderr, path, tc.reason)
 			}
 			if strings.Contains(stderr, fakePrivateName) {
 				t.Errorf("the refusal echoed the contents of the rule file: %q", stderr)
@@ -481,6 +488,95 @@ func TestLegionGhDoesNotClearAnUnexpandedGraphQLIDList(t *testing.T) {
 	}
 }
 
+func TestLegionGhHandlesGraphQLRequestShapes(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), `[[rules]]
+id = "test-whole-value"
+regex = '''^zebracorn[-]fixture$'''
+`)
+	const protectedID = "R_kgDOLegion"
+	const read = `query { repository(owner:"cybermonklabs",name:"legion"){nameWithOwner} }`
+	const intro = `query { repository(owner:"cybermonklabs",name:"legion"){nameWithOwner}`
+	const duplicateMutation = `mutation M($id:ID!,$title:String!){createIssue(input:{repositoryId:$id,title:$title}){issue{id}}}`
+	const blockMutation = `mutation { createIssue(input:{repositoryId:"` + protectedID +
+		`",labelIds:["""example\"""""],title:"""` + "\r\n  " + fakePrivateName + "\r\n" + `"""}){issue{id}} }`
+	const duplicateVariables = `,"variables":{"id":"R_kgDOOther","id":"` + protectedID + `","title":"` + fakePrivateName + `"}`
+	for _, tc := range []struct {
+		name, body, diagnostic string
+		lookup                 bool
+	}{
+		{"duplicate key read", `{"query":false,"query":` + graphQLQueryJSON(t, read) + `}`, "", false},
+		{"duplicate keys mutation", `{"query":` + graphQLQueryJSON(t, read) + `,"query":` +
+			graphQLQueryJSON(t, duplicateMutation) + duplicateVariables + `}`, "private-name rules match", true},
+		{"block string read", `{"query":` + graphQLQueryJSON(t, intro+
+			` nodes(ids:["""example\""""I_Fixture"]) @skip(if:true) {id} }`) + `}`, "", false},
+		{"block string mutation", `{"query":` + graphQLQueryJSON(t, blockMutation) + `}`, "private-name rules match", true},
+		{"unterminated block string mutation", `{"query":` + graphQLQueryJSON(t, `mutation { createIssue(input:{title:"""`+fakePrivateName) +
+			`}`, "cannot read the GraphQL request", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			file := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "input.json"), tc.body)
+			record := filepath.Join(t.TempDir(), "lookup")
+			env := map[string]string{
+				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": record,
+				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/legion"}]}}`,
+			}
+			code, sent, stderr := run(t, env, "", "api", "graphql", "--input", file)
+			if tc.diagnostic == "" {
+				if code != 0 || !strings.HasPrefix(sent, "api graphql --input ") || stderr != "" {
+					t.Errorf("read: exit %d, sent %q, stderr %q; want the read forwarded", code, sent, stderr)
+				}
+			} else if code != 2 || sent != "" || !strings.Contains(stderr, tc.diagnostic) || strings.Contains(stderr, fakePrivateName) {
+				t.Errorf("mutation: exit %d, sent %q, stderr %q; want redacted refusal %q", code, sent, stderr, tc.diagnostic)
+			}
+			got := readRecord(t, record)
+			if tc.lookup {
+				var request struct {
+					Variables struct{ IDs []string }
+				}
+				if json.Unmarshal([]byte(got), &request) != nil || len(request.Variables.IDs) != 1 ||
+					request.Variables.IDs[0] != protectedID || strings.Contains(got, fakePrivateName) {
+					t.Errorf("lookup %q; want only the protected ID %q", got, protectedID)
+				}
+			} else if got != "" {
+				t.Errorf("unexpected lookup: %q", got)
+			}
+		})
+	}
+}
+
+func graphQLQueryJSON(t *testing.T, query string) string {
+	t.Helper()
+	data, err := json.Marshal(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestLegionGhDistinguishesLookupFromStdinMutation(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	record := filepath.Join(t.TempDir(), "lookup")
+	env := map[string]string{
+		"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": record,
+		"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/other"}]}}`,
+	}
+	const id = "R_kgDOOutside"
+	const body = `{"query":"mutation($id:ID!,$title:String!){createIssue(input:{repositoryId:$id,title:$title}){issue{id}}}",` +
+		`"variables":{"id":"` + id + `","title":"` + fakePrivateName + `"}}` + "\n\n"
+	code, sent, stderr := run(t, env, body, "api", "graphql", "--input", "-")
+	if code != 0 || sent != "api graphql --input -\n"+body || stderr != "" {
+		t.Errorf("exit %d, sent %q, stderr %q; want the original mutation forwarded on stdin", code, sent, stderr)
+	}
+	if got := readRecord(t, record); strings.Count(got, id) != 1 || strings.Contains(got, fakePrivateName) {
+		t.Errorf("lookup %q; want one lookup for the repository ID alone", got)
+	}
+}
+
 // The stand-in records only the final call, not help or visibility reads.
 func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[string]string, string, ...string) (int, string, string) {
 	t.Helper()
@@ -505,16 +601,22 @@ if [ -n "${GH_STANDIN_REPLACE_BODY:-}" ]; then
   done
   exit 1
 fi
-if [ "$*" = 'api graphql --input -' ] && [ -n "${GH_STANDIN_NODE_RECORD:-}" ]; then
-  payload=$(cat)
-  printf '%s' "$payload" >>"$GH_STANDIN_NODE_RECORD"
-  response=$GH_STANDIN_NODE_RESPONSE
-  if [ -n "${GH_STANDIN_OUTSIDE_NODE_ID:-}" ]; then
-    case "$payload" in
-      *"\"$GH_STANDIN_OUTSIDE_NODE_ID\""*) response=$GH_STANDIN_OUTSIDE_NODE_RESPONSE ;;
-    esac
-  fi
-  printf '%s\n' "$response"
+if [ "$*" = 'api graphql --input -' ]; then
+  payload=$(cat && printf '.') || exit 1
+  payload=${payload%.}
+  case "$payload" in
+    '{"query":"query PrivateNamesRepositories('*)
+      printf '%s' "$payload" >>"${GH_STANDIN_NODE_RECORD:?missing lookup fixture}"
+      response=$GH_STANDIN_NODE_RESPONSE
+      if [ -n "${GH_STANDIN_OUTSIDE_NODE_ID:-}" ]; then
+        case "$payload" in
+          *"\"$GH_STANDIN_OUTSIDE_NODE_ID\""*) response=$GH_STANDIN_OUTSIDE_NODE_RESPONSE ;;
+        esac
+      fi
+      printf '%s\n' "$response"
+      ;;
+    *) printf '%s\n%s' "$*" "$payload" ;;
+  esac
   exit 0
 fi
 printf '%s\n' "$*"

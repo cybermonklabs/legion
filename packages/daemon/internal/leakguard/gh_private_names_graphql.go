@@ -275,8 +275,8 @@ func privateGraphQLArrayObject(fields map[string]any, name, property string) (ma
 
 const privateGraphQLDepth = 128
 
-// privateGraphQLJSON rejects duplicate keys. Keeping one value cannot prove which operation or
-// destination GitHub will read. The scan itself still uses jsonBody to read decoded strings.
+// GitHub uses the last JSON value of a repeated key to select operations and resolve
+// variables. The separate text scan still checks every value sent to GitHub.
 func privateGraphQLJSON(text string) (map[string]any, bool) {
 	if !utf8.ValidString(text) {
 		return nil, false
@@ -304,9 +304,6 @@ func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
 			key, err := dec.Token()
 			name, ok := key.(string)
 			if err != nil || !ok {
-				return nil, false
-			}
-			if _, duplicate := object[name]; duplicate {
 				return nil, false
 			}
 			value, ok := privateGraphQLJSONValue(dec, depth+1)
@@ -384,8 +381,8 @@ func privateGraphQLDestinationQuery(targets ghPrivateDestinations) ([]byte, erro
 }
 
 func privateGraphQLRepoOutsideLegion(repo string) bool {
-	_, err := ghrepo.Parse("", repo)
-	return err == nil && !strings.EqualFold(repo, "cybermonklabs/legion") && !strings.EqualFold(repo, "sjawhar/legion")
+	parsed, err := ghrepo.Parse("", repo)
+	return err == nil && !ghrepo.IsLegion(parsed.Owner(), parsed.Name())
 }
 
 func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context.Context, []byte) ([]byte, error), targets ghPrivateDestinations) bool {

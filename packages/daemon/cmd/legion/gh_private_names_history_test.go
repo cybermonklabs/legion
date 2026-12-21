@@ -193,7 +193,6 @@ func TestLegionGhChecksGraphQLCommitText(t *testing.T) {
 				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": record,
 				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Ref","repository":{"nameWithOwner":"cybermonklabs/legion"}}]}}`,
 			}
-			// A file distinguishes the trusted --input - node read from this test's mutation.
 			file := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "commit.json"), input)
 			code, sent, stderr := run(t, env, "", "api", "graphql", "--input", file)
 			lookup := readRecord(t, record)

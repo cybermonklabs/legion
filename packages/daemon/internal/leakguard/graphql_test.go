@@ -75,6 +75,7 @@ func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
 		{"a # inside a literal", `{ a(x: "# one") }`, []string{"# one"}},
 		{"a block string on one line", `"""one "two" three"""`, []string{`one "two" three`}},
 		{"a block string's escape", `"""one \""" two"""`, []string{`one """ two`}},
+		{"a GitHub block ending in a backslash followed by a quoted value", `["""one\""""two"]`, []string{`one\`, `two`}},
 		{"a block string's escapes of a plain literal, as written", `"""a\nb \u0041"""`, []string{`a\nb \u0041`}},
 		{
 			"a block string's indentation and blank lines",
