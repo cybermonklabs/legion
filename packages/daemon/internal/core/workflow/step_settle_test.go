@@ -393,7 +393,7 @@ func settleSequences() []sequence {
 			start:   childOpen,
 			steps: []step{
 				{NewSettle(300), childOpenTold, []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a",
-					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords("its retro", "LEG-8 (todo)\nits own architect, controller or a person", true)}}}},
+					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, "LEG-8 (todo)", true)}}}},
 				unchanged(400, childOpenTold),
 			},
 		},
@@ -467,7 +467,7 @@ func settleSequences() []sequence {
 					s.Tasks[0].RetroHeldTold = []string{signOffChildInWorkflow}
 					s.LastEffect = 4
 				}), []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a", Place: 5, Role: Implementer,
-					Phase: Retro, Why: heldNoticeWords("its retro", "LEG-9", true)}}}},
+					Phase: Retro, Why: heldNoticeWords(heldBeforeRetro, "LEG-9", true)}}}},
 			},
 		},
 		{
