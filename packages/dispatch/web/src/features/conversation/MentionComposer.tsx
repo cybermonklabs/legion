@@ -1647,7 +1647,13 @@ export function MentionComposer({
       changedSave={changedSave}
       readFailure={readFailure}
       deletedReply={deletedReply}
-      discard={discard}
+      // Discard beside a refusal leaves with the draft it drops, so a press of it that held the
+      // focus in the composer hands the focus to the field, which stays; first, so that a host
+      // that closes the composer finds the focus inside it, where its own return looks for it.
+      discard={() => {
+        if (formRef.current?.contains(document.activeElement)) field.current?.textarea()?.focus();
+        discard();
+      }}
       elsewhere={elsewhere}
       footId={footId}
       held={held}
