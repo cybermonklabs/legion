@@ -10,12 +10,15 @@ the merger's report of a task at its merge that holds no pull request of its own
 close and none closed unmerged, and moved nothing: the task stood idle at its merge, its report taken
 (`Close.MergeAtClosedPull`), and no case of `NextMove` read it (ClassifyB's
 `TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove`, origin/infra-6532/classify-merge-closed-pull e7e63fbe).
-The copy now finishes that merge (`finishMerge`): the task is verifying and the runner takes the merge
-(`finish_merge`).
+The copy now finishes that merge where the task's branch read clear (`settleMergeFinish`): the task is verifying and
+the runner takes the merge (`finish_merge`). A `Settle` judges the finish again (`settleMergeFinishes`), so a finish a
+hold kept back is made once the hold clears (`Faults/MergeFinishSettle.lean`), and a branch with no clear read is read
+first (`Faults/MergeFinishRead.lean`).
 
-- `reportToday`, `stepToday`: the plant. Where the report is valid and finishes a merge (`FinishesMerge`), it answers
-  with rule 17's writes and nothing finishing (`afterTaken`'s path with no finish: the read, then the rating, then the
-  settle); every other report is the copy's.
+- `reportToday`, `settleToday`, `stepToday`: the plant, the copy before the finish. Where the report is valid and
+  finishes a merge (`FinishesMerge`), it answers with rule 17's writes and nothing finishing (`afterTaken`'s path with
+  no finish: the read, then the rating, then the settle); a `Settle` runs the passes before the merges' finishes; every
+  other event is the copy's.
 - `today_stalls`: from `Stalls.mergeOwed` the plant's fact meets the fact's contract and leaves `m` in
   `MergeAtClosedPull` with no next move whatever notices reach: the stall this configuration was.
 - `copy_finishes`: the copy's answer makes `m` verifying and tells the runner to take its merge, named by no pull
@@ -40,15 +43,24 @@ open Workflow DoneKept Progress.Stalls
 /-! ## The plant: the report taken with nothing finishing -/
 
 def reportToday (s : State) (t : Core.Time) (r : Report) : State × List Effect :=
-  if Valid s r ∧ FinishesMerge s r then report.settleStep (readStep s t r (rateStep s t r (takenSt s t r)))
+  if Valid s r ∧ FinishesMerge s t r then report.settleStep (readStep s t r (rateStep s t r (takenSt s t r)))
   else report s t r
 
+/-- The copy's `settle` before the merges' finishes: its first five passes. -/
+def settleToday (s : State) (at_ : Core.Time) : State × List Effect :=
+  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  (st.s, st.effects)
+
 def stepToday (s : State) (e : Event) : State × List Effect :=
-  if e.kind = EventReport then reportToday s e.«at» e.report else step s e
+  if e.kind = EventReport then reportToday s e.«at» e.report
+  else if e.kind = EventSettle then settleToday s e.«at»
+  else step s e
 
 def e1 : Event := NewReport 200 mergerReport
 
-theorem case_holds : Valid mergeOwed mergerReport ∧ FinishesMerge mergeOwed mergerReport ∧ mergeOwed.attests = false :=
+theorem case_holds :
+    Valid mergeOwed mergerReport ∧ FinishesMerge mergeOwed 200 mergerReport ∧ mergeOwed.attests = false :=
   by decide +kernel
 
 /-- **The plant stalls**: from `mergeOwed`, where `m`'s merger's report is owed, the plant's fact meets the fact's
@@ -100,13 +112,13 @@ def linkClosed : State := { mergeOwed with linked := [link PullRequestClosed], l
 /-- **Controls**: at each state the report finishes no merge, the plant answers as the copy, and the copy takes the
 report with `m` left running at its merge. -/
 theorem controls :
-    (¬ FinishesMerge ownOpen mergerReport ∧ stepToday ownOpen e1 = step ownOpen e1 ∧
+    (¬ FinishesMerge ownOpen 200 mergerReport ∧ stepToday ownOpen e1 = step ownOpen e1 ∧
       ((step ownOpen e1).1.tasks.getD 0 default).state = TaskRunning ∧
       (rowAt (step ownOpen e1).1.rows "m" 1 Merger).completed = 200) ∧
-    (¬ FinishesMerge linkHeld mergerReport ∧ stepToday linkHeld e1 = step linkHeld e1 ∧
+    (¬ FinishesMerge linkHeld 200 mergerReport ∧ stepToday linkHeld e1 = step linkHeld e1 ∧
       ((step linkHeld e1).1.tasks.getD 0 default).state = TaskRunning ∧
       (rowAt (step linkHeld e1).1.rows "m" 1 Merger).completed = 200) ∧
-    (¬ FinishesMerge linkClosed mergerReport ∧ stepToday linkClosed e1 = step linkClosed e1 ∧
+    (¬ FinishesMerge linkClosed 200 mergerReport ∧ stepToday linkClosed e1 = step linkClosed e1 ∧
       ((step linkClosed e1).1.tasks.getD 0 default).state = TaskRunning ∧
       (rowAt (step linkClosed e1).1.rows "m" 1 Merger).completed = 200) := by
   refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩⟩ <;> decide +kernel

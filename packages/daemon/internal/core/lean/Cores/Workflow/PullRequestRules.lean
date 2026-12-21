@@ -176,14 +176,15 @@ of a task that stands as on main (`StandsOnMain`), its rulings of 2026-12-18 15:
 a pull request that can change no more, its rule 2 at a task's merge (`atMerge`), and R13's merge with nothing of its
 own to merge (LEGION 2026-12-20 17:31Z): the merge to main of a pull request the issue links (`mergedToMain`: a merge
 into another issue's branch is no merge of the issue, 19:24Z) finishes the merge of the task it names, where that task
-has nothing left to merge (`mergeFinishes`, `finishMerge`). -/
+has nothing left to merge and its branch read clear, or asks the read of that branch the finish waits for
+(`settleMergeFinish`, naming that pull request); `movedAt` is set only by the finish itself. -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
-  -- "changes nothing where p is not Own", but a linked merge to main that finishes a merge with nothing left to merge
+  -- "changes nothing where p is not Own", but a linked merge to main finishes a merge with nothing left to merge
   if p.own = false then
     let (ti, found) := taskIndex s.tasks p.task
-    if !found || !mergedToMain p.pullRequest || !mergeFinishes s (s.tasks.getD ti default) then (s, [])
+    if !found || !mergedToMain p.pullRequest then (s, [])
     else
-      let st := finishMerge { s := { s with movedAt := t }, effects := [], «at» := t } ti
+      let st := settleMergeFinish { s, effects := [], «at» := t } ti
         { repo := p.pullRequest.repo, number := p.pullRequest.number }
       (st.s, st.effects)
   else match namedTask s p with

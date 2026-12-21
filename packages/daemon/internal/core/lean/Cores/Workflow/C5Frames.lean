@@ -233,7 +233,7 @@ that implements nothing, at its first attesting step. It reads none of the pass'
 join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
 at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
 report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
-answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+answer whole, as `SettleDetermined.settle_fixed` does for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
   (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true

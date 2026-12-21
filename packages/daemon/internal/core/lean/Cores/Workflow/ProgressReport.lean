@@ -263,10 +263,7 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       (fun _ hM _ row before at' c n w hq hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
         exact parts.settleRound P _ _ row before at' c n w hk m1 m2 m3)
-      (fun _ hM _ merge hcond hq hk => by
-        obtain ⟨m1, -, -, -⟩ := moved_task hc hM hq
-        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-        exact ProgressEntry.finishMerge_keeps hk m1 (C5Reach.mergeFinishes_facts hcond.2).2.1 (fun x hx _ => hx) merge)
+      (fun _ _ _ _ _ hk => ProgressEntry.settleMergeFinish_keeps hk _ default)
       (parts.settle P) hc
     rw [hout] at hp ⊢
     exact ProgressEntry.Keeps.invAt hK hp

@@ -9,7 +9,7 @@ gain "A task that merges and whose own pull request merged to main stands as mer
 moves the issue to verifying also where the read of its own head lacks one of its inputs" (v104; "to main" and "A merge
 into another issue's branch is no merge of the task's work" at v105, 04:15Z).
 
-Before it, such a task waited at the merge's gate forever: the settle's last pass does not return it (`returnsLacking`:
+Before it, such a task waited at the merge's gate forever: the settle's return pass does not return it (`returnsLacking`:
 its own pull request merged), its gate needed its own coverage (`passedHeadCurrent` through `containsAttestationHeads`),
 which a read that lacks an input never gives, and nothing else moves a task that waits for attestation at the gate.
 `Faults/MergedGateWaits.lean` plants that gate. The copy's gate (`mergeAttested`) now lets such a task through wherever
@@ -34,7 +34,7 @@ made (`takeMerge`) where the issue's pull request merged to main.
   that needs it (`inputDone`), is never returned by the revoke (`returnInputs`): `revocable` is false for it
   (`revocable_false_of_standsOnMain`), and the return of a failure's inputs leaves it as it was, over every stepping
   whose tasks keep the rows' contract and every list of the state's task ids. `merged_outside_stands` (LackingRules)
-  is the same for the settle's last pass.
+  is the same for the settle's return pass.
 -/
 
 namespace Workflow

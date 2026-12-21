@@ -235,9 +235,9 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
   | settleRound row before at' c n w hp =>
     have hP := pre_noNew hN hp
     exact settleRound_reached hP (by rw [length_of_shape hP.2.2.1]; exact hti)
-  | finishMerge merge _ hp =>
+  | settleMergeFinish _ hp =>
     have hP := pre_noNew hN hp
-    exact ⟨_, hP, KeepsDone.finishMerge hP.toKeeps⟩
+    exact ⟨_, hP, KeepsDone.settleMergeFinish hP.toKeeps⟩
   | plain f hq hr ih =>
     obtain ⟨a, ha, hk⟩ := ih
     exact ⟨a, ha, KeepsDone.emit hk⟩
@@ -321,11 +321,9 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     Id.run_bind]
   by_cases hown : (!p.own) = true
   · rw [if_pos hown]
-    have hm : NoNew s { s := { s with movedAt := t }, effects := [], «at» := t } :=
-      NoNew.same (NoNew.refl hN [] t) rfl rfl
     split
     · exact doneOut_same hN []
-    · exact doneOut_keeps hm (KeepsDone.finishMerge hm.toKeeps)
+    · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.settleMergeFinish (KeepsDone.refl _ hN))
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
@@ -391,8 +389,9 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))))
+    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.settleMergeFinishes (KeepsDone.returnLacking
+      (KeepsDone.joinCarried (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
+        (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

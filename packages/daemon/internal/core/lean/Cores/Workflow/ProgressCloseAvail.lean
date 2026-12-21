@@ -6,7 +6,7 @@ import Cores.Workflow.C5
 import Cores.Workflow.SettleAttest
 
 /-!
-# What the close's `AgentAvailable` and the settle's last pass write (INFRA-6532)
+# What the close's `AgentAvailable` and the settle's last two passes write (INFRA-6532)
 
 `closeFact` (`Progress.lean`) ends with `agentAvailable` at the issue's generation (`Step.lean:769-808`), no work point.
 Over a state with no tree holds (`beneath`, `resting`, `openChildren` empty), `agentAvailable_frame` says what it writes
@@ -27,10 +27,11 @@ Controls, on `C5Witness.freed`: the release is reached (`frame_released_witness`
 request leaves the task verifying (`frame_merge_witness`), and with an open child, which the frame's hypotheses exclude,
 the start is held for the children and the task at the index is neither kept nor released (`frame_held_control`).
 
-`returnLacking_keeps` says what the settle's last pass (`returnLacking`, `Step.lean:999-1010`) leaves of the state's
-fields and runs. Both rest on `Fields`, proved through every function the parts call, one lemma per function chosen by
-the head of the term (`fields_step`, after `SettleKeeps.kept_step`): no part writes the fields, and the runs change only
-by `putRun` and by `awaitChildren`'s `beforeWait` mark, both of which keep a run of every task and place.
+`returnLacking_keeps` says what the settle's return pass (`returnLacking`, `Step.lean`) leaves of the state's fields
+and runs, and `settleMergeFinishes_keeps` what its last pass, the merges' finishes (`settleMergeFinishes`), leaves.
+All rest on `Fields`, proved through every function the parts call, one lemma per function chosen by the head of the
+term (`fields_step`, after `SettleKeeps.kept_step`): no part writes the fields, and the runs change only by `putRun`
+and by `awaitChildren`'s `beforeWait` mark, both of which keep a run of every task and place.
 -/
 
 namespace Workflow
@@ -118,11 +119,12 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
+    {treeWaits mergeCannotLand linkedMerged : Bool} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
-      x.s.closeHeld, x.s.linkedClosed, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
+      x.s.closeHeld, x.s.linkedClosed, linkedMerged, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns,
+      treeWaits,
       mergeCannotLand⟩,
       effects, at_⟩ :=
   h
@@ -133,12 +135,14 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (hr : RunsHeld x.s.runs runs)
+    {treeWaits mergeCannotLand linkedMerged : Bool} {effects : List Effect} {at_ : Core.Time}
+    (hr : RunsHeld x.s.runs runs)
     (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
-      x.s.closeHeld, x.s.linkedClosed, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
+      x.s.closeHeld, x.s.linkedClosed, linkedMerged, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns,
+      treeWaits,
       mergeCannotLand⟩,
       effects, at_⟩ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
@@ -432,11 +436,38 @@ theorem Fields.returnLacking {st : Stepping} (h : Fields a st) : Fields a (retur
   rw [returnLacking_eq]
   repeat' fields_step
 
-/-! ## `returnLacking`, the settle's last pass -/
+/-- The finish of a merge (`finishMerge`) writes the owed starts, the merger's owed completion, the running agents, the
+task and its effect alone. -/
+theorem Fields.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : Fields a st) :
+    Fields a (finishMerge st ti merge) := by
+  obtain ⟨b, f, he⟩ := finishMerge_eq st ti merge
+  rw [he]
+  repeat' fields_step
 
-/-- **What the settle's last pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath, Resting,
-OpenChildren nor Generation, and every task and place that held a run still holds one: it steps by `returnInput`
-(an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark) and by `rejoinAttester`. -/
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the read of the task's branch (an effect), or
+the finish of its merge from the stepping with `movedAt` the step's time. -/
+theorem Fields.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Fields a st) :
+    Fields a (settleMergeFinish st ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact fields_emit h
+  · exact Fields.finishMerge (show Fields a { st with s.movedAt := st.«at» } from h)
+
+theorem Fields.settleMergeFinishes {st : Stepping} (h : Fields a st) : Fields a (settleMergeFinishes st) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · refine forIn_range_inv (Fields a) h fun ti b hb => ?_
+    show Fields a (Workflow.settleMergeFinish b ti default)
+    exact Fields.settleMergeFinish hb
+
+/-! ## `returnLacking`, the settle's return pass, and `settleMergeFinishes`, its last pass -/
+
+/-- **What the settle's return pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath,
+Resting, OpenChildren nor Generation, and every task and place that held a run still holds one: it steps by
+`returnInput` (an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark) and by
+`rejoinAttester`. -/
 theorem returnLacking_keeps (st : Stepping) :
     let out := returnLacking st
     out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧ out.s.lingers = st.s.lingers ∧
@@ -446,6 +477,20 @@ theorem returnLacking_keeps (st : Stepping) :
   intro out
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, -, -, -, h11⟩ := Fields.returnLacking (Fields.refl st)
   exact ⟨h3, h1, h2, h4, h5, h6, h7, h11⟩
+
+/-- **What the settle's last pass keeps.** `settleMergeFinishes` writes neither Evidence, Attests, Lingers, Beneath,
+Resting, OpenChildren, Generation nor OutOfWorkflow, nor any run: each merge it finishes writes the owed starts, the
+merger's owed completion, the running agents, the move time and the task (`finishMerge`), and each read it asks is an
+effect. -/
+theorem settleMergeFinishes_keeps (st : Stepping) :
+    let out := settleMergeFinishes st
+    out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧ out.s.lingers = st.s.lingers ∧
+      out.s.beneath = st.s.beneath ∧ out.s.resting = st.s.resting ∧ out.s.openChildren = st.s.openChildren ∧
+      out.s.generation = st.s.generation ∧ out.s.outOfWorkflow = st.s.outOfWorkflow ∧
+      (∀ id p, (latestRunAt st.s.runs id p).2 = true → (latestRunAt out.s.runs id p).2 = true) := by
+  intro out
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -, h9, -, h11⟩ := Fields.settleMergeFinishes (Fields.refl st)
+  exact ⟨h3, h1, h2, h4, h5, h6, h7, h9, h11⟩
 
 /-! ## What `holdsStart` and `enterReady` write of the tasks at a release -/
 
@@ -982,6 +1027,10 @@ info: 'Workflow.Progress.Close.agentAvailable_fields' depends on axioms: [propex
 info: 'Workflow.Progress.Close.returnLacking_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms returnLacking_keeps
+/--
+info: 'Workflow.Progress.Close.settleMergeFinishes_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settleMergeFinishes_keeps
 
 end Close
 end Progress

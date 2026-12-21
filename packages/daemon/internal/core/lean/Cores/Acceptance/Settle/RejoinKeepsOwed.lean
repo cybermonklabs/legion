@@ -37,7 +37,7 @@ theorem rejoin_facts :
   decide +kernel
 
 /-- The planted `settle` ends with the task still owed for `a`; the copy's with none. (Both owe `i`'s start too: `i`
-passed and no run of it stands, so the settle's last pass returns it, LEGION's decision of 2026-12-17 06:33Z.) -/
+passed and no run of it stands, so the settle's return pass returns it, LEGION's decision of 2026-12-17 06:33Z.) -/
 theorem keepOut_settle_differs :
     ((settleWith (patched rejoinOwedCase keepOut) rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter
       (·.task == "a")).length = 1 ∧

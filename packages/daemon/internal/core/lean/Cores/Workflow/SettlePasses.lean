@@ -2,15 +2,18 @@ import Cores.Workflow.SettleAttest
 import Cores.Workflow.SettleKeeps
 
 /-!
-# The four passes of a `Settle`, in the order doc.go gives them
+# The six passes of a `Settle`, in the order doc.go gives them
 
-doc.go "A Settle at time t" (lines 671-695): the attestations settle; then each open run that is over ends; then,
-where the issue is in the workflow and its tree neither lingers nor waits, each task held for its children at its
-retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
-each carried join is made again. `settle_passes` states that a `Settle` is these four passes in this order, each one
-from the stepping the one before it left: `AttestationsSettled` (what `settle_moves` states, keeping the time, the open
-runs and the settings), `RunsEnded`, `HeldReleased` and `JoinedAgain`. A release enters the task's place as a move
-enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as a move tells it.
+doc.go "A Settle at time t": the attestations settle; then each open run that is over ends; then, where the issue is
+in the workflow and its tree neither lingers nor waits, each task held for its children at its retro (or at its merge
+on the line of the retro beside the merge) is released; then, where the tree does not linger, each carried join is made
+again; then each task the return pass names returns or rejoins (`returnLacking`); then, where the issue is in the
+workflow, each task's merge is judged (To judge T's merge). `settle_passes` states that a `Settle` is these six passes
+in this order, each one from the stepping the one before it left: `AttestationsSettled` (what `settle_moves` states,
+keeping the time, the open runs and the settings), `RunsEnded`, `HeldReleased`, `JoinedAgain`, the copy's
+`returnLacking` (whose rule `LackingRules.returnLacking_spec` states) and `MergesFinished`. A release enters the task's
+place as a move enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as a move tells it. A
+merge judged finishes whole (`MergeFinish`, To finish a merge) or asks the read of the task's branch (`BranchReadAsked`).
 -/
 
 namespace Workflow
@@ -396,6 +399,190 @@ theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   show B.s.attests = A.s.attests
   rw [hB]
 
+/-! ## The last pass: each task's merge judged -/
+
+/-- doc.go "To judge T's merge" (lines 643-647) at a `Settle`, which applies no linked pull request's merge: T's merge
+has what finishes it where the merger's row at T's At holds a completion, T's step there the merger's (the merger's
+report taken), or where LinkedMerged (a pull request the issue links merged to main as the issue's). -/
+def SettleTriggered (s : State) (T : Task) : Prop :=
+  (stepAt T T.«at»).1.role = Merger ∧ (rowAt s.rows T.id T.«at» Merger).completed ≠ 0 ∨ s.linkedMerged = true
+
+instance (s : State) (T : Task) : Decidable (SettleTriggered s T) := by unfold SettleTriggered; infer_instance
+
+/-- doc.go "To judge T's merge" (lines 649-651), the read of the branch of the task at index `k` of `X` asked, from `X`
+to `Y`, whole: read_branch names the task's ID, At and its step's Role, numbered after `X`'s last effect; nothing else
+changes. -/
+def BranchReadAsked (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
+  let T := X.s.tasks.getD k default
+  Y = { X with
+    s.lastEffect := X.s.lastEffect + 1,
+    effects := X.effects ++ [{ (default : Effect) with
+      id := X.s.lastEffect + 1, kind := EffectReadBranch,
+      step := { (default : StepRecord) with task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role } }] }
+
+/-- doc.go "To finish a merge" (lines 652-657), the finish of the merge of the task at index `k` of `X`, from `X` to
+`Y`, whole: MovedAt is the step's time; each task still owed to the task at its place is mooted as no longer wanted,
+numbered after `X`'s last effect (`Leaves`, as a task that leaves its place moots them); the task is verifying;
+MergerOwed is whether the run of the step's role (the merger) at the task's place with the highest Entry is given
+(`entryRun`) and that role's row there holds no completion; the task's agent leaves the running agents (`leftAgents`),
+as a task done past its last place leaves them; and finish_merge names the task's ID, At and its step's Role, with no
+Merge (a `Settle` applies no linked pull request's merge), numbered after the moots. Nothing else changes. -/
+def MergeFinish (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
+  let T := X.s.tasks.getD k default
+  let role := (stepAt T T.«at»).1.role
+  let L := Leaves { X with s.movedAt := X.«at» } T.id T.«at»
+  Y = { s := { L.s with
+          mergerOwed := (entryRun X.s.runs T.id T.«at» role).2 && (entryRun X.s.runs T.id T.«at» role).1.given &&
+            (rowAt X.s.rows T.id T.«at» role).completed == 0,
+          runningAgents := leftAgents X.s T.id,
+          tasks := X.s.tasks.set k { T with state := TaskVerifying },
+          lastEffect := L.s.lastEffect + 1 },
+        effects := L.effects ++ [{ (default : Effect) with
+          id := L.s.lastEffect + 1, kind := EffectFinishMerge,
+          step := { (default : StepRecord) with task := T.id, place := T.«at», role } }],
+        «at» := X.«at» }
+
+/-- doc.go "To judge T's merge" at a `Settle`, the judgment of the merge of the task at index `k` of `X`, giving `Y`:
+where the task has nothing left to merge (`mergeFinishes`) and its merge has what finishes it (`SettleTriggered`), the
+merge finishes where its branch read clear (`branchClear`, `MergeFinish`), and the read of its branch is asked where it
+did not (`BranchReadAsked`); else nothing changes. -/
+def MergeJudged (k : Nat) (X Y : Stepping) : Prop :=
+  let T := X.s.tasks.getD k default
+  (¬ (mergeFinishes X.s T = true ∧ SettleTriggered X.s T) → Y = X) ∧
+  (mergeFinishes X.s T = true → SettleTriggered X.s T → T.branchClear = false → BranchReadAsked X k Y) ∧
+  (mergeFinishes X.s T = true → SettleTriggered X.s T → T.branchClear = true → MergeFinish X k Y)
+
+/-- doc.go's last pass of a `Settle` from the stepping `R` the return pass left: where OutOfWorkflow, nothing; else
+each task's merge, in task order, judged by `MergeJudged` from the stepping the task before it left. -/
+def MergesFinished (R E : Stepping) : Prop :=
+  (R.s.outOfWorkflow = true → E = R) ∧
+  (R.s.outOfWorkflow = false →
+    ∃ X : Nat → Stepping, X 0 = R ∧ X R.s.tasks.length = E ∧
+      ∀ k < R.s.tasks.length, MergeJudged k (X k) (X (k + 1)))
+
+/-- The copy's trigger of a merge's finish at a `Settle` (`mergeTrigger`, naming no linked pull request) is
+`SettleTriggered`. -/
+theorem mergeTrigger_settle (s : State) (T : Task) : (mergeTrigger s T default).2 = true ↔ SettleTriggered s T := by
+  unfold mergeTrigger SettleTriggered
+  by_cases h1 : (stepAt T T.«at»).1.role = Merger <;>
+  by_cases h2 : (rowAt s.rows T.id T.«at» Merger).completed = 0 <;>
+  simp [h1, h2]
+
+/-- The copy's finish of a merge, from the stepping whose MovedAt is its time and naming no linked pull request, is
+`MergeFinish`. -/
+theorem mergeFinish_finishMerge (X : Stepping) (k : Nat) :
+    MergeFinish X k (finishMerge { X with s.movedAt := X.«at» } k default) := by
+  unfold MergeFinish finishMerge
+  simp only [Id.run_pure, Id.run_bind, ↓pairMatch]
+  rw [mootOwed_leaves, forgetRunningAgent_left]
+  rfl
+
+/-- The copy's judgment of one task's merge at a `Settle` (`settleMergeFinish`, naming no linked pull request) meets
+`MergeJudged`. -/
+theorem mergeJudged_settleMergeFinish (k : Nat) (X : Stepping) : MergeJudged k X (settleMergeFinish X k default) := by
+  refine ⟨fun hn => ?_, fun hm hg hb => ?_, fun hm hg hb => ?_⟩
+  · refine C5Reach.settleMergeFinish_of_not X k default fun hm => ?_
+    cases hg : (mergeTrigger X.s (X.s.tasks.getD k default) default).2
+    · rfl
+    · exact absurd ⟨hm, (mergeTrigger_settle _ _).mp hg⟩ hn
+  · rw [C5Reach.settleMergeFinish_of_read X k default hm ((mergeTrigger_settle _ _).mpr hg) hb]
+    rfl
+  · rw [C5Reach.settleMergeFinish_of_finish X k default hm ((mergeTrigger_settle _ _).mpr hg) hb,
+      C5Reach.mergeTrigger_fst]
+    exact mergeFinish_finishMerge X k
+
+/-- The copy's last pass of a `Settle` (`settleMergeFinishes`) meets `MergesFinished`. -/
+theorem mergesFinished_settleMergeFinishes (R : Stepping) : MergesFinished R (settleMergeFinishes R) := by
+  refine ⟨fun h => ?_, fun h => ?_⟩
+  · unfold settleMergeFinishes
+    simp [h]
+  · unfold settleMergeFinishes
+    simp only [h, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind, Id.run_pure]
+    have hsize : [:R.s.tasks.length].size = R.s.tasks.length := by simp [Std.Legacy.Range.size]
+    rw [hsize]
+    generalize hres : (forIn (List.range' 0 R.s.tasks.length) R _ : Id Stepping) = res
+    have hP : ∃ X : Nat → Stepping, X 0 = R ∧ X R.s.tasks.length = res ∧
+        ∀ j < R.s.tasks.length, MergeJudged j (X j) (X (j + 1)) := by
+      rw [← hres]
+      refine forIn_range_induct _ _ _
+        (fun k b => ∃ X : Nat → Stepping, X 0 = R ∧ X k = b ∧ ∀ j < k, MergeJudged j (X j) (X (j + 1)))
+        ⟨fun _ => R, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩ ?_
+      intro k b _ ⟨X, h0, hk, hX⟩
+      refine ⟨settleMergeFinish b k default, rfl,
+        fun j => if j ≤ k then X j else settleMergeFinish b k default, by simp [h0],
+        by simp only [show ¬ k + 1 ≤ k by omega, ↓reduceIte], fun j hj => ?_⟩
+      by_cases hjk : j < k
+      · simp only [Nat.le_of_lt hjk, ↓reduceIte, show j + 1 ≤ k by omega]
+        exact hX j hjk
+      · have hj' : j = k := by omega
+        subst hj'
+        simp only [Nat.le_refl, ↓reduceIte, show ¬ j + 1 ≤ j by omega]
+        rw [hk]
+        exact mergeJudged_settleMergeFinish j b
+    exact hP
+
+/-- A judgment of one task's merge states its output whole: two outputs of one stepping are one. -/
+theorem mergeJudged_unique {k : Nat} {X Y1 Y2 : Stepping} (h1 : MergeJudged k X Y1) (h2 : MergeJudged k X Y2) :
+    Y1 = Y2 := by
+  by_cases hc : mergeFinishes X.s (X.s.tasks.getD k default) = true ∧ SettleTriggered X.s (X.s.tasks.getD k default)
+  · cases hb : (X.s.tasks.getD k default).branchClear
+    · exact (show Y1 = _ from h1.2.1 hc.1 hc.2 hb).trans (show Y2 = _ from h2.2.1 hc.1 hc.2 hb).symm
+    · exact (show Y1 = _ from h1.2.2 hc.1 hc.2 hb).trans (show Y2 = _ from h2.2.2 hc.1 hc.2 hb).symm
+  · exact (h1.1 hc).trans (h2.1 hc).symm
+
+/-- The last pass fixes its output: two outputs of one stepping are one. -/
+theorem mergesFinished_unique {R E1 E2 : Stepping} (h1 : MergesFinished R E1) (h2 : MergesFinished R E2) :
+    E1 = E2 := by
+  cases ho : R.s.outOfWorkflow
+  · obtain ⟨X, hx0, hxn, hX⟩ := h1.2 ho
+    obtain ⟨Z, hz0, hzn, hZ⟩ := h2.2 ho
+    have key : ∀ k, k ≤ R.s.tasks.length → X k = Z k := by
+      intro k
+      induction k with
+      | zero => intro _; rw [hx0, hz0]
+      | succ k ih =>
+        intro hk
+        have hk' := ih (by omega)
+        have hz := hZ k (by omega)
+        rw [← hk'] at hz
+        exact mergeJudged_unique (hX k (by omega)) hz
+    rw [← hxn, ← hzn]
+    exact key _ (Nat.le_refl _)
+  · exact (h1.1 ho).trans (h2.1 ho).symm
+
+/-- Where no task of `R` has nothing left to merge, the last pass changes nothing. -/
+theorem mergesFinished_none {R E : Stepping} (hE : MergesFinished R E)
+    (h : ∀ t ∈ R.s.tasks, mergeFinishes R.s t = false) : E = R := by
+  cases ho : R.s.outOfWorkflow
+  · obtain ⟨X, hX0, hXn, hXr⟩ := hE.2 ho
+    have key : ∀ j, j ≤ R.s.tasks.length → X j = R := by
+      intro j
+      induction j with
+      | zero => intro _; exact hX0
+      | succ j ih =>
+        intro hj
+        have hXj := ih (by omega)
+        have hmem : R.s.tasks.getD j default ∈ R.s.tasks := by
+          simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show j < R.s.tasks.length by omega)]
+        have hm : mergeFinishes (X j).s ((X j).s.tasks.getD j default) = false := by
+          rw [hXj]
+          exact h _ hmem
+        rw [(hXr j (by omega)).1 (fun hc => by rw [hm] at hc; exact absurd hc.1 (by decide)), hXj]
+    rw [← hXn]
+    exact key _ (Nat.le_refl _)
+  · exact hE.1 ho
+
+/-- `mergeFinishes` reads a running task: a task that does not run has no merge for the last pass to finish. -/
+theorem mergeFinishes_not_running {s : State} {t : Task} (h : t.state ≠ TaskRunning) : mergeFinishes s t = false := by
+  cases hm : mergeFinishes s t
+  · rfl
+  · exact absurd (C5Reach.mergeFinishes_facts hm).1 h
+
+/-- `mergeFinishes` holds only of a task at its merge with nothing of its own to merge (`mergesWithNoPull`). -/
+theorem mergeFinishes_noPull {s : State} {t : Task} (h : mergesWithNoPull t = false) : mergeFinishes s t = false := by
+  unfold mergeFinishes
+  simp [h]
+
 /-! ### Fixtures -/
 
 /-- Task `a` is held for its children at its retro, place 2, with no hold left on the acceptance, and an open run of
@@ -413,6 +600,17 @@ def settleState : State := { (default : State) with
   openRuns := [
     { generation := 3, task := "a", place := 2, role := Implementer, claim := "i", entry := 1, retroOpen := false }] }
 
+/-- Task `m` runs at its merge, place 1, waiting for nothing, with no pull request of its own; the merger's row there
+holds a completion (the merger's report taken) and a given run of the merger stands there; its branch read clear where
+`clear`. -/
+def mergeState (clear : Bool) : State := { (default : State) with
+  issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", lastEffect := 4,
+  tasks := [
+    { (default : Task) with
+      id := "m", «at» := 1, state := TaskRunning, line := [lineStep Merging Merger "m"], branchClear := clear }],
+  rows := [{ (default : Row) with task := "m", place := 1, role := Merger, claim := "m", completed := 400 }],
+  runs := [{ (default : Run) with task := "m", place := 1, role := Merger, claim := "m", entry := 1, given := true }] }
+
 end SettlePasses
 
 open SettleRules SettleKeeps SettlePasses
@@ -428,15 +626,17 @@ is made again where Lingers is false (`JoinedAgain`); then each task whose own h
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states). Each pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last
-one's.
+states); then, where OutOfWorkflow is false, each task's merge is judged in task order (`MergesFinished`: a task with
+nothing left to merge whose merge has what finishes it has its merge finished where its branch read clear, and the
+read of its branch asked where it did not). Each pass works on the stepping the pass before it left, and the
+`Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ A B C D : Stepping,
+    ∃ A B C D E : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ MergesFinished (returnLacking D) E ∧ settle s t = (E.s, E.effects) := by
   have hK := SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl { s, effects := [], «at» := t })
   obtain ⟨h1, h2, h3, h4, m, h5, h6⟩ := settle_moves { s, effects := [], «at» := t } hN
   have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
@@ -445,24 +645,24 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     show ((settleAttestations { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup
     rw [h4]
     exact hN
-  exact ⟨_, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hR, heldReleased_releaseHeldRetro _ hNB,
-    joinedAgain_joinCarried _, rfl⟩
+  exact ⟨_, _, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hR, heldReleased_releaseHeldRetro _ hNB,
+    joinedAgain_joinCarried _, mergesFinished_settleMergeFinishes _, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the six passes in their order from the
 event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
+    ∃ A B C D E : Stepping,
       AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧ MergesFinished (returnLacking D) E ∧ f s e = (E.s, E.effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ A B C D : Stepping,
+    ∃ A B C D E : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+        JoinedAgain C D ∧ MergesFinished (returnLacking D) E ∧ f s (NewSettle t) = (E.s, E.effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
@@ -475,8 +675,8 @@ theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : s
 
 /-- The copy's `step` meets `SettlePassesAt`. -/
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := settle_passes s e.«at» hN
-  exact ⟨A, B, C, D, hA, hB, hC, hD, (step_settle_kind he).trans hS⟩
+  obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hS⟩ := settle_passes s e.«at» hN
+  exact ⟨A, B, C, D, E, hA, hB, hC, hD, hE, (step_settle_kind he).trans hS⟩
 
 /-- The return pass changes nothing where the plan does not attest. -/
 theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : returnLacking st = st := by
@@ -609,10 +809,43 @@ theorem settle_passes_coverage :
     (out.1.tasks.getD 1 default).joinUnqueued = false ∧ out.1.openRuns = [] := by
   decide +kernel
 
+/-- A `Settle` of `mergeState`: the earlier passes leave it, and the last pass judges `m`'s merge, which has nothing
+left to merge and which the merger's report taken finishes. Where its branch read clear the merge finishes: `m` is
+verifying, `MovedAt` the event's time, and `finish_merge` names `m`'s merge with no linked pull request. Where it did
+not, `read_branch` names `m`'s merge and the tasks stay as they were. The relation can fail: `MergesFinished` refuses
+the stepping left as it is where the merge finishes. -/
+theorem settle_passes_merge_coverage :
+    (step (mergeState true) (NewSettle 300)).2.map (·.kind) = [EffectFinishMerge] ∧
+    ((step (mergeState true) (NewSettle 300)).2.getD 0 default).step.task = "m" ∧
+    ((step (mergeState true) (NewSettle 300)).2.getD 0 default).merge = default ∧
+    ((step (mergeState true) (NewSettle 300)).1.tasks.getD 0 default).state = TaskVerifying ∧
+    (step (mergeState true) (NewSettle 300)).1.movedAt = 300 ∧
+    (step (mergeState false) (NewSettle 300)).2.map (·.kind) = [EffectReadBranch] ∧
+    ((step (mergeState false) (NewSettle 300)).2.getD 0 default).step.task = "m" ∧
+    (step (mergeState false) (NewSettle 300)).1.tasks = (mergeState false).tasks ∧
+    ¬ MergesFinished { s := mergeState true, effects := [], «at» := 300 }
+      { s := mergeState true, effects := [], «at» := 300 } := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, fun h => ?_⟩
+  have he := mergesFinished_unique h (mergesFinished_settleMergeFinishes _)
+  have hs : ((settleMergeFinishes { s := mergeState true, effects := [], «at» := 300 }).s.tasks.getD 0 default).state =
+      TaskVerifying := by
+    decide +kernel
+  rw [← he] at hs
+  exact absurd hs (by decide +kernel)
+
 /-- info: 'Workflow.settle_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_passes
 /-- info: 'Workflow.settle_passes_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_passes_coverage
+/-- info: 'Workflow.settle_passes_merge_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_passes_merge_coverage
+/--
+info: 'Workflow.SettlePasses.mergesFinished_settleMergeFinishes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms mergesFinished_settleMergeFinishes
+/-- info: 'Workflow.SettlePasses.mergesFinished_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms mergesFinished_unique
 /--
 info: 'Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

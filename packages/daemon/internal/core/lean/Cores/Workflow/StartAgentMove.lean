@@ -644,6 +644,21 @@ theorem finishMerge_keeps (st : Stepping) (ti : Nat) (merge : PullRequestKey) (h
     rw [hMt, hT]
   exact finish_keeps _ ti { T with state := TaskVerifying } hl hid hB (by dsimp only; decide)
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`) keeps the invariant: nothing, the quiet `read_branch`,
+or the write of `movedAt`, which is calm, and then the finish of the merge (`finishMerge_keeps`) of a task the list
+holds (a task the merge finishes runs, and the default task past the list's end does not). -/
+theorem settleMergeFinish_keeps (st : Stepping) (ti : Nat) (linked : PullRequestKey) (h : AgentInv st.s) :
+    AgentInv (settleMergeFinish st ti linked).s := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact keeps_emit f h
+  · have hti : ti < st.s.tasks.length := by
+      refine Classical.byContradiction fun hge => ?_
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none] at hm
+      exact absurd (C5Reach.mergeFinishes_facts hm).1 (by decide)
+    exact finishMerge_keeps { st with s.movedAt := st.«at» } ti merge hti
+      (calm_keeps (calm_of_tasks rfl rfl rfl rfl fun _ ho => ho) h)
+
 /-! ## The returns -/
 
 namespace StartAgentMove

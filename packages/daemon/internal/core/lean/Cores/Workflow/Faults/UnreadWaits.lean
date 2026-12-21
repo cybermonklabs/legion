@@ -4,8 +4,8 @@ import Cores.Workflow.Witnesses.UnreadReturn
 /-!
 # UnreadWaits: a passed task the settle cannot read, left neither done nor returned
 
-Before LEGION's decision of 2026-12-17 06:33Z the settle's last pass returned only a task whose own head's read lacks an
-input (`UnreadRules.lackingPass`, the copy's pass at 953bf344). A passed task no run of which stands at its place in
+Before LEGION's decision of 2026-12-17 06:33Z the settle's return pass returned only a task whose own head's read lacks
+an input (`UnreadRules.lackingPass`, the copy's pass at 953bf344). A passed task no run of which stands at its place in
 the current generation, as a re-admission that carries the plan leaves it, is never read (`queueAttestationRead` names
 the read by that run's entry), so it was not done, not returned, and the `Settle` left the state as it was: it waited
 forever. On `carriedCase` (#9982's `c`, passed at `head-c` with its pull request open, no read of `head-c`, no run of

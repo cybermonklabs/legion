@@ -5,11 +5,11 @@ import Cores.Workflow.C5
 
 `C5.lean` proves the run-end pass alone (`endOverRuns_pass`): it withdraws, as run end, every task still owed for a
 run it ends. This module proves that no other pass of a `Settle` puts such a task back: the attestation pass before
-it emits no run-end effect, and the release and join passes after it add an owed task only together with an owe
-effect of this step for it (`AddsOwes`). The clause (`SettleRunEndOwes`, `settle_run_end_owes`): after a `Settle`, a
-task owed for a run the run-end pass ended is one an owe effect of this step opened after that run's end, at an entry
-the release pass made. `Faults/ReleaseKeepsOwed.lean` refutes it with a release pass that leaves the withdrawn task
-owed without an owe.
+it emits no run-end effect, and the release, join and return passes after it add an owed task only together with an
+owe effect of this step for it (`AddsOwes`); the last pass, the merges' finishes, owes no task and moots owed starts as
+no longer wanted only. The clause (`SettleRunEndOwes`, `settle_run_end_owes`): after a `Settle`, a task owed for a run
+the run-end pass ended is one an owe effect of this step opened after that run's end, at an entry the release pass
+made. `Faults/ReleaseKeepsOwed.lean` refutes it with a release pass that leaves the withdrawn task owed without an owe.
 -/
 
 namespace Workflow
@@ -604,11 +604,47 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
       · exact AddsOwes.rejoinAttester hp
       · exact hp
 
+/-- The finish of a merge (`finishMerge`) moots the starts owed at the task's place as no longer wanted, no run end,
+emits the quiet `finish_merge`, and owes nothing. -/
+theorem AddsOwes.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKey} (h : AddsOwes a x) :
+    AddsOwes a (finishMerge x ti merge) := by
+  ok_unfold [Workflow.finishMerge]
+  repeat' adds_step
+
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the `read_branch` it asks, or the finish of
+the merge from the stepping with `movedAt` the step's time; none a run-end effect or an owe. -/
+theorem AddsOwes.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : AddsOwes a x) :
+    AddsOwes a (settleMergeFinish x ti linked) := by
+  by_cases hm : mergeFinishes x.s (x.s.tasks.getD ti default) = true
+  · cases hg : (mergeTrigger x.s (x.s.tasks.getD ti default) linked).2
+    · rw [C5Reach.settleMergeFinish_of_not x ti linked fun _ => hg]
+      exact h
+    · cases hb : (x.s.tasks.getD ti default).branchClear
+      · rw [C5Reach.settleMergeFinish_of_read x ti linked hm hg hb]
+        exact AddsOwes.emit (not_runEnd (Or.inl (by show EffectReadBranch ≠ EffectMoot; decide))
+          (Or.inl (by show EffectReadBranch ≠ EffectEndStep; decide))) h
+      · rw [C5Reach.settleMergeFinish_of_finish x ti linked hm hg hb]
+        exact AddsOwes.finishMerge (AddsOwes.mk h rfl rfl)
+  · rw [C5Reach.settleMergeFinish_of_not x ti linked fun h' => absurd h' hm]
+    exact h
+
+/-- The last pass of a `Settle`, the merges' finishes (`settleMergeFinishes`), emits no run-end effect and owes no
+task. -/
+theorem AddsOwes.settleMergeFinishes {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleMergeFinishes x) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (AddsOwes a) h fun ti b hb => ?_
+  show AddsOwes a (Workflow.settleMergeFinish b ti default)
+  exact AddsOwes.settleMergeFinish hb
+
 /-! ## The clause -/
 
 /-- C5 at a run's end, over a whole `Settle` (`doc.go`, "A Settle at time t"): after a `Settle`, a task owed for a run
 the step ended (a `stopped` `end_step` of the task's task, role and an entry above 0, at index `i`) is one an owe effect
-of this step opened after that end, at an entry the release pass or the return pass made. -/
+of this step opened after that end, at an entry the release pass or the return pass made (the last pass, the merges'
+finishes, owes none). -/
 def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle →
     ∀ (i : Nat) (g : Effect), (stepFn s e).2[i]? = some g → g.kind = EffectEndStep → g.step.result = ResultStopped →
@@ -620,7 +656,7 @@ theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : ste
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+release, join, return and merge-finish passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
@@ -629,8 +665,9 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
-  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
+  have hF := AddsOwes.settleMergeFinishes
+    (AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))))
+  generalize settleMergeFinishes (returnLacking (joinCarried (releaseHeldRetro mid))) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
   obtain ⟨l2, e2, n2, o2⟩ := hF
@@ -673,6 +710,8 @@ theorem settle_run_end_coverage :
 #guard_msgs in #print axioms AddsOwes.releaseHeldRetro
 /-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.joinCarried
+/-- info: 'Workflow.AddsOwes.settleMergeFinishes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AddsOwes.settleMergeFinishes
 /-- info: 'Workflow.settle_run_end_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_run_end_owes
 /-- info: 'Workflow.settle_run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/

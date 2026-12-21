@@ -106,12 +106,14 @@ theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
-    {closeHeld linkedClosed : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
+    {closeHeld linkedClosed linkedMerged : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
+    {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {effects : List Effect} {at' : Core.Time} (h : Ph x) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed, entries,
+      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed,
+      linkedMerged, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
   h
 
@@ -141,12 +143,14 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
-    {closeHeld linkedClosed : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
+    {closeHeld linkedClosed linkedMerged : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
+    {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {effects : List Effect} {at' : Core.Time} (h : Ph x) (ha : Good a) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed, entries,
+      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed,
+      linkedMerged, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
   good_put h ha
 
@@ -157,12 +161,14 @@ theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
-    {closeHeld linkedClosed : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
+    {closeHeld linkedClosed linkedMerged : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
+    {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
     {effects : List Effect} {at' : Core.Time} (h : PassReadHead s0) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed, entries,
+      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed,
+      linkedMerged, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
   h
 
@@ -910,6 +916,15 @@ theorem Ph.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : 
   ok_unfold [Workflow.finishMerge]
   repeat' ph_step
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet read of the task's branch, or the
+finish of its merge from the stepping with `movedAt` the step's time; none writes the evidence. -/
+theorem Ph.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Ph st) :
+    Ph (settleMergeFinish st ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact ph_emit h
+  · exact Ph.finishMerge (show Ph { st with s.movedAt := st.«at» } from h)
+
 theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Ph st) :
     Ph (enterReady st t step claim mb c reason n fromAgent failed) := by
@@ -1160,7 +1175,7 @@ theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`. -/
+/-- The settle's return pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`. -/
 theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -1173,6 +1188,11 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
     · split
       · exact Ph.rejoinAttester hy
       · exact hy
+
+/-- The settle's last pass, the merge's finish at each task in turn (`settleMergeFinishes`). -/
+theorem Ph.settleMergeFinishes {st : Stepping} (h : Ph st) : Ph (settleMergeFinishes st) := by
+  ok_unfold [Workflow.settleMergeFinishes, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' ph_step
 
 /-! ## Every event keeps the rule -/
 
@@ -1221,7 +1241,8 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
+  Ph.settleMergeFinishes
+    (Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h))))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=

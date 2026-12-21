@@ -4,14 +4,14 @@ import Cores.Workflow.ProgressStated
 # ProgressUnreadWaits: row 5 (a passed task with no run) as a plant of the whole step, refuted by one fact
 
 INFRA-6532 R12, row 5 of the model-coverage report, its first plant (the draft's section 5): before LEGION's decision of
-2026-12-17 06:33Z the settle's last pass returned only a task whose own head's read lacks an input (`lackingPass`,
+2026-12-17 06:33Z the settle's return pass returned only a task whose own head's read lacks an input (`lackingPass`,
 `UnreadRules.lean:178-187`, used by `Faults/UnreadWaits.lean:42`). A passed task with no run at its place in the current
 generation, as a re-admission that carries the plan leaves it, is never read (`queueAttestationRead` names the read by
 that run's entry), so it was neither done nor returned: it waited forever.
 
-The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
+The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's return pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
+called only in `settle`, `Step.lean`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
 with its case `lackingCase`, `UnreadRules.lean:166-187`, since `UnreadRules` imports `Proofs`).
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known): `a` done at
@@ -38,7 +38,7 @@ def lackingCase (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
-/-- The settle's last pass before LEGION's decision of 2026-12-17 06:33Z (`UnreadRules.lean:178-187`): the returns of
+/-- The settle's return pass before LEGION's decision of 2026-12-17 06:33Z (`UnreadRules.lean:178-187`): the returns of
 `lackingCase`, and no rejoin. -/
 def lackingPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -51,13 +51,13 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean`) with its return pass `pass`; its last pass, the merges' finishes, as the copy's. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := settleMergeFinishes (pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -71,12 +71,12 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 
-/-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
+/-- Over the copy's return pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
 theorem stepPass_copy : stepPass returnLacking = step := by
   funext s e
   rfl
 
-/-- The planted step: the copy's step with the settle's last pass `returnLacking` replaced by `lackingPass`. -/
+/-- The planted step: the copy's step with the settle's return pass `returnLacking` replaced by `lackingPass`. -/
 def stepWith : State → Event → State × List Effect := stepPass lackingPass
 
 /-! ## Reading `Inv` -/

@@ -324,6 +324,7 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 	}
 	start.CloseHeld = agents.IntN(6) == 0
 	start = pullDraws(start, rand.New(rand.NewPCG(seed, 6539)))
+	start = branchDraws(start, rand.New(rand.NewPCG(seed, 6548)))
 	g.s = start
 	var events []workflow.Event
 	for most, idle, drawn := 24+g.r.IntN(41), 0, 0; drawn < most && idle < 8; drawn++ {
@@ -354,7 +355,8 @@ type seedRun struct {
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
 // the settle's, the hand-off's, the held completion's, the merged gate's and rule 2's at a merge, each
 // on a stream of its own, and the tasks of each of the first six starts given their own pull requests
-// and on-main facts (pullDraws) on a stream of its own too.
+// and on-main facts (pullDraws) and their branches' reads and the issue's linked merges (branchDraws),
+// each on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -369,6 +371,7 @@ func seedRuns(seed uint64) []seedRun {
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
+		runs[i].start = branchDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6548+uint64(i))))
 	}
 	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"merge pull", mergePullStart, mergePullEvents})
 }
@@ -377,9 +380,14 @@ func seedRuns(seed uint64) []seedRun {
 // stands at its merge, the only step of its line, and its merger's run is open in this generation, open
 // in an earlier one, or not open at all; m waits at its merge's gate by chance. The events are m's own
 // pull requests, or by chance another's: #45 or #60 opening, merged into another issue's branch, merged
-// onto main, or closed.
+// onto main, or closed. On a second stream, so the first stream's draws stay as they were, m's branch
+// reads clear one time in two, the issue links #5 merged to main as its own one time in three
+// (LinkedMerged), and a settle ends the events one time in two: the merge's finish with nothing of its
+// own to merge (settleMergeFinish) at a linked merge and at a settle, or the read of the branch it
+// waits for.
 func generateMergePull(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6546))
+	b := rand.New(rand.NewPCG(seed, 6547))
 	s := mergePullAt()
 	switch r.IntN(4) {
 	case 0:
@@ -389,6 +397,10 @@ func generateMergePull(seed uint64) (workflow.State, []workflow.Event) {
 	}
 	if r.IntN(4) == 0 {
 		s.Tasks[0].Wait = workflow.WaitAttestation
+	}
+	s.Tasks[0].BranchClear = b.IntN(2) == 0
+	if b.IntN(3) == 0 {
+		s.Linked, s.LinkedMerged = []workflow.PullRequest{linkedPull(workflow.PullRequestMerged)}, true
 	}
 	at := core.Time(300)
 	var events []workflow.Event
@@ -405,6 +417,9 @@ func generateMergePull(seed uint64) (workflow.State, []workflow.Event) {
 		}
 		events = append(events, workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "m", PullRequest: pr, Own: r.IntN(5) != 0}))
 		at += core.Time(1 + r.IntN(50))
+	}
+	if b.IntN(2) == 0 {
+		events = append(events, workflow.NewSettle(at))
 	}
 	return s, events
 }
@@ -831,6 +846,22 @@ func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 			t.PullRepo, t.PullNumber = []string{genRepo, "o/r"}[r.IntN(2)], []int64{7, 42}[r.IntN(2)]
 		}
 		t.PassedHeadOnMain = r.IntN(4) == 0
+	}
+	return s
+}
+
+// branchDraws gives each task of s, one in two, the last read of its branch clear at the branch's last
+// head (BranchClear, the loader's BranchReadHead equal to BranchHead), and the issue, one time in four,
+// #5 linked and merged to main as its own (LinkedMerged), drawn on r, a stream of its own, so the
+// seed's other draws stay as they were.
+func branchDraws(s workflow.State, r *rand.Rand) workflow.State {
+	s.Tasks = slices.Clone(s.Tasks)
+	for i := range s.Tasks {
+		s.Tasks[i].BranchClear = r.IntN(2) == 0
+	}
+	if r.IntN(4) == 0 {
+		s.Linked = append(slices.Clone(s.Linked), linkedPull(workflow.PullRequestMerged))
+		s.LinkedMerged = true
 	}
 	return s
 }
@@ -2255,7 +2286,7 @@ var stepRules = []string{
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
-	"effect run_pull_request",
+	"effect run_pull_request", "effect finish_merge", "effect read_branch",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
@@ -2304,6 +2335,7 @@ var stepRules = []string{
 	"settle before a relaunch keeps the owed start of the run it starts again",
 	"settle before a relaunch at another role withdraws the run's owed start",
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+	"settle finishes a merge with nothing of its own to merge", "settle asks the read of the branch a merge's finish waits for",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2410,6 +2442,14 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		for _, f := range effects {
 			if t, ok := genTask(before.Tasks, f.Step.Task); ok && f.Kind == workflow.EffectTakeMerge && workflow.WaitsAtMergeGate(t) {
 				seen["the merged gate takes the merge"] = true
+			}
+			if e.Kind == workflow.EventSettle {
+				switch f.Kind {
+				case workflow.EffectFinishMerge:
+					seen["settle finishes a merge with nothing of its own to merge"] = true
+				case workflow.EffectReadBranch:
+					seen["settle asks the read of the branch a merge's finish waits for"] = true
+				}
 			}
 		}
 		// agentAvailable's re-entry checks: a ready waiter's agent frees while a child of the issue is
@@ -4275,6 +4315,62 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// INFRA-6532 B1, the copy's Faults/MergeFinishRead: the same report on a branch with no clear read at its last
+			// head asks the read of the branch (read_branch, naming m's merge) and finishes nothing. A Go that finishes on
+			// the report alone finishes m with work its base may lack.
+			name:   "merger_report_unread_branch_asks_read",
+			start:  mergeNothingWith(func(s *workflow.State) { s.Tasks[0].BranchClear = false }),
+			events: []workflow.Event{workflow.NewReport(200, mergeNothingReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantMergeUnfinished(t, states, effects)
+				wantBranchRead(t, effects[0])
+			},
+		},
+		{
+			// The copy's Faults/MergeFinishSettle: m's merger's report was taken while a link held the close; the boot's
+			// take of the links, or the removal of the last link that held it, clears CloseHeld, and the settle that
+			// fact raises finishes the merge, named by no pull request. A Go that finishes only at the report leaves m
+			// at its merge with nothing owed.
+			name: "settle_finishes_taken_report_once_hold_clears",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Rows = []workflow.Row{mergeNothingRow()}
+			}),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check:  wantMergeFinished(workflow.PullRequestKey{}),
+		},
+		{
+			// Its control: while the link still holds the close, the settle finishes nothing.
+			name: "settle_keeps_taken_report_while_held",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Rows, s.CloseHeld = []workflow.Row{mergeNothingRow()}, true
+			}),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check:  wantMergeUnfinished,
+		},
+		{
+			// A linked pull request merged to main as the issue's (LinkedMerged) finishes the merge at a settle, with no
+			// report of the merger, named by no pull request.
+			name: "settle_finishes_on_linked_merge",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Linked, s.LinkedMerged = []workflow.PullRequest{linkedPull(workflow.PullRequestMerged)}, true
+			}),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check:  wantMergeFinished(workflow.PullRequestKey{}),
+		},
+		{
+			// The same on a branch with no clear read: the settle asks the read of the branch and finishes nothing.
+			name: "settle_asks_read_on_linked_merge",
+			start: mergeNothingWith(func(s *workflow.State) {
+				s.Linked, s.LinkedMerged = []workflow.PullRequest{linkedPull(workflow.PullRequestMerged)}, true
+				s.Tasks[0].BranchClear = false
+			}),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantMergeUnfinished(t, states, effects)
+				wantBranchRead(t, effects[0])
+			},
+		},
+		{
 			// The controls, MergeFinishStalls.controls: a link holds the close, or the one linked pull request closed
 			// unmerged: the merger's report is taken and m stays running at its merge.
 			name:   "merger_report_close_held_stays",
@@ -4410,13 +4506,14 @@ func mergePull(state string, intoBase bool, n int64) workflow.PullRequestEvent {
 }
 
 // mergeNothing is the copy's Progress.Stalls.mergeOwed: m stands at its merge, the only step of its line, in
-// generation 3, with no pull request of its own and none linked; its merger's run of entry 1 is open, its row
-// not written.
+// generation 3, with no pull request of its own and none linked, the last read of its branch clear at its last
+// head; its merger's run of entry 1 is open, its row not written.
 func mergeNothing() workflow.State {
 	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}
 	return workflow.State{Generation: 3, Owner: "L-1/architect", RunningAgentsKnown: true, LastEffect: 2,
 		PullRequest: workflow.PullRequest{Head: "hp"},
-		Tasks:       []workflow.Task{{ID: "m", Line: []workflow.LineStep{merge}, At: 1, State: workflow.TaskRunning}},
+		Tasks: []workflow.Task{{ID: "m", Line: []workflow.LineStep{merge}, At: 1, State: workflow.TaskRunning,
+			BranchClear: true}},
 		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1, Given: true,
 			Phase: workflow.Merging}},
 		OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1}},
@@ -4463,6 +4560,33 @@ func wantMergeUnfinished(t *testing.T, states []workflow.State, effects [][]work
 	if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 1 {
 		t.Errorf("the step left m %s at %d; want m running at its merge", states[0].Tasks[0].State, states[0].Tasks[0].At)
 	}
+}
+
+// wantMergeFinished fails where the step did not leave m verifying with its merge finished at its place, named by
+// merge.
+func wantMergeFinished(merge workflow.PullRequestKey) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		finished := false
+		for _, f := range effects[0] {
+			finished = finished || f.Kind == workflow.EffectFinishMerge && f.Step.Task == "m" && f.Step.Place == 1 &&
+				f.Merge == merge
+		}
+		if states[0].Tasks[0].State != workflow.TaskVerifying || !finished {
+			t.Errorf("the step left m %s and answered %+v; want m verifying and its merge finished, named by %+v",
+				states[0].Tasks[0].State, effects[0], merge)
+		}
+	}
+}
+
+// wantBranchRead fails where effects ask no read of m's branch at its merge (read_branch, its task, place and the
+// merger's role).
+func wantBranchRead(t *testing.T, effects []workflow.Effect) {
+	for _, f := range effects {
+		if f.Kind == workflow.EffectReadBranch && f.Step.Task == "m" && f.Step.Place == 1 && f.Step.Role == workflow.Merger {
+			return
+		}
+	}
+	t.Errorf("the step answered %+v; want the read of m's branch at its merge", effects)
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only

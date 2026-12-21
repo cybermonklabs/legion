@@ -135,7 +135,7 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | settleRound row before at' c n w hp =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.settleRound hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
-  | finishMerge merge _ hp => exact KeepsPast.finishMerge (pre_past hN hp).1
+  | settleMergeFinish _ hp => exact KeepsPast.settleMergeFinish (pre_past hN hp).1
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split
@@ -206,7 +206,7 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   · rw [if_pos hown]
     split
     · exact pastOut_same hN []
-    · exact pastOut_keeps (KeepsPast.finishMerge (KeepsPast.mk (KeepsPast.refl (ref s) hN) rfl rfl))
+    · exact pastOut_keeps (KeepsPast.settleMergeFinish (KeepsPast.mk (KeepsPast.refl (ref s) hN) rfl rfl))
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
@@ -270,8 +270,8 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried
-      (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations (KeepsPast.refl _ hN))))))
+    exact pastOut_keeps (KeepsPast.settleMergeFinishes (KeepsPast.returnLacking (KeepsPast.joinCarried
+      (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations (KeepsPast.refl _ hN)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

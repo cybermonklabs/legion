@@ -228,20 +228,24 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
     merge := { repo := t.pullRepo, number := t.pullNumber } }).2
 
-/-- Go's `mergeFinishes`: `t`, at its merge, has nothing left to merge, so its merge finishes. `t` runs there with no
-wait (a task its merge's gate holds has no merger yet), holds no pull request of its own (`pullState` empty: the record
-holds no row of it; an own pull request closed unmerged is still a row, whose branch can hold work main lacks), no link
-of the issue's set holds its close (`closeHeld` false), and no pull request the issue links closed unmerged
-(`linkedClosed` false). -/
-def mergeFinishes (s : State) (t : Task) : Bool :=
-  t.state == TaskRunning && t.wait == "" && standing t == Merging && t.pullState == "" && !s.closeHeld &&
-    !s.linkedClosed
+/-- Go's `MergesWithNoPull`: `t` stands at its merge with nothing of its own to merge. `t` runs there with no wait (a
+task its merge's gate holds has no merger yet) and holds no pull request of its own (`pullState` empty: the record holds
+no row of it, whatever `pullRequest`, which can be another task's; an own pull request closed unmerged is still a row,
+whose branch can hold work main lacks). -/
+def mergesWithNoPull (t : Task) : Bool :=
+  t.state == TaskRunning && t.wait == "" && standing t == Merging && t.pullState == ""
 
-/-- Go's `finishMerge`: the merge of the task at `ti`, which has nothing left to merge (`mergeFinishes`), finishes at
-its merger's report or at the merge of `merge`, a pull request the issue links. Each start still owed to the task at
-its place is mooted, no longer wanted; the merger's completion is owed where a run of the merger given the task stands
-there and its row holds no completion; the task stands in verifying at its merge and runs no step, so its agent leaves
-the running agents, as a task done past its last place leaves them (`moveOn`; Go's
+/-- Go's `mergeFinishes`: `t`, at its merge, has nothing left to merge, so its merge finishes: `t` stands at its merge
+with nothing of its own to merge (`mergesWithNoPull`), no link of the issue's set holds its close (`closeHeld` false),
+and no pull request the issue links ended without merging as the issue's (`linkedClosed` false). -/
+def mergeFinishes (s : State) (t : Task) : Bool :=
+  mergesWithNoPull t && !s.closeHeld && !s.linkedClosed
+
+/-- Go's `finishMerge`: the merge of the task at `ti`, which has nothing left to merge (`settleMergeFinish`), finishes
+at its merger's report, at the merge of `merge`, a pull request the issue links, or at a settle. Each start still owed
+to the task at its place is mooted, no longer wanted; the merger's completion is owed where a run of the merger given
+the task stands there and its row holds no completion; the task stands in verifying at its merge and runs no step, so
+its agent leaves the running agents, as a task done past its last place leaves them (`moveOn`; Go's
 `TestTheFinishOfAMergeFreesItsMergersAgent`, red at daemon-go-20261220T195541Z-9fe051eb8ceb-f18facdcb0066e3d, green at
 daemon-go-20261220T195916Z-9fe051eb8ceb-3ff981080ced341d, Go at 9fcc6a3c); and the runner takes the merge
 (`finish_merge`), whose move tells the close-waits notice, so the core tells none. -/
@@ -257,6 +261,38 @@ def finishMerge (st : Stepping) (ti : Nat) (merge : PullRequestKey) : Stepping :
     kind := EffectFinishMerge
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role }
     merge }).2
+
+/-- Go's `mergeTrigger`: what finishes the merge of `t`, at its merge, and whether anything does: `linked`, the pull
+request the issue links whose merge to main the step applies (a pull request event's, `default` for none), which names
+the finish; else the merger's report taken, its row at `t`'s merge completed (an entry of the merge clears that row's
+completion, so a completion there is the current entry's: a report taken stands, and no later event takes it again or
+refuses it); else a pull request the issue links merged to main as the issue's (`linkedMerged`). Neither of the last
+two names a pull request: the runner's finish takes the newest merge of the run, else of the issue's set. -/
+def mergeTrigger (s : State) (t : Task) (linked : PullRequestKey) : PullRequestKey × Bool :=
+  if linked != default then (linked, true)
+  else if (stepAt t t.«at»).1.role == Merger && (rowAt s.rows t.id t.«at» Merger).completed != 0 then (default, true)
+  else (default, s.linkedMerged)
+
+/-- Go's `settleMergeFinish`: the merge of the task at `ti` finishes where it has nothing left to merge
+(`mergeFinishes`), its merge has what finishes it (`mergeTrigger`, `linked` the pull request the issue links whose
+merge the step applies, `default` for none) and a read of its branch found nothing its base lacks at the head the
+daemon last heard (`branchClear`): `movedAt` is the step's time, and the merge finishes (`finishMerge`), named by what
+finished it. Where all but that read hold, it asks the read (`read_branch`, naming the task's merge as `finish_merge`
+would) and finishes nothing: a commit on the branch that its base lacks is work no merge took, and the read's answer
+opens the task's pull request for it, or clears the branch, after which a settle finishes the merge here. The merger's
+report at the merge, the merge of a linked pull request and every settle run it, so a finish a hold or a missing read
+kept back is judged again once that hold or read changes, with no new report. -/
+def settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if !mergeFinishes st.s t then st
+  else
+    let (merge, triggered) := mergeTrigger st.s t linked
+    if !triggered then st
+    else if !t.branchClear then
+      (emit st { (default : Effect) with
+        kind := EffectReadBranch
+        step := { (default : StepRecord) with task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role } }).2
+    else finishMerge { st with s.movedAt := st.«at» } ti merge
 
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
@@ -667,14 +703,14 @@ def atMergePull (st : Stepping) (t : Task) (pr : PullRequest) : Stepping :=
 
 /-- Go's `pullRequestEvent`. A pull request that is not the task's own, merged to main (`mergedToMain`: a merge into
 another issue's branch is no merge of the issue, LEGION 2026-12-20 19:24Z), finishes the merge of a task at its merge
-that has nothing else left to merge (`mergeFinishes`); the runner raises it for a merge of a pull request the issue
-links. -/
+that has nothing else left to merge, or asks the read of its branch the finish waits for (`settleMergeFinish`, naming
+that pull request); the runner raises it for a merge of a pull request the issue links. -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
     let (ti, found) := taskIndex s.tasks p.task
-    if !found || !mergedToMain p.pullRequest || !mergeFinishes s (s.tasks.getD ti default) then
+    if !found || !mergedToMain p.pullRequest then
       return (s, [])
-    let st := finishMerge { s := { s with movedAt := «at» }, effects := [], «at» } ti
+    let st := settleMergeFinish { s, effects := [], «at» } ti
       { repo := p.pullRequest.repo, number := p.pullRequest.number }
     return (st.s, st.effects)
   let mut st : Stepping := { s, effects := [], «at» }
@@ -912,8 +948,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   else if stands == Merging then
-    if r.role == Merger && mergeFinishes st.s (st.s.tasks.getD ti default) then
-      st := finishMerge st ti default
+    if r.role == Merger then
+      st := settleMergeFinish st ti default
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -1113,7 +1149,7 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
-/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
+/-- Go's `returnsLacking`: the settle's return pass returns task `t` of `s`: the plan attests, the tree does not linger,
 `t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
 gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
 and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
@@ -1125,7 +1161,7 @@ def returnsLacking (s : State) (t : Task) : Bool :=
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
-/-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
+/-- Go's `rejoinsUnread`: the settle's return pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
 main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
 merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
@@ -1150,7 +1186,7 @@ def lackingWhy (s : State) (t u : Task) : FailedInput :=
   else
     { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, unread := true }
 
-/-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
+/-- Go's `returnLacking`, the settle's return pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
 it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
 its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
@@ -1171,10 +1207,24 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
+/-- Go's `settleMergeFinishes` (`settle.go`), the settle's last pass: where the issue is in the workflow, each task, in
+the order of the tasks, has its merge finished, or the read of its branch that finish waits for asked, as the merger's
+report and a linked merge have it (`settleMergeFinish`, naming no linked pull request). So a finish that a hold of the
+close, a linked pull request or a missing read of the branch kept back when the merger reported is judged again at the
+next fact that changed what it reads: the boot's take of the links, the removal or refusal of the last link that held
+the close, or the answer of the branch's read. -/
+def settleMergeFinishes (st : Stepping) : Stepping := Id.run do
+  if st.s.outOfWorkflow then
+    return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    st := settleMergeFinish st ti default
+  return st
+
 /-- Go's `settle` (`settle.go`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := settleMergeFinishes (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

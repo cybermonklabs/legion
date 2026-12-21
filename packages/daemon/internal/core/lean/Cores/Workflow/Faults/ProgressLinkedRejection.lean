@@ -340,8 +340,8 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   else if stands == Reviewing then
     st := round st ti row before «at» carried ended worked
   else if stands == Merging then
-    if r.role == Merger && mergeFinishes st.s (st.s.tasks.getD ti default) then
-      st := finishMerge st ti default
+    if r.role == Merger then
+      st := settleMergeFinish st ti default
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro

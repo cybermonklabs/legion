@@ -6,9 +6,9 @@ import Cores.Workflow.ProgressPassHead
 
 `attestSettled_of_rel`: where the close's result `S` keeps the invariant, records a read head with every pass in its
 evidence (`PassReadHead`, a part of `Kept`), holds none of the stalls #10082's copy leaves (`Excluded`), stands to the
-state `A` the settle's last pass read as the close leaves it (`CloseRel`: each task as `A` had it, or moved from a
+state `A` the settle's return pass read as the close leaves it (`CloseRel`: each task as `A` had it, or moved from a
 running or passed task to a state that is neither passed nor waiting for its attestation, its view kept; an attesting
-task of `S` not returned by the last pass, and not rejoined where a rejoin moves it), and stands to the settle's
+task of `S` not returned by the return pass, and not rejoined where a rejoin moves it), and stands to the settle's
 stepping `Z` as `FixRel` says (each task as `Z` had it or moved, the evidence and the attesting tasks' rows kept, and
 one more pass of the settle changes no task of `Z`: the negation of the SHARED stall `SettleUnfixed`), every open
 attesting task of `S` has its read due or waits for a task as `AttestSettled` asks.
@@ -29,7 +29,7 @@ The proof reads each open attesting task `t`:
   finished and `t` waits for an input of its own that has not passed (`WaitsFor.throughFinished`), or is finished with
   every input passed: the stall `FinishedAttesterUncovered`; so the attestation is complete on `Z` (`covered_back`,
   `reach_back`).
-* passed: the last pass did not return or rejoin it, so the read of its own head stands for the inputs it needs now
+* passed: the return pass did not return or rejoin it, so the read of its own head stands for the inputs it needs now
   (`readStands`, or its read is due on `S`), its pull request did not move after the pass (else `PullMovedAfterPass`),
   and, where it implements, the read lacks no input. Then each finish condition holds on `Z`, or is a stall
   (`TesterMissingAttestationHead`, `MergeMissingAttestationHead`), and the settle's next pass would make it done.
@@ -37,7 +37,7 @@ The proof reads each open attesting task `t`:
   not passed, its review's approval is not at its pull request's head (`ApprovalNotAtHead`), or the settle's next pass
   would rejoin it or move it on.
 * waiting at the merge's gate: another open task is a gate edge; else, on main its gate is open; off main, its read is
-  due, or the last pass returns or rejoins it, or its gate is open on `Z`, which the settle's next pass would read
+  due, or the return pass returns or rejoins it, or its gate is open on `Z`, which the settle's next pass would read
   (`fix_rule`).
 -/
 
@@ -47,15 +47,16 @@ namespace Close
 
 /-! ## What the close leaves of a task -/
 
-/-- What the close leaves of a task after its settle's last pass read it: the task as it was, or, where it ran or
+/-- What the close leaves of a task after its settle's return pass read it: the task as it was, or, where it ran or
 passed, the task of the same view moved to a state that is neither passed nor waiting for its attestation (returned,
-rejoined, released from its wait for its agent), or verifying where it merges (its merge taken). -/
+rejoined, released from its wait for its agent), or verifying where it merges (its merge taken, or finished by the
+settle's last pass, `settleMergeFinishes`). -/
 def CloseMoved (x y : Task) : Prop :=
   y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed) ∧
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨ y.state = TaskAwaitingChildren ∨
       (y.state = TaskVerifying ∧ merges y = true)))
 
-/-- The close's result `S` read against the state `A` its settle's last pass read. -/
+/-- The close's result `S` read against the state `A` its settle's return pass read. -/
 structure CloseRel (A S : State) : Prop where
   length : S.tasks.length = A.tasks.length
   moved : ∀ j, CloseMoved (A.tasks.getD j default) (S.tasks.getD j default)
@@ -391,9 +392,9 @@ theorem line_pos_of_attesting {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.
 
 /-- The close's result `S` read against the stepping `Z` the settle of the attestations leaves, where one more pass of
 the settle changes no task of `Z` (`fix`, the negation of `SettleUnfixed`): each task as `Z` had it or moved
-(`CloseMoved`: the carried joins, the last pass's returns and rejoins, the engine's acts and the release), the
-evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow kept, and the rows of
-each attesting task of `S` kept. -/
+(`CloseMoved`: the carried joins, the return pass's returns and rejoins, the last pass's finishes of merges, the
+engine's acts and the release), the evidence, the plan's attests, the tree's lingers and whether the issue is out of
+the workflow kept, and the rows of each attesting task of `S` kept. -/
 structure FixRel (Z : Stepping) (S : State) : Prop where
   length : S.tasks.length = Z.s.tasks.length
   moved : ∀ j, CloseMoved (Z.s.tasks.getD j default) (S.tasks.getD j default)
@@ -758,9 +759,9 @@ theorem at_ne_zero_of_passed {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.t
 
 /-! ## The attesting tasks the close leaves -/
 
-/-- **What the close leaves of the attesting tasks**, read against the state its settle's last pass read (`CloseRel`)
-and against the settle's stepping (`FixRel`), where one more pass of the settle leaves no finish, no rejoin and no move
-but at a shut gate (`fix_rule`), outside the stalls #10082's copy leaves (`Excluded`). -/
+/-- **What the close leaves of the attesting tasks**, read against the state its settle's return pass read
+(`CloseRel`) and against the settle's stepping (`FixRel`), where one more pass of the settle leaves no finish, no
+rejoin and no move but at a shut gate (`fix_rule`), outside the stalls #10082's copy leaves (`Excluded`). -/
 theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
     (hR : CloseRel A S) (hF : FixRel Z S) : AttestSettled S := by
   have hN := nodup_of_inv hI
@@ -878,7 +879,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     obtain ⟨u, hu, rfl⟩ := hFound id hid
     rw [taskOf_mem hN hu]
     exact ⟨rfl, hIn u hu hid⟩
-  -- the join, its currency and the attestation heads read as on the last pass's input
+  -- the join, its currency and the attestation heads read as on the return pass's input
   have hTk : ∀ id ∈ t.needs ++ implementationInputs S.tasks t, taskOf A.tasks id = taskOf S.tasks id := by
     intro id hid
     obtain ⟨u, hu, rfl⟩ := hFound id hid
@@ -904,7 +905,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         (input_not_merges hI ht hu (List.mem_append_left _ hid))
   have hCAHZ : containsAttestationHeads Z.s t = containsAttestationHeads S t :=
     (containsAttestationHeads_agree hVZ hF.evidence t).symm
-  -- the inputs a read of its own head compares read alike on the last pass's input and on the settle's stepping
+  -- the inputs a read of its own head compares read alike on the return pass's input and on the settle's stepping
   have hRI : readInputs A t = readInputs S t :=
     readInputs_congr hJoin (neededAttestationHeads_agree hV hR.evidence t).symm
   have hRS : readStands A t = readStands S t := readStands_congr hRI
@@ -913,7 +914,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have hPCZ : passedHeadCurrent Z.s t = passedHeadCurrent S t := by
     unfold passedHeadCurrent
     rw [readStands_congr hRIZ]
-  -- the task, as the last pass read it
+  -- the task, as the return pass read it
   obtain ⟨k, hk, hkt⟩ := List.getElem_of_mem ht
   have hSk : S.tasks.getD k default = t := by simp [List.getD_eq_getElem?_getD, hk, hkt]
   have haS : Attesting (S.tasks.getD k default) := hSk ▸ ha
@@ -1060,7 +1061,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       · exact noReach v hv hatv y hyS hyi hcv
     · rfl
   -- where the read of its own head stands, its pull request did not move after its pass: else the stall
-  -- `PullMovedAfterPass`, since the copy's last pass returns or rejoins it only where the read lacks an input or none
+  -- `PullMovedAfterPass`, since the copy's return pass returns or rejoins it only where the read lacks an input or none
   -- can be asked
   have hPHC : onMain t = false →
       (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) →
@@ -1077,7 +1078,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h2.2⟩
     · rfl
   -- the read of its own head stands for the inputs it needs now, where it passed at a commit or waits at the merge's
-  -- gate off main: else its read is due, or no read can be asked and the last pass returns it (it implements) or
+  -- gate off main: else its read is due, or no read can be asked and the return pass returns it (it implements) or
   -- rejoins it
   have hRSt : onMain t = false →
       (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) →

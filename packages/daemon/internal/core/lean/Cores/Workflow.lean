@@ -185,6 +185,8 @@ import Cores.Workflow.Faults.OnMainWaitingPasses
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
 import Cores.Workflow.Faults.MergeFinishStalls
+import Cores.Workflow.Faults.MergeFinishSettle
+import Cores.Workflow.Faults.MergeFinishRead
 import Cores.Workflow.Faults.EmptyPassJoin
 
 /-!

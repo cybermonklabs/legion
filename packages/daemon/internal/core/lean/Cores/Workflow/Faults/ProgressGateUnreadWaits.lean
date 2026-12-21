@@ -4,14 +4,14 @@ import Cores.Workflow.ProgressStated
 # ProgressGateUnreadWaits: row 5 (a task at its merge's gate with no run) as a plant of the whole step
 
 INFRA-6532 R12, row 5 of the model-coverage report, its second plant (the draft's section 5): before LEGION's decision
-of 2026-12-17 08:05Z the settle's last pass returned only a passed task it cannot read (`passedUnreadPass`,
+of 2026-12-17 08:05Z the settle's return pass returned only a passed task it cannot read (`passedUnreadPass`,
 `Faults/GateUnreadWaits.lean:26-41`). A task that merges, waiting for attestation at its merge's gate, its own work not
 on main, with no run in the current generation, keeps the gate shut (no read of its head stands), its read is never
 asked (`queueAttestationRead` finds no run), and the pass does not return it: it waited at the gate forever.
 
-The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
+The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's return pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass passedUnreadPass`.
+called only in `settle`, `Step.lean`), and the plant `stepWith` is `stepPass passedUnreadPass`.
 
 The fact, on `Witnesses/UnreadReturn.lean`'s `gateNoRun` before its re-admission (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,
@@ -38,7 +38,7 @@ def passedUnreadReturns (s : State) (t : Task) : Bool :=
     (readLacksInput s t && (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) ||
       implements t && unreadable s t && t.state == TaskPassed)
 
-/-- The settle's last pass at 06:33Z (`Faults/GateUnreadWaits.lean:32-41`): the returns of `passedUnreadReturns`, and
+/-- The settle's return pass at 06:33Z (`Faults/GateUnreadWaits.lean:32-41`): the returns of `passedUnreadReturns`, and
 no rejoin. -/
 def passedUnreadPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -51,13 +51,13 @@ def passedUnreadPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean`) with its return pass `pass`; its last pass, the merges' finishes, as the copy's. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := settleMergeFinishes (pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -71,12 +71,12 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 
-/-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
+/-- Over the copy's return pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
 theorem stepPass_copy : stepPass returnLacking = step := by
   funext s e
   rfl
 
-/-- The planted step: the copy's step with the settle's last pass `returnLacking` replaced by `passedUnreadPass`. -/
+/-- The planted step: the copy's step with the settle's return pass `returnLacking` replaced by `passedUnreadPass`. -/
 def stepWith : State → Event → State × List Effect := stepPass passedUnreadPass
 
 /-! ## Reading `Inv` -/

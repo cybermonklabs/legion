@@ -259,8 +259,10 @@ def ran (id role claim : String) (place entry : Int64) : Run :=
 SHARED): the merge's finish -/
 
 /-- Task `m` of an issue in generation 3 stands idle at its merge, the only step of its line, and has no pull request
-of its own (`pullState` empty); the run of its merger is open at place 1 in the generation. -/
-def mergeTask : Task := { (default : Task) with id := "m", line := [mergeStep], «at» := 1, state := TaskRunning }
+of its own (`pullState` empty); the last read of its branch found nothing its base lacks at the branch's last head
+(`branchClear`); the run of its merger is open at place 1 in the generation. -/
+def mergeTask : Task :=
+  { (default : Task) with id := "m", line := [mergeStep], «at» := 1, state := TaskRunning, branchClear := true }
 
 def mergerOpenRun : OpenRun :=
   { (default : OpenRun) with generation := 3, task := "m", place := 1, role := Merger, claim := "m", entry := 1 }
@@ -287,10 +289,10 @@ def mergeAtRest : State := factOf step mergeOwed mergeFact 300 [] []
 /-- **The merge with nothing to merge finishes** (the classification's row "Merger report with no pull request",
 ClassifyB's test `TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove` at
 `origin/infra-6532/classify-merge-closed-pull` e7e63fbe). From `mergeOwed`, where `m`'s report is owed (M3) and `m`
-holds no pull request of its own, no link holds the close and none closed unmerged, the merger's report meets the
-fact's contract; `report` takes it and finishes the merge (`finishMerge`): `m` stands verifying, and no task stands in
-`MergeAtClosedPull`. The report taken with nothing finishing, the stall this configuration was before the finish, is
-`Faults.MergeFinishStalls.today_stalls`. -/
+holds no pull request of its own, its branch read clear, no link holds the close and none closed unmerged, the
+merger's report meets the fact's contract; `report` takes it and finishes the merge (`settleMergeFinish`, the merger's
+report taken: `finishMerge`): `m` stands verifying, and no task stands in `MergeAtClosedPull`. The report taken with
+nothing finishing, the stall this configuration was before the finish, is `Faults.MergeFinishStalls.today_stalls`. -/
 theorem mergeAtClosedPull_finished :
     FactActs step 300 [] [] mergeOwed [] mergeFact ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
       (mergeAtRest.tasks.getD 0 default).state = TaskVerifying ∧ Close.NoMergeAtClosedPull mergeAtRest := by

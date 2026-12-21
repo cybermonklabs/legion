@@ -29,7 +29,7 @@ of one entry (`entryRun`, `latestRunAt`, `lastRunOfRole`). That names the loader
   role, and `entryRun_later`: a run of a positive entry there makes the current run one of a positive entry, whatever
   the contract.
 - `latestRunAt_ran` and `unreadable_of_run`: any run at a task's place, of entry 0 or above, is a run the read of its
-  head can name (`latestRunAt`), so the task is never `unreadable` and the settle's last pass does not return it for
+  head can name (`latestRunAt`), so the task is never `unreadable` and the settle's return pass does not return it for
   want of a run (LEGION's decision of 06:33Z reads "no run in the current generation"). The read names entry 0, which
   the engine's read accepts: `daemon/outbox_task_attestations.go` fences it to the place's latest run
   (`record.PlanTask.ReadsRun`, `run.Entry.Entry == entry`).
@@ -163,7 +163,7 @@ theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
   exact topOf_isSome weak_entry runs
 
 /-- A task whose place holds a run of the generation, of entry 0 or above, is not `unreadable`: the read of its head
-names that run (`queueAttestationRead`), and the settle's last pass does not return the task for want of a run. -/
+names that run (`queueAttestationRead`), and the settle's return pass does not return the task for want of a run. -/
 theorem unreadable_of_run {s : State} {t : Task} {r : Run} (hr : r ∈ s.runs) (ht : r.task = t.id)
     (hp : r.place = t.«at») : unreadable s t = false := by
   have hran : (latestRunAt s.runs t.id t.«at»).2 = true := by

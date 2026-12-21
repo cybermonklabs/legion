@@ -247,6 +247,12 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  /-- Go's `BranchClear`: the last read of the task's branch found it holding nothing its base lacks, at the last head
+  the daemon heard for that branch (the loader's `record.PlanTask.BranchReadHead`, not empty and equal to `BranchHead`).
+  A task with no pull request of its own finishes its merge only then (`settleMergeFinish`): a commit on its branch that
+  its base lacks is work no merge took. Each writer of a commit to the branch moves `BranchHead`, so a read before it
+  lapses. -/
+  branchClear : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -431,6 +437,11 @@ structure State where
   the event task's own, ended without merging as the issue's: closed without merging, or merged into another issue's
   branch (`mergedIntoIssueBase`). A merge with nothing of its own to merge then does not finish (`mergeFinishes`). -/
   linkedClosed : Bool
+  /-- Go's `LinkedMerged`: a pull request the issue links, its link not refused, whose row is the issue's, other than
+  the event task's own, merged to main as the issue's (merged, not into another issue's branch: the engine's
+  `LinkedMerged`). With `closeHeld` and `linkedClosed` false, every pull request the issue links then merged as the
+  issue's merge, which finishes the merge of a task with nothing of its own to merge (`mergeTrigger`). -/
+  linkedMerged : Bool := false
   entries : List RoleEntry
   agentWaiters : List AgentWaiter := []
   runningAgentsKnown : Bool := false
@@ -597,9 +608,15 @@ def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 /-- Go's `EffectFinishMerge`: the runner takes the merge of the task `step` names, which has nothing left to merge
-(`mergeFinishes`), at its merger's report (`merge` empty) or at the merge of `merge`, a pull request the issue
-links. -/
+(`settleMergeFinish`), at its merger's report or a settle (`merge` empty) or at the merge of `merge`, a pull request
+the issue links. -/
 def EffectFinishMerge : EffectKind := "finish_merge"
+/-- Go's `EffectReadBranch`: the runner reads whether the branch of the task `step` names (its task, place and role, as
+`finish_merge` names them) holds a commit its base lacks (the outbox's `task_branch_read`): the task's merge has what
+finishes it, but its branch has no clear read at the head the daemon last heard (`branchClear` false,
+`settleMergeFinish`). The read's answer clears the branch or opens the task's pull request, and the settle it raises
+judges the finish again. -/
+def EffectReadBranch : EffectKind := "read_branch"
 /-- Go's `EffectRunPullRequest`: the open run `step` names takes the work of the pull request `merge` names, the
 task's own pull request that opened while that run works its merge (rule 2, INFRA-6532). -/
 def EffectRunPullRequest : EffectKind := "run_pull_request"

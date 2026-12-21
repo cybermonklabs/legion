@@ -20,7 +20,7 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
 
 - `unread_returns` (06:33Z) and `gate_unread_returns` (08:05Z): over every stepping whose tasks keep the rows'
   contract, a task in `UnreadCase` (passed) or `UnreadGateCase` (waiting for attestation at its merge's gate) is
-  returned by the settle's last pass to its last implementation step, its count of returns raised, entered there with
+  returned by the settle's return pass to its last implementation step, its count of returns raised, entered there with
   its start owed or held (`ReturnsIn`): it is never left waiting.
 - `attester_unread_rejoins` (08:05Z): over every such stepping, a task in `UnreadAttesterCase` (passed, implementing
   nothing, its first attesting place on its line) is rejoined: back at its first attesting place, running, waiting for
@@ -173,7 +173,7 @@ def unreadCase (s : State) (t : Task) : Bool :=
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     implements t && unreadable s t
 
-/-- The settle's last pass before the decisions: the copy's `returnLacking` at 953bf344, whose case is `lackingCase`,
+/-- The settle's return pass before the decisions: the copy's `returnLacking` at 953bf344, whose case is `lackingCase`,
 with no rejoin. -/
 def lackingPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -218,7 +218,7 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     simp only [hrest]
 
 /-- From every stepping no task of which is in a decided case, neither returned as one the settle cannot read nor
-rejoined, the settle's last pass is the pass before the decisions: the same state and the same effects. -/
+rejoined, the settle's return pass is the pass before the decisions: the same state and the same effects. -/
 theorem returnLacking_frame (st : Stepping)
     (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ rejoinsUnread st.s t = false) :
     returnLacking st = lackingPass st := by
@@ -237,7 +237,7 @@ theorem returnLacking_frame (st : Stepping)
 /-! ## A task whose own pull request merged to main -/
 
 /-- A passed task no read of whose own current head stands and whose own pull request merged to main, whether it
-implements or not: the settle's last pass neither returns nor rejoins it, the finish does not make it done where it
+implements or not: the settle's return pass neither returns nor rejoins it, the finish does not make it done where it
 passed at a commit (one that passed at no commit has no head of its own to read), and it holds no task, as it counts as
 done for every task that needs it and for the merge's gate (`inputDone`): it stands as on main (LEGION's decision of
 2026-12-16 22:42Z), whether or not a run of it stands in the current generation. -/

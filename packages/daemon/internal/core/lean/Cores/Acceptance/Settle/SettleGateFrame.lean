@@ -16,7 +16,7 @@ once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 done, so the gate is shut) with a read of `m`'s own head `h` standing, a core-owned held start of `o` (episode 3) and
 the allocator at 3. The copy's settle of the attestations changes nothing there (`base_facts`). The read of `h` stands
 because a task that waits at the merge's gate whose read is due and can never be asked, no run of it standing, is
-returned by the settle's last pass (LEGION's decision of 2026-12-17 08:05Z), and this module reads a shut gate the
+returned by the settle's return pass (LEGION's decision of 2026-12-17 08:05Z), and this module reads a shut gate the
 later passes keep. Each planted output below changes one field the held move does not write, and the statements
 reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejected`
 through `settle_passes`', by `Acceptance.Settle.Common`'s `SettleMovesFor` and `SettlePassesFor`, which
@@ -202,10 +202,12 @@ theorem planted_moves_rejected :
   · obtain ⟨h1, h2⟩ := key _ h; exact (chain_rejects h1 h2).2.2.2.2.2.2.2 rfl
 
 /-- The later passes of the copy's `Settle`, run on a planted first pass's output at `gateBase`. -/
-def later (out : Stepping) : Stepping := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+def later (out : Stepping) : Stepping :=
+  settleMergeFinishes (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none))))
 
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
-left, so the `Settle` keeps each planted field, which no held move writes. -/
+left (no task has nothing left to merge, as each waits), so the `Settle` keeps each planted field, which no held move
+writes. -/
 theorem planted_passes_rejected :
     ¬ SettlePassesFor (settleWith (patched gateBase heldOut)) ∧
     ¬ SettlePassesFor (settleWith (patched gateBase doneOut)) ∧
@@ -221,11 +223,14 @@ theorem planted_passes_rejected :
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
-    obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
     rw [settleWith_patched_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
-    rw [hD0] at hS
+    rw [hD0] at hE
+    have hnm : ∀ t ∈ D.s.tasks, mergesWithNoPull t = false := by rw [h8, h2]; decide +kernel
+    have hE0 : E = D := mergesFinished_none hE fun t ht => mergeFinishes_noPull (hnm t ht)
+    rw [hE0] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
     have he : (later out).effects = D.effects := congrArg Prod.snd hS
     exact ⟨A, h1, h2, by rw [hs, h3], by rw [hs, h4], by rw [hs, h5], by rw [hs, h6], by rw [hs, h7], by rw [hs, h8],

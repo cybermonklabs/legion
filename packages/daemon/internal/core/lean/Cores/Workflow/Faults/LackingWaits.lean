@@ -5,8 +5,8 @@ import Cores.Workflow.LackingRules
 
 Before LEGION's decision of 2026-12-16 22:36Z the settle had no return pass: a passed task whose own head's read lacks
 an input was not made done (its read lacks the input) and not returned, and the read of the same head cannot change, so
-it waited forever. `waitsPass` is that settle's last pass: none (the identity). On #9982's state with `c`'s pull request
-open (`lackingCase`: `c` passed at `head-c`, the read of `head-c` lacking `a`), it leaves `c` passed.
+it waited forever. `waitsPass` is that settle's return pass: none (the identity). On #9982's state with `c`'s pull
+request open (`lackingCase`: `c` passed at `head-c`, the read of `head-c` lacking `a`), it leaves `c` passed.
 
 `refutes` reads `ReturnsLacking`; `control`: the copy's pass returns `c` to its implementation step, running, its count
 of returns raised; the plant leaves `c` passed, neither done nor returned.
@@ -16,7 +16,7 @@ namespace Workflow.Faults.LackingWaits
 
 open Workflow Workflow.LackingRules Workflow.Rows Workflow.Witnesses.OwnHeadRead
 
-/-- The settle with no return pass: its last pass changes nothing. -/
+/-- The settle with no return pass: that pass changes nothing. -/
 def waitsPass (st : Stepping) : Stepping := st
 
 /-- #9982's state with `c`'s pull request open, the read of `head-c` lacking `a`. -/

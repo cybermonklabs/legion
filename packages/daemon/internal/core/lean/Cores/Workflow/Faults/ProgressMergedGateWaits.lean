@@ -6,7 +6,7 @@ import Cores.Workflow.ProgressStated
 INFRA-6532 R12, row 4 of the model-coverage report (the draft's section 5): before LEGION's decision of 2026-12-17
 04:13Z a task that merges, waiting for attestation at the merge's gate, whose own pull request merged to main and whose
 own head's read lacks an input, waited at the gate forever: the gate needed its own coverage, which a read that lacks an
-input never gives, and the settle's last pass does not return a task whose work is on main
+input never gives, and the settle's return pass does not return a task whose work is on main
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
 The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:892-900`) is called only by
@@ -31,7 +31,7 @@ engine's guard takes (`ReadAnswerOK`), written in place of `m`'s joined inputs w
 compared (`answeredTask`, `Fact.lean:213-215`): the read stands and lacks `a`; then its close.
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
-  the fact leaves `m` open with no next move (`stuck`): the planted gate stays shut, the settle's last pass does not
+  the fact leaves `m` open with no next move (`stuck`): the planted gate stays shut, the settle's return pass does not
   return `m` (its work is on main), its read is answered, and every other task is done.
 - `control`: the copy's `step` on the same fact lets `m` through the gate, which #10082 opens on a task on main once
   every other task is done (`Attest.lean:896-900`): `m` is verifying at its merge, finished, and every open task of the
@@ -183,14 +183,14 @@ def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
-/-- `pullRequestEvent` (`Step.lean:550-594`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
     let (ti, found) := taskIndex s.tasks p.task
-    if !found || !mergedToMain p.pullRequest || !mergeFinishes s (s.tasks.getD ti default) then
+    if !found || !mergedToMain p.pullRequest then
       return (s, [])
-    let st := finishMerge { s := { s with movedAt := «at» }, effects := [], «at» } ti
+    let st := settleMergeFinish { s, effects := [], «at» } ti
       { repo := p.pullRequest.repo, number := p.pullRequest.number }
     return (st.s, st.effects)
   let mut st : Stepping := { s, effects := [], «at» }
@@ -383,8 +383,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   else if stands == Reviewing then
     st := settleRoundGate gate st ti row before «at» carried ended worked
   else if stands == Merging then
-    if r.role == Merger && mergeFinishes st.s (st.s.tasks.getD ti default) then
-      st := finishMerge st ti default
+    if r.role == Merger then
+      st := settleMergeFinish st ti default
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -399,10 +399,11 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1013-1016`) over the gate `gate`. -/
+/-- `settle` (`Step.lean`) over the gate `gate`. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
+  let st := settleMergeFinishes
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none))))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over the gate `gate`. -/

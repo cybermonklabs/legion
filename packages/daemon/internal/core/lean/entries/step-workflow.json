@@ -141,6 +141,8 @@
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
       "Cores.Workflow.Faults.MergeFinishStalls",
+      "Cores.Workflow.Faults.MergeFinishSettle",
+      "Cores.Workflow.Faults.MergeFinishRead",
       "Cores.Workflow.Faults.EmptyPassJoin"
     ],
     "archive": "Cores.Workflow.Link"
@@ -379,6 +381,11 @@
       "test": "TestLean_Ok_joinCarried"
     },
     {
+      "name": "Workflow.Ok.settleMergeFinishes",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_settleMergeFinishes"
+    },
+    {
       "name": "Workflow.await_agent_coverage",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_await_agent_coverage"
@@ -432,6 +439,21 @@
       "name": "Workflow.settle_passes_coverage",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_settle_passes_coverage"
+    },
+    {
+      "name": "Workflow.settle_passes_merge_coverage",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_settle_passes_merge_coverage"
+    },
+    {
+      "name": "Workflow.SettlePasses.mergesFinished_settleMergeFinishes",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_mergesFinished_settleMergeFinishes"
+    },
+    {
+      "name": "Workflow.SettlePasses.mergesFinished_unique",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_mergesFinished_unique"
     },
     {
       "name": "Workflow.Faults.SettleStartOpens.refutes",
@@ -502,6 +524,11 @@
       "name": "Workflow.AddsOwes.joinCarried",
       "module": "Cores.Workflow.C5Settle",
       "test": "TestLean_AddsOwes_joinCarried"
+    },
+    {
+      "name": "Workflow.AddsOwes.settleMergeFinishes",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_AddsOwes_settleMergeFinishes"
     },
     {
       "name": "Workflow.Faults.ReleaseKeepsOwed.refutes",
@@ -882,6 +909,11 @@
       "name": "Workflow.KeepsDone.settleAttestations",
       "module": "Cores.Workflow.DoneOnlyWalk",
       "test": "TestLean_DoneOnlyWalk_KeepsDone_settleAttestations"
+    },
+    {
+      "name": "Workflow.KeepsDone.settleMergeFinishes",
+      "module": "Cores.Workflow.DoneOnlyWalk",
+      "test": "TestLean_DoneOnlyWalk_KeepsDone_settleMergeFinishes"
     },
     {
       "name": "Workflow.done_only_through_attestation",
@@ -2607,6 +2639,11 @@
       "name": "Workflow.SettleDetermined.settled_determines",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_settled_determines"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settle_fixed",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settle_fixed"
     },
     {
       "name": "Workflow.SettleDetermined.settled_is_the_copy",
@@ -5454,6 +5491,11 @@
       "test": "TestLean_settleStart_keeps"
     },
     {
+      "name": "Workflow.StartAgentSettle.settleMergeFinishes_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_StartAgentSettle_settleMergeFinishes_keeps"
+    },
+    {
       "name": "Workflow.delivered_keeps",
       "module": "Cores.Workflow.StartAgentRelease",
       "test": "TestLean_delivered_keeps"
@@ -6634,6 +6676,11 @@
       "test": "TestLean_Progress_Close_returnLacking_keeps"
     },
     {
+      "name": "Workflow.Progress.Close.settleMergeFinishes_keeps",
+      "module": "Cores.Workflow.ProgressCloseAvail",
+      "test": "TestLean_Progress_Close_settleMergeFinishes_keeps"
+    },
+    {
       "name": "Workflow.Progress.Close.Cx.closeCx_static",
       "module": "Cores.Workflow.ProgressCloseCx",
       "test": "TestLean_Progress_Close_Cx_closeCx_static"
@@ -7192,6 +7239,31 @@
       "name": "Workflow.ProgressEntry.returnWork_keeps",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_returnWork_keeps"
+    },
+    {
+      "name": "Workflow.ProgressEntry.grows_finishMerge",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_grows_finishMerge"
+    },
+    {
+      "name": "Workflow.ProgressEntry.grows_settleMergeFinish",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_grows_settleMergeFinish"
+    },
+    {
+      "name": "Workflow.ProgressEntry.grows_settleMergeFinishes",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_grows_settleMergeFinishes"
+    },
+    {
+      "name": "Workflow.ProgressEntry.settleMergeFinish_keeps",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_settleMergeFinish_keeps"
+    },
+    {
+      "name": "Workflow.ProgressEntry.settleMergeFinishes_keeps",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_settleMergeFinishes_keeps"
     },
     {
       "name": "Workflow.ProgressEvents.eventKeeps_delivered",
@@ -8107,6 +8179,41 @@
       "name": "Workflow.Faults.MergeFinishStalls.closed_fires",
       "module": "Cores.Workflow.Faults.MergeFinishStalls",
       "test": "TestLean_Faults_MergeFinishStalls_closed_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishSettle.held_report_taken",
+      "module": "Cores.Workflow.Faults.MergeFinishSettle",
+      "test": "TestLean_Faults_MergeFinishSettle_held_report_taken"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishSettle.plant_stalls",
+      "module": "Cores.Workflow.Faults.MergeFinishSettle",
+      "test": "TestLean_Faults_MergeFinishSettle_plant_stalls"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishSettle.copy_finishes",
+      "module": "Cores.Workflow.Faults.MergeFinishSettle",
+      "test": "TestLean_Faults_MergeFinishSettle_copy_finishes"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishRead.case_holds",
+      "module": "Cores.Workflow.Faults.MergeFinishRead",
+      "test": "TestLean_Faults_MergeFinishRead_case_holds"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishRead.plant_finishes",
+      "module": "Cores.Workflow.Faults.MergeFinishRead",
+      "test": "TestLean_Faults_MergeFinishRead_plant_finishes"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishRead.copy_reads",
+      "module": "Cores.Workflow.Faults.MergeFinishRead",
+      "test": "TestLean_Faults_MergeFinishRead_copy_reads"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishRead.cleared_settle_finishes",
+      "module": "Cores.Workflow.Faults.MergeFinishRead",
+      "test": "TestLean_Faults_MergeFinishRead_cleared_settle_finishes"
     },
     {
       "name": "Workflow.Faults.EmptyPassJoin.copy_joinReady",
@@ -10428,6 +10535,26 @@
       "test": "TestLean_Faults_MergeFinishStalls_closed_refuted",
       "valid": "Workflow.Faults.MergeFinishStalls.none_linked_on_main",
       "valid_test": "TestLean_Faults_MergeFinishStalls_none_linked_on_main"
+    },
+    {
+      "id": "merge-finish-settle",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeFinishSettle",
+      "refutes": "Workflow.settle_passes",
+      "witness": "Workflow.Faults.MergeFinishSettle.refutes",
+      "test": "TestLean_Faults_MergeFinishSettle_refutes",
+      "valid": "Workflow.Faults.MergeFinishSettle.control",
+      "valid_test": "TestLean_Faults_MergeFinishSettle_control"
+    },
+    {
+      "id": "merge-finish-read",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeFinishRead",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.MergeFinishRead.refutes",
+      "test": "TestLean_Faults_MergeFinishRead_refutes",
+      "valid": "Workflow.Faults.MergeFinishRead.control",
+      "valid_test": "TestLean_Faults_MergeFinishRead_control"
     },
     {
       "id": "empty-pass-join",

@@ -85,7 +85,7 @@ func (g *codecGen) state() workflow.State {
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
-		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(), LinkedClosed: g.flag(),
+		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(), LinkedClosed: g.flag(), LinkedMerged: g.flag(),
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
@@ -165,7 +165,8 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		BranchClear: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {

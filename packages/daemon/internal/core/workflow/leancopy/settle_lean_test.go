@@ -12,8 +12,9 @@ var c5Settle = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.endOverRuns_pass", "Workflow.settle_start_only_ends", "Workflow.settle_start_leaves_nothing_owed",
 	"Workflow.await_agent_opens_one_start", "Workflow.await_agent_held_changes_nothing", "Workflow.good_awaitAgent",
 	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns", "Workflow.Ok.releaseHeldRetro",
-	"Workflow.Ok.joinCarried", "Workflow.await_agent_coverage", "Workflow.await_agent_again_coverage",
-	"Workflow.run_end_coverage", "Workflow.await_agent_opens_at_most_one", "Workflow.await_agent_free_coverage")
+	"Workflow.Ok.joinCarried", "Workflow.Ok.settleMergeFinishes", "Workflow.await_agent_coverage",
+	"Workflow.await_agent_again_coverage", "Workflow.run_end_coverage", "Workflow.await_agent_opens_at_most_one",
+	"Workflow.await_agent_free_coverage")
 
 func TestLean_endOverRuns_pass(t *testing.T) { c5Settle.Check(t, "Workflow.endOverRuns_pass") }
 func TestLean_settle_start_only_ends(t *testing.T) {
@@ -34,6 +35,9 @@ func TestLean_good_settleStart(t *testing.T)     { c5Settle.Check(t, "Workflow.g
 func TestLean_Ok_endOverRuns(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.endOverRuns") }
 func TestLean_Ok_releaseHeldRetro(t *testing.T)  { c5Settle.Check(t, "Workflow.Ok.releaseHeldRetro") }
 func TestLean_Ok_joinCarried(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.joinCarried") }
+func TestLean_Ok_settleMergeFinishes(t *testing.T) {
+	c5Settle.Check(t, "Workflow.Ok.settleMergeFinishes")
+}
 func TestLean_await_agent_coverage(t *testing.T) { c5Settle.Check(t, "Workflow.await_agent_coverage") }
 func TestLean_await_agent_again_coverage(t *testing.T) {
 	c5Settle.Check(t, "Workflow.await_agent_again_coverage")
@@ -209,11 +213,21 @@ func TestLean_SettleRules_runOver_iff(t *testing.T) {
 }
 
 var settlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
-	"Workflow.settle_passes", "Workflow.settle_passes_coverage")
+	"Workflow.settle_passes", "Workflow.settle_passes_coverage", "Workflow.settle_passes_merge_coverage",
+	"Workflow.SettlePasses.mergesFinished_settleMergeFinishes", "Workflow.SettlePasses.mergesFinished_unique")
 
 func TestLean_settle_passes(t *testing.T) { settlePasses.Check(t, "Workflow.settle_passes") }
 func TestLean_settle_passes_coverage(t *testing.T) {
 	settlePasses.Check(t, "Workflow.settle_passes_coverage")
+}
+func TestLean_settle_passes_merge_coverage(t *testing.T) {
+	settlePasses.Check(t, "Workflow.settle_passes_merge_coverage")
+}
+func TestLean_SettlePasses_mergesFinished_settleMergeFinishes(t *testing.T) {
+	settlePasses.Check(t, "Workflow.SettlePasses.mergesFinished_settleMergeFinishes")
+}
+func TestLean_SettlePasses_mergesFinished_unique(t *testing.T) {
+	settlePasses.Check(t, "Workflow.SettlePasses.mergesFinished_unique")
 }
 
 var settleStartOpens = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleStartOpens",
@@ -269,7 +283,7 @@ func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
 
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
 	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
-	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried")
+	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried", "Workflow.AddsOwes.settleMergeFinishes")
 
 func TestLean_settle_run_end_owes(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.settle_run_end_owes")
@@ -285,6 +299,9 @@ func TestLean_AddsOwes_releaseHeldRetro(t *testing.T) {
 }
 func TestLean_AddsOwes_joinCarried(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.joinCarried")
+}
+func TestLean_AddsOwes_settleMergeFinishes(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.settleMergeFinishes")
 }
 
 var releaseKeepsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReleaseKeepsOwed",
@@ -532,7 +549,8 @@ func TestLean_settleRound_keeps(t *testing.T) {
 }
 
 var saStartAgentSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentSettle",
-	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps")
+	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps",
+	"Workflow.StartAgentSettle.settleMergeFinishes_keeps")
 
 func TestLean_settleAttestations_keeps(t *testing.T) {
 	saStartAgentSettle.Check(t, "Workflow.settleAttestations_keeps")
@@ -544,6 +562,10 @@ func TestLean_settle_keeps(t *testing.T) {
 
 func TestLean_settleStart_keeps(t *testing.T) {
 	saStartAgentSettle.Check(t, "Workflow.settleStart_keeps")
+}
+
+func TestLean_StartAgentSettle_settleMergeFinishes_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.StartAgentSettle.settleMergeFinishes_keeps")
 }
 
 var saStartAgentRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentRelease",

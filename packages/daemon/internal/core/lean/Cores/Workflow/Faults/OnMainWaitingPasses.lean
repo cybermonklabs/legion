@@ -11,8 +11,8 @@ requested changes or its join is stale, takes such a task also where its own wor
 
 `waitState pull` (ProgressProof's heads case): `m` tests `a` and failed it before it ever passed (its passed head ""),
 so it waits for its attestation, its join holding `a` at head-a; its own pull request is in `pull`. `a` implements and
-passed again at head-a1, and no read of that head and no run of `a` stands in this generation, so the settle's last pass
-returns it (`unreadable`, `returnLacking`).
+passed again at head-a1, and no read of that head and no run of `a` stands in this generation, so the settle's return
+pass returns it (`unreadable`, `returnLacking`).
 
 The plant, `guardSettle`: the copy's settle of the attestations with today's guard on the waiting rejoin (the copy at
 `origin/infra-6532/acceptance-modules-build` a74a3422, `Step.lean:496`); `guardStep` is the whole `Settle` with it.

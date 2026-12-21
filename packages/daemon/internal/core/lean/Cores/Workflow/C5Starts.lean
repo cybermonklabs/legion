@@ -718,6 +718,26 @@ theorem KeepsStarts.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequest
   ok_unfold [Workflow.finishMerge]
   repeat' keeps_step
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
+the merge from the stepping with `movedAt` the step's time. -/
+theorem KeepsStarts.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsStarts a x) :
+    KeepsStarts a (settleMergeFinish x ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact KeepsStarts.emit h
+  · exact KeepsStarts.finishMerge (KeepsStarts.mk h rfl rfl rfl)
+
+/-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
+theorem KeepsStarts.settleMergeFinishes {a x : Stepping} (h : KeepsStarts a x) :
+    KeepsStarts a (settleMergeFinishes x) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (KeepsStarts a) h fun ti b hb => ?_
+  show KeepsStarts a (Workflow.settleMergeFinish b ti default)
+  exact KeepsStarts.settleMergeFinish hb
+
 theorem KeepsStarts.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsStarts a x) :
     KeepsStarts a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
@@ -913,7 +933,7 @@ theorem KeepsStarts.returnMoved {a p : Stepping} {id : String} {why : FailedInpu
   exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
     (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
 
-/-- The settle's last pass. -/
+/-- The settle's return pass. -/
 theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1030,7 +1050,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
   | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
   | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
-  | finishMerge merge _ hp => exact KeepsStarts.finishMerge (pre_keepsStarts hp)
+  | settleMergeFinish _ hp => exact KeepsStarts.settleMergeFinish (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
@@ -1080,8 +1100,7 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
   · rw [if_pos hown]
     split
     · exact keptBy_same rfl
-    · exact keptBy_of (a := { s := { s with movedAt := t }, effects := [], «at» := t })
-        (KeepsStarts.finishMerge (KeepsStarts.refl _)) rfl
+    · exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.settleMergeFinish (KeepsStarts.refl _)) rfl
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
@@ -1151,8 +1170,9 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
+    exact keptBy_of (KeepsStarts.settleMergeFinishes (KeepsStarts.returnLacking (KeepsStarts.joinCarried
+      (KeepsStarts.releaseHeldRetro (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations
+        (KeepsStarts.refl _))))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

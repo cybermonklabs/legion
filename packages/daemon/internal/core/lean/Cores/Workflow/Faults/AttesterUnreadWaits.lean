@@ -5,12 +5,12 @@ import Cores.Workflow.Witnesses.UnreadReturn
 # AttesterUnreadWaits: a passed attester the settle cannot read waits forever
 
 LEGION's decision of 2026-12-17 08:05Z: a passed task that implements nothing (an attester), with no run in the current
-generation, is rejoined through `rejoinAttester` (a new join, its own step runs again), a second action of the settle's
-last pass. Before it the pass only returned tasks (`returnsOnlyPass`): an attester has no implementation step to return
-to, its read is never asked (`queueAttestationRead` finds no run), and it is not done (no read of its own head stands),
-so the `Settle` leaves it passed forever. On `attesterCase` (`Witnesses.UnreadReturn.attesterNoRun`: `t` implements
-nothing, attests at its one place, needs `a`, passed at `head-t`, no read of `head-t`, no run of `t`) the plant leaves
-`t` passed.
+generation, is rejoined through `rejoinAttester` (a new join, its own step runs again), a second action of the
+settle's return pass. Before it the pass only returned tasks (`returnsOnlyPass`): an attester has no implementation
+step to return to, its read is never asked (`queueAttestationRead` finds no run), and it is not done (no read of its
+own head stands), so the `Settle` leaves it passed forever. On `attesterCase` (`Witnesses.UnreadReturn.attesterNoRun`:
+`t` implements nothing, attests at its one place, needs `a`, passed at `head-t`, no read of `head-t`, no run of `t`)
+the plant leaves `t` passed.
 
 `refutes` reads `RejoinsIn UnreadAttesterCase` (`attester_unread_rejoins`); `control`: `t` is in the decided case, the
 copy's pass rejoins it, and the plant leaves it as it was.
@@ -21,7 +21,7 @@ namespace Workflow.Faults.AttesterUnreadWaits
 open Workflow Workflow.UnreadRules Workflow.LackingRules Workflow.Rows Workflow.SettleAttest
   Workflow.Witnesses.UnreadReturn
 
-/-- The settle's last pass with its returns and no rejoin. -/
+/-- The settle's return pass with its returns and no rejoin. -/
 def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st

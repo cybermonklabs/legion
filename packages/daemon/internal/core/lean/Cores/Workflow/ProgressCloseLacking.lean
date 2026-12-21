@@ -9,22 +9,24 @@ import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.ProgressSettle
 
 /-!
-# The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
+# The close of a fact: its settle's return pass, and the state that pass reads (INFRA-6532)
 
 `closeFact step s at mid post` is `Settle`, the engine's acts `mid`, `AgentAvailable` at the generation the settle
 leaves, then the engine's acts `post` (`Fact.closeFact`). The settle is
-`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))` (`Step.lean:1013-1016`).
+`settleMergeFinishes (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))`
+(`Step.lean`): its return pass (`returnLacking`), then its last pass, the merges' finishes (`settleMergeFinishes`).
 This file reads:
 
-* `closeFact_eq`: the close as the last pass of the settle (`returnLacking`) of the state the passes before it leave,
-  then the acts `mid`, then `agentAvailable` at the settled state's generation, then the acts `post`;
+* `closeFact_eq`: the close as the settle's last two passes (`returnLacking`, then `settleMergeFinishes`) of the state
+  the passes before them leave, then the acts `mid`, then `agentAvailable` at the settled state's generation, then the
+  acts `post`;
 * `settleInput_contract`: the state `returnLacking` reads keeps the rows' contract (`Rows.Contract`: distinct ids, steps
   of the type implementation at step places, bounded lines), the plan's attests and the tree's lingers of the input;
 * `returnLacking_tasks`: what `returnLacking` leaves of each task: one it returns (`returnsLacking`) stands at its last
   implementation step, running, waiting for nothing or its agent, its count of returns raised, every other field kept
   (`Rows.returnInput_exact`); one it rejoins (`rejoinsUnread`) stands rejoined where its first attesting place is a
   step (`RejoinedBy`); every other task is as it was. It is `LackingRules.returnLacking_spec` with the exact form of
-  the return.
+  the return. What the last pass leaves of each task is `ProgressCloseWhole.lean`'s `settleMergeFinishes_midKeeps`.
 -/
 
 namespace Workflow
@@ -33,15 +35,16 @@ namespace Close
 
 open Workflow.SettleFrame (frame_holdRetro frame_enter)
 
-/-! ## The close, as the settle's last pass and the release of the agents -/
+/-! ## The close, as the settle's last two passes and the release of the agents -/
 
-/-- The state the settle's last pass reads: the attestations settled, the runs over ended, the held retros released,
+/-- The state the settle's return pass reads: the attestations settled, the runs over ended, the held retros released,
 the carried joins made again. -/
 def settleInput (s : State) («at» : Core.Time) : Stepping :=
   joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := «at» }) none))
 
-/-- The state the settle leaves. -/
-def settleOutput (s : State) («at» : Core.Time) : State := (returnLacking (settleInput s «at»)).s
+/-- The state the settle leaves: its return pass (`returnLacking`), then its last pass, the merges' finishes
+(`settleMergeFinishes`). -/
+def settleOutput (s : State) («at» : Core.Time) : State := (settleMergeFinishes (returnLacking (settleInput s «at»))).s
 
 theorem step_settle (s : State) («at» : Core.Time) : (step s (NewSettle «at»)).1 = settleOutput s «at» := by
   simp [step, NewSettle, settle, settleOutput, settleInput, EventSettle, EventReport, EventDelivered, EventPullRequest,
@@ -60,7 +63,7 @@ theorem closeFact_eq (s : State) («at» : Core.Time) (mid post : List Act) :
   unfold closeFact
   simp only [step_settle, step_agentAvailable]
 
-/-! ## The state the last pass reads keeps the rows' contract -/
+/-! ## The state the return pass reads keeps the rows' contract -/
 
 /-- The release of the held retros keeps every task's id. -/
 theorem releaseHeldRetro_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
@@ -143,7 +146,7 @@ theorem ok_settleFix (s : State) («at» : Core.Time) : Ok s (NewSettle «at») 
   exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
     Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
 
-/-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
+/-- The state the settle's return pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/
 theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     (settleInput s «at»).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ C5Frames.LinesFrom s (settleInput s «at»).s.tasks ∧
@@ -173,12 +176,12 @@ theorem contract_of_lines {s x : State} (hc : Rows.Contract s) (hids : x.tasks.m
     · rw [hl]; decide
     · rw [← hl]; exact hc.2.2 o ho
 
-/-- The rows' contract of the state the settle's last pass reads, from the input's. -/
+/-- The rows' contract of the state the settle's return pass reads, from the input's. -/
 theorem settleInput_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) :
     Rows.Contract (settleInput s «at»).s :=
   contract_of_lines hc (settleInput_keeps s «at» hc.1).1 (settleInput_keeps s «at» hc.1).2.1
 
-/-! ## The settle's last pass, task by task -/
+/-! ## The settle's return pass, task by task -/
 
 /-- `Rows.Contract` reads each task's id and line alone. -/
 theorem contract_congr {a b : State} (hc : Rows.Contract a) (hl : b.tasks.length = a.tasks.length)
@@ -220,14 +223,14 @@ theorem not_implements_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnrea
   · unfold rejoinsUnread at h
     simp [hi] at h
 
-/-- `Y` is `X` rejoined by the settle's last pass: where its first attesting place is on its line, back there, running,
-waiting for the join of its next attempt (`Rejoined`); else as it was. -/
+/-- `Y` is `X` rejoined by the settle's return pass: where its first attesting place is on its line, back there,
+running, waiting for the join of its next attempt (`Rejoined`); else as it was. -/
 def RejoinedBy (X Y : Task) : Prop :=
   ((stepAt X (firstAttesting X)).2 = true → Y = SettleAttest.Rejoined X) ∧
     ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
-/-- `Y` is `X` returned by the settle's last pass: at its last implementation step, running, waiting for nothing or for
-its agent, its count of returns raised; every other field kept. -/
+/-- `Y` is `X` returned by the settle's return pass: at its last implementation step, running, waiting for nothing or
+for its agent, its count of returns raised; every other field kept. -/
 def ReturnedBy (X Y : Task) : Prop :=
   ∃ w, (w = "" ∨ w = WaitAgent) ∧
     Y = { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }
@@ -317,7 +320,7 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
   intro p r
   rw [hT p r, hLr]
 
-/-- **The settle's last pass**, task by task: each task it returns stands returned (`ReturnedBy`), each it rejoins
+/-- **The settle's return pass**, task by task: each task it returns stands returned (`ReturnedBy`), each it rejoins
 stands rejoined (`RejoinedBy`), every other task is as it was; and the rows of each task it neither returns nor
 rejoins into a step stand (a rejoin clears the round of the step it enters, `clearRejoinedRound`, LEGION 2026-12-19
 11:30:16Z). -/
@@ -710,7 +713,7 @@ theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLack
       · exact ProgressEntry.Grows.refl _
 
 theorem step_settle_effects (s : State) («at» : Core.Time) :
-    (step s (NewSettle «at»)).2 = (returnLacking (settleInput s «at»)).effects := by
+    (step s (NewSettle «at»)).2 = (settleMergeFinishes (returnLacking (settleInput s «at»))).effects := by
   simp [step, NewSettle, settle, settleInput, EventSettle, EventReport, EventDelivered, EventPullRequest,
     EventAgentAvailable, EventAwaitAgent]
 
@@ -728,7 +731,8 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
     have g1 := ProgressSettle.grows_releaseHeldRetro_of ProgressEntry.grows_enter
       (endOverRuns (settleFix s «at») none)
     have g2 := ProgressSettle.joinCarried_grows (releaseHeldRetro (endOverRuns (settleFix s «at») none))
-    have g3 := returnLacking_grows (settleInput s «at»)
+    have g3 := (returnLacking_grows (settleInput s «at»)).trans
+      (ProgressEntry.grows_settleMergeFinishes (returnLacking (settleInput s «at»)))
     obtain ⟨f, hf, hle⟩ := ((hb.grows g1).grows g2).grows g3
     rw [step_settle_effects] at hid
     have := hid f hf
@@ -738,7 +742,7 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
     omega
   · exact ProgressSettle.releaseHeldRetro_inv hi
 
-/-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end and the release
+/-- **The state the settle's return pass reads, from the settle's stepping** (`settleFix`): the run end and the release
 keep every task (`release_none`), and the join of the carried joins writes only a task's `joinUnqueued` (`joinedTask`);
 the rows, the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the
 stepping's. -/

@@ -16,12 +16,10 @@ emit the copy's effects, then a moot of owed work the copy keeps beside a forged
 
 Both met all twenty-one statements of `AccWf.Transport.AllC5` at af57033c8b83. The settle statement `SettlePassesAt`
 (`SettlePasses.lean`) refuses both: at every input with distinct task ids and every event of kind `Settle`, whatever
-its other fields, its four passes fix a step function's answer as the copy's (`settle_fixed`): the attestation pass by
-`settled_determines`, the run end and the joins by their equations, and the release pass by `heldReleased_unique`,
-whose `ReleaseOne` states each release whole: a task not held at its retro left, a hold that still holds it told
-(`HoldTold`), or its place entered (`entry_unique`). `refutes_join_running` and `refutes_owe_retro` are the
-refutations; `joinsRunning_withdraws` and `owesRetro_withdraws` are their controls: the copy keeps the work the plant
-withdraws, and C5's cause holds, so the settle statement is what tells each plant from the copy.
+its other fields, its six passes fix a step function's answer as the copy's (`SettleDetermined.settle_fixed`).
+`refutes_join_running` and `refutes_owe_retro` are the refutations; `joinsRunning_withdraws` and `owesRetro_withdraws`
+are their controls: the copy keeps the work the plant withdraws, and C5's cause holds, so the settle statement is what
+tells each plant from the copy.
 `refutes_owe_retro_held` is the same owe on `heldState`, where a task is held at its retro and released, so the
 release pass's entry case is the one the refutation reads. `refutes_join_running_junk`, `refutes_owe_retro_junk` and
 `refutes_owe_retro_held_junk` are the three plants at `settleJunk = { NewSettle 300 with effect := 1 }`, a reader's
@@ -41,67 +39,6 @@ def plant (S : State) (E : Event) (X : List Owed) (extra : List Effect) : StepFn
 theorem planted (S : State) (E : Event) (X : List Owed) (extra : List Effect) :
     plant S E X extra S E = ({ (step S E).1 with owed := X }, (step S E).2 ++ extra) := by
   simp only [plant, and_self, ↓reduceIte]
-
-theorem stepping_ext {Y Z : Stepping} (h1 : Y.s = Z.s) (h2 : Y.effects = Z.effects) (h3 : Y.«at» = Z.«at») : Y = Z := by
-  cases Y; cases Z
-  simp only at h1 h2 h3
-  subst h1 h2 h3
-  rfl
-
-/-- A release states its output whole: two outputs of one task's release are one. -/
-theorem releaseOne_unique {k : Nat} {X Y1 Y2 : Stepping} (h1 : ReleaseOne k X Y1) (h2 : ReleaseOne k X Y2) :
-    Y1 = Y2 := by
-  by_cases hh : HeldAtRetro (X.s.tasks.getD k default)
-  · cases hr : (retroHoldOf X.s (X.s.tasks.getD k default)).2
-    · obtain ⟨ha1, -, he1⟩ := h1.2.2 hh hr
-      obtain ⟨ha2, -, he2⟩ := h2.2.2 hh hr
-      obtain ⟨hs, he⟩ := entry_unique he1 he2
-      exact stepping_ext hs he (ha1.trans ha2.symm)
-    · obtain ⟨ha1, hs1, he1⟩ := h1.2.1 hh hr
-      obtain ⟨ha2, hs2, he2⟩ := h2.2.1 hh hr
-      exact stepping_ext (hs1.trans hs2.symm) (he1.trans he2.symm) (ha1.trans ha2.symm)
-  · exact (h1.1 hh).trans (h2.1 hh).symm
-
-/-- The release pass fixes its output: two outputs of one stepping are one. -/
-theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : HeldReleased B C2) : C1 = C2 := by
-  by_cases hs : B.s.outOfWorkflow = true ∨ B.s.lingers = true ∨ B.s.treeWaits = true
-  · exact (h1.2.1 hs).trans (h2.2.1 hs).symm
-  · simp only [not_or, Bool.not_eq_true] at hs
-    obtain ⟨X, hx0, hxn, hX⟩ := h1.2.2 hs.1 hs.2.1 hs.2.2
-    obtain ⟨Z, hz0, hzn, hZ⟩ := h2.2.2 hs.1 hs.2.1 hs.2.2
-    have key : ∀ k, k ≤ B.s.tasks.length → X k = Z k := by
-      intro k
-      induction k with
-      | zero => intro _; rw [hx0, hz0]
-      | succ k ih =>
-        intro hk
-        have hk' := ih (by omega)
-        have hz := hZ k (by omega)
-        rw [← hk'] at hz
-        exact releaseOne_unique (hX k (by omega)) hz
-    rw [← hxn, ← hzn]
-    exact key _ (Nat.le_refl _)
-
-/-- Where the input's task ids are distinct, the settle statement fixes a step function's answer to every event of
-kind `Settle`, whatever its other fields: it is the copy's. -/
-theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event) (he : e.kind = EventSettle)
-    (hN : (s.tasks.map (·.id)).Nodup) : f s e = step s e := by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hfo⟩ := hf s e he hN
-  obtain ⟨A', B', C', D', hA', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
-  have hAA : A' = A := settled_determines hA' hA
-  subst hAA
-  have hB1 : B = _ := hB
-  have hB2 : B' = _ := hB'
-  have hBB : B' = B := hB2.trans hB1.symm
-  subst hBB
-  have hCC : C' = C := heldReleased_unique hC' hC
-  subst hCC
-  have hDD : D' = D := by
-    cases hl : C'.s.lingers
-    · exact (hD'.2 hl).trans (hD.2 hl).symm
-    · exact (hD'.1 hl).trans (hD.1 hl).symm
-  subst hDD
-  rw [hfo, hso]
 
 /-! ## A join of a task whose join is current -/
 
@@ -318,14 +255,6 @@ theorem junk_at_newSettle (s : State) (t : Core.Time) :
 
 /-- info: 'AccWf.SettleForgedCauses.planted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms planted
-/-- info: 'AccWf.SettleForgedCauses.stepping_ext' does not depend on any axioms -/
-#guard_msgs in #print axioms stepping_ext
-/-- info: 'AccWf.SettleForgedCauses.releaseOne_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms releaseOne_unique
-/-- info: 'AccWf.SettleForgedCauses.heldReleased_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms heldReleased_unique
-/-- info: 'AccWf.SettleForgedCauses.settle_fixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_fixed
 /--
 info: 'AccWf.SettleForgedCauses.joinsRunning_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

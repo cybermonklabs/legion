@@ -57,18 +57,18 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 
 /-- The plant meets `SettlePassesAt` as it stood, read at `NewSettle t`: there it is the copy. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
+    ∃ A B C D E : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ MergesFinished (returnLacking D) E ∧ plant s (NewSettle t) = (E.s, E.effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
 
-/-- `SettlePassesAt` refuses the plant at `junk`: on `startState`, which does not attest and holds no task at its retro,
-the passes leave the tester's owed task owed, and the plant owes nothing. -/
+/-- `SettlePassesAt` refuses the plant at `junk`: on `startState`, which does not attest, holds no task at its retro and
+no task at its merge, the passes leave the tester's owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hS⟩ := h startState junk rfl (by decide)
   obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
   have hA0 : A = { s := startState, effects := [], «at» := 300 } := hidle (Or.inl rfl)
   subst hA0
@@ -76,7 +76,16 @@ theorem refutes : ¬ SettlePassesAt plant := by
     decide +kernel
   obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
-  rw [returnLacking_not_attests hDa, plant_at] at hS
+  have hDt : D.s.tasks = startState.tasks.map joinedTask := by
+    have hBt : B.s.tasks = startState.tasks := by rw [hB]
+    have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hfin k hk)
+    rw [hD.2 (lingers_released hK rfl hB hC)]
+    show C.s.tasks.map joinedTask = _
+    rw [hCB, hBt]
+  have hnm : ∀ t ∈ D.s.tasks, mergesWithNoPull t = false := by rw [hDt]; decide +kernel
+  rw [returnLacking_not_attests hDa] at hE
+  have hE0 : E = D := mergesFinished_none hE fun t ht => mergeFinishes_noPull (hnm t ht)
+  rw [hE0, plant_at] at hS
   have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
   rw [hDo] at ho
   exact absurd ho (by decide +kernel)

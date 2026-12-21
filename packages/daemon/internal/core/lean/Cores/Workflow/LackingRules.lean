@@ -22,7 +22,7 @@ of the pass. On 2026-12-18 at 08:34Z (#10082): so is such a task that implements
 attestation at the merge's gate. `UnreadRules.lean` and `GateUnreadRules.lean` state those cases and that the pass is
 otherwise as before.
 
-- `returnLacking_spec`: the settle's last pass (`returnLacking`) returns each task `returnsLacking` names to its last
+- `returnLacking_spec`: the settle's return pass (`returnLacking`) returns each task `returnsLacking` names to its last
   implementation step, its count of returns raised, entered with its start owed or held; rejoins each task
   `rejoinsUnread` names (`RejoinedBy`); and leaves every other task as it was. `returnLacking_returns` is the
   statement over a pass (`ReturnsLacking`), which the copy's meets.
@@ -215,7 +215,7 @@ theorem gate_shut_on_lacking (st : Stepping) (ti : Nat) (h : (mergeAttested st t
   · exact readFound_not_lacking h'
   · exact absurd h' hph
 
-/-! ## The settle's last pass -/
+/-! ## The settle's return pass -/
 
 /-- `Contract` reads each task's id and line alone. -/
 theorem contract_congr {a b : State} (hc : Contract a) (hl : b.tasks.length = a.tasks.length)
@@ -241,7 +241,7 @@ theorem contract_congr {a b : State} (hc : Contract a) (hl : b.tasks.length = a.
     rw [hline]
     exact hN a.tasks[j] (List.getElem_mem hj')
 
-/-- Each task the settle's last pass returns implements: each of its cases reads it (`readLacksInput`, and `implements`
+/-- Each task the settle's return pass returns implements: each of its cases reads it (`readLacksInput`, and `implements`
 beside `unreadable`). -/
 theorem implements_of_returnsLacking {s : State} {t : Task} (h : returnsLacking s t = true) : implements t = true := by
   cases hi : implements t
@@ -252,7 +252,7 @@ theorem implements_of_returnsLacking {s : State} {t : Task} (h : returnsLacking 
     simp [hl, hi] at h
   · rfl
 
-/-- Each task the settle's last pass rejoins implements nothing. -/
+/-- Each task the settle's return pass rejoins implements nothing. -/
 theorem not_implements_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnread s t = true) :
     implements t = false := by
   cases hi : implements t
@@ -260,12 +260,12 @@ theorem not_implements_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnrea
   · unfold rejoinsUnread at h
     simp [hi] at h
 
-/-- `Y` is `X` returned by the settle's last pass: at its last implementation step, its count of returns raised, on
+/-- `Y` is `X` returned by the settle's return pass: at its last implementation step, its count of returns raised, on
 its line (`Returned`), entered there with its passed head (`InputEntered`), its start owed or held. -/
 def ReturnedBy (st out : Stepping) (X Y : Task) : Prop :=
   Returned X Y ∧ Rows.starts X.id st < Rows.starts X.id out ∧ InputEntered X Y
 
-/-- `Y` is `X` rejoined by the settle's last pass (`rejoinAttester`, LEGION's decision of 2026-12-17 08:05Z): where its
+/-- `Y` is `X` rejoined by the settle's return pass (`rejoinAttester`, LEGION's decision of 2026-12-17 08:05Z): where its
 first attesting place is on its line, back there, running, waiting for the join of its next attempt, its Pass and
 JoinAttempt raised (`Rejoined`); else as it was. -/
 def RejoinedBy (X Y : Task) : Prop :=
@@ -290,7 +290,7 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
   · rw [rejoin_noop x n (Bool.eq_false_iff.mpr hok)]
     exact ⟨rfl, fun _ _ => rfl, ⟨fun h => absurd h hok, fun _ => rfl⟩, fun _ => Nat.le_refl _⟩
 
-/-- What the settle's last pass leaves, for a state whose tasks keep the rows' contract: each task it returns
+/-- What the settle's return pass leaves, for a state whose tasks keep the rows' contract: each task it returns
 (`returnsLacking`: its own head's read lacks an input, or it implements and cannot be read in the current generation,
 passed or at the merge's gate) stands returned to its last implementation step, its start owed or held; each task it
 rejoins (`rejoinsUnread`: a task that implements nothing and cannot be read, passed, LEGION's decision of 2026-12-17

@@ -872,7 +872,7 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
 
 /-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
 the withdrawal of the place it leaves, the entry of the moved task, the failure written into its owe, then the search
-for its start. The settle's last pass (`returnLacking`) returns each task so. -/
+for its start. The settle's return pass (`returnLacking`) returns each task so. -/
 def returnMoved (st : Stepping) (id : String) (why : FailedInput) : Stepping :=
   let q := leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)
     (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))

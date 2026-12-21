@@ -4,9 +4,9 @@ import Cores.Workflow.Witnesses.UnreadReturn
 /-!
 # GateUnreadableWaits: a merging task that implements nothing, unreadable at its gate, waits there forever
 
-LEGION's decision of 2026-12-18 08:34Z (#10082): the settle's last pass rejoins a task that merges, implements nothing
-and waits for attestation at its merge's gate, its needs done, no read of its own head standing and no run of it at its
-place in the current generation (`GateUnreadRules.lean`). Before it, the pass rejoined only such a passed task
+LEGION's decision of 2026-12-18 08:34Z (#10082): the settle's return pass rejoins a task that merges, implements
+nothing and waits for attestation at its merge's gate, its needs done, no read of its own head standing and no run of
+it at its place in the current generation (`GateUnreadRules.lean`). Before it, the pass rejoined only such a passed task
 (`passedRejoinPass`, the copy at e35f4e35): the gate's read names the run's entry, so none is asked, the gate stays
 shut, the pass returns only a task that implements, and the `Settle` leaves the task waiting at its gate forever. On
 `gateCase` (the sheet's `unreadableGate`, `Witnesses/GateUnreadable.lean`) the plant leaves `m` waiting and changes

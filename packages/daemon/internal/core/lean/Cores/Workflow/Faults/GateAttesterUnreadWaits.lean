@@ -25,7 +25,7 @@ open Workflow Workflow.UnreadRules Workflow.LackingRules Workflow.Rows Workflow.
 def oldRejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
 
-/-- The settle's last pass with that rejoin. -/
+/-- The settle's return pass with that rejoin. -/
 def passedOnlyPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st

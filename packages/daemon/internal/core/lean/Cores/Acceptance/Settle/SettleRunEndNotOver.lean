@@ -172,19 +172,28 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
   simp only [List.nil_append] at h3
   omega
 
-/-- `settle_passes` over a step function rejects `broken`: on `s0`, which does not attest and holds no task at its
-retro, the rule's `Settle` writes one effect, `broken` three. -/
+/-- `settle_passes` over a step function rejects `broken`: on `s0`, which does not attest, holds no task at its retro
+and no task at its merge, the rule's `Settle` writes one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
+  obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hS⟩ := h.at_newSettle s0 300 (by decide)
   obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
   have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle (Or.inl rfl)
   subst hA0
   have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (SettlePasses.later_attests hK rfl hB hC hD hfin).trans rfl
+  have hDt : D.s.tasks = s0.tasks.map SettleKeeps.joinedTask := by
+    have hBt : B.s.tasks = s0.tasks := by rw [hB]
+    have hCB : C = B := SettlePasses.later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hfin k hk)
+    rw [hD.2 (SettlePasses.lingers_released hK rfl hB hC)]
+    show C.s.tasks.map SettleKeeps.joinedTask = _
+    rw [hCB, hBt]
+  have hnm : ∀ t ∈ D.s.tasks, mergesWithNoPull t = false := by rw [hDt]; decide +kernel
+  rw [Workflow.returnLacking_not_attests hDa] at hE
+  have hE0 : E = D := SettlePasses.mergesFinished_none hE fun t ht => SettlePasses.mergeFinishes_noPull (hnm t ht)
   have he : NewSettle 300 = eS := rfl
-  rw [Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
+  rw [hE0, he, broken_at (Or.inr rfl)] at hS
   have h1 : (endsB eS).2.length = 3 := by decide +kernel
   have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
   have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel

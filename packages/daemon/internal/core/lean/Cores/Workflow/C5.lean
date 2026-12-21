@@ -171,13 +171,18 @@ the wait's release owes a fresh entry). -/
 def AttestWaitCause (s : State) (e : Event) (o : Owed) : Prop :=
   MergeEntered s e o.task (o.place + 1) ∧ C5Frames.RoleNamed s o.task o.place o.role
 
-/-- The event finishes the merge of `task` at `place` (`finishMerge`): `task` stands at its merge there, and the event
-is the merger's report the step takes, of `task`, or the merge of a pull request the issue links, naming `task`. -/
+/-- The event finishes the merge of `task` at `place` (`finishMerge`, through `settleMergeFinish`): `task` stands at its
+merge there, and the event is the merger's report the step takes, of `task`, or the merge of a pull request the issue
+links, naming `task`; or the event is a `Settle`, whose last pass finishes the merge of each task at its merge with
+nothing left to merge (`settleMergeFinishes`): `task` holds no pull request of its own (no settle pass writes a task's
+own pull request) and `place` is a merging step of its line. The settle's earlier passes can move `task` into its merge
+first (a move on of the attestation settle), so its place in `s` is not read. -/
 def FinishedByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   (∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ (stepAt t place).1.phase = Merging) ∧
     (e.kind = EventReport ∧ Taken s e.report ∧ e.report.role = Merger ∧ (Case.task s e.report).id = task ∨
       e.kind = EventPullRequest ∧ e.pullRequest.own = false ∧ e.pullRequest.task = task ∧
-        e.pullRequest.pullRequest.state = PullRequestMerged)
+        e.pullRequest.pullRequest.state = PullRequestMerged) ∨
+  e.kind = EventSettle ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.pullState = "" ∧ (stepAt t place).1.phase = Merging
 
 /-- The step moves `o`'s task off `o`'s place, or finishes its merge there: the event enters that task at another place
 (`C5Frames.EnteredByEvent`), or finishes the merge of that task at `o`'s place (`FinishedByEvent`), in a state whose
@@ -652,7 +657,7 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
-    {linked : List PullRequest} {closeHeld linkedClosed : Bool} {entries : List RoleEntry}
+    {linked : List PullRequest} {closeHeld linkedClosed linkedMerged : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool}
     {at' : Core.Time}
@@ -660,7 +665,7 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed,
-      entries,
+      linkedMerged, entries,
       x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, x.effects, at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation, h.settings⟩
 
@@ -1140,7 +1145,7 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
-    {linked : List PullRequest} {closeHeld linkedClosed : Bool} {entries : List RoleEntry}
+    {linked : List PullRequest} {closeHeld linkedClosed linkedMerged : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool}
     {at' : Core.Time}
@@ -1148,7 +1153,8 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
       planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
-      linked, closeHeld, linkedClosed, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
+      linked, closeHeld, linkedClosed, linkedMerged, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents,
+      openRuns, treeWaits,
       mergeCannotLand⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
   exact ⟨a, ha, hm.issue, hm.owner, hm.applied, hm.owed, hm.tasks, hm.pull, hm.generation, hm.waiters, hm.effects,
@@ -2143,6 +2149,18 @@ theorem Ok.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : 
   rw [forgetRunningAgent_tasks]
   exact C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of its
+merge from the stepping with `movedAt` the step's time (`Ok.finishMerge`), where the event finishes it (`hfin`, read
+where the finish happens: the task has nothing left to merge). -/
+theorem Ok.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Ok s e A st)
+    (hfin : mergeFinishes st.s (st.s.tasks.getD ti default) = true → C5Frames.DistinctTasks s →
+      FinishedByEvent s e (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at») :
+    Ok s e A (settleMergeFinish st ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, hq, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact ok_emit h hq
+  · exact Ok.finishMerge (ok_update h h.lines) (hfin hm)
+
 /-- A return's leaving of its place (`leftFrom`): to another place, the withdrawal `ok_moot_left` keeps, where the
 event enters the task at another place (`hleft`); to its own place, nothing. -/
 theorem Ok.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Ok s e A st)
@@ -2683,7 +2701,7 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
 
-/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), and each task
+/-- A `Settle`'s return pass: each task it returns enters at its last implementation (`InputReturnEntry`), and each task
 it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task. -/
 theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (returnLacking st) := by
@@ -3083,13 +3101,12 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
     · split
       · exact Or.inr (Or.inr (Or.inl (returnTarget_congr h3 h2)))
       · exact Or.inr (Or.inr (Or.inr h2))
-  | @finishMerge P merge hc hp =>
-    refine Ok.finishMerge (Pre.ok hT he hp) fun hd => ?_
+  | @settleMergeFinish P hc hp =>
+    refine Ok.settleMergeFinish (Pre.ok hT he hp) fun hfin hd => ?_
     obtain ⟨-, h1, h2, h3⟩ := pre_src hT hp hd
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    have hph := C5Reach.merging_of_standing (C5Reach.mergeFinishes_facts hc.2).2.2.1
+    have hph := C5Reach.merging_of_standing (C5Reach.mergeFinishes_facts hfin).2.2.1
     obtain ⟨-, hmem, -⟩ := C5Frames.taskIndex_found (OfTask.bools hT.1.1.1).2.1
-    refine ⟨⟨Case.task s e.report, hmem, h1.symm, h2.symm, ?_⟩, Or.inl ⟨he, hT, hc.1, h1.symm⟩⟩
+    refine Or.inl ⟨⟨Case.task s e.report, hmem, h1.symm, h2.symm, ?_⟩, Or.inl ⟨he, hT, beq_iff_eq.mp hc, h1.symm⟩⟩
     have hs : stepAt (Case.task s e.report) (P.s.tasks.getD (Case.index s e.report) default).«at» =
         stepAt (P.s.tasks.getD (Case.index s e.report) default)
           (P.s.tasks.getD (Case.index s e.report) default).«at» := by
@@ -3599,8 +3616,8 @@ theorem Ok.atMergePull {t : Core.Time} (he : e.kind = EventPullRequest) (hown : 
       · exact ok_emit' (ok_emit' h (by rfl)) (by rfl)
       · exact h
 
-theorem ok_initMoved (t : Core.Time) (ho : e.pullRequest.own = false) :
-    Ok s e s.applied { s := { s with movedAt := t }, effects := [], «at» := t } :=
+theorem ok_initOther (t : Core.Time) (ho : e.pullRequest.own = false) :
+    Ok s e s.applied { s, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
@@ -3624,11 +3641,9 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
         unfold mergedToMain at hmt
         simp only [Bool.and_eq_true, beq_iff_eq] at hmt
         exact hmt.1
-      have hfin : mergeFinishes s (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true :=
-        Classical.byContradiction fun hx => hc (by rw [Bool.eq_false_iff.mpr hx]; simp)
       obtain ⟨-, hmem, hid⟩ := C5Frames.taskIndex_found hf
-      exact (Ok.finishMerge (ok_initMoved t ho) fun _ =>
-        ⟨⟨_, hmem, rfl, rfl, C5Reach.merging_of_standing (C5Reach.mergeFinishes_facts hfin).2.2.1⟩,
+      exact (Ok.settleMergeFinish (ok_initOther t ho) fun hfin _ =>
+        Or.inl ⟨⟨_, hmem, rfl, rfl, C5Reach.merging_of_standing (C5Reach.mergeFinishes_facts hfin).2.2.1⟩,
           Or.inr ⟨he, ho, hid.symm, hmg⟩⟩).good
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks e.pullRequest.task).snd &&
@@ -3940,8 +3955,31 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
+/-- A `Settle`'s last pass, the merges' finishes (`settleMergeFinishes`): each task's merge finished where it has nothing
+left to merge, a merge the `Settle` finishes (`FinishedByEvent`), its merging step the input's (`C5Frames.Linked`). -/
+theorem Ok.settleMergeFinishes {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
+    Ok s e A (settleMergeFinishes st) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (Ok s e A) h fun ti b hb => ?_
+  show Ok s e A (Workflow.settleMergeFinish b ti default)
+  refine Ok.settleMergeFinish hb fun hfin _ => Or.inr ⟨he, ?_⟩
+  have hst := C5Reach.mergeFinishes_facts hfin
+  have hph := C5Reach.merging_of_standing hst.2.2.1
+  rcases C5Frames.linked_getD hb.lines ti with ⟨hl, -⟩ | ⟨original, ho, hi, hline, hps, -⟩
+  · exact absurd (C5Reach.stands_of_standing hst.2.2.1) (by rw [stepAt_nil hl]; decide)
+  refine ⟨original, ho, hi, hps.trans hst.2.2.2.1, ?_⟩
+  have hs : stepAt original (b.s.tasks.getD ti default).«at» =
+      stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» := by
+    simp only [stepAt, hline]
+  rw [hs]
+  exact hph
+
 /-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
-made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
+made again, the tasks whose own head's read lacks an input return, and the merges with nothing left to merge finish
+(`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
@@ -3950,7 +3988,7 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
-  exact (Ok.returnLacking (Ok.joinCarried h3) he).good
+  exact (Ok.settleMergeFinishes (Ok.returnLacking (Ok.joinCarried h3) he) he).good
 
 /-! ### A run's end, on the pass -/
 
@@ -5214,6 +5252,8 @@ theorem run_end_coverage :
 #guard_msgs in #print axioms Ok.releaseHeldRetro
 /-- info: 'Workflow.Ok.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.joinCarried
+/-- info: 'Workflow.Ok.settleMergeFinishes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.settleMergeFinishes
 /-- info: 'Workflow.await_agent_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms await_agent_coverage
 /-- info: 'Workflow.await_agent_free_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/

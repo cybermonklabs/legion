@@ -277,8 +277,8 @@ def unreadableGate : State :=
 
 /-- **The control of the gate-unreadable rejoin** (a REGRESSION rule #10082 carries: `rejoinsUnread` at the gate,
 `Step.lean:974-977`). The merge task `m` implements nothing and waits at its gate; its needs are done, no read of its
-own head `hm` stands, and no run of the generation stands at its place: the settle's last pass rejoins it, so it waits
-for its join (M5). A task that passed at no commit has no head to read, and its gate opens instead
+own head `hm` stands, and no run of the generation stands at its place: the settle's return pass rejoins it, so it
+waits for its join (M5). A task that passed at no commit has no head to read, and its gate opens instead
 (`Witnesses.GateUnreadable.close_moves_on`). -/
 theorem unreadableGate_control :
     Inv unreadableGate ∧ ((closeFact step unreadableGate 300 [] []).tasks.getD 0 default).wait = WaitJoin ∧

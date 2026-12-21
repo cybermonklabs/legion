@@ -21,12 +21,14 @@ after, `CloseOK`, `Kept` of the result, the stall, and no `Progressing`), and `C
 refutes `FactKeepsProgress step`.
 
 The reading: the close is the settle of the attestations (one pass on #10082's copy, `settleFix`), the run end, the
-release of tasks held for their children, the carried joins, the settle's last pass (`returnLacking`), then the
-engine's acts before the `AgentAvailable` (`mid`: the end of the settle's apply and the hand-offs it queued), the
-release of the agents, then the engine's acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`).
-From an input that keeps the invariant the run end and the release keep every task (`release_none`), and the carried
-joins write only a task's `joinUnqueued` (`settleInput_fix`). The last pass returns, rejoins or keeps each task, and
-writes the rows of the tasks it returns alone (`returnLacking_tasks`); each act of the engine inside the close keeps
+release of tasks held for their children, the carried joins, the settle's return pass (`returnLacking`), its last pass
+(the merges' finishes, `settleMergeFinishes`), then the engine's acts before the `AgentAvailable` (`mid`: the end of
+the settle's apply and the hand-offs it queued), the release of the agents, then the engine's acts after it (`post`:
+that apply's end and its hand-offs; `closeFact_eq`). From an input that keeps the invariant the run end and the
+release keep every task (`release_none`), and the carried joins write only a task's `joinUnqueued`
+(`settleInput_fix`). The return pass returns, rejoins or keeps each task, and writes the rows of the tasks it returns
+alone (`returnLacking_tasks`); the last pass keeps each task or moves a running one with nothing left to merge, at its
+merge, to verifying, and writes no row (`settleMergeFinishes_midKeeps`); each act of the engine inside the close keeps
 each task or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
 (`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
@@ -36,9 +38,9 @@ waits for nothing or its agent (`StartMatches`), changes nothing, enters the tas
 wait for its agent; the two holds leave no state the contract on acts admits); the release keeps each task or releases
 it from its wait for its agent, and writes that task's rows alone (`agentAvailable_midKeeps`). All keep the fields the
 attestation's readers read, whether the issue is out of the workflow, and every run (`returnLacking_keeps`,
-`MidKeeps`). So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the settle's
-stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open task has a
-next move (`progressing_of_settled`).
+`MidKeeps`). So the close's result stands to the return pass's input as `CloseRel` says (`closeRel`) and to the
+settle's stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open
+task has a next move (`progressing_of_settled`).
 
 `ProgressCloseActs.lean` is the control that the acts before the `AgentAvailable` change the release: the same state and
 time give a held start released with no acts (`no_acts_release`); with Go's acts (LEGION's fix of the held start, main's
@@ -57,7 +59,7 @@ theorem SameView.trans {x y z : Task} (h1 : SameView x y) (h2 : SameView y z) : 
   exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
     b9.trans a9, b10.trans a10⟩
 
-/-- What the settle's last pass leaves of a task it read: as it was, or, where it ran or passed, of the same view
+/-- What the settle's return pass leaves of a task it read: as it was, or, where it ran or passed, of the same view
 running and not waiting for its attestation. -/
 def LastPassMoved (x y : Task) : Prop :=
   y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed) ∧ y.state = TaskRunning ∧
@@ -67,7 +69,7 @@ theorem waitAgent_ne_attestation : WaitAgent ≠ WaitAttestation := by decide
 theorem waitJoin_ne_attestation : WaitJoin ≠ WaitAttestation := by decide
 theorem empty_ne_attestation : ("" : String) ≠ WaitAttestation := by decide
 
-/-- A task the last pass returns or rejoins runs or passed: it passed, or waits at the merge's gate. -/
+/-- A task the return pass returns or rejoins runs or passed: it passed, or waits at the merge's gate. -/
 theorem state_of_lastPass {t : Task} (h : (t.state == TaskPassed ||
     t.state == TaskRunning && t.wait == WaitAttestation && merges t) = true) :
     t.state = TaskRunning ∨ t.state = TaskPassed := by
@@ -465,10 +467,73 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     · rw [hp] at hrun; exact absurd hrun passed_ne_running
     · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
-/-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks: the last pass writes the rows of the tasks it returns, the engine's acts and the release of
-the agents those of tasks that run and do not attest (`MidKeeps`, over the acts before the `AgentAvailable`, the
-release, and the acts after it). -/
+/-! ## The settle's last pass, the merges' finishes -/
+
+/-- The finish of a merge writes no row. -/
+theorem rows_finishMerge (st : Stepping) (ti : Nat) (merge : PullRequestKey) :
+    (finishMerge st ti merge).s.rows = st.s.rows := by
+  obtain ⟨b, f, he⟩ := finishMerge_eq st ti merge
+  rw [he]
+  have hM := SettleAttest.rows_mootOwed st (fun o => o.task == (st.s.tasks.getD ti default).id &&
+      o.place == (st.s.tasks.getD ti default).«at») Core.NoLongerWanted
+  generalize mootOwed st (fun o => o.task == (st.s.tasks.getD ti default).id &&
+      o.place == (st.s.tasks.getD ti default).«at») Core.NoLongerWanted = M at hM ⊢
+  show (forgetRunningAgent { M with s.mergerOwed := b } (st.s.tasks.getD ti default).id).s.rows = st.s.rows
+  rw [SettleAttest.rows_forget]
+  exact hM
+
+/-- The merge's finish at the task at `ti` writes no row: it does nothing, asks the read of the task's branch (an
+effect), or finishes the merge. -/
+theorem rows_settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) :
+    (settleMergeFinish st ti linked).s.rows = st.s.rows := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he] <;>
+    first | rfl | exact rows_finishMerge _ ti merge
+
+/-- What the merge's finish at the task at `ti` leaves of the tasks: all as they were, or that task, which had nothing
+left to merge (`mergeFinishes`), verifying. -/
+theorem settleMergeFinish_tasks (st : Stepping) (ti : Nat) (linked : PullRequestKey) :
+    (settleMergeFinish st ti linked).s.tasks = st.s.tasks ∨
+      (mergeFinishes st.s (st.s.tasks.getD ti default) = true ∧
+        (settleMergeFinish st ti linked).s.tasks =
+          putTask st.s.tasks ti { st.s.tasks.getD ti default with state := TaskVerifying }) := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  · exact Or.inl rfl
+  · exact Or.inl rfl
+  · exact Or.inr ⟨hm, C5Reach.finishMerge_tasks _ ti merge⟩
+
+/-- The merge's finish at the task at `ti` keeps what the acts inside the close keep (`MidKeeps`): a task with nothing
+left to merge runs, at its merge, so verifying it is a move `CloseMoved` admits (it merges); no row is written, and
+`Fields` holds. -/
+theorem settleMergeFinish_midKeeps (st : Stepping) (ti : Nat) (linked : PullRequestKey) :
+    MidKeeps st.s (settleMergeFinish st ti linked).s := by
+  have hF : Fields { s := st.s, effects := [], «at» := st.«at» } (settleMergeFinish st ti linked) :=
+    Fields.settleMergeFinish (Fields.refl st)
+  have hr := rows_settleMergeFinish st ti linked
+  rcases settleMergeFinish_tasks st ti linked with ht | ⟨hm, ht⟩
+  · exact midKeeps_of_fields hF (by rw [ht]) (fun j => by rw [ht]; exact Or.inl rfl) (fun _ _ p r => by rw [hr])
+  · have hf := C5Reach.mergeFinishes_facts hm
+    have hmv : CloseMoved (st.s.tasks.getD ti default) { st.s.tasks.getD ti default with state := TaskVerifying } := by
+      refine Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hf.1, Or.inr (Or.inr ⟨rfl, ?_⟩)⟩
+      have := phase_merging_merges (C5Reach.merging_of_standing hf.2.2.1)
+      unfold merges at this ⊢
+      exact this
+    obtain ⟨h1, h2⟩ := moved_set hmv
+    exact midKeeps_of_fields hF (by rw [ht]; exact h1) (fun j => by rw [ht]; exact h2 j) (fun _ _ p r => by rw [hr])
+
+/-- **What the settle's last pass keeps** (`settleMergeFinishes`), as the acts inside the close keep it (`MidKeeps`):
+the merge's finish at each task in turn (`settleMergeFinish_midKeeps`). -/
+theorem settleMergeFinishes_midKeeps (st : Stepping) : MidKeeps st.s (settleMergeFinishes st).s := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact MidKeeps.refl _
+  · refine forIn_range_inv (fun b : Stepping => MidKeeps st.s b.s) (MidKeeps.refl _) fun ti b hb => ?_
+    show MidKeeps st.s (Workflow.settleMergeFinish b ti default).s
+    exact hb.trans (settleMergeFinish_midKeeps b ti default)
+/-- **The close's result stands to the state its settle's return pass read** as `CloseRel` says, and keeps the rows of
+each of its attesting tasks: the return pass writes the rows of the tasks it returns, the last pass none, the engine's
+acts and the release of the agents those of tasks that run and do not attest (`MidKeeps`, over the last pass, the acts
+before the `AgentAvailable`, the release, and the acts after it). -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
@@ -497,16 +562,21 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hPost := mid_keeps (fun _ _ h => AvailAct.closeAct h) _ post _ [] hpost
   rw [closeFact_eq] at hS ⊢
   generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6
-  have hA6 : settleOutput s «at» = (returnLacking A5).s := by rw [← hA5]; rfl
+  have hA6 : settleOutput s «at» = (settleMergeFinishes (returnLacking A5)).s := by rw [← hA5]; rfl
   rw [hA6] at hS hMid hPost ⊢
+  -- the settle's last pass, the merges' finishes, as one more act inside the close
+  have hFin := settleMergeFinishes_midKeeps (returnLacking A5)
+  rw [hFin.generation] at hS hPost ⊢
+  generalize runActs step (settleMergeFinishes (returnLacking A5)).s mid = X at hS hMid hPost ⊢
+  replace hMid := hFin.trans hMid
+  clear hFin
   generalize (returnLacking A5).s = A6 at hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid hPost ⊢
-  generalize runActs step A6 mid = X at hS hMid hPost ⊢
   obtain ⟨-, -, -, hbeS, hreS, hocS, -, -, -, -⟩ := agentAvailable_fields X «at» A6.generation
   have hNH := hS.2.1
   have hb : X.beneath = [] := hbeS.symm.trans (hPost.beneath.symm.trans hNH.2.1)
   have hr : X.resting = [] := hreS.symm.trans (hPost.resting.symm.trans hNH.2.2.1)
   have hc : X.openChildren = [] := hocS.symm.trans (hPost.openChildren.symm.trans hNH.2.2.2.1)
-  -- what the last pass leaves of each task
+  -- what the return pass leaves of each task
   have hlp : ∀ j, LastPassMoved (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
       (Attesting (A6.tasks.getD j default) → returnsLacking A5.s (A5.s.tasks.getD j default) = false ∧
         (rejoinsUnread A5.s (A5.s.tasks.getD j default) = true →
@@ -543,7 +613,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       · rw [h]
       · exact h.1
   have hNX : (X.tasks.map (·.id)).Nodup := by rw [hMid.ids, hids6]; exact hc5.1
-  -- the engine's acts, the release and the acts after it, as one `MidKeeps` from the last pass's result
+  -- the last pass, the engine's acts, the release and the acts after it, as one `MidKeeps` from the return pass's
+  -- result
   have hM6 := hMid.trans ((agentAvailable_midKeeps X «at» A6.generation hNX hb hr hc).trans hPost)
   generalize runActs step (agentAvailable X «at» A6.generation none).1 post = S at hS hM6 ⊢
   have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := hM6.moved
@@ -555,7 +626,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   · have he := closeMoved_attesting (hXS j) ha
     rw [he] at ha
     exact (hlp j).2 ha
-  · -- the attesting task at `j` is the last pass's input's, and only it bears its id
+  · -- the attesting task at `j` is the return pass's input's, and only it bears its id
     have hjS : j < S.tasks.length := by
       refine Classical.byContradiction fun hj => ?_
       rw [show S.tasks.getD j default = default by
@@ -719,8 +790,10 @@ theorem closeProgress_step : CloseProgressKept step := by
     sorry
   by_cases h1 : ∃ t ∈ (closeFact step s «at» mid post).tasks, MergeAtClosedPull (closeFact step s «at» mid post) t
   · -- SHARED stall: the classification-2026-12-18 row "Merger report with no pull request" (ClassifyB). The merger's
-    -- report finishes a merge with nothing to merge (`Stalls.mergeAtClosedPull_finished`); the routes that still
-    -- reach it are open, each named with what excludes it in Go: `Witnesses/MergeOwnPullRoutes.lean`. Reached by:
+    -- report, or the settle after it, finishes a merge with nothing to merge whose branch read clear
+    -- (`Stalls.mergeAtClosedPull_finished`); a taken report whose task's branch has no clear read (the settle asks it,
+    -- `read_branch`) or whose close a link holds still stands here, and the routes that reach it are open, each named
+    -- with what excludes it in Go: `Witnesses/MergeOwnPullRoutes.lean`. Reached by:
     -- `Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls`
     sorry
   by_cases h2 : ∃ t ∈ (closeFact step s «at» mid post).tasks, ReviewRoundOpen (closeFact step s «at» mid post) t

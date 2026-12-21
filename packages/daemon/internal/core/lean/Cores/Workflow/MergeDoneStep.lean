@@ -10,10 +10,11 @@ loader's contract on tasks that merge (`DoneKept.MergeContract`) and on the link
 that merges verifying or done only where its work is on main (`DoneKept.MergingDoneOnMain`). Each event's output is a
 stepping the walk (`MergeDoneWalk.lean`) reaches from the input (`MainOut`). A taken report reaches its move through
 `RReach`, which keeps the branch it takes and that the report's task stands at a step of its line that is no merge, or
-finishes a merge with nothing left to merge (`finishMerge`), as the merge of a linked pull request does. The settle of
-the attestations moves only a task that waits for its attestation, which no task does at a merge.
-`run_merging_done_on_main` is 7a(2) at each step of every run: a step keeps both contracts on tasks
-(`step_keeps_mergeContract`).
+judges the finish of a merge with nothing left to merge (`settleMergeFinish`), as the merge of a linked pull request
+and the settle's last pass (`settleMergeFinishes`) do: the walk keeps from the input the task's own pull request state
+and the links' facts the finish reads. The settle of the attestations moves only a task that waits for its
+attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at each step of every run: a step keeps
+both contracts on tasks (`step_keeps_mergeContract`).
 -/
 
 namespace Workflow
@@ -37,8 +38,13 @@ theorem joinedOf_wait (u : Task) (r : Report) :
 
 theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kept : List Attestation}
     (h : KeepsMain a x) : KeepsMain a (keepAttestations x ti r kept) := by
+  have hl : (MergedNeverBack.keepEvidence x kept).s.closeHeld = x.s.closeHeld ∧
+      (MergedNeverBack.keepEvidence x kept).s.linkedClosed = x.s.linkedClosed := by
+    unfold MergedNeverBack.keepEvidence
+    exact forIn_inv (fun y : Stepping => y.s.closeHeld = x.s.closeHeld ∧ y.s.linkedClosed = x.s.linkedClosed)
+      ⟨rfl, rfl⟩ fun _ _ b hb => hb
   have hK : KeepsMain a (MergedNeverBack.keepEvidence x kept) :=
-    KeepsMain.mk h (MergedNeverBack.keepEvidence_tasks x kept)
+    KeepsMain.same h (MergedNeverBack.keepEvidence_tasks x kept) hl
   rw [MergedNeverBack.keepAttestations_eq]
   split
   · exact hK
@@ -226,9 +232,8 @@ inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
       RReach s t r (settleRound st (Case.index s r) row before at' c n w)
-  | finishMerge {st : Stepping} (merge : PullRequestKey) :
-      (r.role == Merger && mergeFinishes st.s (st.s.tasks.getD (Case.index s r) default)) = true → C5Reach.Pre s t r st →
-      RReach s t r (finishMerge st (Case.index s r) merge)
+  | settleMergeFinish {st : Stepping} : (r.role == Merger) = true → C5Reach.Pre s t r st →
+      RReach s t r (settleMergeFinish st (Case.index s r) default)
   | plain {st : Stepping} (f : Effect) : Quiet f → RReach s t r st → RReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : RReach s t r a → RReach s t r b →
       RReach s t r (if p then a else b)
@@ -285,7 +290,7 @@ elab "rreach_step" : tactic => do
     | some ``Workflow.moveOn, false => `(tactic| apply RReach.moveOn)
     | some ``Workflow.returnWork, false => `(tactic| apply RReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply RReach.settleRound)
-    | some ``Workflow.finishMerge, false => `(tactic| apply RReach.finishMerge)
+    | some ``Workflow.settleMergeFinish, false => `(tactic| apply RReach.settleMergeFinish)
     | _, false => `(tactic| apply RReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
@@ -448,17 +453,7 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMain.mk ih rfl
-  | finishMerge merge hcond hp =>
-    have hF := C5Reach.Pre.finishKept hp
-    simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-    obtain ⟨-, hw, -, hps, hcl, hlc⟩ := C5Reach.mergeFinishes_facts hcond.2
-    refine KeepsMain.finishMerge (pre_main hc hm hp) hw ?_ ?_ ?_
-    · show (s.tasks.getD (Case.index s r) default).pullState = ""
-      rw [← hF.pullState]; exact hps
-    · show s.closeHeld = false
-      rw [← hF.1]; exact hcl
-    · show s.linkedClosed = false
-      rw [← hF.2.1]; exact hlc
+  | settleMergeFinish _ hp => exact KeepsMain.settleMergeFinish (pre_main hc hm hp)
   | ite _ _ iha ihb =>
     split
     · exact iha
@@ -522,12 +517,8 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   · rw [if_pos hown]
     split
     · exact mainOut_same hc hm []
-    · rename_i hcnd
-      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Bool.not_eq_false] at hcnd
-      obtain ⟨-, hw, -, hps, hcl, hlc⟩ := C5Reach.mergeFinishes_facts hcnd.2
-      exact mainOut_of (t := t) (KeepsMain.finishMerge
-        (KeepsMain.mk (x := { s, effects := [], «at» := t }) (S := { s with movedAt := t }) (E := []) (t := t)
-          (KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm) rfl) hw hps hcl hlc)
+    · exact mainOut_of (t := t)
+        (KeepsMain.settleMergeFinish (KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm))
   rw [if_neg hown]
   by_cases hmg : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
@@ -598,8 +589,8 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried
-      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations (hk e.«at»))))))
+    exact mainOut_of (KeepsMain.settleMergeFinishes (KeepsMain.returnLacking (KeepsMain.joinCarried
+      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

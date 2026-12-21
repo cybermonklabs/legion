@@ -12,7 +12,7 @@ import Cores.Workflow.StartAgentSettle
   task that is already a live start with its occupant, so the owe starts nothing new (`StartAgentMove.calm_of_owe`).
 - A taken report (`C5Reach.report_takenAt`) writes its row, closes the run's owed tasks and keeps its evidence
   (`C5Reach.Pre`, which moves no task), then makes at most one move of its own task (`moveOn_keeps`,
-  `returnWork_keeps`, `settleRound_keeps`, `finishMerge_keeps`), then settles the attestations
+  `returnWork_keeps`, `settleRound_keeps`, `settleMergeFinish_keeps`), then settles the attestations
   (`settleAttestations_keeps`).
 -/
 
@@ -86,8 +86,7 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
   | settleRound row before at' c n w hp =>
     exact settleRound_keeps _ _ row before at' c n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
       (pre_keeps hp h)
-  | finishMerge merge _ hp =>
-    exact finishMerge_keeps _ _ merge (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt) (pre_keeps hp h)
+  | settleMergeFinish _ hp => exact settleMergeFinish_keeps _ _ _ (pre_keeps hp h)
   | plain f _ _ ih => exact keeps_emit f ih
   | ite _ _ iha ihb => split <;> assumption
 

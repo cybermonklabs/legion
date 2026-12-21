@@ -277,8 +277,8 @@ answer is no lone refusal. -/
 theorem refutes_a : ¬ ValidReportAdvances before := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h stale 200 staleReport
-  obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
+    -, -, -, h40⟩ := ValidReportAdvances.at h stale 200 staleReport
+  obtain ⟨-, f, hf, -⟩ := h40 (by decide +kernel)
   have hl : (before stale (NewReport 200 staleReport)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
 

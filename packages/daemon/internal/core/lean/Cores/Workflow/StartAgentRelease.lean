@@ -552,9 +552,9 @@ theorem atMergePull_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (
     · exact hB
 
 /-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, and
-the end of a hold as work on main keep it: it changes only the pull request and the time of the move, tells the owner,
-moves the task on (`moveOn`), enters it again at its place (`endHold`), moves it on as work on main
-(`applyOnMain`), or answers a task at its merge (`atMergePull_keeps`). -/
+the end of a hold as work on main keep it: it changes only the pull request, tells the owner, finishes the merge of a
+task with nothing left to merge (`settleMergeFinish_keeps`), moves the task on (`moveOn`), enters it again at its place
+(`endHold`), moves it on as work on main (`applyOnMain`), or answers a task at its merge (`atMergePull_keeps`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → AgentInv (moveOn st ti carried ended worked).s)
@@ -575,11 +575,7 @@ theorem pullRequest_keeps_of
     try simp only [↓pairMatch]
     split
     · exact h
-    · rename_i hcnd
-      have hf : (taskIndex s.tasks p.task).2 = true := Classical.byContradiction fun hx => hcnd (by simp [hx])
-      exact finishMerge_keeps { s := { s with movedAt := at_ }, effects := [], «at» := at_ } _
-        { repo := p.pullRequest.repo, number := p.pullRequest.number } (C5Frames.taskIndex_found hf).1
-        (calm_keeps (calm_of_tasks rfl rfl rfl rfl fun _ ho => ho) h)
+    · exact settleMergeFinish_keeps { s, effects := [], «at» := at_ } _ _ h
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
@@ -681,9 +677,9 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
         intro _ _ b hb
         release_pass
 
-/-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
-owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or moves it on
-as work on main (`applyOnMain_keeps`). -/
+/-- A pull request event keeps the invariant: it changes only the pull request, tells the owner, finishes the merge of
+a task with nothing left to merge (`settleMergeFinish_keeps`), moves the implementing task on (`moveOn_keeps`), enters
+it again at its place (`endHold_keeps`), or moves it on as work on main (`applyOnMain_keeps`). -/
 theorem pullRequest_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (pullRequestEvent s at_ p).1 :=
   pullRequest_keeps_of moveOn_keeps endHold_keeps applyOnMain_keeps s at_ p h

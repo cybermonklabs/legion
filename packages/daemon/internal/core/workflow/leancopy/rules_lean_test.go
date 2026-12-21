@@ -546,7 +546,8 @@ func TestLean_DoneOnly_attested_congr(t *testing.T) {
 
 var doneOnlyWalk = leanlink.NewTheorems("../../lean", "Cores.Workflow.DoneOnlyWalk",
 	"Workflow.KeepsDone.finishPass",
-	"Workflow.KeepsDone.settleAttestations")
+	"Workflow.KeepsDone.settleAttestations",
+	"Workflow.KeepsDone.settleMergeFinishes")
 
 func TestLean_DoneOnlyWalk_KeepsDone_finishPass(t *testing.T) {
 	doneOnlyWalk.Check(t, "Workflow.KeepsDone.finishPass")
@@ -554,6 +555,10 @@ func TestLean_DoneOnlyWalk_KeepsDone_finishPass(t *testing.T) {
 
 func TestLean_DoneOnlyWalk_KeepsDone_settleAttestations(t *testing.T) {
 	doneOnlyWalk.Check(t, "Workflow.KeepsDone.settleAttestations")
+}
+
+func TestLean_DoneOnlyWalk_KeepsDone_settleMergeFinishes(t *testing.T) {
+	doneOnlyWalk.Check(t, "Workflow.KeepsDone.settleMergeFinishes")
 }
 
 var doneOnlyStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.DoneOnlyStep",
@@ -1393,6 +1398,7 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.oldSettled_of",
 	"Workflow.SettleDetermined.old_moves_not_determined",
 	"Workflow.SettleDetermined.old_solo_copy",
+	"Workflow.SettleDetermined.settle_fixed",
 	"Workflow.SettleDetermined.settle_moves_determines",
 	"Workflow.SettleDetermined.settle_moves_iff",
 	"Workflow.SettleDetermined.settle_moves_is_the_copy",
@@ -1405,6 +1411,10 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 
 func TestLean_SettleDetermined_free_agentWaiters(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_agentWaiters")
+}
+
+func TestLean_SettleDetermined_settle_fixed(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settle_fixed")
 }
 
 func TestLean_SettleDetermined_free_at(t *testing.T) {
@@ -2719,6 +2729,65 @@ func TestLean_Faults_MergeFinishStalls_closed_fires(t *testing.T) {
 
 func TestLean_Faults_MergeFinishStalls_closed_refuted(t *testing.T) {
 	faultsMergeFinishStalls.Check(t, "Workflow.Faults.MergeFinishStalls.closed_refuted")
+}
+
+var faultsMergeFinishSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeFinishSettle",
+	"Workflow.Faults.MergeFinishSettle.held_report_taken",
+	"Workflow.Faults.MergeFinishSettle.plant_stalls",
+	"Workflow.Faults.MergeFinishSettle.copy_finishes",
+	"Workflow.Faults.MergeFinishSettle.refutes",
+	"Workflow.Faults.MergeFinishSettle.control")
+
+func TestLean_Faults_MergeFinishSettle_held_report_taken(t *testing.T) {
+	faultsMergeFinishSettle.Check(t, "Workflow.Faults.MergeFinishSettle.held_report_taken")
+}
+
+func TestLean_Faults_MergeFinishSettle_plant_stalls(t *testing.T) {
+	faultsMergeFinishSettle.Check(t, "Workflow.Faults.MergeFinishSettle.plant_stalls")
+}
+
+func TestLean_Faults_MergeFinishSettle_copy_finishes(t *testing.T) {
+	faultsMergeFinishSettle.Check(t, "Workflow.Faults.MergeFinishSettle.copy_finishes")
+}
+
+func TestLean_Faults_MergeFinishSettle_refutes(t *testing.T) {
+	faultsMergeFinishSettle.Check(t, "Workflow.Faults.MergeFinishSettle.refutes")
+}
+
+func TestLean_Faults_MergeFinishSettle_control(t *testing.T) {
+	faultsMergeFinishSettle.Check(t, "Workflow.Faults.MergeFinishSettle.control")
+}
+
+var faultsMergeFinishRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeFinishRead",
+	"Workflow.Faults.MergeFinishRead.case_holds",
+	"Workflow.Faults.MergeFinishRead.plant_finishes",
+	"Workflow.Faults.MergeFinishRead.copy_reads",
+	"Workflow.Faults.MergeFinishRead.refutes",
+	"Workflow.Faults.MergeFinishRead.control",
+	"Workflow.Faults.MergeFinishRead.cleared_settle_finishes")
+
+func TestLean_Faults_MergeFinishRead_case_holds(t *testing.T) {
+	faultsMergeFinishRead.Check(t, "Workflow.Faults.MergeFinishRead.case_holds")
+}
+
+func TestLean_Faults_MergeFinishRead_plant_finishes(t *testing.T) {
+	faultsMergeFinishRead.Check(t, "Workflow.Faults.MergeFinishRead.plant_finishes")
+}
+
+func TestLean_Faults_MergeFinishRead_copy_reads(t *testing.T) {
+	faultsMergeFinishRead.Check(t, "Workflow.Faults.MergeFinishRead.copy_reads")
+}
+
+func TestLean_Faults_MergeFinishRead_refutes(t *testing.T) {
+	faultsMergeFinishRead.Check(t, "Workflow.Faults.MergeFinishRead.refutes")
+}
+
+func TestLean_Faults_MergeFinishRead_control(t *testing.T) {
+	faultsMergeFinishRead.Check(t, "Workflow.Faults.MergeFinishRead.control")
+}
+
+func TestLean_Faults_MergeFinishRead_cleared_settle_finishes(t *testing.T) {
+	faultsMergeFinishRead.Check(t, "Workflow.Faults.MergeFinishRead.cleared_settle_finishes")
 }
 
 var faultsEmptyPassJoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EmptyPassJoin",

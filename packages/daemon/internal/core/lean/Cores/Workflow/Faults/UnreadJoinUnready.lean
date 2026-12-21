@@ -23,7 +23,7 @@ open Workflow Workflow.Main9982Rules Workflow.Rows Workflow.Witnesses.Main9982
 def oldUnreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
-/-- The settle's last pass whose return case reads `oldUnreadable`. -/
+/-- The settle's return pass whose return case reads `oldUnreadable`. -/
 def directNeedsPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st

@@ -630,6 +630,25 @@ theorem KeepsPast.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKe
   repeat' kp_step
   all_goals exact TaskPast.notDone (h.2.2.2 ti) rfl (by dsimp only; decide)
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
+the merge from the stepping with `movedAt` the step's time; none makes a task done. -/
+theorem KeepsPast.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsPast a x) :
+    KeepsPast a (settleMergeFinish x ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact KeepsPast.emit h
+  · exact KeepsPast.finishMerge (KeepsPast.mk h rfl rfl)
+
+/-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
+theorem KeepsPast.settleMergeFinishes {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleMergeFinishes x) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (KeepsPast a) h fun ti b hb => ?_
+  show KeepsPast a (Workflow.settleMergeFinish b ti default)
+  exact KeepsPast.settleMergeFinish hb
+
 theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPast a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]
@@ -769,7 +788,7 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
       (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
 
-/-- The settle's last pass returns or rejoins tasks, and makes none done. -/
+/-- The settle's return pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (returnLacking x) := by
   rw [returnLacking_eq]
   split

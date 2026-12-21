@@ -649,6 +649,25 @@ theorem KeepsDone.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequestKe
   repeat' kd_step
   all_goals exact TaskOK.notDone (h.2.2.2.2 ti) rfl (by dsimp only; decide)
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
+the merge from the stepping with `movedAt` the step's time; none makes a task done. -/
+theorem KeepsDone.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsDone a x) :
+    KeepsDone a (settleMergeFinish x ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact KeepsDone.emit h
+  · exact KeepsDone.finishMerge (KeepsDone.mk h rfl rfl rfl)
+
+/-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
+theorem KeepsDone.settleMergeFinishes {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settleMergeFinishes x) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (KeepsDone a) h fun ti b hb => ?_
+  show KeepsDone a (Workflow.settleMergeFinish b ti default)
+  exact KeepsDone.settleMergeFinish hb
+
 theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]
@@ -849,7 +868,7 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
       (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
-/-- The settle's last pass returns or rejoins tasks, and makes none done. -/
+/-- The settle's return pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1123,5 +1142,7 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
 #guard_msgs in #print axioms KeepsDone.finishPass
 /-- info: 'Workflow.KeepsDone.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsDone.settleAttestations
+/-- info: 'Workflow.KeepsDone.settleMergeFinishes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms KeepsDone.settleMergeFinishes
 
 end Workflow

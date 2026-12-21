@@ -13,11 +13,12 @@ linger, `NoHolds`), unless a `SettleStart` names that place, whose start the fac
 it withdraws is the owe of a run of its task, role and entry, so of a run at the owe's place in the generation
 (`OwesApart`), which that run's own end covers. So `EventSettleStart` keeps the invariant (`eventKeeps_settleStart`).
 
-A `Settle` (`settle`, `Step.lean:960-963`) runs the settle of the attestations (`ProgressReport`), the run end, the
+A `Settle` (`settle`, `Step.lean`) runs the settle of the attestations (`ProgressReport`), the run end, the
 release of a retro held for children (`releaseHeldRetro`, which moves no task where none is held, `NoHolds`), the join
 of the carried joins (`joinCarried`, which writes only a task's `joinUnqueued` and emits,
-`SettleKeeps.joinedAgain_joinCarried`) and the last pass (`returnLacking`, a return or a rejoin of each task it reads);
-`eventKeeps_settle_of` reduces it to what those moves keep.
+`SettleKeeps.joinedAgain_joinCarried`), the return pass (`returnLacking`, a return or a rejoin of each task it reads)
+and the last pass (`settleMergeFinishes`, the merge's finish of each task with nothing left to merge,
+`ProgressEntry.settleMergeFinishes_keeps`); `eventKeeps_settle_of` reduces it to what those moves keep.
 -/
 
 namespace Workflow.ProgressSettle
@@ -330,7 +331,7 @@ theorem releaseHeldRetro_keeps_of
   · exact Or.inl (hb.grows (grows_releaseHeldRetro_of hE st))
   · rw [releaseHeldRetro_inv hi]; exact Or.inr hi
 
-/-! ## The settle's last pass -/
+/-! ## The settle's return pass -/
 
 /-- A predicate every pass of a loop keeps holds of what the loop hands back. -/
 theorem forIn_holds {α β : Type} (P : β → Prop) {l : List α} {init : β} {f : α → β → Id (ForInStep β)}
@@ -361,8 +362,8 @@ theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h 
     (stepAt (st.s.tasks.getD k default) (lastImplementation (st.s.tasks.getD k default))).2 = true :=
   ((Rows.lastImplementation_spec _ (h.1.1.2.2 _ (getD_mem hk))).1 h0).1
 
-/-- **The settle's last pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and a
-rejoin (`rejoinAttester`) keep. -/
+/-- **The settle's return pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and
+a rejoin (`rejoinAttester`) keep. -/
 theorem returnLacking_keeps_of
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →
       (taskIndex st.s.tasks id).1 < st.s.tasks.length →
@@ -405,7 +406,7 @@ theorem step_settle {s : State} {e : Event} (hk : e.kind = EventSettle) : step s
   simp [step, hk, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle]
 
 /-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, an entry's effects, a
-return and a rejoin keep. -/
+return and a rejoin keep; the last pass, the merges' finishes, keeps it by `ProgressEntry.settleMergeFinishes_keeps`. -/
 theorem eventKeeps_settle_of
     (hSA : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
       ProgressEntry.Keeps Q (settleAttestations st))
@@ -425,7 +426,8 @@ theorem eventKeeps_settle_of
   unfold settle at hid ⊢
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
-  exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
+  exact (settleMergeFinishes_keeps
+    (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1)))).invAt hid
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settleStart

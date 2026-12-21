@@ -19,7 +19,7 @@ function of the copy, so a planted function can be refuted; row 10 is in `Unread
   (`queue_reads`). Fault: `Faults/ReadAnswersUncompared.lean`.
 - Row 15 (`record/attestations.go:121`): `completion_reads_no_digest`: a completion's inputs are the same with or
   without the read's digest `read:<task>` among the task's joined inputs. Fault: `Faults/ReadDigestStale.lean`.
-- Row 8b (`workflow/attestation.go:1045-1047`): `unread_waits_for_join`: the settle's last pass leaves as it was each
+- Row 8b (`workflow/attestation.go:1045-1047`): `unread_waits_for_join`: the settle's return pass leaves as it was each
   task whose join is not ready (an input it reads through an attester still runs). Fault:
   `Faults/UnreadJoinUnready.lean`.
 - Row 5 (`workflow/attestation.go:787-808`, `lackingInputs` `:830-840`): `start_names_lacking`: the start of a task the
@@ -137,7 +137,7 @@ def WaitsWhileJoinUnready (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, (readInputs st.s (st.s.tasks.getD j default)).2 = false →
     (pass st).s.tasks.getD j default = st.s.tasks.getD j default
 
-/-- A task whose join is not ready is neither returned nor rejoined by the settle's last pass. -/
+/-- A task whose join is not ready is neither returned nor rejoined by the settle's return pass. -/
 theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = false) :
     returnsLacking s t = false ∧ rejoinsUnread s t = false := by
   have hs : readStands s t = false := by

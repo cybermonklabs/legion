@@ -840,6 +840,26 @@ theorem KeepsMerged.finishMerge {a x : Stepping} {ti : Nat} {merge : PullRequest
   repeat' km_step
   all_goals exact hT'
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
+the merge, from the stepping with `movedAt` the step's time, of a task that runs (`mergeFinishes` reads it running). -/
+theorem KeepsMerged.settleMergeFinish {a x : Stepping} {ti : Nat} {linked : PullRequestKey} (h : KeepsMerged a x) :
+    KeepsMerged a (settleMergeFinish x ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases x ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact KeepsMerged.emit h
+  · exact KeepsMerged.finishMerge (KeepsMerged.mk h rfl) (C5Reach.mergeFinishes_facts hm).1
+
+/-- The settle's last pass, the merges' finishes (`settleMergeFinishes`). -/
+theorem KeepsMerged.settleMergeFinishes {a x : Stepping} (h : KeepsMerged a x) :
+    KeepsMerged a (settleMergeFinishes x) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (KeepsMerged a) h fun ti b hb => ?_
+  show KeepsMerged a (Workflow.settleMergeFinish b ti default)
+  exact KeepsMerged.settleMergeFinish hb
+
 theorem KeepsMerged.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]
@@ -1135,7 +1155,7 @@ theorem MergedNeverBack.onMain_at {x p : Stepping} (hp : KeepsMerged x p) {t : T
     rw [hp.index, e, hm] at this
     exact absurd this (by decide)
 
-/-- The settle's last pass returns or rejoins only tasks not on main. The loop reads each task as `x` holds it, so a
+/-- The settle's return pass returns or rejoins only tasks not on main. The loop reads each task as `x` holds it, so a
 pass keeps both `a` and `x` as references (`km_forIn2`): a task off main in `x` is off main where the pass writes it. -/
 theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (returnLacking x) := by
   rw [returnLacking_eq]

@@ -232,7 +232,8 @@ func TestLean_Progress_Close_ActsControl_preFix_refuted(t *testing.T) {
 var progressModProgressCloseAvail = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseAvail",
 	"Workflow.Progress.Close.agentAvailable_frame",
 	"Workflow.Progress.Close.agentAvailable_fields",
-	"Workflow.Progress.Close.returnLacking_keeps")
+	"Workflow.Progress.Close.returnLacking_keeps",
+	"Workflow.Progress.Close.settleMergeFinishes_keeps")
 
 func TestLean_Progress_Close_agentAvailable_frame(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.agentAvailable_frame")
@@ -244,6 +245,10 @@ func TestLean_Progress_Close_agentAvailable_fields(t *testing.T) {
 
 func TestLean_Progress_Close_returnLacking_keeps(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.returnLacking_keeps")
+}
+
+func TestLean_Progress_Close_settleMergeFinishes_keeps(t *testing.T) {
+	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.settleMergeFinishes_keeps")
 }
 
 var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
@@ -626,7 +631,12 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.returnTarget_step",
 	"Workflow.ProgressEntry.returnWork_zero",
 	"Workflow.ProgressEntry.grows_returnWork",
-	"Workflow.ProgressEntry.returnWork_keeps")
+	"Workflow.ProgressEntry.returnWork_keeps",
+	"Workflow.ProgressEntry.grows_finishMerge",
+	"Workflow.ProgressEntry.grows_settleMergeFinish",
+	"Workflow.ProgressEntry.grows_settleMergeFinishes",
+	"Workflow.ProgressEntry.settleMergeFinish_keeps",
+	"Workflow.ProgressEntry.settleMergeFinishes_keeps")
 
 func TestLean_ProgressEntry_grows_holdRetro(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_holdRetro")
@@ -826,6 +836,26 @@ func TestLean_ProgressEntry_grows_returnWork(t *testing.T) {
 
 func TestLean_ProgressEntry_returnWork_keeps(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.returnWork_keeps")
+}
+
+func TestLean_ProgressEntry_grows_finishMerge(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_finishMerge")
+}
+
+func TestLean_ProgressEntry_grows_settleMergeFinish(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_settleMergeFinish")
+}
+
+func TestLean_ProgressEntry_grows_settleMergeFinishes(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_settleMergeFinishes")
+}
+
+func TestLean_ProgressEntry_settleMergeFinish_keeps(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.settleMergeFinish_keeps")
+}
+
+func TestLean_ProgressEntry_settleMergeFinishes_keeps(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.settleMergeFinishes_keeps")
 }
 
 var progressModProgressEvents = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEvents",

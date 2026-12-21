@@ -3,10 +3,11 @@ import Cores.Workflow.ProgressCloseLacking
 /-!
 # The attestation's readers, read on two states whose tasks differ only where none of them reads (INFRA-6532)
 
-The close of a fact changes, after the settle's last pass reads its state, only the state, wait, place, count of
-returns or joins and retro notices of a task (`returnLacking`, `agentAvailable`). The readers of the attestation
-(`implementationInputs`, `reads`, `containsAttestationHeads`, `joinInputs`, `joinedCurrent`, `inputsDone`) read of the
-other tasks their ids, lines, needs and heads (`SameView`), and their states only through `stepsPassed` and `inputDone`.
+The close of a fact changes, after the settle's return pass reads its state, only the state, wait, place, count of
+returns or joins and retro notices of a task (`returnLacking`, the merges' finishes `settleMergeFinishes`,
+`agentAvailable`). The readers of the attestation (`implementationInputs`, `reads`, `containsAttestationHeads`,
+`joinInputs`, `joinedCurrent`, `inputsDone`) read of the other tasks their ids, lines, needs and heads (`SameView`), and
+their states only through `stepsPassed` and `inputDone`.
 This file gives each reader's value on one state from its value on the other, and the readers' own facts the close's
 proof uses: when `joinInputs` is ready, and what `taskAttested` false names.
 -/

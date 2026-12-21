@@ -167,7 +167,7 @@ def HeldRule (stepFn : State → Event → State × List Effect) : Prop :=
 theorem still_of {s : State} {t : Core.Time} {r : Report} (hI : Case.stands s r = Implementing)
     (hm : appliesImplementation s.pullRequest = false) (ho : s.pullRequest.state ≠ PullRequestOpen) :
     Still s t r := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rintro (h | h | ⟨-, h, -⟩ | ⟨h | h, -⟩ | ⟨h, -⟩)
     · exact absurd (hI.symm.trans h) (by decide)
     · exact absurd (hI.symm.trans h) (by decide)
@@ -181,6 +181,8 @@ theorem still_of {s : State} {t : Core.Time} {r : Report} (hI : Case.stands s r 
   · rintro ⟨h, -⟩
     exact absurd (hI.symm.trans h) (by decide)
   · rintro ⟨h, -⟩
+    exact absurd (hI.symm.trans h) (by decide)
+  · rintro ⟨-, h, -⟩
     exact absurd (hI.symm.trans h) (by decide)
   · rintro ⟨-, h, -⟩
     exact absurd (hI.symm.trans h) (by decide)

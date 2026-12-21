@@ -6,7 +6,7 @@ import Cores.Workflow.Witnesses.MergedGate
 
 The review of cybermonklabs/legion#9982 found it in the copy at `1cb5b28d` and in the Go core: a task that merges,
 waits for attestation at the merge's gate, whose own pull request merged and whose own head's read lacks an input. The
-settle's last pass does not return it (`returnsLacking`: its own pull request merged), and its gate needs its own
+settle's return pass does not return it (`returnsLacking`: its own pull request merged), and its gate needs its own
 coverage, which a read that lacks an input never gives; nothing else moves a task waiting there, so it waits forever.
 LEGION's decision of 2026-12-17 04:13Z: it stands as merged at its gate, so its merge moves the issue to verifying.
 
@@ -14,9 +14,9 @@ LEGION's decision of 2026-12-17 04:13Z: it stands as merged at its gate, so its 
 `stallCase` is `Witnesses.MergedGate.mergedLacking` before the settle (`m` merges, waits at the gate, its pull request
 merged to main, the read of its head `h` lacking `a`; `a` done).
 
-`refutes` reads `StandsMergedAtGate`. `control`: on `stallCase` the plant keeps the gate shut where the copy's gate opens,
-the settle's last pass does not return `m`, so with the plant the settle leaves it waiting; on the same task with the
-read holding `a` the plant's gate opens, so the plant is the gate as it stood, shut only on the lacking read.
+`refutes` reads `StandsMergedAtGate`. `control`: on `stallCase` the plant keeps the gate shut where the copy's gate
+opens, the settle's return pass does not return `m`, so with the plant the settle leaves it waiting; on the same task
+with the read holding `a` the plant's gate opens, so the plant is the gate as it stood, shut only on the lacking read.
 -/
 
 namespace Workflow.Faults.MergedGateWaits
@@ -38,7 +38,7 @@ def stallCase : Stepping := { s := mergedLacking, effects := [], «at» := 100 }
 
 def holdingCase : Stepping := { s := mergedHolding, effects := [], «at» := 100 }
 
-/-- The control: on `stallCase` the plant keeps the gate shut and the copy's gate opens, and the settle's last pass
+/-- The control: on `stallCase` the plant keeps the gate shut and the copy's gate opens, and the settle's return pass
 does not return `m`; with the read holding `a`, the plant's gate opens. -/
 theorem control :
     (todayGate stallCase 1).1 = false ∧ (mergeAttested stallCase 1).1 = true ∧

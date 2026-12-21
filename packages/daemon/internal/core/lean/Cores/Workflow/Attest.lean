@@ -814,7 +814,7 @@ never be asked: its needs are done and its join is ready (`readInputs`), no read
 the inputs it needs now (`readStands`), and no run of `t` at its place stands (`latestRunAt`). `State.runs` holds the
 runs of the issue's current generation alone, so a task a re-admission carried into a new generation, its place and
 joined head with it, has none, and the read of its head names that run's entry (`queueAttestationRead`). While an
-input `t` reads through an attester still runs, its join is not ready and `t` waits. The settle's last pass returns
+input `t` reads through an attester still runs, its join is not ready and `t` waits. The settle's return pass returns
 such a task that implements, passed or waiting for attestation at the merge's gate, to its last implementation step
 through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such a task that
 implements nothing, passed or waiting at the gate (`rejoinAttester`, 08:05Z; main's `:800-804`), unless it stands as on

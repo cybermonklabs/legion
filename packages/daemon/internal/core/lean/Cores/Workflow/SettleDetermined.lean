@@ -1299,4 +1299,86 @@ info: 'Workflow.SettleDetermined.solo_shape_rejects' depends on axioms: [propext
 -/
 #guard_msgs in #print axioms solo_shape_rejects
 
+/-! ## The settle statement fixes every `Settle`'s answer -/
+
+theorem stepping_ext {Y Z : Stepping} (h1 : Y.s = Z.s) (h2 : Y.effects = Z.effects) (h3 : Y.«at» = Z.«at») : Y = Z := by
+  cases Y; cases Z
+  simp only at h1 h2 h3
+  subst h1 h2 h3
+  rfl
+
+/-- A release states its output whole: two outputs of one task's release are one. -/
+theorem releaseOne_unique {k : Nat} {X Y1 Y2 : Stepping} (h1 : ReleaseOne k X Y1) (h2 : ReleaseOne k X Y2) :
+    Y1 = Y2 := by
+  by_cases hh : HeldAtRetro (X.s.tasks.getD k default)
+  · cases hr : (retroHoldOf X.s (X.s.tasks.getD k default)).2
+    · obtain ⟨ha1, -, he1⟩ := h1.2.2 hh hr
+      obtain ⟨ha2, -, he2⟩ := h2.2.2 hh hr
+      obtain ⟨hs, he⟩ := entry_unique he1 he2
+      exact stepping_ext hs he (ha1.trans ha2.symm)
+    · obtain ⟨ha1, hs1, he1⟩ := h1.2.1 hh hr
+      obtain ⟨ha2, hs2, he2⟩ := h2.2.1 hh hr
+      exact stepping_ext (hs1.trans hs2.symm) (he1.trans he2.symm) (ha1.trans ha2.symm)
+  · exact (h1.1 hh).trans (h2.1 hh).symm
+
+/-- The release pass fixes its output: two outputs of one stepping are one. -/
+theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : HeldReleased B C2) : C1 = C2 := by
+  by_cases hs : B.s.outOfWorkflow = true ∨ B.s.lingers = true ∨ B.s.treeWaits = true
+  · exact (h1.2.1 hs).trans (h2.2.1 hs).symm
+  · simp only [not_or, Bool.not_eq_true] at hs
+    obtain ⟨X, hx0, hxn, hX⟩ := h1.2.2 hs.1 hs.2.1 hs.2.2
+    obtain ⟨Z, hz0, hzn, hZ⟩ := h2.2.2 hs.1 hs.2.1 hs.2.2
+    have key : ∀ k, k ≤ B.s.tasks.length → X k = Z k := by
+      intro k
+      induction k with
+      | zero => intro _; rw [hx0, hz0]
+      | succ k ih =>
+        intro hk
+        have hk' := ih (by omega)
+        have hz := hZ k (by omega)
+        rw [← hk'] at hz
+        exact releaseOne_unique (hX k (by omega)) hz
+    rw [← hxn, ← hzn]
+    exact key _ (Nat.le_refl _)
+
+/-- Where the input's task ids are distinct, the settle statement fixes a step function's answer to every event of
+kind `Settle`, whatever its other fields: it is the copy's. Each of the six passes fixes its output: the attestation
+pass by `settled_determines`, the run end, the joins and the return by their equations, the release pass by
+`heldReleased_unique`, and the merges' pass by `SettlePasses.mergesFinished_unique`. -/
+theorem settle_fixed {f : State → Event → State × List Effect} (hf : SettlePassesAt f) (s : State) (e : Event)
+    (he : e.kind = EventSettle) (hN : (s.tasks.map (·.id)).Nodup) : f s e = step s e := by
+  obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hfo⟩ := hf s e he hN
+  obtain ⟨A', B', C', D', E', hA', hB', hC', hD', hE', hso⟩ := settle_passes_step s e he hN
+  have hAA : A' = A := settled_determines hA' hA
+  subst hAA
+  have hB1 : B = _ := hB
+  have hB2 : B' = _ := hB'
+  have hBB : B' = B := hB2.trans hB1.symm
+  subst hBB
+  have hCC : C' = C := heldReleased_unique hC' hC
+  subst hCC
+  have hDD : D' = D := by
+    cases hl : C'.s.lingers
+    · exact (hD'.2 hl).trans (hD.2 hl).symm
+    · exact (hD'.1 hl).trans (hD.1 hl).symm
+  subst hDD
+  have hEE : E' = E := mergesFinished_unique hE' hE
+  subst hEE
+  rw [hfo, hso]
+
+/-- info: 'Workflow.SettleDetermined.stepping_ext' does not depend on any axioms -/
+#guard_msgs in #print axioms stepping_ext
+/--
+info: 'Workflow.SettleDetermined.releaseOne_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms releaseOne_unique
+/--
+info: 'Workflow.SettleDetermined.heldReleased_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms heldReleased_unique
+/--
+info: 'Workflow.SettleDetermined.settle_fixed' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settle_fixed
+
 end Workflow.SettleDetermined

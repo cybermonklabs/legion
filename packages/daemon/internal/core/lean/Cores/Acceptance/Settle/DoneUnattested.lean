@@ -56,7 +56,7 @@ theorem doneOut_is_not_a_settle :
     exact key (hr rfl rfl).2
 
 /-- The planted `settle` ends with `x` done; the copy's does not make it done: `x` passed and no run of it stands, so
-the settle's last pass returns it to its implementation step, running, its count of returns raised (LEGION's decision
+the settle's return pass returns it to its implementation step, running, its count of returns raised (LEGION's decision
 of 2026-12-17 06:33Z). -/
 theorem doneOut_settle_differs :
     ((settleWith (patched incompleteCase doneOut) incompleteCase.s incompleteCase.«at»).1.tasks.getD 0 default).state =

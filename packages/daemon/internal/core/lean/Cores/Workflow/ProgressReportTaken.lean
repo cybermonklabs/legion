@@ -52,15 +52,15 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
     (hret : ∀ st c reason n w, Pre s t r st → K st → K (returnWork st (Case.index s r) r.returnTo c reason n w))
     (hround : ∀ st row before at' c n w, Pre s t r st → K st →
       K (settleRound st (Case.index s r) row before at' c n w))
-    (hfinish : ∀ st merge, (r.role == Merger && mergeFinishes st.s (st.s.tasks.getD (Case.index s r) default)) = true →
-      Pre s t r st → K st → K (finishMerge st (Case.index s r) merge))
+    (hfinish : ∀ st, (r.role == Merger) = true → Pre s t r st → K st →
+      K (settleMergeFinish st (Case.index s r) default))
     {st : Stepping} (h : ReachAt s t r st) : K st := by
   induction h with
   | pre h => exact hpre _ h
   | moveOn c n w hp => exact hmove _ c n w hp (hpre _ hp)
   | returnWork c reason n w hp => exact hret _ c reason n w hp (hpre _ hp)
   | settleRound row before at' c n w hp => exact hround _ row before at' c n w hp (hpre _ hp)
-  | finishMerge merge hc hp => exact hfinish _ merge hc hp (hpre _ hp)
+  | settleMergeFinish hc hp => exact hfinish _ hc hp (hpre _ hp)
   | plain f _ _ ih => exact hplain _ f ih
   | ite _ _ iha ihb => split <;> assumption
 
@@ -72,9 +72,8 @@ theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
       K (returnWork st (Case.index s r) r.returnTo c reason n w))
     (hround : Current s r → Moves s r → ∀ st row before at' c n w, Pre s t r st → K st →
       K (settleRound st (Case.index s r) row before at' c n w))
-    (hfinish : Current s r → Moves s r → ∀ st merge,
-      (r.role == Merger && mergeFinishes st.s (st.s.tasks.getD (Case.index s r) default)) = true →
-      Pre s t r st → K st → K (finishMerge st (Case.index s r) merge))
+    (hfinish : Current s r → Moves s r → ∀ st, (r.role == Merger) = true → Pre s t r st → K st →
+      K (settleMergeFinish st (Case.index s r) default))
     (hsettle : ∀ st, K st → K (settleAttestations st)) (h : Taken s r) :
     ∃ st, K (settleAttestations st) ∧
       report s t r = ((settleAttestations st).s, (settleAttestations st).effects) := by

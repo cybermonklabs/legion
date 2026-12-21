@@ -16,7 +16,7 @@ that implements nothing is rejoined.
 
 - `gate_attester_unread_rejoins`: over every stepping whose tasks keep the rows' contract, a task in
   `UnreadGateAttesterCase` (`Unread`, running and waiting for attestation, merging, implementing nothing, its first
-  attesting place on its line) is rejoined by the settle's last pass: back at its first attesting place, running,
+  attesting place on its line) is rejoined by the settle's return pass: back at its first attesting place, running,
   waiting for the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`).
   `gate_attester_unread_joins`: so it runs and waits for its join, the next move M5 of the progress guarantee.
 - `rejoinsUnread_iff` and `rejoin_cases_disjoint`: the pass's rejoin case is the case of 2026-12-17 08:05Z
@@ -60,7 +60,7 @@ merge's gate, and that it cannot read (2026-12-18 08:34Z). -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
 
-/-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5). -/
+/-- Each such task, after the settle's return pass, runs and waits for its join (the progress guarantee's M5). -/
 theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hu : UnreadGateAttesterCase st.s (st.s.tasks.getD j default)) :
     ((returnLacking st).s.tasks.getD j default).state = TaskRunning ∧
@@ -103,14 +103,14 @@ theorem rejoin_cases_disjoint (s : State) (t : Task) : (passedRejoins s t && gat
     have hr : (t.state == TaskRunning) = false := by rw [hp]; decide
     simp [hr]
 
-/-- One pass of the loop of the settle's last pass before the decision (`passedRejoinPass`). -/
+/-- One pass of the loop of the settle's return pass before the decision (`passedRejoinPass`). -/
 def passedRejoinStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
   else if passedRejoins s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
-/-- The settle's last pass before the decision: the copy's `returnLacking` at e35f4e35, which rejoins only a passed
+/-- The settle's return pass before the decision: the copy's `returnLacking` at e35f4e35, which rejoins only a passed
 task (`passedRejoins`). -/
 def passedRejoinPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -138,7 +138,7 @@ theorem passedRejoinPass_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- From every stepping no task of which is in the decided case, the settle's last pass is the pass before the
+/-- From every stepping no task of which is in the decided case, the settle's return pass is the pass before the
 decision: the same state and the same effects. -/
 theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
     returnLacking st = passedRejoinPass st := by
@@ -153,7 +153,7 @@ theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gate
 /-! ## A task whose own pull request merged to main -/
 
 /-- A task whose own pull request merged to main, a task waiting for attestation at its merge's gate among them: the
-settle's last pass neither returns nor rejoins it. At its gate it stands as merged (`MergedGate.lean`); passed, it
+settle's return pass neither returns nor rejoins it. At its gate it stands as merged (`MergedGate.lean`); passed, it
 stands as on main (`UnreadRules.merged_unread_stands`). -/
 theorem merged_stays (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hm : onMain (st.s.tasks.getD j default) = true) :

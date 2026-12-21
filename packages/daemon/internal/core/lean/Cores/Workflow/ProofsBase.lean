@@ -728,8 +728,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
       Reach s t r (tellPullRequestAtAnotherHead st T commit pr)
-  | finishMerge {st : Stepping} (ti : Nat) (merge : PullRequestKey) : Reach s t r st →
-      Reach s t r (finishMerge st ti merge)
+  | settleMergeFinish {st : Stepping} (ti : Nat) (linked : PullRequestKey) : Reach s t r st →
+      Reach s t r (settleMergeFinish st ti linked)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/
@@ -809,7 +809,7 @@ elab "reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
-    | some ``Workflow.finishMerge => `(tactic| apply Reach.finishMerge)
+    | some ``Workflow.settleMergeFinish => `(tactic| apply Reach.settleMergeFinish)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)
     | some ``Workflow.mergerCompleted => `(tactic| apply Reach.merger)
     | some ``ite => `(tactic| apply Reach.ite)

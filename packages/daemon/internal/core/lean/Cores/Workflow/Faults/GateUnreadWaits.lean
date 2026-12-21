@@ -28,7 +28,7 @@ def passedUnreadReturns (s : State) (t : Task) : Bool :=
     (readLacksInput s t && (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) ||
       implements t && unreadable s t && t.state == TaskPassed)
 
-/-- The settle's last pass at 06:33Z: the returns of `passedUnreadReturns`, and no rejoin. -/
+/-- The settle's return pass at 06:33Z: the returns of `passedUnreadReturns`, and no rejoin. -/
 def passedUnreadPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st

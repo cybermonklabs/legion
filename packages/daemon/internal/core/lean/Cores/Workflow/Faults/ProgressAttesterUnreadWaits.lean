@@ -4,14 +4,14 @@ import Cores.Workflow.ProgressStated
 # ProgressAttesterUnreadWaits: row 5 (a passed attester with no run) as a plant of the whole step
 
 INFRA-6532 R12, row 5 of the model-coverage report, its third plant (the draft's section 5): before LEGION's decision of
-2026-12-17 08:05Z the settle's last pass only returned tasks (`returnsOnlyPass`, `Faults/AttesterUnreadWaits.lean:25-34`).
-A passed task that implements nothing (an attester), with no run in the current generation, has no implementation step
-to return to, its read is never asked (`queueAttestationRead` finds no run), and it is not done (no read of its own head
-stands): it waited forever.
+2026-12-17 08:05Z the settle's return pass only returned tasks (`returnsOnlyPass`,
+`Faults/AttesterUnreadWaits.lean:25-34`). A passed task that implements nothing (an attester), with no run in the
+current generation, has no implementation step to return to, its read is never asked (`queueAttestationRead` finds no
+run), and it is not done (no read of its own head stands): it waited forever.
 
-The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
+The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's return pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass returnsOnlyPass`.
+called only in `settle`, `Step.lean`), and the plant `stepWith` is `stepPass returnsOnlyPass`.
 
 The fact, on `Witnesses/UnreadReturn.lean`'s `attesterNoRun` before its re-admission (copied here with the running steps
 known): `a` done at `head-a`; `t` implements nothing, attests at its one place, needs `a`, passed at `head-t` with no read
@@ -35,8 +35,8 @@ open Workflow Workflow.Progress
 
 /-! ## The plant -/
 
-/-- The settle's last pass before LEGION's decision of 2026-12-17 08:05Z (`Faults/AttesterUnreadWaits.lean:25-34`): its
-returns, and no rejoin. -/
+/-- The settle's return pass before LEGION's decision of 2026-12-17 08:05Z (`Faults/AttesterUnreadWaits.lean:25-34`):
+its returns, and no rejoin. -/
 def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -48,13 +48,13 @@ def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean`) with its return pass `pass`; its last pass, the merges' finishes, as the copy's. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := settleMergeFinishes (pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -68,12 +68,12 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 
-/-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
+/-- Over the copy's return pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
 theorem stepPass_copy : stepPass returnLacking = step := by
   funext s e
   rfl
 
-/-- The planted step: the copy's step with the settle's last pass `returnLacking` replaced by `returnsOnlyPass`. -/
+/-- The planted step: the copy's step with the settle's return pass `returnLacking` replaced by `returnsOnlyPass`. -/
 def stepWith : State → Event → State × List Effect := stepPass returnsOnlyPass
 
 /-! ## Reading `Inv` -/

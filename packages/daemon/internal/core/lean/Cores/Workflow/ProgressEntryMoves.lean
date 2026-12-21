@@ -594,6 +594,67 @@ theorem finishMerge_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
     · exact absurd rfl hne
     · exact hPQ x hx hne
 
+/-- `finishMerge` only adds effects. -/
+theorem grows_finishMerge (st : Stepping) (ti : Nat) (merge : PullRequestKey) :
+    Grows st (finishMerge st ti merge) := by
+  obtain ⟨b, f, he⟩ := finishMerge_eq st ti merge
+  rw [he, mootOwed_leaves]
+  refine Grows.trans ?_ (grows_emit _ f)
+  generalize st.s.tasks.getD ti default = T
+  have gL : Grows st { Leaves st T.id T.«at» with s.mergerOwed := b } :=
+    (grows_leaves st T.id T.«at»).trans (grows_of_eq rfl rfl)
+  generalize ({ Leaves st T.id T.«at» with s.mergerOwed := b } : Stepping) = L at gL ⊢
+  exact (gL.trans (grows_forgetRunningAgent L T.id)).trans (grows_of_eq rfl rfl)
+
+/-- `settleMergeFinish` only adds effects. -/
+theorem grows_settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) :
+    Grows st (settleMergeFinish st ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  · exact Grows.refl _
+  · exact grows_emit st f
+  · exact Grows.trans (b := { st with s.movedAt := st.«at» }) (grows_of_eq rfl rfl) (grows_finishMerge _ ti merge)
+
+/-- `settleMergeFinishes` only adds effects. -/
+theorem grows_settleMergeFinishes (st : Stepping) : Grows st (settleMergeFinishes st) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · refine forIn_range_inv (fun b => Grows st b) (Grows.refl _) fun ti b hb => ?_
+    show Grows st (Workflow.settleMergeFinish b ti default)
+    exact hb.trans (grows_settleMergeFinish b ti default)
+
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet read of the task's branch, or the
+finish of its merge (`finishMerge_keeps`) from the stepping with `movedAt` the step's time, a field the invariant does
+not read; a task with nothing left to merge (`mergeFinishes`) waits for nothing, and is a task of the state (the
+default task runs nowhere). -/
+theorem settleMergeFinish_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat)
+    (linked : PullRequestKey) : Keeps P (settleMergeFinish st ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨hm, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact emit_keeps h f
+  · have hf := C5Reach.mergeFinishes_facts hm
+    have hi : ti < st.s.tasks.length := by
+      refine Nat.lt_of_not_le fun hn => ?_
+      have hd : st.s.tasks.getD ti default = default := by
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hn]
+        rfl
+      rw [hd] at hf
+      exact absurd hf.1 (by decide)
+    have hm : Keeps P { st with s.movedAt := st.«at» } := h.frame (by same_rfl) (grows_of_eq rfl rfl)
+    exact finishMerge_keeps hm hi hf.2.1 (fun x hx _ => hx) merge
+
+/-- The settle's last pass (`settleMergeFinishes`): the merge's finish at each task in turn. -/
+theorem settleMergeFinishes_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) :
+    Keeps P (settleMergeFinishes st) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · refine forIn_range_inv (Keeps P) h fun ti b hb => ?_
+    show Keeps P (Workflow.settleMergeFinish b ti default)
+    exact settleMergeFinish_keeps hb ti default
+
 /-! ## Exemptions of an id no task has -/
 
 /-- Exemptions of ids no task of the state has may leave the list. -/
@@ -1180,5 +1241,23 @@ info: 'Workflow.ProgressEntry.returnAttested_true_keeps' depends on axioms: [pro
 #guard_msgs in #print axioms grows_returnWork
 /-- info: 'Workflow.ProgressEntry.returnWork_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnWork_keeps
+/-- info: 'Workflow.ProgressEntry.grows_finishMerge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grows_finishMerge
+/--
+info: 'Workflow.ProgressEntry.grows_settleMergeFinish' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms grows_settleMergeFinish
+/--
+info: 'Workflow.ProgressEntry.grows_settleMergeFinishes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms grows_settleMergeFinishes
+/--
+info: 'Workflow.ProgressEntry.settleMergeFinish_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settleMergeFinish_keeps
+/--
+info: 'Workflow.ProgressEntry.settleMergeFinishes_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settleMergeFinishes_keeps
 
 end Workflow.ProgressEntry

@@ -14,6 +14,8 @@ of a `Settle` and of a `SettleStart`, where it held before:
   and owes nothing), or moves a task on (`moveOn`).
 - `returnLacking` returns a task to its last implementation step (`returnInput_keeps`, a move's entry) or rejoins an
   attester (it waits for its join and owes nothing).
+- `settleMergeFinishes`, the last pass, finishes the merge of each task with nothing left to merge
+  (`settleMergeFinish_keeps`): it withdraws owed starts, forgets the task's occupant and makes the task verifying.
 -/
 
 namespace Workflow
@@ -323,7 +325,7 @@ theorem index_lt_of_implementation {l : List Task} {i : Nat} (h : lastImplementa
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
   exact lastImplementation_default
 
-/-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
+/-- The settle's return pass keeps the invariant: each task it returns is entered at its last implementation step as a
 failed input's return enters it (`returnInput_keeps`), and each attester it rejoins waits for its join, owed nothing. -/
 theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (returnLacking st).s := by
   rw [returnLacking_eq]
@@ -344,16 +346,27 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
+/-- The settle's last pass, the merges' finishes (`settleMergeFinishes`), keeps the invariant: each pass finishes a
+merge as `settleMergeFinish_keeps` keeps it. -/
+theorem settleMergeFinishes_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (settleMergeFinishes st).s := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (fun q : Stepping => AgentInv q.s) h fun ti b hb => ?_
+  show AgentInv (Workflow.settleMergeFinish b ti default).s
+  exact settleMergeFinish_keeps b ti default hb
+
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+release of held retros, the join of the carried joins, the return pass and the merges' finishes, in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+  show AgentInv (settleMergeFinishes (returnLacking
+    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none))))).s
+  exact settleMergeFinishes_keeps _ (returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _
+    (endOverRuns_keeps _ _ (settleAttestations_keeps_of hmove _ h)))))
 
 end StartAgentSettle
 
@@ -380,5 +393,9 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
 #guard_msgs in #print axioms settle_keeps
 /-- info: 'Workflow.settleStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleStart_keeps
+/--
+info: 'Workflow.StartAgentSettle.settleMergeFinishes_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms StartAgentSettle.settleMergeFinishes_keeps
 
 end Workflow

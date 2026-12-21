@@ -85,12 +85,14 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
-    {closeHeld linkedClosed : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
+    {closeHeld linkedClosed linkedMerged : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
+    {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed, entries,
+      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, linkedClosed,
+      linkedMerged, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
   h
 
@@ -497,6 +499,25 @@ theorem Rf.finishMerge {st : Stepping} {ti : Nat} {merge : PullRequestKey} (h : 
   ok_unfold [Workflow.finishMerge]
   repeat' rf_step
 
+/-- The merge's finish at the task at `ti` (`settleMergeFinish`): nothing, the quiet `read_branch`, or the finish of
+the merge from the stepping with `movedAt` the step's time; none writes an open run. -/
+theorem Rf.settleMergeFinish {st : Stepping} {ti : Nat} {linked : PullRequestKey} (h : Rf X G st) :
+    Rf X G (settleMergeFinish st ti linked) := by
+  rcases C5Reach.settleMergeFinish_cases st ti linked with he | ⟨f, -, he⟩ | ⟨-, -, merge, he⟩ <;> rw [he]
+  · exact h
+  · exact rf_emit h
+  · exact Rf.finishMerge ⟨h.1, h.2⟩
+
+/-- The settle's last pass, the merges' finishes (`settleMergeFinishes`), writes no open run. -/
+theorem Rf.settleMergeFinishes {st : Stepping} (h : Rf X G st) : Rf X G (settleMergeFinishes st) := by
+  unfold Workflow.settleMergeFinishes
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (Rf X G) h fun ti b hb => ?_
+  show Rf X G (Workflow.settleMergeFinish b ti default)
+  exact Rf.settleMergeFinish hb
+
 theorem Rf.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Rf X G st) :
     Rf X G (enterReady st t step claim mb c reason n fromAgent failed) := by
@@ -594,7 +615,7 @@ theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st)
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
+/-- The settle's return pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
 no open run. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
   rw [returnLacking_eq]
@@ -640,7 +661,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | settleRound _ _ _ _ _ _ _ _ ih => exact Rf.settleRound ih
   | lateReview _ _ _ _ _ ih => exact Rf.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
-  | finishMerge _ _ _ ih => exact Rf.finishMerge ih
+  | settleMergeFinish _ _ _ ih => exact Rf.settleMergeFinish ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
 
 /-- Every path of a report keeps only the input's open runs: a refusal writes none, a late report behind its role's
@@ -687,8 +708,7 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   · rw [if_pos hown]
     split
     · exact runsKept_same s
-    · exact runsKept_of (Rf.finishMerge
-        (⟨List.Sublist.refl _, rfl⟩ : Rf s.openRuns s.generation { s := { s with movedAt := t }, effects := [], «at» := t }))
+    · exact runsKept_of (Rf.settleMergeFinish h0)
   rw [if_neg hown]
   by_cases hm : ((taskIndex s.tasks p.task).snd &&
       standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
@@ -752,8 +772,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (rf_init s t))))))
+  runsKept_of (Rf.settleMergeFinishes (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
+    (Rf.settleAttestations (rf_init s t)))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

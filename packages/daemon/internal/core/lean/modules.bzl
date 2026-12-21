@@ -523,6 +523,8 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
+        "Cores.Workflow.Faults.MergeFinishRead",
+        "Cores.Workflow.Faults.MergeFinishSettle",
         "Cores.Workflow.Faults.MergeFinishStalls",
         "Cores.Workflow.Faults.MergePullIgnored",
         "Cores.Workflow.Faults.MergeTakenOffMain",
@@ -891,6 +893,14 @@ MODULES = {
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
     ],
+    "Cores.Workflow.Faults.MergeFinishRead": [
+        "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.MergeFinishSettle": [
+        "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.SettleDetermined",
+    ],
     "Cores.Workflow.Faults.MergeFinishStalls": [
         "Cores.Workflow.MergeDoneStep",
         "Cores.Workflow.ProgressStalls",
@@ -1077,7 +1087,7 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.Faults.SettleReleaseFirst": [
-        "Cores.Workflow.SettlePasses",
+        "Cores.Workflow.SettleDetermined",
     ],
     "Cores.Workflow.Faults.SettleStartOpens": [
         "Cores.Workflow.C5",
@@ -1790,6 +1800,8 @@ ENTRIES = {
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.MergeFinishRead",
+            "Cores.Workflow.Faults.MergeFinishSettle",
             "Cores.Workflow.Faults.MergeFinishStalls",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",

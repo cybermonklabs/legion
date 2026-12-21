@@ -510,7 +510,9 @@ theorem atMergePull_keeps {P : List (String × Int64)} {s : State} {at_ : Core.T
 keeps. The event carries the pull request the fact's write left (`EventOK`), so the state's pull request reads as
 before; the move on (`moveOn`), the held completion's end as work on main (`applyOnMain`: the move on, then a passed
 head written, which the invariant does not read) or as a refusal (`endHold_keeps`), and the tell of another head
-(`tellPullRequestAtAnotherHead`) do the rest; at a task's merge, rule 2's answer (`atMergePull_keeps`). -/
+(`tellPullRequestAtAnotherHead`) do the rest; at a task's merge, rule 2's answer (`atMergePull_keeps`); at the merge of
+a pull request the issue links, the merge's finish or the read of the branch it waits for
+(`ProgressEntry.settleMergeFinish_keeps`). -/
 theorem eventKeeps_pullRequest_of
     (hmove : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
@@ -537,16 +539,7 @@ theorem eventKeeps_pullRequest_of
     try simp only [↓pairMatch]
     split
     · exact hK _ h0
-    · rename_i hc
-      have hf : (taskIndex s.tasks e.pullRequest.task).2 = true :=
-        Classical.byContradiction fun hx => hc (by simp [hx])
-      have hfin : mergeFinishes s (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true :=
-        Classical.byContradiction fun hx => hc (by rw [Bool.eq_false_iff.mpr hx]; simp)
-      have hm : ProgressEntry.Keeps P { s := { s with movedAt := e.«at» }, effects := [], «at» := e.«at» } :=
-        h0.frame ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-          (ProgressEntry.grows_of_eq rfl rfl)
-      exact hK _ (ProgressEntry.finishMerge_keeps hm (C5Frames.taskIndex_found hf).1
-        (C5Reach.mergeFinishes_facts hfin).2.1 (fun x hx _ => hx) _)
+    · exact hK _ (ProgressEntry.settleMergeFinish_keeps h0 _ _)
   rw [if_neg hown]
   have hown' : e.pullRequest.own = true := by simpa using hown
   obtain ⟨hps, hpb, hmg⟩ := hpr hown'
