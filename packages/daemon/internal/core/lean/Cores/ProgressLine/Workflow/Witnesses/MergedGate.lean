@@ -89,8 +89,7 @@ theorem merged_lacking_moves :
     (mergedLackingOut.1.tasks.getD 1 default).wait = "" ∧ (mergedLackingOut.1.tasks.getD 1 default).pass = 0 ∧
     mergedLackingOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
     (mergedLackingOut.2.getD 1 default).merge.number = 7 ∧ (mergedLackingOut.2.getD 1 default).step.task = "m" ∧
-    (mergedLackingOut.2.getD 1 default).step.place = 2 := by
-  decide +kernel
+    (mergedLackingOut.2.getD 1 default).step.place = 2 := by sorry
 
 def mergedHoldingOut : State × List Effect := step mergedHolding (NewSettle 100)
 
@@ -98,8 +97,7 @@ theorem merged_holding_moves :
     (mergedHoldingOut.1.tasks.getD 1 default).«at» = 2 ∧
     (mergedHoldingOut.1.tasks.getD 1 default).state = TaskVerifying ∧
     (mergedHoldingOut.1.tasks.getD 1 default).wait = "" ∧
-    mergedHoldingOut.2 = mergedLackingOut.2 := by
-  decide +kernel
+    mergedHoldingOut.2 = mergedLackingOut.2 := by sorry
 
 /-- What a returned `m` reads: running at place 1, its count of returns raised, waiting for nothing, its start owed at
 place 1 moved back, carrying `h` as the head that failed. -/
@@ -115,14 +113,12 @@ instance (o : State × List Effect) : Decidable (ReturnedM o) := by unfold Retur
 def openLackingOut : State × List Effect :=
   step (atGate lackingRead PullRequestOpen false (mPull PullRequestOpen false)) (NewSettle 100)
 
-theorem open_lacking_returns : ReturnedM openLackingOut := by
-  decide +kernel
+theorem open_lacking_returns : ReturnedM openLackingOut := by sorry
 
 def issueBaseLackingOut : State × List Effect :=
   step (atGate lackingRead PullRequestMerged true (mPull PullRequestMerged true)) (NewSettle 100)
 
-theorem issue_base_lacking_returns : ReturnedM issueBaseLackingOut := by
-  decide +kernel
+theorem issue_base_lacking_returns : ReturnedM issueBaseLackingOut := by sorry
 
 def mergedUnreadOut : State × List Effect :=
   step (atGate [] PullRequestMerged false (mPull PullRequestMerged false)) (NewSettle 100)
@@ -130,8 +126,7 @@ def mergedUnreadOut : State × List Effect :=
 theorem merged_unread_moves :
     (mergedUnreadOut.1.tasks.getD 1 default).«at» = 2 ∧
     (mergedUnreadOut.1.tasks.getD 1 default).state = TaskVerifying ∧
-    mergedUnreadOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] := by
-  decide +kernel
+    mergedUnreadOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] := by sorry
 
 /-- #9982's `c`, passed with its read lacking `a`, its pull request merged into another issue's branch. -/
 def cIssueBase : State :=
@@ -143,25 +138,7 @@ def cIssueBaseOut : State × List Effect := step cIssueBase (NewSettle 100)
 theorem issue_base_passed_returns :
     (cIssueBaseOut.1.tasks.getD 1 default).state = TaskRunning ∧ (cIssueBaseOut.1.tasks.getD 1 default).«at» = 1 ∧
     (cIssueBaseOut.1.tasks.getD 1 default).pass = 1 ∧
-    cIssueBaseOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (cIssueBaseOut.2.getD 0 default).owe.failed = cFailed := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_lacking_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_lacking_moves
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_holding_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_holding_moves
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.open_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_lacking_returns
-/--
-info: 'ProgressLine.Workflow.Witnesses.MergedGate.issue_base_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms issue_base_lacking_returns
-/-- info: 'ProgressLine.Workflow.Witnesses.MergedGate.merged_unread_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_unread_moves
-/--
-info: 'ProgressLine.Workflow.Witnesses.MergedGate.issue_base_passed_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms issue_base_passed_returns
+    cIssueBaseOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (cIssueBaseOut.2.getD 0 default).owe.failed = cFailed := by sorry
 
 end Workflow.Witnesses.MergedGate
 

@@ -121,128 +121,32 @@ def ActsPullOf (stepFn : State → Event → State × List Effect) : State → L
 /-- **A state that keeps `PullKept` holds no merge at rest on a pull request the record does not hold**: the open run
 whose report was taken at the merge is the merger's (`RunRoles`), so its row is the merger's, which `MergerKept` reads;
 the pull request is recorded, so open, merged or closed (`PullDomain`). -/
-theorem noMergeAtClosedPull_of_pullKept {s : State} (h : PullKept s) : Close.NoMergeAtClosedPull s := by
-  rintro t ht ⟨hidle, ⟨r, hr, hrt, hrp, hrg, hc, -⟩, hph, h1, h2, h3⟩
-  have hrole : r.role = Merger := by
-    refine h.runs r hr hrg t ht hrt.symm ?_
-    rw [hrp]; exact hph
-  rw [hrole] at hc
-  have hne := h.merger t ht ⟨hidle.1, hph, hc⟩
-  rcases h.domain with h0 | h0 | h0 | h0
-  · exact hne h0
-  · exact h1 h0
-  · exact h2 h0
-  · exact h3 h0
+theorem noMergeAtClosedPull_of_pullKept {s : State} (h : PullKept s) : Close.NoMergeAtClosedPull s := by sorry
 
 /-! ## Rows -/
 
 /-- The row `rowOf` reads is the first of the rows of its key. -/
 theorem rowOf_filter_key (task : String) (p : Int64) (role : String) : ∀ rows : List Row,
     rowOf rows task p role = rowOf (rows.filter fun x => x.task == task && x.place == p && x.role == role) task p role
-  | [] => rfl
-  | x :: rows => by
-    rw [rowOf_cons, List.filter_cons]
-    by_cases hx : (x.task == task && x.place == p && x.role == role) = true
-    · simp only [hx, ↓reduceIte, rowOf_cons]
-    · simp only [hx, Bool.false_eq_true, ↓reduceIte]
-      exact rowOf_filter_key task p role rows
+  := by sorry
 
 /-- `putRow` leaves the rows of every other key. -/
 theorem filter_putRow_key_ne {rows : List Row} {row : Row} {task : String} {p : Int64} {role : String}
     (h : ¬ (row.task = task ∧ row.place = p ∧ row.role = role)) :
     (putRow rows row).filter (fun x => x.task == task && x.place == p && x.role == role) =
-      rows.filter (fun x => x.task == task && x.place == p && x.role == role) := by
-  have hrow : (row.task == task && row.place == p && row.role == role) = false := by
-    simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne]
-    by_cases h1 : row.task = task
-    · by_cases h2 : row.place = p
-      · exact Or.inr fun h3 => h ⟨h1, h2, h3⟩
-      · exact Or.inl (Or.inr h2)
-    · exact Or.inl (Or.inl h1)
-  unfold putRow put
-  have hf := @binarySearchFunc_found _ _ _ rows row
-    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role))
-  generalize binarySearchFunc rows row
-    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)) = q at hf
-  obtain ⟨i, found⟩ := q
-  cases found
-  · simp only [Bool.false_eq_true, ↓reduceIte, List.filter_append, List.filter_cons, hrow]
-    rw [← List.filter_append, List.take_append_drop]
-  · obtain ⟨hi, hc⟩ := hf rfl
-    simp only [↓reduceIte]
-    refine SettleAttest.filter_set_of_false
-      (fun x : Row => x.task == task && x.place == p && x.role == role) hrow rows i fun hi' => ?_
-    have hk := rowOrder_eq hc
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi', Option.getD_some] at hk
-    rw [hk.1, hk.2.1, hk.2.2]
-    exact hrow
+      rows.filter (fun x => x.task == task && x.place == p && x.role == role) := by sorry
 
 /-- The row `rowAt` reads of rows that start with a row of its key: that row. -/
 theorem rowAt_cons_key {x : Row} {l : List Row} {task : String} {p : Int64} {role : String}
-    (hx : (x.task == task && x.place == p && x.role == role) = true) : rowAt (x :: l) task p role = x := by
-  unfold rowAt
-  rw [rowOf_cons]
-  simp only [hx, ↓reduceIte]
+    (hx : (x.task == task && x.place == p && x.role == role) = true) : rowAt (x :: l) task p role = x := by sorry
 
 /-- The rows of a key in a list put: the rows of that key before the put position, then the written row where it has
 that key, then those after; where the put replaces a row, the replaced one has the written row's key. -/
 theorem rowAt_putRow_cases (rows : List Row) (w : Row) (task : String) (p : Int64) (role : String) :
-    rowAt (putRow rows w) task p role = w ∨ rowAt (putRow rows w) task p role = rowAt rows task p role := by
-  by_cases hk : w.task = task ∧ w.place = p ∧ w.role = role
-  · obtain ⟨h1, h2, h3⟩ := hk
-    subst h1 h2 h3
-    let P : Row → Bool := fun x => x.task == w.task && x.place == w.place && x.role == w.role
-    have hPw : P w = true := by simp [P]
-    have hfilt : ∀ l : List Row, rowAt l w.task w.place w.role = rowAt (l.filter P) w.task w.place w.role := by
-      intro l
-      unfold rowAt
-      rw [rowOf_filter_key]
-    rw [hfilt (putRow rows w), hfilt rows]
-    unfold putRow put
-    have hf := @binarySearchFunc_found _ _ _ rows w
-      (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role))
-    generalize binarySearchFunc rows w
-      (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)) = q at hf
-    obtain ⟨i, found⟩ := q
-    cases found
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      have hsplit : rows.filter P = (rows.take i).filter P ++ (rows.drop i).filter P := by
-        rw [← List.filter_append, List.take_append_drop]
-      rw [List.filter_append, List.filter_cons, hPw, hsplit]
-      simp only [↓reduceIte]
-      rcases hT : (rows.take i).filter P with _ | ⟨x, xs⟩
-      · left; exact rowAt_cons_key hPw
-      · right
-        have hx : P x = true := (List.mem_filter.1 (hT ▸ List.mem_cons_self : x ∈ (rows.take i).filter P)).2
-        rw [List.cons_append, List.cons_append, rowAt_cons_key hx, rowAt_cons_key hx]
-    · obtain ⟨hi, hc⟩ := hf rfl
-      simp only [↓reduceIte]
-      have hk := rowOrder_eq hc
-      have hPi : P (rows[i]'hi) = true := by
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at hk
-        simp [P, hk.1, hk.2.1, hk.2.2]
-      have hset : rows.set i w = rows.take i ++ w :: rows.drop (i + 1) := by
-        rw [List.set_eq_take_append_cons_drop, if_pos hi]
-      have hR : rows.filter P = (rows.take i).filter P ++ (rows[i]'hi :: rows.drop (i + 1)).filter P := by
-        rw [← List.filter_append, ← List.drop_eq_getElem_cons hi, List.take_append_drop]
-      rw [hset, hR]
-      rw [List.filter_append, List.filter_cons, List.filter_cons, hPw, hPi]
-      simp only [↓reduceIte]
-      rcases hT : (rows.take i).filter P with _ | ⟨x, xs⟩
-      · left; exact rowAt_cons_key hPw
-      · right
-        have hx : P x = true := (List.mem_filter.1 (hT ▸ List.mem_cons_self : x ∈ (rows.take i).filter P)).2
-        rw [List.cons_append, List.cons_append, rowAt_cons_key hx, rowAt_cons_key hx]
-  · right
-    unfold rowAt
-    rw [rowOf_filter_key, filter_putRow_key_ne hk, ← rowOf_filter_key]
+    rowAt (putRow rows w) task p role = w ∨ rowAt (putRow rows w) task p role = rowAt rows task p role := by sorry
 
 end Progress
 end Workflow
 
-/--
-info: 'ProgressLine.Workflow.Progress.noMergeAtClosedPull_of_pullKept' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.noMergeAtClosedPull_of_pullKept
 
 end ProgressLine

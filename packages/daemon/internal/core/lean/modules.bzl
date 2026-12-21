@@ -420,7 +420,78 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.ProgressLine.Probe.Workflow.Fact": [
+        "Cores.ProgressLine.Workflow.PullHeadRules",
+        "Cores.ProgressLine.Workflow.ReviewHandler",
+        "Cores.ProgressLine.Workflow.VersionRules",
+        "Cores.Workflow.Step",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.Progress": [
+        "Cores.ProgressLine.Workflow.Fact",
+        "Cores.ProgressLine.Workflow.Rows.Inputs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressClose": [
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.Rows.InputsOf",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressCloseWhole": [
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+        "Cores.ProgressLine.Workflow.ProgressCloseAvail",
+        "Cores.ProgressLine.Workflow.ProgressCloseSettle",
+        "Cores.ProgressLine.Workflow.ProgressEventsWhole",
+        "Cores.ProgressLine.Workflow.ProgressHeldBlocked",
+        "Cores.ProgressLine.Workflow.ProgressWhole",
+        "Cores.ProgressLine.Workflow.ProgressWrites",
+        "Cores.ProgressLine.Workflow.StartRunFrame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressEntry": [
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.C5Queue",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.Proofs",
+        "Cores.ProgressLine.Workflow.ProofsSettle",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressEvents": [
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.ProgressSettle",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressFact": [
+        "Cores.ProgressLine.Workflow.ProgressCloseWhole",
+        "Cores.ProgressLine.Workflow.ProgressStated",
+        "Cores.ProgressLine.Workflow.ProgressWhole",
+        "Cores.ProgressLine.Workflow.ProgressWrites",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressRelease2": [
+        "Cores.ProgressLine.Workflow.AgentWaitRules",
+        "Cores.ProgressLine.Workflow.C5Frames",
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.ProgressCloseAvail",
+        "Cores.ProgressLine.Workflow.Proofs",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSettle": [
+        "Cores.ProgressLine.Workflow.ProgressEntryMoves",
+        "Cores.ProgressLine.Workflow.ProofsReturn",
+        "Cores.ProgressLine.Workflow.Rows.LastImpl",
+        "Cores.ProgressLine.Workflow.SettleKeeps",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressStated": [
+        "Cores.ProgressLine.Workflow.Progress",
+        "Cores.ProgressLine.Workflow.ProgressClose",
+        "Cores.ProgressLine.Workflow.ProgressKeptAll",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressWhole": [
+        "Cores.ProgressLine.Workflow.Progress",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressWrites": [
+        "Cores.ProgressLine.Workflow.ProgressKept",
+        "Cores.ProgressLine.Workflow.ProgressReportRound",
+    ],
+    "Cores.ProgressLine.StubMirror": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.ProgressLine.Workflow.AgentWaitRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.AttestHeadScope": [
@@ -449,6 +520,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.ProofsBase",
     ],
     "Cores.ProgressLine.Workflow.C5Queue": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Stepping",
     ],
     "Cores.ProgressLine.Workflow.C5Reach": [
@@ -467,9 +539,11 @@ MODULES = {
         "Cores.ProgressLine.Workflow.CoverSpec",
     ],
     "Cores.ProgressLine.Workflow.CaseRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.CoverSpec": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.DoneOnly": [
@@ -510,6 +584,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleAttest",
     ],
     "Cores.ProgressLine.Workflow.GateRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.HeadsWalk": [
@@ -861,6 +936,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.UnreadRules",
     ],
     "Cores.ProgressLine.Workflow.PullRequestMergeWitness": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.RejoinMono": [
@@ -883,6 +959,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.GateRules",
     ],
     "Cores.ProgressLine.Workflow.RoundRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Review",
     ],
     "Cores.ProgressLine.Workflow.Rows.Effects": [
@@ -896,6 +973,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Rows.Frame",
     ],
     "Cores.ProgressLine.Workflow.Rows.Frame": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Rows.Inputs": [
@@ -938,6 +1016,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleKeeps",
     ],
     "Cores.ProgressLine.Workflow.SettleRepeat": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.SettleRules": [
@@ -985,6 +1064,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.UnreadReturn": [

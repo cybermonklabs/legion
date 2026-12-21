@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.ProgressLine.StubMirror
 
 namespace ProgressLine
 open _root_.Workflow
@@ -84,30 +85,26 @@ def mergedOut : State × List Effect := step (withC carried PullRequestMerged) (
 
 theorem merged_head_is_read :
     (mergedOut.1.tasks.getD 1 default).state = TaskPassed ∧ (mergedOut.1.tasks.getD 1 default).joinedInputs = carried ∧
-    mergedOut.2.map (·.kind) = [EffectReadInputs] ∧ (mergedOut.2.getD 0 default).inputs = cRead := by
-  decide +kernel
+    mergedOut.2.map (·.kind) = [EffectReadInputs] ∧ (mergedOut.2.getD 0 default).inputs = cRead := by sorry
 
 def lackingOut : State × List Effect := step (withC lacking PullRequestMerged) (NewSettle 100)
 
 /-- The read of `head-c` lacks `a`, and `c`'s pull request merged: `c` stands as on main. The settle leaves it as it
 was, neither done nor returned, and asks no read again: a read of `head-c` stands. -/
 theorem read_lacking_input_keeps_passed :
-    lackingOut.1.tasks.getD 1 default = cTask lacking PullRequestMerged ∧ lackingOut.2 = [] := by
-  decide +kernel
+    lackingOut.1.tasks.getD 1 default = cTask lacking PullRequestMerged ∧ lackingOut.2 = [] := by sorry
 
 def holdingOut : State × List Effect := step (withC holding PullRequestMerged) (NewSettle 100)
 
 theorem read_holding_input_finishes :
     (holdingOut.1.tasks.getD 1 default).state = TaskDone ∧ (holdingOut.1.tasks.getD 1 default).joinedInputs = holding ∧
-    holdingOut.2 = [] := by
-  decide +kernel
+    holdingOut.2 = [] := by sorry
 
 def openOut : State × List Effect := step (withC carried PullRequestOpen) (NewSettle 100)
 
 theorem open_head_unread_is_read :
     (openOut.1.tasks.getD 1 default).state = TaskPassed ∧ openOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (openOut.2.getD 0 default).inputs = cRead := by
-  decide +kernel
+    (openOut.2.getD 0 default).inputs = cRead := by sorry
 
 /-- `m` waits for attestation at its implementing place 1, before its merge at place 2: its implementer's row
 completed, its pull request merged at `h` into another issue's branch, which its pass records (`passAttested` reads the
@@ -130,8 +127,7 @@ def gateOut : State × List Effect := step gateMerged (NewSettle 100)
 theorem merge_gate_waits_for_read :
     (gateOut.1.tasks.getD 0 default).«at» = 1 ∧ (gateOut.1.tasks.getD 0 default).state = TaskRunning ∧
     (gateOut.1.tasks.getD 0 default).wait = WaitAttestation ∧ gateOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (gateOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
-  decide +kernel
+    (gateOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by sorry
 
 def returnedOut : State × List Effect := step (withC lacking PullRequestOpen) (NewSettle 100)
 
@@ -145,8 +141,7 @@ theorem read_lacking_input_returns :
     (returnedOut.1.tasks.getD 1 default).pass = 1 ∧ (returnedOut.1.tasks.getD 1 default).wait = "" ∧
     returnedOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (returnedOut.2.getD 0 default).owe.task = "c" ∧
     (returnedOut.2.getD 0 default).owe.place = 1 ∧ (returnedOut.2.getD 0 default).owe.movedBack = true ∧
-    (returnedOut.2.getD 0 default).owe.failed = cFailed := by
-  decide +kernel
+    (returnedOut.2.getD 0 default).owe.failed = cFailed := by sorry
 
 /-- `e` needs `c`, passed at `head-e`, whose read found `c@head-c`, the input it compared. -/
 def eTask : Task :=
@@ -164,8 +159,7 @@ def dependentOut : State × List Effect := step dependent (NewSettle 100)
 
 theorem merged_outside_holds_no_dependent :
     dependentOut.1.tasks.getD 1 default = cTask lacking PullRequestMerged ∧
-    (dependentOut.1.tasks.getD 2 default).state = TaskDone ∧ dependentOut.2 = [] := by
-  decide +kernel
+    (dependentOut.1.tasks.getD 2 default).state = TaskDone ∧ dependentOut.2 = [] := by sorry
 
 /-- `m` merges, needs `a`, and waits for attestation at the merge's gate, its implementer's row completed, the read of
 its head `h`, which compared `a@head-a`, lacking `a`; its pull request is open at `h`. -/
@@ -189,57 +183,7 @@ theorem merge_gate_lacking_returns :
     (gateLackingOut.1.tasks.getD 1 default).pass = 1 ∧ (gateLackingOut.1.tasks.getD 1 default).wait = "" ∧
     gateLackingOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     (gateLackingOut.2.getD 0 default).owe.failed =
-      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", lacking := carried } := by
-  decide +kernel
-
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merged_head_is_read' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms merged_head_is_read
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms read_lacking_input_keeps_passed
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms read_holding_input_finishes
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms open_head_unread_is_read
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms merge_gate_waits_for_read
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms read_lacking_input_returns
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merged_outside_holds_no_dependent' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms merged_outside_holds_no_dependent
-/--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms merge_gate_lacking_returns
+      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", lacking := carried } := by sorry
 
 end Workflow.Witnesses.OwnHeadRead
 

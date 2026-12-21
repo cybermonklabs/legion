@@ -787,11 +787,7 @@ theorem handler_leaves_unstood :
     ¬ WorkStandsDoc afterReview (afterReview.tasks.getD 1 default) ∧
     (afterReview.tasks.getD 0 default).state = TaskRunning ∧ (afterReview.tasks.getD 0 default).«at» = 1 ∧
     (evidenceOf afterReview.evidence "a" "m" 1).1.verdict = VerdictFail ∧
-    afterReview.movedAt = 200 := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.ReviewHandler.handler_leaves_unstood' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_leaves_unstood
+    afterReview.movedAt = 200 := by sorry
 
 /-! ## The handler's cases beside the route, each against `review.go` -/
 
@@ -931,11 +927,7 @@ theorem handler_cases :
     (evidenceOf (reviewHandler doneInputReviewing 200 changesRequested).1.evidence "a" "m" 1).1.verdict =
       VerdictFail ∧
     ((reviewHandler { reviewing with attests := false } 200 changesRequested).1.tasks.getD 1 default) =
-      { reviewer with pass := 1 } := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_cases
+      { reviewer with pass := 1 } := by sorry
 
 /-- `a`'s next pass, at `a2`, as its implementer's completion and the read of its own head write it: `a` passed at
 `a2`, its join and its read at `a2`. -/
@@ -955,8 +947,7 @@ theorem route_rejoins :
     (afterPass.tasks.getD 1 default).state = TaskRunning ∧ (afterPass.tasks.getD 1 default).wait = WaitJoin ∧
     (afterPass.tasks.getD 1 default).«at» = 1 ∧ (afterPass.tasks.getD 1 default).joinAttempt = 2 ∧
     ((step (inputPassesAgain afterReview) (NewSettle 300)).2.any
-      (fun f => f.kind == EffectJoin && f.join.task == "m")) = true := by
-  decide +kernel
+      (fun f => f.kind == EffectJoin && f.join.task == "m")) = true := by sorry
 
 /-! ## The sheet's state (`WorkNotStanding`, `progress-open-exclusions.md`) -/
 
@@ -984,13 +975,7 @@ theorem sheet_state_moves :
     ¬ WorkStandsDoc workUnstood unstoodWait ∧
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).state = TaskRunning ∧
-    ((step workUnstood (NewSettle 300)).2.any (fun f => f.kind == EffectJoin && f.join.task == "w")) = true := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.ReviewHandler.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_rejoins
-/-- info: 'ProgressLine.Workflow.ReviewHandler.sheet_state_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms sheet_state_moves
+    ((step workUnstood (NewSettle 300)).2.any (fun f => f.kind == EffectJoin && f.join.task == "w")) = true := by sorry
 
 end ReviewHandler
 

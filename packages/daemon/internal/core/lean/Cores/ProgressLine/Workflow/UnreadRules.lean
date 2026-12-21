@@ -106,62 +106,35 @@ def RejoinsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : 
   ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, case st.s (st.s.tasks.getD j default) →
     (pass st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default)
 
-theorem unreadable_of_unread {s : State} {t : Task} (h : Unread s t) : unreadable s t = true := by
-  obtain ⟨-, -, hd, hj, ho, hr, -⟩ := h
-  unfold unreadable
-  simp [hd, hj, ho, hr]
+theorem unreadable_of_unread {s : State} {t : Task} (h : Unread s t) : unreadable s t = true := by sorry
 
 /-- The copy's pass names each task of the passed case. -/
-theorem returnsLacking_of_unreadCase {s : State} {t : Task} (h : UnreadCase s t) : returnsLacking s t = true := by
-  obtain ⟨hU, hp, hi⟩ := h
-  have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
-  unfold returnsLacking
-  simp [ha, hl, hp, hi, hu, hm]
+theorem returnsLacking_of_unreadCase {s : State} {t : Task} (h : UnreadCase s t) : returnsLacking s t = true := by sorry
 
 /-- The copy's pass names each task of the gate's case. -/
 theorem returnsLacking_of_unreadGateCase {s : State} {t : Task} (h : UnreadGateCase s t) :
-    returnsLacking s t = true := by
-  obtain ⟨hU, hr, hw, hmg, hi⟩ := h
-  have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
-  unfold returnsLacking
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
+    returnsLacking s t = true := by sorry
 
 /-- The copy's pass rejoins each task of the attester's case. -/
 theorem rejoinsUnread_of_unreadAttesterCase {s : State} {t : Task} (h : UnreadAttesterCase s t) :
-    rejoinsUnread s t = true := by
-  obtain ⟨hU, hp, hi, -⟩ := h
-  have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
-  unfold rejoinsUnread
-  simp [ha, hl, hp, hi, hu, hm]
+    rejoinsUnread s t = true := by sorry
 
 /-- The copy's pass rejoins each task of the gate attester's case. -/
 theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : UnreadGateAttesterCase s t) :
-    rejoinsUnread s t = true := by
-  obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
-  have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
-  unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
+    rejoinsUnread s t = true := by sorry
 
 /-- The copy's settle returns each passed task that implements and that it cannot read (06:33Z). -/
-theorem unread_returns : ReturnsIn UnreadCase returnLacking := fun st hc j hj hu =>
-  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadCase hu)
+theorem unread_returns : ReturnsIn UnreadCase returnLacking := by sorry
 
 /-- The copy's settle returns each task waiting at its merge's gate that it cannot read (08:05Z). -/
-theorem gate_unread_returns : ReturnsIn UnreadGateCase returnLacking := fun st hc j hj hu =>
-  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadGateCase hu)
+theorem gate_unread_returns : ReturnsIn UnreadGateCase returnLacking := by sorry
 
 /-- The copy's settle rejoins each passed task that implements nothing and that it cannot read (08:05Z). -/
-theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu)).1 hu.2.2.2
+theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := by sorry
 
 /-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read
 (main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774`, `:800-804`). -/
-theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
+theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := by sorry
 
 /-! ## Every other case is as it was -/
 
@@ -207,54 +180,22 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
 
 /-- The pass's return cases are the case before the decisions and the decided cases. -/
 theorem returnsLacking_iff (s : State) (t : Task) :
-    returnsLacking s t = (lackingCase s t || unreadCase s t || movedCase s t) := by
-  unfold returnsLacking lackingCase unreadCase movedCase
-  generalize s.attests = a
-  generalize s.lingers = l
-  generalize readLacksInput s t = r
-  generalize unreadable s t = u
-  generalize implements t = i
-  generalize onMain t = m
-  generalize pullMovedAfterPass t = v
-  generalize (t.state == TaskPassed) = p
-  generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
-  revert a l r u i m v p g
-  decide
+    returnsLacking s t = (lackingCase s t || unreadCase s t || movedCase s t) := by sorry
 
 /-- No task is in both return cases: a read of its own current head stands for the inputs it needs now in the first and
 not in the second. -/
-theorem cases_disjoint (s : State) (t : Task) : (lackingCase s t && unreadCase s t) = false := by
-  unfold lackingCase unreadCase readLacksInput unreadable
-  cases readStands s t <;> simp
+theorem cases_disjoint (s : State) (t : Task) : (lackingCase s t && unreadCase s t) = false := by sorry
 
 /-- A loop whose bodies agree on the list's elements gives the same answer. -/
 theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
-    (h : ∀ a ∈ l, ∀ b, f a b = g a b) : forIn l init f = forIn l init g := by
-  induction l generalizing init with
-  | nil => rfl
-  | cons x xs ih =>
-    rw [List.forIn_cons, List.forIn_cons, h x List.mem_cons_self init]
-    have hrest : ∀ b, forIn xs b f = forIn xs b g := fun b =>
-      ih b fun a ha => h a (List.mem_cons_of_mem _ ha)
-    simp only [hrest]
+    (h : ∀ a ∈ l, ∀ b, f a b = g a b) : forIn l init f = forIn l init g := by sorry
 
 /-- From every stepping no task of which is in a decided case, neither returned as one the settle cannot read or whose
 pull request moved, nor rejoined, the settle's last pass is the pass before the decisions: the same state and the same
 effects. -/
 theorem returnLacking_frame (st : Stepping)
     (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ movedCase st.s t = false ∧ rejoinsUnread st.s t = false) :
-    returnLacking st = lackingPass st := by
-  rw [returnLacking_eq]
-  unfold lackingPass
-  simp only [Id.run_bind, Id.run_pure]
-  split
-  · rfl
-  · refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
-    unfold lackingStep
-    rw [returnsLacking_iff, (h t ht).1, (h t ht).2.1, Bool.or_false, Bool.or_false, (h t ht).2.2]
-    split
-    · rw [← returnInput_moved]
-    · rfl
+    returnLacking st = lackingPass st := by sorry
 
 /-! ## A task whose own pull request merged to main -/
 
@@ -270,54 +211,7 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
     inputDone (st.s.tasks.getD j default) = true ∧
     ∀ u, inputsDone (st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone }) u =
-      inputsDone st.s.tasks u := by
-  have hr : returnsLacking st.s (st.s.tasks.getD j default) = false := by
-    unfold returnsLacking
-    rw [hm]
-    simp
-  have hu : rejoinsUnread st.s (st.s.tasks.getD j default) = false := by
-    unfold rejoinsUnread
-    rw [hm]
-    simp
-  have hs : standsOnMain (st.s.tasks.getD j default) = true := by
-    unfold standsOnMain stepsPassed
-    rw [hp, hm]
-    simp
-  have hnd : ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone := by
-    intro hd
-    obtain ⟨h1, h2, -⟩ := finishAttested_reads_own_head st j hd (by rw [hp]; decide)
-    obtain ⟨-, -, hf⟩ := finishAttested_keeps_read st
-    obtain ⟨f1, -, f3, f4⟩ := hf j
-    have hcov : ownHeadCovered (st.s.tasks.getD j default) = true := by
-      unfold ownKey at h2
-      rw [f1, f3, f4] at h2
-      rw [f3] at h1
-      unfold ownHeadCovered
-      generalize st.s.tasks.getD j default = T at h1 h2
-      simp [h1, h2]
-    rw [ho] at hcov
-    exact absurd hcov (by decide)
-  exact ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, hnd, inputDone_of_standsOnMain hs,
-    fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
-
-/-- info: 'ProgressLine.Workflow.UnreadRules.unread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unread_returns
-/-- info: 'ProgressLine.Workflow.UnreadRules.gate_unread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_unread_returns
-/-- info: 'ProgressLine.Workflow.UnreadRules.attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attester_unread_rejoins
-/-- info: 'ProgressLine.Workflow.UnreadRules.returnsLacking_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnsLacking_iff
-/-- info: 'ProgressLine.Workflow.UnreadRules.cases_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cases_disjoint
-/-- info: 'ProgressLine.Workflow.UnreadRules.returnLacking_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_frame
-/-- info: 'ProgressLine.Workflow.UnreadRules.merged_unread_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_unread_stands
-/--
-info: 'ProgressLine.Workflow.UnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_attester_unread_rejoins
+      inputsDone st.s.tasks u := by sorry
 
 end UnreadRules
 

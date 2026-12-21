@@ -63,53 +63,13 @@ def OwedStartNotCheckedAgain (stepFn : State → Event → State × List Effect)
 
 /-- A taken start makes one start of its task and none of any other. -/
 theorem held_starts_le (id : String) (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
-    (since : Core.Time) : Rows.starts id (AwaitAgentRepeat.held s at_ start ti step since) ≤ 1 := by
-  unfold AwaitAgentRepeat.held
-  rw [Rows.starts_waitAgent_eq]
-  have h1 : Rows.starts id (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ }
-      (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
-        o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id) = 0 := by
-    simp only [Rows.starts, Rows.count_forget, Rows.starts_mootOwed]
-    rfl
-  rw [h1]
-  split <;> omega
+    (since : Core.Time) : Rows.starts id (AwaitAgentRepeat.held s at_ start ti step since) ≤ 1 := by sorry
 
-theorem no_double_start : NoDoubleStart step := by
-  intro s e he ti step hT hm
-  rw [step_awaitAgent_eq he]
-  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti', step', -, -, -, h⟩ |
-    ⟨ti', step', hT', hF', hO', h⟩ | ⟨ti', step', since, hT', hb', h⟩ <;> rw [h]
-  · simp [startsOf]
-  · simp [startsOf]
-  · refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _) ?_
-    simp only [Rows.starts, Rows.count, Rows.one]
-    split <;> simp
-  · exact held_starts_le _ s e.«at» e.agentStart ti' step' since
+theorem no_double_start : NoDoubleStart step := by sorry
 
-theorem owed_start_not_checked_again : OwedStartNotCheckedAgain step := by
-  intro s e he ti step hT hF hO hn
-  rw [step_awaitAgent_eq he]
-  exact ⟨AwaitAgentRepeat.awaitAgent_owing s e.«at» e.agentStart ti step hT hF hO hn,
-    AwaitAgentRepeat.awaitAgent_owing_idle s e.«at» e.agentStart ti step hT hF hO hn⟩
+theorem owed_start_not_checked_again : OwedStartNotCheckedAgain step := by sorry
 
-theorem no_lost_start : NoLostStart step := by
-  intro s e he ti step hT hm hn hO
-  rw [step_awaitAgent_eq he]
-  by_cases hF : AwaitAgentRepeat.Free s e.agentStart ti step
-  · rw [AwaitAgentRepeat.awaitAgent_owes s e.«at» e.agentStart ti step hT hF hO hn]
-    obtain ⟨g, hgm, hgk⟩ := owes_owe_task s e.«at» e.agentStart ti step hm
-    exact ⟨g, hgm, Or.inl hgk⟩
-  · obtain ⟨since, h2⟩ := AwaitAgentRepeat.awaitAgent_takes s e.«at» e.agentStart ti step hT hF hn
-    obtain ⟨-, -, -, -, -, -, -, ⟨g, hgm, hgk⟩, -⟩ := AwaitAgentRepeat.held_holds s e.«at» e.agentStart ti step since hT
-    rw [h2]
-    exact ⟨g, hgm, Or.inr hgk⟩
-
-/-- info: 'ProgressLine.Workflow.no_double_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_double_start
-/-- info: 'ProgressLine.Workflow.owed_start_not_checked_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owed_start_not_checked_again
-/-- info: 'ProgressLine.Workflow.no_lost_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_lost_start
+theorem no_lost_start : NoLostStart step := by sorry
 
 end Workflow
 

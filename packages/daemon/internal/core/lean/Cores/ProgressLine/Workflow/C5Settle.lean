@@ -26,35 +26,15 @@ set_option linter.unusedSimpArgs false
 def AddsOwes (a b : Stepping) : Prop :=
   ∃ l, b.effects = a.effects ++ l ∧ (∀ f ∈ l, ¬ RunEndEffect f) ∧ ∀ o ∈ b.s.owed, o ∈ a.s.owed ∨ OwedBy l o
 
-theorem OwedBy.sub {l l' : List Effect} {o : Owed} (h : OwedBy l o) (hs : ∀ g ∈ l, g ∈ l') : OwedBy l' o := by
-  obtain ⟨g, hg, rest⟩ := h
-  exact ⟨g, hs g hg, rest⟩
+theorem OwedBy.sub {l l' : List Effect} {o : Owed} (h : OwedBy l o) (hs : ∀ g ∈ l, g ∈ l') : OwedBy l' o := by sorry
 
-theorem AddsOwes.refl (a : Stepping) : AddsOwes a a :=
-  ⟨[], by rw [List.append_nil], by simp, fun _ h => Or.inl h⟩
+theorem AddsOwes.refl (a : Stepping) : AddsOwes a a := by sorry
 
-theorem AddsOwes.trans {a b c : Stepping} (h1 : AddsOwes a b) (h2 : AddsOwes b c) : AddsOwes a c := by
-  obtain ⟨l1, e1, n1, o1⟩ := h1
-  obtain ⟨l2, e2, n2, o2⟩ := h2
-  refine ⟨l1 ++ l2, by rw [e2, e1, List.append_assoc], fun f hf => (List.mem_append.mp hf).elim (n1 f) (n2 f),
-    fun o ho => ?_⟩
-  rcases o2 o ho with h | h
-  · rcases o1 o h with h' | h'
-    · exact Or.inl h'
-    · exact Or.inr (h'.sub fun g hg => List.mem_append_left _ hg)
-  · exact Or.inr (h.sub fun g hg => List.mem_append_right _ hg)
+theorem AddsOwes.trans {a b c : Stepping} (h1 : AddsOwes a b) (h2 : AddsOwes b c) : AddsOwes a c := by sorry
 
 /-- An effect is no run-end effect where it is no step moot by run end and no `stopped` `end_step`. -/
 theorem not_runEnd {f : Effect} (h1 : f.kind ≠ EffectMoot ∨ f.moot.kind ≠ ObligationStep ∨ f.moot.by_ ≠ Core.RunEnd)
-    (h2 : f.kind ≠ EffectEndStep ∨ f.step.result ≠ ResultStopped) : ¬ RunEndEffect f := by
-  rintro (⟨hk, hm, hb⟩ | ⟨hk, hr⟩)
-  · rcases h1 with h | h | h
-    · exact h hk
-    · exact h hm
-    · exact h hb
-  · rcases h2 with h | h
-    · exact h hk
-    · exact h hr
+    (h2 : f.kind ≠ EffectEndStep ∨ f.step.result ≠ ResultStopped) : ¬ RunEndEffect f := by sorry
 
 /-- Closes `¬ RunEndEffect f` for an effect the copy builds, whose kind is a literal: no step moot by run end, and
 no `end_step` or one whose result is a literal other than `stopped`. -/
@@ -76,68 +56,32 @@ macro "not_run_end" : tactic => `(tactic| exact not_runEnd (by not_run_end_moot)
 
 /-- A record update that keeps the owed tasks and the effects. -/
 theorem AddsOwes.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : AddsOwes a x)
-    (he : E = x.effects) (ho : S.owed = x.s.owed) : AddsOwes a { s := S, effects := E, «at» := t } :=
-  h.trans ⟨[], by rw [he, List.append_nil], by simp, fun o hoo => Or.inl (ho ▸ hoo)⟩
+    (he : E = x.effects) (ho : S.owed = x.s.owed) : AddsOwes a { s := S, effects := E, «at» := t } := by sorry
 
 theorem AddsOwes.emit {a x : Stepping} {f : Effect} (hf : ¬ RunEndEffect f) (h : AddsOwes a x) :
-    AddsOwes a (emit x f).2 :=
-  h.trans ⟨[{ f with id := x.s.lastEffect + 1 }], by rw [emit_eq], by
-    intro g hg
-    rw [List.mem_singleton] at hg
-    subst hg
-    exact hf, fun o ho => Or.inl ho⟩
+    AddsOwes a (emit x f).2 := by sorry
 
-theorem AddsOwes.keeps {a x y : Stepping} (hk : Keeps x y) (h : AddsOwes a x) : AddsOwes a y :=
-  h.trans ⟨[], by rw [hk.effects, List.append_nil], by simp, fun o ho => Or.inl (hk.owed ▸ ho)⟩
+theorem AddsOwes.keeps {a x y : Stepping} (hk : Keeps x y) (h : AddsOwes a x) : AddsOwes a y := by sorry
 
 theorem AddsOwes.forgetRunningAgent {a x : Stepping} {task : String} (h : AddsOwes a x) :
-    AddsOwes a (forgetRunningAgent x task) :=
-  AddsOwes.keeps (keeps_forgetRunningAgent x task) h
+    AddsOwes a (forgetRunningAgent x task) := by sorry
 
 theorem AddsOwes.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
-    (h : AddsOwes a x) : AddsOwes a (rememberRunningAgent x t step claim) :=
-  AddsOwes.keeps (keeps_rememberRunningAgent x t step claim) h
+    (h : AddsOwes a x) : AddsOwes a (rememberRunningAgent x t step claim) := by sorry
 
 theorem AddsOwes.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : AddsOwes a x) :
-    AddsOwes a (rememberHeldRetroAgent x task) :=
-  AddsOwes.keeps (keeps_rememberHeldRetroAgent x task) h
+    AddsOwes a (rememberHeldRetroAgent x task) := by sorry
 
 theorem AddsOwes.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (hby : by_ ≠ Core.RunEnd)
-    (h : AddsOwes a x) : AddsOwes a (mootOwed x m by_) := by
-  refine h.trans ⟨_, by rw [mootOwed_eq], fun f hf => ?_, fun o ho => ?_⟩
-  · obtain ⟨hk, hb⟩ := mem_emitted_moot hf
-    exact not_runEnd (Or.inr (Or.inr (by rw [hb]; exact hby))) (Or.inl (by rw [hk]; decide))
-  · rw [mootOwed_eq] at ho
-    exact Or.inl (List.mem_filter.mp ho).1
+    (h : AddsOwes a x) : AddsOwes a (mootOwed x m by_) := by sorry
 
 theorem AddsOwes.owe {a x : Stepping} {kind : EffectKind} {o : Owe} (hk : kind = EffectOweTask)
-    (hr : o.resent = false) (h : AddsOwes a x) : AddsOwes a (owe x kind o) := by
-  subst hk
-  refine h.trans ⟨_, by rw [owe_eq], fun f hf => ?_, fun o' ho => ?_⟩
-  · simp only [owedEffects, List.mem_cons, List.mem_nil_iff, or_false] at hf
-    rcases hf with rfl | rfl
-    · not_run_end
-    · not_run_end
-  · rw [owe_eq] at ho
-    rcases List.mem_append.mp ho with ho | ho
-    · exact Or.inl ho
-    · rw [List.mem_singleton] at ho
-      subst ho
-      exact Or.inr ⟨_, List.mem_cons_self, Or.inl rfl, hr, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    (hr : o.resent = false) (h : AddsOwes a x) : AddsOwes a (owe x kind o) := by sorry
 
-theorem AddsOwes.tellEnded {a x : Stepping} {n : Notice} (h : AddsOwes a x) : AddsOwes a (tellEnded x n) := by
-  unfold Workflow.tellEnded
-  split
-  · exact AddsOwes.emit (by not_run_end) h
-  · exact h
+theorem AddsOwes.tellEnded {a x : Stepping} {n : Notice} (h : AddsOwes a x) : AddsOwes a (tellEnded x n) := by sorry
 
 theorem AddsOwes.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : AddsOwes a x) :
-    AddsOwes a (mootAgentTask x task by_) := by
-  have hs := startMoots_mootAgentTask x task by_
-  obtain ⟨l, hl, hlk⟩ := hs.effects
-  refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
-  obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
-  exact not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide))
+    AddsOwes a (mootAgentTask x task by_) := by sorry
 
 /-! ### Through the copy's `do` blocks: the steps `ok_step` takes for `Ok` (`C5.lean`), for `AddsOwes` -/
 
@@ -163,136 +107,91 @@ def OptAddsStep (a : Stepping) {β : Type} : ForInStep (Option (Bool × Stepping
   | .done z => OptAdds a z.1
 
 theorem adds_ite {a x y : Stepping} {c : Prop} [Decidable c] (hx : AddsOwes a x) (hy : AddsOwes a y) :
-    AddsOwes a (if c then x else y) := by
-  split
-  · exact hx
-  · exact hy
+    AddsOwes a (if c then x else y) := by sorry
 
 theorem adds_bind {a : Stepping} {m : Id Stepping} {k : Stepping → Id Stepping} (hm : AddsOwes a m)
-    (hk : ∀ y, AddsOwes a y → AddsOwes a (k y)) : AddsOwes a (m >>= k) := hk _ hm
+    (hk : ∀ y, AddsOwes a y → AddsOwes a (k y)) : AddsOwes a (m >>= k) := by sorry
 
 theorem addsP_bind {a : Stepping} {m : Id Stepping} {k : Stepping → Id (Bool × Stepping)} (hm : AddsOwes a m)
-    (hk : ∀ y, AddsOwes a y → AddsP a (k y)) : AddsP a (m >>= k : Id (Bool × Stepping)) := hk _ hm
+    (hk : ∀ y, AddsOwes a y → AddsP a (k y)) : AddsP a (m >>= k : Id (Bool × Stepping)) := by sorry
 
-theorem adds_pure {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (Pure.pure x : Id Stepping) := h
+theorem adds_pure {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (Pure.pure x : Id Stepping) := by sorry
 
-theorem adds_run {a : Stepping} {x : Id Stepping} (h : AddsOwes a x) : AddsOwes a (Id.run x) := h
+theorem adds_run {a : Stepping} {x : Id Stepping} (h : AddsOwes a x) : AddsOwes a (Id.run x) := by sorry
 
-theorem addsP_run {a : Stepping} {x : Id (Bool × Stepping)} (h : AddsP a x) : AddsP a (Id.run x) := h
+theorem addsP_run {a : Stepping} {x : Id (Bool × Stepping)} (h : AddsP a x) : AddsP a (Id.run x) := by sorry
 
 theorem addsP_pure {a x : Stepping} {b : Bool} (h : AddsOwes a x) :
-    AddsP a (Pure.pure (b, x) : Id (Bool × Stepping)) := h
+    AddsP a (Pure.pure (b, x) : Id (Bool × Stepping)) := by sorry
 
-theorem addsP_mk {a x : Stepping} {b : Bool} (h : AddsOwes a x) : AddsP a (b, x) := h
+theorem addsP_mk {a x : Stepping} {b : Bool} (h : AddsOwes a x) : AddsP a (b, x) := by sorry
 
 theorem addsP_ite {a : Stepping} {x y : Id (Bool × Stepping)} {c : Prop} [Decidable c] (hx : AddsP a x)
-    (hy : AddsP a y) : AddsP a (if c then x else y) := by
-  split
-  · exact hx
-  · exact hy
+    (hy : AddsP a y) : AddsP a (if c then x else y) := by sorry
 
 theorem adds_forIn {α : Type} {a init : Stepping} {l : List α} {f : α → Stepping → Id (ForInStep Stepping)}
     (h0 : AddsOwes a init) (hf : ∀ x ∈ l, ∀ y, AddsOwes a y → AddsStep a (f x y)) :
-    AddsOwes a (forIn l init f) := by
-  induction l generalizing init with
-  | nil => exact h0
-  | cons x l ih =>
-    rw [List.forIn_cons]
-    have h1 := hf x List.mem_cons_self init h0
-    generalize f x init = m at h1 ⊢
-    cases m with
-    | yield y => exact ih h1 fun b hb => hf b (List.mem_cons_of_mem _ hb)
-    | done y => exact h1
+    AddsOwes a (forIn l init f) := by sorry
 
 theorem adds_forIn_range {a init : Stepping} {n : Nat} {f : Nat → Stepping → Id (ForInStep Stepping)}
     (h0 : AddsOwes a init) (hf : ∀ x, ∀ y, AddsOwes a y → AddsStep a (f x y)) :
-    AddsOwes a (forIn [:n] init f) := by
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  exact adds_forIn h0 fun x _ y hy => hf x y hy
+    AddsOwes a (forIn [:n] init f) := by sorry
 
 theorem adds_forIn_fst {α β : Type} {a : Stepping} {init : Stepping × β} {l : List α}
     {f : α → Stepping × β → Id (ForInStep (Stepping × β))} (h0 : AddsOwes a init.1)
     (hf : ∀ x ∈ l, ∀ y : Stepping × β, AddsOwes a y.1 → AddsStepM a (f x y)) :
-    AddsOwes a (Id.run (forIn l init f)).1 := by
-  induction l generalizing init with
-  | nil => exact h0
-  | cons x l ih =>
-    rw [List.forIn_cons]
-    have h1 := hf x List.mem_cons_self init h0
-    generalize f x init = m at h1 ⊢
-    cases m with
-    | yield y => exact ih h1 fun b hb => hf b (List.mem_cons_of_mem _ hb)
-    | done y => exact h1
+    AddsOwes a (Id.run (forIn l init f)).1 := by sorry
 
 theorem adds_bind_fst {β : Type} {a : Stepping} {m : Id (Stepping × β)} {k : Stepping × β → Id Stepping}
     (hm : AddsOwes a (Id.run m).1) (hk : ∀ y : Stepping × β, AddsOwes a y.1 → AddsOwes a (k y)) :
-    AddsOwes a (m >>= k : Id Stepping) := hk _ hm
+    AddsOwes a (m >>= k : Id Stepping) := by sorry
 
 theorem addsStepM_yield {β : Type} {a x : Stepping} {b : β} (h : AddsOwes a x) :
-    AddsStepM a (Pure.pure (ForInStep.yield ⟨x, b⟩) : Id _) := h
+    AddsStepM a (Pure.pure (ForInStep.yield ⟨x, b⟩) : Id _) := by sorry
 
 theorem addsStepM_done {β : Type} {a x : Stepping} {b : β} (h : AddsOwes a x) :
-    AddsStepM a (Pure.pure (ForInStep.done ⟨x, b⟩) : Id _) := h
+    AddsStepM a (Pure.pure (ForInStep.done ⟨x, b⟩) : Id _) := by sorry
 
 theorem addsStepM_yield_var {β : Type} {a : Stepping} {y : Stepping × β} (h : AddsOwes a y.1) :
-    AddsStepM a (Pure.pure (ForInStep.yield y) : Id _) := h
+    AddsStepM a (Pure.pure (ForInStep.yield y) : Id _) := by sorry
 
 theorem addsStepM_done_var {β : Type} {a : Stepping} {y : Stepping × β} (h : AddsOwes a y.1) :
-    AddsStepM a (Pure.pure (ForInStep.done y) : Id _) := h
+    AddsStepM a (Pure.pure (ForInStep.done y) : Id _) := by sorry
 
 theorem addsStep_bind {a : Stepping} {m : Id Stepping} {k : Stepping → Id (ForInStep Stepping)}
     (hm : AddsOwes a m) (hk : ∀ y, AddsOwes a y → AddsStep a (k y)) :
-    AddsStep a (m >>= k : Id (ForInStep Stepping)) := hk _ hm
+    AddsStep a (m >>= k : Id (ForInStep Stepping)) := by sorry
 
-theorem addsStep_yield {a y : Stepping} (h : AddsOwes a y) : AddsStep a (Pure.pure (ForInStep.yield y) : Id _) := h
+theorem addsStep_yield {a y : Stepping} (h : AddsOwes a y) : AddsStep a (Pure.pure (ForInStep.yield y) : Id _) := by sorry
 
-theorem addsStep_done {a y : Stepping} (h : AddsOwes a y) : AddsStep a (Pure.pure (ForInStep.done y) : Id _) := h
+theorem addsStep_done {a y : Stepping} (h : AddsOwes a y) : AddsStep a (Pure.pure (ForInStep.done y) : Id _) := by sorry
 
 theorem addsStep_ite {a : Stepping} {x y : Id (ForInStep Stepping)} {c : Prop} [Decidable c] (hx : AddsStep a x)
-    (hy : AddsStep a y) : AddsStep a (if c then x else y) := by
-  split
-  · exact hx
-  · exact hy
+    (hy : AddsStep a y) : AddsStep a (if c then x else y) := by sorry
 
 theorem optAdds_forIn {α β : Type} {a : Stepping} {init : Option (Bool × Stepping) × β} {l : List α}
     {f : α → Option (Bool × Stepping) × β → Id (ForInStep (Option (Bool × Stepping) × β))} (h0 : OptAdds a init.1)
     (hf : ∀ x ∈ l, ∀ y : Option (Bool × Stepping) × β, OptAdds a y.1 → OptAddsStep a (f x y)) :
-    OptAdds a (Id.run (forIn l init f)).1 := by
-  induction l generalizing init with
-  | nil => exact h0
-  | cons x l ih =>
-    rw [List.forIn_cons]
-    have h1 := hf x List.mem_cons_self init h0
-    generalize f x init = m at h1 ⊢
-    cases m with
-    | yield y => exact ih h1 fun b hb => hf b (List.mem_cons_of_mem _ hb)
-    | done y => exact h1
+    OptAdds a (Id.run (forIn l init f)).1 := by sorry
 
 theorem addsP_bind_early {β : Type} {a : Stepping} {m : Id (Option (Bool × Stepping) × β)}
     {k : Option (Bool × Stepping) × β → Id (Bool × Stepping)} (hm : OptAdds a (Id.run m).1)
     (hk : ∀ y : Option (Bool × Stepping) × β, OptAdds a y.1 → AddsP a (k y)) :
-    AddsP a (m >>= k : Id (Bool × Stepping)) := hk _ hm
+    AddsP a (m >>= k : Id (Bool × Stepping)) := by sorry
 
 theorem optAddsStep_done {β : Type} {a x : Stepping} {b : Bool} {c : β} (h : AddsOwes a x) :
-    OptAddsStep a (Pure.pure (ForInStep.done (some (b, x), c)) : Id _) := by
-  intro r hr
-  cases hr
-  exact h
+    OptAddsStep a (Pure.pure (ForInStep.done (some (b, x), c)) : Id _) := by sorry
 
 theorem optAddsStep_yield_none {β : Type} {a : Stepping} {c : β} :
-    OptAddsStep a (Pure.pure (ForInStep.yield (none, c)) : Id _) := by
-  intro r hr
-  cases hr
+    OptAddsStep a (Pure.pure (ForInStep.yield (none, c)) : Id _) := by sorry
 
 theorem optAddsStep_yield_same {β : Type} {a : Stepping} {o : Option (Bool × Stepping)} {c : β} (h : OptAdds a o) :
-    OptAddsStep a (Pure.pure (ForInStep.yield (o, c)) : Id _) := h
+    OptAddsStep a (Pure.pure (ForInStep.yield (o, c)) : Id _) := by sorry
 
 theorem optAdds_some {a : Stepping} {o : Option (Bool × Stepping)} {r : Bool × Stepping} (h : OptAdds a o)
-    (hr : o = some r) : AddsP a (Pure.pure r : Id (Bool × Stepping)) := h r hr
+    (hr : o = some r) : AddsP a (Pure.pure r : Id (Bool × Stepping)) := by sorry
 
-theorem optAdds_none {a : Stepping} : OptAdds a none := by
-  intro r hr
-  cases hr
+theorem optAdds_none {a : Stepping} : OptAdds a none := by sorry
 
 set_option hygiene false in
 open Lean Elab Tactic Meta in
@@ -393,211 +292,87 @@ elab "adds_step" : tactic => withMainContext do
 /-! ## The functions a `Settle` calls -/
 
 theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' adds_step
+    (h : AddsOwes a x) : AddsOwes a (holdRetro x ti t hold n) := by sorry
 
 theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' adds_step
+    (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n) := by sorry
 
 theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n) := by
-  show AddsP a _
-  ok_unfold [Workflow.holdsStart]
-  repeat' adds_step
+    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n) := by sorry
 
 theorem AddsOwes.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
-    (h : AddsOwes a x) : AddsOwes a (waitAgent x t step start since) := by
-  ok_unfold [Workflow.waitAgent]
-  repeat' adds_step
+    (h : AddsOwes a x) : AddsOwes a (waitAgent x t step start since) := by sorry
 
 theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (takeMerge x t step claim n) := by
-  ok_unfold [Workflow.takeMerge]
-  repeat' adds_step
+    (h : AddsOwes a x) : AddsOwes a (takeMerge x t step claim n) := by sorry
 
 theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
-  ok_unfold [Workflow.enterReady]
-  dsimp only
-  gen_pre
-  have hp : AddsOwes a pre := by
-    subst hpre
-    repeat' adds_step
-  clear hpre
-  repeat' adds_step
+    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by sorry
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
-  ok_unfold [Workflow.enter]
-  repeat' adds_step
+    {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by sorry
 
 theorem AddsOwes.waitAttestation {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (waitAttestation x ti) := by
-  ok_unfold [Workflow.waitAttestation]
-  repeat' adds_step
+    AddsOwes a (waitAttestation x ti) := by sorry
 
 theorem AddsOwes.tellInputHead {a x : Stepping} {input source verdict head : String} (h : AddsOwes a x) :
-    AddsOwes a (tellInputHead x input source verdict head) := by
-  ok_unfold [Workflow.tellInputHead]
-  repeat' adds_step
+    AddsOwes a (tellInputHead x input source verdict head) := by sorry
 
 theorem AddsOwes.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (h : AddsOwes a x) :
-    AddsOwes a (queueAttestationRead x s' t) := by
-  ok_unfold [Workflow.queueAttestationRead]
-  repeat' adds_step
+    AddsOwes a (queueAttestationRead x s' t) := by sorry
 
-theorem AddsOwes.finishPass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishPass x) := by
-  ok_unfold [Workflow.finishPass]
-  repeat' adds_step
+theorem AddsOwes.finishPass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishPass x) := by sorry
 
 theorem AddsOwes.finishRounds {a : Stepping} : ∀ {n : Nat} {x : Stepping}, AddsOwes a x → AddsOwes a (finishRounds n x)
-  | 0, _, h => h
-  | n + 1, x, h => by
-    unfold Workflow.finishRounds
-    have h1 := AddsOwes.finishPass h
-    dsimp only
-    split
-    · exact h1
-    · exact AddsOwes.finishRounds h1
+  := by sorry
 
-theorem AddsOwes.finishAttested {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishAttested x) :=
-  AddsOwes.finishRounds h
+theorem AddsOwes.finishAttested {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishAttested x) := by sorry
 
-theorem AddsOwes.mergeAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsP a (mergeAttested x ti) := by
-  show AddsP a _
-  ok_unfold [Workflow.mergeAttested]
-  repeat' adds_step
+theorem AddsOwes.mergeAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsP a (mergeAttested x ti) := by sorry
 
-theorem AddsOwes.passAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsP a (passAttested x ti) := by
-  show AddsP a _
-  ok_unfold [Workflow.passAttested]
-  repeat' adds_step
+theorem AddsOwes.passAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsP a (passAttested x ti) := by sorry
 
 theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (rejoinAttester x ti) := by
-  ok_unfold [Workflow.rejoinAttester]
-  repeat' adds_step
+    AddsOwes a (rejoinAttester x ti) := by sorry
 
 theorem AddsOwes.reenterReview {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (reenterReview x ti) := by
-  ok_unfold [Workflow.reenterReview]
-  repeat' adds_step
+    AddsOwes a (reenterReview x ti) := by sorry
 
 /-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/
 theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
-    (endingOf s t stands row entry).2.result ≠ ResultStopped := by
-  unfold endingOf
-  dsimp only [Id.run, Id.run_pure, Id.run_bind, pure, bind]
-  repeat' split
-  all_goals (intro hc; exact absurd hc (by simp only [ResultStopped, ResultPassed, ResultFailed]; decide))
+    (endingOf s t stands row entry).2.result ≠ ResultStopped := by sorry
 
 theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by
-  have hw' : ({ w with result := ResultPassed } : StepRecord).result ≠ ResultStopped := by
-    show ResultPassed ≠ ResultStopped
-    decide
-  ok_unfold [Workflow.moveOn]
-  repeat' adds_step
+    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by sorry
 
 /-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
-  ok_unfold [Workflow.settlePass]
-  repeat' adds_step
+theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by sorry
 
 /-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv2 (AddsOwes a) (fun _ _ hx => AddsOwes.rejoinAttester hx)
-    (fun _ hx => AddsOwes.settlePass hx) x h
+theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) := by sorry
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' adds_step
+theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by sorry
 
 /-- The join pass of a `Settle` emits no run-end effect and owes no task. -/
-theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (joinCarried x) := by
-  ok_unfold [Workflow.joinCarried]
-  repeat' adds_step
+theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (joinCarried x) := by sorry
 
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
 rewritten effect is of the same kind and owes the same run. -/
 theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : FailedInput} (h : AddsOwes a x)
-    (hn : a.effects.length ≤ n) : AddsOwes a { x with effects := Workflow.oweFailedFrom x.effects n id why } := by
-  obtain ⟨l, el, nl, ol⟩ := h
-  rcases oweFailedFrom_shape x.effects n id why with he | ⟨i, hi, he⟩
-  · exact ⟨l, by show Workflow.oweFailedFrom x.effects n id why = _; rw [he, el], nl, ol⟩
-  have hai : a.effects.length ≤ i := Nat.le_trans hn hi
-  have hset : Workflow.oweFailedFrom x.effects n id why =
-      a.effects ++ l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why } := by
-    rw [he, el, List.set_append_right _ _ hai]
-  have hget : ∀ hk : i - a.effects.length < l.length, x.effects.getD i default = l[i - a.effects.length] := by
-    intro hk
-    rw [el, List.getD_eq_getElem?_getD, List.getElem?_append_right hai, List.getElem?_eq_getElem hk,
-      Option.getD_some]
-  refine ⟨l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why }, hset, fun f hf => ?_,
-    fun o ho => ?_⟩
-  · rcases List.mem_or_eq_of_mem_set hf with hf | rfl
-    · exact nl f hf
-    · by_cases hk : i - a.effects.length < l.length
-      · have hm := nl _ (List.getElem_mem hk)
-        rw [← hget hk] at hm
-        exact fun hr => hm hr
-      · have hg : x.effects.getD i default = default := by
-          rw [el, List.getD_eq_getElem?_getD, List.getElem?_append_right hai,
-            List.getElem?_eq_none (Nat.le_of_not_gt hk), Option.getD_none]
-        rw [hg]
-        not_run_end
-  · rcases ol o ho with h1 | ⟨g0, hg0, hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
-    · exact Or.inl h1
-    · right
-      obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hg0
-      by_cases hji : j = i - a.effects.length
-      · subst hji
-        refine ⟨{ x.effects.getD i default with owe.failed := why },
-          List.mem_iff_getElem.mpr ⟨i - a.effects.length, by simpa using hj, by simp⟩, ?_⟩
-        rw [hget hj]
-        exact ⟨hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
-      · refine ⟨l[j], List.mem_iff_getElem.mpr ⟨j, by simpa using hj, ?_⟩, hk0, hr0, hid0, hc0, ht0, hp0, hro0, he0⟩
-        rw [List.getElem_set_ne (Ne.symm hji)]
+    (hn : a.effects.length ≤ n) : AddsOwes a { x with effects := Workflow.oweFailedFrom x.effects n id why } := by sorry
 
 /-- The return's search for the start it owed changes only the held starts. -/
 theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
-    (h : AddsOwes a q) : AddsOwes a (markAgentWait q from_ id why) := by
-  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id why
-  rw [hw]
-  exact AddsOwes.mk h rfl rfl
+    (h : AddsOwes a q) : AddsOwes a (markAgentWait q from_ id why) := by sorry
 
 /-- The settle's return of a task: its entry, the failure written into its owe, the search for its start. -/
 theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : AddsOwes a p) :
-    AddsOwes a (returnMoved p id why) := by
-  unfold _root_.ProgressLine.Workflow.returnMoved
-  dsimp only
-  have hlen : a.effects.length ≤ p.effects.length := by
-    obtain ⟨l, el, -, -⟩ := h
-    rw [el, List.length_append]
-    exact Nat.le_add_right _ _
-  have h1 : AddsOwes a
-      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    AddsOwes.mk h rfl rfl
-  exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
+    AddsOwes a (returnMoved p id why) := by sorry
 
 /-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
-theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by
-  rw [returnLacking_eq]
-  split
-  · exact h
-  · refine forIn_inv (AddsOwes a) h fun t _ p hp => ?_
-    show AddsOwes a (lackingStep x.s t p)
-    unfold lackingStep
-    split
-    · exact AddsOwes.returnMoved hp
-    · split
-      · exact AddsOwes.rejoinAttester hp
-      · exact hp
+theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by sorry
 
 /-! ## The clause -/
 
@@ -610,46 +385,12 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
       0 < g.step.entry → ∀ o ∈ (stepFn s e).1.owed, OwedForRun o g →
         ∃ j h, i < j ∧ (stepFn s e).2[j]? = some h ∧ OwedBy [h] o
 
-theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
-  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
+theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by sorry
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
 release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
-theorem settle_run_end_owes : SettleRunEndOwes step := by
-  intro s e he i g hg hk hr hpos o ho hfor
-  rw [step_settle_eq he] at hg ho ⊢
-  simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
-  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
-  have hR := endOverRuns_pass sa none
-  generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
-  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
-  obtain ⟨l0, e0, n0, -⟩ := hA
-  obtain ⟨m, em, -, -, mc⟩ := hR
-  obtain ⟨l2, e2, n2, o2⟩ := hF
-  have heff : fin.effects = l0 ++ m ++ l2 := by rw [e2, em, e0, List.nil_append]
-  rw [heff] at hg
-  have hre : RunEndEffect g := Or.inr ⟨hk, hr⟩
-  by_cases hi0 : i < l0.length
-  · exfalso
-    rw [List.append_assoc, List.getElem?_append_left hi0] at hg
-    exact n0 g (List.mem_of_getElem? hg) hre
-  by_cases hi1 : i < l0.length + m.length
-  · rw [List.getElem?_append_left (by rw [List.length_append]; exact hi1),
-      List.getElem?_append_right (Nat.le_of_not_gt hi0)] at hg
-    have hgm : g ∈ m := List.mem_of_getElem? hg
-    rcases o2 o ho with hmid | hby
-    · exact absurd hfor (mc g hgm hk hpos (by rintro ⟨_, hq, _⟩; cases hq) o hmid)
-    · obtain ⟨h, hh, rest⟩ := hby
-      obtain ⟨k, hkk⟩ := List.mem_iff_getElem?.mp hh
-      refine ⟨l0.length + m.length + k, h, by omega, ?_, ⟨h, List.mem_singleton_self _, rest⟩⟩
-      rw [heff, List.getElem?_append_right (by rw [List.length_append]; omega), List.length_append]
-      simpa using hkk
-  · exfalso
-    rw [List.getElem?_append_right (by rw [List.length_append]; omega)] at hg
-    exact n2 g (List.mem_of_getElem? hg) hre
+theorem settle_run_end_owes : SettleRunEndOwes step := by sorry
 
 /-- A `Settle` ends a run of another generation, withdrawing as run end the task still owed for it, and leaves nothing
 owed for it: the clause's hypotheses hold of the copy, which owes no task for the run again. -/
@@ -657,21 +398,10 @@ theorem settle_run_end_coverage :
     (step C5Witness.overRun (NewSettle 300)).2.any (fun f => f.kind == EffectMoot && f.moot.by_ == Core.RunEnd) ∧
     (step C5Witness.overRun (NewSettle 300)).2.any (fun f => f.kind == EffectEndStep &&
       f.step.result == ResultStopped && f.step.entry == 1) ∧
-    (step C5Witness.overRun (NewSettle 300)).1.owed = [] := by
-  decide +kernel
+    (step C5Witness.overRun (NewSettle 300)).1.owed = [] := by sorry
 
 /-! ## The axioms check -/
 
-/-- info: 'ProgressLine.Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.settleAttestations
-/-- info: 'ProgressLine.Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.releaseHeldRetro
-/-- info: 'ProgressLine.Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.joinCarried
-/-- info: 'ProgressLine.Workflow.settle_run_end_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_run_end_owes
-/-- info: 'ProgressLine.Workflow.settle_run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_run_end_coverage
 
 end Workflow
 

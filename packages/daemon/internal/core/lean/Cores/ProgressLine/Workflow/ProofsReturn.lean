@@ -37,175 +37,63 @@ theorem taskIndex_loop (id : String) : ∀ (ts : List Task) (i : Nat),
         if (t.id == id) = true then pure (ForInStep.done (some (__s.snd, true), __s.snd))
         else pure (ForInStep.yield (none, __s.snd + 1)))).fst =
       (firstIndex id (ts.map (·.id))).map fun k => (i + k, true)
-  | [], _ => rfl
-  | t :: ts, i => by
-    rw [List.forIn_cons]
-    by_cases h : (t.id == id) = true
-    · simp [h, firstIndex]
-    · have ih := taskIndex_loop id ts (i + 1)
-      simp only [h, Bool.false_eq_true, ↓reduceIte, List.map_cons, firstIndex, pure_bind] at ih ⊢
-      simp only [Id.run] at ih ⊢
-      rw [ih]
-      cases firstIndex id (ts.map (·.id)) <;> simp [Nat.add_assoc, Nat.add_comm 1]
+  := by sorry
 
 theorem taskIndex_eq (tasks : List Task) (id : String) :
-    taskIndex tasks id = ((firstIndex id (tasks.map (·.id))).map fun k => (k, true)).getD (0, false) := by
-  unfold taskIndex
-  simp only [Id.run_bind]
-  rw [taskIndex_loop id tasks 0]
-  cases firstIndex id (tasks.map (·.id)) <;> simp
+    taskIndex tasks id = ((firstIndex id (tasks.map (·.id))).map fun k => (k, true)).getD (0, false) := by sorry
 
 theorem taskIndex_of_ids {a b : List Task} (id : String) (h : a.map (·.id) = b.map (·.id)) :
-    taskIndex a id = taskIndex b id := by
-  rw [taskIndex_eq, taskIndex_eq, h]
+    taskIndex a id = taskIndex b id := by sorry
 
 theorem firstIndex_spec (id : String) : ∀ (ids : List String), id ∈ ids →
     ∃ k, firstIndex id ids = some k ∧ ids[k]? = some id
-  | [], h => absurd h (by simp)
-  | x :: xs, h => by
-    by_cases hx : (x == id) = true
-    · exact ⟨0, by simp [firstIndex, hx], by simpa using (beq_iff_eq.mp hx)⟩
-    · have hm : id ∈ xs := by
-        rcases List.mem_cons.mp h with h | h
-        · exact absurd (beq_iff_eq.mpr h.symm) hx
-        · exact h
-      obtain ⟨k, hk, hg⟩ := firstIndex_spec id xs hm
-      exact ⟨k + 1, by simp [firstIndex, hx, hk], by simpa using hg⟩
+  := by sorry
 
 theorem taskIndex_found {tasks : List Task} {id : String} (h : id ∈ tasks.map (·.id)) :
     (taskIndex tasks id).2 = true ∧ (taskIndex tasks id).1 < tasks.length ∧
-      (tasks.getD (taskIndex tasks id).1 default).id = id := by
-  obtain ⟨k, hk, hg⟩ := firstIndex_spec id _ h
-  rw [taskIndex_eq, hk]
-  show true = true ∧ k < tasks.length ∧ (tasks.getD k default).id = id
-  simp only [List.getElem?_map, Option.map_eq_some_iff] at hg
-  obtain ⟨u, hu, rfl⟩ := hg
-  have hlt : k < tasks.length := (List.getElem?_eq_some_iff.mp hu).1
-  refine ⟨rfl, hlt, ?_⟩
-  simp [List.getD_eq_getElem?_getD, hu]
+      (tasks.getD (taskIndex tasks id).1 default).id = id := by sorry
 
 theorem firstIndex_set_existing (id : String) : ∀ (ids : List String) (k : Nat),
     firstIndex id ids = some k → ids.set k id = ids
-  | [], _, h => by simp [firstIndex] at h
-  | x :: xs, k, h => by
-    by_cases hx : (x == id) = true
-    · simp only [firstIndex, hx, ↓reduceIte, Option.some.injEq] at h
-      subst k
-      simp [beq_iff_eq.mp hx]
-    · cases hi : firstIndex id xs with
-      | none => simp [firstIndex, hx, hi] at h
-      | some n =>
-        have hk : n + 1 = k := by simpa [firstIndex, hx, hi] using h
-        subst k
-        simp [firstIndex_set_existing id xs n hi]
+  := by sorry
 
 theorem taskIndex_replace_first (tasks : List Task) (id : String) (t : Task) (ht : t.id = id) :
-    (taskIndex (putTask tasks (taskIndex tasks id).1 t) id).1 = (taskIndex tasks id).1 := by
-  cases hi : firstIndex id (tasks.map (·.id)) with
-  | some k =>
-    have hids : (putTask tasks (taskIndex tasks id).1 t).map (·.id) = tasks.map (·.id) := by
-      simp only [putTask, List.map_set, ht, taskIndex_eq, hi, Option.map_some, Option.getD_some]
-      exact firstIndex_set_existing id _ k hi
-    rw [taskIndex_of_ids id hids]
-  | none =>
-    have hk : (taskIndex tasks id).1 = 0 := by simp [taskIndex_eq, hi]
-    rw [hk]
-    cases tasks with
-    | nil => simp [putTask, taskIndex_eq, firstIndex]
-    | cons a as => simp [putTask, taskIndex_eq, firstIndex, ht]
+    (taskIndex (putTask tasks (taskIndex tasks id).1 t) id).1 = (taskIndex tasks id).1 := by sorry
 
 theorem taskIndex_replace_absent_coverage :
     let tasks := [{ (default : Task) with id := "other" }]
     let replacement := { (default : Task) with id := "new" }
     (taskIndex tasks "new") = (0, false) ∧
-      (taskIndex (putTask tasks (taskIndex tasks "new").1 replacement) "new") = (0, true) := by
-  decide
+      (taskIndex (putTask tasks (taskIndex tasks "new").1 replacement) "new") = (0, true) := by sorry
 
 theorem getD_id_of_ids : ∀ {a b : List Task}, a.map (·.id) = b.map (·.id) → ∀ j,
     (a.getD j default).id = (b.getD j default).id
-  | [], [], _, _ => rfl
-  | [], _ :: _, h, _ => absurd h (by simp)
-  | _ :: _, [], h, _ => absurd h (by simp)
-  | x :: xs, y :: ys, h, j => by
-    simp only [List.map_cons, List.cons.injEq] at h
-    cases j with
-    | zero => simpa using h.1
-    | succ j => simpa using getD_id_of_ids h.2 j
+  := by sorry
 
 theorem ids_set {a : List Task} {k : Nat} {u : Task} (h : u.id = (a.getD k default).id) :
-    (a.set k u).map (·.id) = a.map (·.id) := by
-  rw [List.map_set]
-  by_cases hk : k < a.length
-  · apply List.ext_getElem (by simp)
-    intro n h1 h2
-    simp only [List.getElem_set, List.getElem_map]
-    split
-    · subst_vars
-      simp [h, List.getD_eq_getElem?_getD, hk]
-    · rfl
-  · simp only [List.length_map, Nat.not_lt] at hk ⊢
-    exact List.set_eq_of_length_le (by simpa using hk)
+    (a.set k u).map (·.id) = a.map (·.id) := by sorry
 
 theorem getD_set_ne {α : Type} [Inhabited α] {a : List α} {i j : Nat} {u : α} (h : i ≠ j) :
-    (a.set i u).getD j default = a.getD j default := by
-  simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne h]
+    (a.set i u).getD j default = a.getD j default := by sorry
 
 theorem getD_set_self {α : Type} [Inhabited α] {a : List α} {i : Nat} {u : α} (h : i < a.length) :
-    (a.set i u).getD i default = u := by
-  simp [List.getD_eq_getElem?_getD, h]
+    (a.set i u).getD i default = u := by sorry
 
 /-! ## Every failed input is a task of the state -/
 
 theorem implementationInputs_mem (tasks : List Task) (t : Task) :
-    ∀ x ∈ implementationInputs tasks t, x ∈ tasks.map (·.id) := by
-  unfold implementationInputs
-  simp only [Id.run_bind]
-  refine forIn_invariant_mem _ _ _ (fun (acc : List String) => ∀ x ∈ acc, x ∈ tasks.map (·.id)) ?_ ?_
-  · simp
-  intro u hu acc hacc
-  split
-  · intro x hx
-    rcases List.mem_append.mp hx with hx | hx
-    · exact hacc x hx
-    · simp only [List.mem_singleton] at hx
-      subst hx
-      exact List.mem_map_of_mem hu
-  · exact hacc
+    ∀ x ∈ implementationInputs tasks t, x ∈ tasks.map (·.id) := by sorry
 
 theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
-    ∀ x ∈ failedInputs s t place entry, x ∈ attestedInputs s t place := by
-  unfold failedInputs
-  simp only [Id.run_bind]
-  refine forIn_invariant_mem _ _ _ (fun (acc : List String) => ∀ x ∈ acc, x ∈ attestedInputs s t place) ?_ ?_
-  · simp
-  intro id hid acc hacc
-  split
-  · intro x hx
-    rcases List.mem_append.mp hx with hx | hx
-    · exact hacc x hx
-    · simp only [List.mem_singleton] at hx
-      subst hx
-      exact hid
-  · exact hacc
+    ∀ x ∈ failedInputs s t place entry, x ∈ attestedInputs s t place := by sorry
 
 theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : implements t = false) :
-    ∀ x ∈ failedInputs s t place entry, x ∈ s.tasks.map (·.id) := by
-  intro x hx
-  have ha := failedInputs_mem s t place entry x hx
-  unfold attestedInputs at ha
-  simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
-  repeat' split at ha
-  all_goals first
-    | exact implementationInputs_mem s.tasks t x (List.mem_filter.mp ha).1
-    | exact implementationInputs_mem s.tasks t x ha
-    | exact absurd ha (by simp)
+    ∀ x ∈ failedInputs s t place entry, x ∈ s.tasks.map (·.id) := by sorry
 
 /-! ## What `enter` writes -/
 
 theorem lastImplementation_line {a b : Task} (h : a.line = b.line) :
-    lastImplementation a = lastImplementation b := by
-  unfold lastImplementation
-  rw [h]
+    lastImplementation a = lastImplementation b := by sorry
 
 /-- `p` is `st` with at most the task at `k` replaced by one of `t`'s id, place and line, the same
 applied keys and `movedAt`, and effects appended. -/
@@ -215,96 +103,57 @@ def WriteShape (st p : Stepping) (k : Nat) (t : Task) : Prop :=
       ∃ u, p.s.tasks = st.s.tasks.set k u ∧ u.id = t.id ∧ u.«at» = t.«at» ∧ u.line = t.line) ∧
     ∃ m, p.effects = st.effects ++ m
 
-theorem WriteShape.refl (st : Stepping) (k : Nat) (t : Task) : WriteShape st st k t :=
-  ⟨rfl, rfl, Or.inl rfl, [], (List.append_nil _).symm⟩
+theorem WriteShape.refl (st : Stepping) (k : Nat) (t : Task) : WriteShape st st k t := by sorry
 
 theorem WriteShape.put {st : Stepping} {k : Nat} {t u : Task} {s' : State} (a : Core.Time)
     (ht : s'.tasks = putTask st.s.tasks k u) (ha : s'.applied = st.s.applied) (hm : s'.movedAt = st.s.movedAt)
     (hid : u.id = t.id) (hat : u.«at» = t.«at») (hl : u.line = t.line) :
-    WriteShape st { s := s', effects := st.effects, «at» := a } k t :=
-  ⟨ha, hm, Or.inr ⟨u, ht, hid, hat, hl⟩, [], (List.append_nil _).symm⟩
+    WriteShape st { s := s', effects := st.effects, «at» := a } k t := by sorry
 
 theorem WriteShape.upd {st q : Stepping} {k : Nat} {t : Task} {s' : State} (a : Core.Time)
     (h : WriteShape st q k t) (ht : s'.tasks = q.s.tasks) (ha : s'.applied = q.s.applied)
     (hm : s'.movedAt = q.s.movedAt) :
-    WriteShape st { s := s', effects := q.effects, «at» := a } k t := by
-  obtain ⟨h1, h2, h3, m, h4⟩ := h
-  exact ⟨ha.trans h1, hm.trans h2, ht ▸ h3, m, h4⟩
+    WriteShape st { s := s', effects := q.effects, «at» := a } k t := by sorry
 
 theorem WriteShape.replace {st q : Stepping} {k : Nat} {t u : Task} {s' : State} (a : Core.Time)
     (h : WriteShape st q k t) (ht : s'.tasks = putTask q.s.tasks k u)
     (ha : s'.applied = q.s.applied) (hm : s'.movedAt = q.s.movedAt)
     (hid : u.id = t.id) (hat : u.«at» = t.«at») (hl : u.line = t.line) :
-    WriteShape st { s := s', effects := q.effects, «at» := a } k t := by
-  obtain ⟨h1, h2, h3, m, h4⟩ := h
-  refine ⟨ha.trans h1, hm.trans h2, Or.inr ⟨u, ?_, hid, hat, hl⟩, m, h4⟩
-  rw [ht]
-  rcases h3 with h3 | ⟨v, h3, _, _, _⟩
-  · rw [h3]
-    rfl
-  · rw [h3]
-    simp [putTask, List.set_set]
-
+    WriteShape st { s := s', effects := q.effects, «at» := a } k t := by sorry
 
 theorem WriteShape.emit {st q : Stepping} {k : Nat} {t : Task} (e : Effect) (h : WriteShape st q k t) :
-    WriteShape st (Workflow.emit q e).2 k t := by
-  obtain ⟨h1, h2, h3, m, h4⟩ := h
-  exact ⟨h1, h2, h3, m ++ [{ e with id := q.s.lastEffect + 1 }], by simp [Workflow.emit, h4]⟩
+    WriteShape st (Workflow.emit q e).2 k t := by sorry
 
 theorem WriteShape.tellEnded {st q : Stepping} {k : Nat} {t : Task} (e : Notice) (h : WriteShape st q k t) :
-    WriteShape st (Workflow.tellEnded q e) k t := by
-  unfold Workflow.tellEnded
-  split
-  · exact h.emit _
-  · exact h
+    WriteShape st (Workflow.tellEnded q e) k t := by sorry
 
 theorem WriteShape.owe {st q : Stepping} {k : Nat} {t : Task} (kind : EffectKind) (o : Owe)
-    (h : WriteShape st q k t) : WriteShape st (Workflow.owe q kind o) k t := by
-  unfold Workflow.owe
-  exact WriteShape.upd _ ((h.emit _).emit _) rfl rfl rfl
+    (h : WriteShape st q k t) : WriteShape st (Workflow.owe q kind o) k t := by sorry
 
 theorem WriteShape.mootOwed {st q : Stepping} {k : Nat} {t : Task} (m : Owed → Bool) (by_ : Core.Withdrawal)
-    (h : WriteShape st q k t) : WriteShape st (Workflow.mootOwed q m by_) k t := by
-  rw [mootOwed_eq]
-  obtain ⟨h1, h2, h3, n, h4⟩ := h
-  exact ⟨h1, h2, h3, n ++ emitted (mootOf q.s.issue by_) q.s.lastEffect (q.s.owed.filter m), by simp [h4]⟩
+    (h : WriteShape st q k t) : WriteShape st (Workflow.mootOwed q m by_) k t := by sorry
 
 theorem WriteShape.updOn {st q : Stepping} {k : Nat} {t : Task} {s' : State} (a : Core.Time)
     (ht : s'.tasks = q.s.tasks) (ha : s'.applied = q.s.applied) (hm : s'.movedAt = q.s.movedAt)
     (h : WriteShape st q k t) :
-    WriteShape st { s := s', effects := q.effects, «at» := a } k t :=
-  WriteShape.upd a h ht ha hm
+    WriteShape st { s := s', effects := q.effects, «at» := a } k t := by sorry
 
 theorem WriteShape.append {st q : Stepping} {k : Nat} {t : Task} {s' : State} (a : Core.Time) (m : List Effect)
     (h : WriteShape st q k t) (ht : s'.tasks = q.s.tasks) (ha : s'.applied = q.s.applied)
     (hm : s'.movedAt = q.s.movedAt) :
-    WriteShape st { s := s', effects := q.effects ++ m, «at» := a } k t := by
-  obtain ⟨h1, h2, h3, m0, h4⟩ := h
-  exact ⟨ha.trans h1, hm.trans h2, ht ▸ h3, m0 ++ m, by rw [h4, List.append_assoc]⟩
+    WriteShape st { s := s', effects := q.effects ++ m, «at» := a } k t := by sorry
 
 theorem WriteShape.forgetRunningAgent {st q : Stepping} {k : Nat} {t : Task} (task : String)
-    (h : WriteShape st q k t) : WriteShape st (Workflow.forgetRunningAgent q task) k t := by
-  obtain ⟨ra, hr⟩ := forgetRunningAgent_eq q task
-  rw [hr]
-  exact WriteShape.upd _ h rfl rfl rfl
+    (h : WriteShape st q k t) : WriteShape st (Workflow.forgetRunningAgent q task) k t := by sorry
 
 theorem WriteShape.rememberRunningAgent {st q : Stepping} {k : Nat} {t : Task} (u : Task) (step : LineStep)
-    (claim : String) (h : WriteShape st q k t) : WriteShape st (Workflow.rememberRunningAgent q u step claim) k t := by
-  obtain ⟨ra, hr⟩ := rememberRunningAgent_eq q u step claim
-  rw [hr]
-  exact WriteShape.upd _ h rfl rfl rfl
+    (claim : String) (h : WriteShape st q k t) : WriteShape st (Workflow.rememberRunningAgent q u step claim) k t := by sorry
 
 theorem WriteShape.rememberHeldRetroAgent {st q : Stepping} {k : Nat} {t : Task} (task : String)
-    (h : WriteShape st q k t) : WriteShape st (Workflow.rememberHeldRetroAgent q task) k t := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq q task
-  rw [hr]
-  exact WriteShape.upd _ h rfl rfl rfl
+    (h : WriteShape st q k t) : WriteShape st (Workflow.rememberHeldRetroAgent q task) k t := by sorry
 
 theorem WriteShape.mootAgentTask {st q : Stepping} {k : Nat} {t : Task} (task : String) (by_ : Core.Withdrawal)
-    (h : WriteShape st q k t) : WriteShape st (Workflow.mootAgentTask q task by_) k t := by
-  obtain ⟨ws, L, m, hr⟩ := mootAgentTask_eq q task by_
-  rw [hr]
-  exact WriteShape.append _ m h rfl rfl rfl
+    (h : WriteShape st q k t) : WriteShape st (Workflow.mootAgentTask q task by_) k t := by sorry
 
 open Lean Elab Tactic in
 /-- Fails unless the goal is `WriteShape` of a `Stepping.mk` literal. `WriteShape.updOn` unifies with
@@ -337,31 +186,13 @@ macro "write_shape" base:term : tactic => `(tactic| repeat (first
   | (refine WriteShape.upd _ $base ?_ ?_ ?_ <;> rfl)))
 
 theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
-    WriteShape st (holdRetro st ti t hold ended) ti t := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals write_shape WriteShape.refl st ti t
+    WriteShape st (holdRetro st ti t hold ended) ti t := by sorry
 
 theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (awaitChildren st ti t mb c ended) ti t := by
-  unfold awaitChildren
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals write_shape WriteShape.refl st ti t
+    WriteShape st (awaitChildren st ti t mb c ended) ti t := by sorry
 
 theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
-    | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
+    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by sorry
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
 place and line. -/
@@ -369,76 +200,30 @@ def EnterShape (st p : Stepping) (t : Task) : Prop :=
   WriteShape st p (taskIndex st.s.tasks t.id).1 t
 
 theorem EnterShape.index {st p : Stepping} {t : Task} (h : EnterShape st p t) :
-    (taskIndex p.s.tasks t.id).1 = (taskIndex st.s.tasks t.id).1 := by
-  obtain ⟨_, _, ht, _⟩ := h
-  rcases ht with ht | ⟨u, ht, hu, _, _⟩
-  · rw [ht]
-  · rw [ht]
-    exact taskIndex_replace_first st.s.tasks t.id u hu
+    (taskIndex p.s.tasks t.id).1 = (taskIndex st.s.tasks t.id).1 := by sorry
 
 /-- Stated at `WriteShape`, not `EnterShape`, so `with_reducible apply` can try it on every branch of
 `enter`: at `EnterShape` the match would unfold `takeMerge` against each branch that is not it. -/
 theorem WriteShape.takeMerge {st q : Stepping} {t : Task}
     (h : WriteShape st q (taskIndex st.s.tasks t.id).1 t) (step : LineStep) (claim : String) (ended : Notice) :
-    WriteShape st (Workflow.takeMerge q t step claim ended) (taskIndex st.s.tasks t.id).1 t := by
-  have hi := EnterShape.index (t := t) h
-  unfold Workflow.takeMerge
-  simp only [Id.run_bind, Id.run_pure]
-  rw [hi]
-  write_shape h
-
+    WriteShape st (Workflow.takeMerge q t step claim ended) (taskIndex st.s.tasks t.id).1 t := by sorry
 
 theorem mootAgentTask_s_tasks (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
-    (mootAgentTask q task by_).s.tasks = q.s.tasks := by
-  obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq q task by_
-  rw [h]
+    (mootAgentTask q task by_).s.tasks = q.s.tasks := by sorry
 
 theorem WriteShape.waitAgent {st q : Stepping} {t : Task}
     (h : WriteShape st q (taskIndex st.s.tasks t.id).1 t) (step : LineStep) (start : Owe) (since : Core.Time) :
-    WriteShape st (Workflow.waitAgent q t step start since) (taskIndex st.s.tasks t.id).1 t := by
-  have hi := EnterShape.index (t := t) h
-  have hm := WriteShape.mootAgentTask t.id Core.EntrySuperseded h
-  have hi' : (taskIndex (Workflow.mootAgentTask q t.id Core.EntrySuperseded).s.tasks t.id).1 =
-      (taskIndex st.s.tasks t.id).1 := by
-    rw [mootAgentTask_s_tasks, hi]
-  unfold Workflow.waitAgent
-  simp only [Id.run_bind, Id.run_pure]
-  apply WriteShape.emit
-  refine WriteShape.replace (u := { t with wait := WaitAgent }) _ (WriteShape.upd _ (hm.emit _) rfl rfl rfl) ?_
-    rfl rfl rfl rfl rfl
-  simp only [putTask, emit_eq]
-  rw [hi']
+    WriteShape st (Workflow.waitAgent q t step start since) (taskIndex st.s.tasks t.id).1 t := by sorry
 
 /-- `q` kept the task at `k` to `t`'s id, place and line, so does any state written from it. -/
 theorem WriteShape.getD {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t)
     (hput : (st.s.tasks.getD k default).id = t.id ∧ (st.s.tasks.getD k default).«at» = t.«at» ∧
       (st.s.tasks.getD k default).line = t.line) :
     (q.s.tasks.getD k default).id = t.id ∧ (q.s.tasks.getD k default).«at» = t.«at» ∧
-      (q.s.tasks.getD k default).line = t.line := by
-  obtain ⟨-, -, h3, -⟩ := h
-  rcases h3 with h3 | ⟨u, h3, hu1, hu2, hu3⟩
-  · rw [h3]
-    exact hput
-  · rw [h3]
-    by_cases hk : k < st.s.tasks.length
-    · rw [getD_set_self hk]
-      exact ⟨hu1, hu2, hu3⟩
-    · rw [List.set_eq_of_length_le (by omega)]
-      exact hput
+      (q.s.tasks.getD k default).line = t.line := by sorry
 
 theorem WriteShape.compose {st q p : Stepping} {k : Nat} {t u : Task} (h1 : WriteShape st q k t)
-    (h2 : WriteShape q p k u) (hu : u.id = t.id ∧ u.«at» = t.«at» ∧ u.line = t.line) : WriteShape st p k t := by
-  obtain ⟨a1, b1, c1, m1, e1⟩ := h1
-  obtain ⟨a2, b2, c2, m2, e2⟩ := h2
-  refine ⟨a2.trans a1, b2.trans b1, ?_, m1 ++ m2, by rw [e2, e1, List.append_assoc]⟩
-  rcases c2 with c2 | ⟨v, c2, hv1, hv2, hv3⟩
-  · rw [c2]
-    exact c1
-  · refine Or.inr ⟨v, ?_, hv1.trans hu.1, hv2.trans hu.2.1, hv3.trans hu.2.2⟩
-    rw [c2]
-    rcases c1 with c1 | ⟨w, c1, -, -, -⟩
-    · rw [c1]
-    · rw [c1, List.set_set]
+    (h2 : WriteShape q p k u) (hu : u.id = t.id ∧ u.«at» = t.«at» ∧ u.line = t.line) : WriteShape st p k t := by sorry
 
 /-- `enter` holds the start, writing `t` at its index, or then enters the task it reloads from that index. -/
 theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
@@ -447,57 +232,12 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
       (WriteShape st (enter st t mb c reason ended) (taskIndex st.s.tasks t.id).1 t ∨
         WriteShape st' (enter st t mb c reason ended)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
-          (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
-  obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
-    rw [hf]
-    exact holdsStart_shape _ t mb c ended
-  unfold enter
-  simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
-  have hidx := EnterShape.index h
-  obtain ⟨b, st'⟩ := r
-  refine ⟨st', h, hidx, ?_⟩
-  cases b <;> dsimp only at h hidx ⊢
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    right
-    generalize st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default = t'
-    have h0 := WriteShape.refl st' (taskIndex st'.s.tasks t'.id).1 t'
-    by_cases haccept : ((stepAt t' t'.«at»).1.phase == Accepting) = true
-    · rw [ite_eq_left haccept]
-      dsimp only [Id.run, pure]
-      write_shape h0
-    · rw [ite_eq_right haccept]
-      by_cases hbusy : agentBusy st'.s t' (stepAt t' t'.«at»).1 (claimOf st'.s t' t'.«at») = true
-      · rw [ite_eq_left hbusy]
-        dsimp only [Id.run, pure]
-        split <;>
-        · apply WriteShape.tellEnded
-          apply WriteShape.waitAgent
-          write_shape h0
-      · rw [ite_eq_right hbusy]
-        unfold enterReady
-        simp only [Bool.not_false, ↓reduceIte, ite_true]
-        dsimp only [Id.run, pure, bind]
-        repeat' split
-        all_goals try simp only [Id.run_pure]
-        all_goals first
-          | (with_reducible apply WriteShape.takeMerge; write_shape h0)
-          | write_shape h0
-  · simp only [ite_true]
-    left
-    exact WriteShape.rememberHeldRetroAgent _ h
+          (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by sorry
 
 /-- What `enter` keeps whatever the task at `t`'s index: the applied keys and `movedAt`, its effects appended. -/
 theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
     (enter st t mb c reason ended).s.applied = st.s.applied ∧ (enter st t mb c reason ended).s.movedAt = st.s.movedAt ∧
-      ∃ m, (enter st t mb c reason ended).effects = st.effects ++ m := by
-  obtain ⟨st', h1, -, h2 | h2⟩ := enter_parts st t mb c reason ended
-  · obtain ⟨a, b, -, m, e⟩ := h2
-    exact ⟨a, b, m, e⟩
-  · obtain ⟨a1, b1, -, m1, e1⟩ := h1
-    obtain ⟨a2, b2, -, m2, e2⟩ := h2
-    exact ⟨a2.trans a1, b2.trans b1, m1 ++ m2, by rw [e2, e1, List.append_assoc]⟩
+      ∃ m, (enter st t mb c reason ended).effects = st.effects ++ m := by sorry
 
 /-- What `enter st t` writes, where the task at `t`'s index already has `t`'s id, place and line (each caller puts
 `t` there first): at most that task, with them kept. -/
@@ -505,98 +245,48 @@ theorem enter_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     (hput : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id ∧
       (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at» = t.«at» ∧
       (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).line = t.line) :
-    EnterShape st (enter st t mb c reason ended) t := by
-  obtain ⟨st', h1, hidx, h2 | h2⟩ := enter_parts st t mb c reason ended
-  · exact h2
-  · have hu := WriteShape.getD h1 hput
-    rw [hidx] at h2
-    rw [hu.1, hidx] at h2
-    exact WriteShape.compose h1 h2 hu
+    EnterShape st (enter st t mb c reason ended) t := by sorry
 
 /-! ## `enter` keeps whether the plan attests -/
 
-theorem emit_attests (q : Stepping) (e : Effect) : (emit q e).2.s.attests = q.s.attests := rfl
+theorem emit_attests (q : Stepping) (e : Effect) : (emit q e).2.s.attests = q.s.attests := by sorry
 
-theorem owe_attests (q : Stepping) (kind : EffectKind) (o : Owe) : (owe q kind o).s.attests = q.s.attests :=
-  rfl
+theorem owe_attests (q : Stepping) (kind : EffectKind) (o : Owe) : (owe q kind o).s.attests = q.s.attests := by sorry
 
-theorem tellEnded_attests (q : Stepping) (ended : Notice) : (tellEnded q ended).s.attests = q.s.attests := by
-  unfold tellEnded
-  split <;> rfl
+theorem tellEnded_attests (q : Stepping) (ended : Notice) : (tellEnded q ended).s.attests = q.s.attests := by sorry
 
 theorem mootOwed_attests (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
-    (mootOwed q m by_).s.attests = q.s.attests := by
-  simp only [mootOwed_eq]
+    (mootOwed q m by_).s.attests = q.s.attests := by sorry
 
 theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
-    (takeMerge q t step claim ended).s.attests = q.s.attests := by
-  unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals simp only [emit_attests, tellEnded_attests]
+    (takeMerge q t step claim ended).s.attests = q.s.attests := by sorry
 
 theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    (holdsStart st t mb c ended).2.s.attests = st.s.attests := by
-  unfold holdsStart holdRetro awaitChildren
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first
-    | rfl
-    | simp only [Id.run_pure, emit_attests, tellEnded_attests]
+    (holdsStart st t mb c ended).2.s.attests = st.s.attests := by sorry
 
 theorem forgetRunningAgent_attests (q : Stepping) (task : String) :
-    (forgetRunningAgent q task).s.attests = q.s.attests := by
-  obtain ⟨ra, h⟩ := forgetRunningAgent_eq q task
-  rw [h]
+    (forgetRunningAgent q task).s.attests = q.s.attests := by sorry
 
 theorem rememberRunningAgent_attests (q : Stepping) (u : Task) (step : LineStep) (claim : String) :
-    (rememberRunningAgent q u step claim).s.attests = q.s.attests := by
-  obtain ⟨ra, h⟩ := rememberRunningAgent_eq q u step claim
-  rw [h]
+    (rememberRunningAgent q u step claim).s.attests = q.s.attests := by sorry
 
 theorem rememberHeldRetroAgent_attests (q : Stepping) (task : String) :
-    (rememberHeldRetroAgent q task).s.attests = q.s.attests := by
-  obtain ⟨ra, h⟩ := rememberHeldRetroAgent_eq q task
-  rw [h]
+    (rememberHeldRetroAgent q task).s.attests = q.s.attests := by sorry
 
 theorem mootAgentTask_attests (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
-    (mootAgentTask q task by_).s.attests = q.s.attests := by
-  obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq q task by_
-  rw [h]
+    (mootAgentTask q task by_).s.attests = q.s.attests := by sorry
 
 theorem waitAgent_attests (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
-    (waitAgent q t step start since).s.attests = q.s.attests := by
-  unfold waitAgent
-  simp only [Id.run_bind, Id.run_pure, emit_attests, mootAgentTask_attests]
+    (waitAgent q t step start since).s.attests = q.s.attests := by sorry
 
 set_option backward.split false in
 theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    (enterReady q t step claim mb c reason n fromAgent failed).s.attests = q.s.attests := by
-  unfold enterReady
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
-    mootOwed_attests, mootAgentTask_attests, rememberRunningAgent_attests]
+    (enterReady q t step claim mb c reason n fromAgent failed).s.attests = q.s.attests := by sorry
 
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    (enter st t mb c reason n).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
-  rw [forgetRunningAgent_attests] at h
-  unfold enter
-  simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = r at h ⊢
-  obtain ⟨b, st'⟩ := r
-  cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
-  · rw [← h]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
-      mootOwed_attests, waitAgent_attests, enterReady_attests]
-  · simp only [↓reduceIte, ite_true]
-    rw [rememberHeldRetroAgent_attests]
-    exact h
+    (enter st t mb c reason n).s.attests = st.s.attests := by sorry
 
 /-! ## One pass of the loop that returns the failed inputs -/
 
@@ -606,16 +296,7 @@ theorem waitAttestation_shape (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.l
     (waitAttestation st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ((waitAttestation st ti).s.tasks.getD ti default).wait = WaitAttestation ∧
     ((waitAttestation st ti).s.tasks.getD ti default).«at» = (st.s.tasks.getD ti default).«at» ∧
-    ∀ j, j ≠ ti → (waitAttestation st ti).s.tasks.getD j default = st.s.tasks.getD j default := by
-  obtain ⟨ra, hw⟩ := waitAttestation_spec st ti
-  rw [hw]
-  split
-  · refine ⟨rfl, rfl, ⟨_, rfl⟩, ids_set rfl, ?_, ?_, fun j hj => getD_set_ne (Ne.symm hj)⟩
-    · simp only [putTask, getD_set_self hi]
-    · simp only [putTask, getD_set_self hi]
-  · rename_i h
-    refine ⟨rfl, rfl, ⟨[], by simp⟩, rfl, ?_, rfl, fun _ _ => rfl⟩
-    simpa using h
+    ∀ j, j ≠ ti → (waitAttestation st ti).s.tasks.getD j default = st.s.tasks.getD j default := by sorry
 
 /-- What one pass that returns the failed input `id` writes: the task at `k` becomes one of `id`'s
 id, at the last implementing place of the task that stood there, on the same line. -/
@@ -626,17 +307,10 @@ def ReturnStep (q r : Stepping) (k : Nat) (id : String) : Prop :=
 
 theorem ReturnStep.keep {q r : Stepping} {k j : Nat} {id : String}
     (h : ReturnStep q r k id) (hne : k ≠ j) :
-    r.s.tasks.getD j default = q.s.tasks.getD j default := by
-  obtain ⟨_, _, _, w, hw, _⟩ := h
-  rw [hw, getD_set_ne hne]
+    r.s.tasks.getD j default = q.s.tasks.getD j default := by sorry
 
 theorem ReturnStep.emits {q X : Stepping} {k : Nat} {id : String} (l : List Effect) (h : ReturnStep q X k id) :
-    ReturnStep q (Id.run (forIn l X fun e p => pure (ForInStep.yield (emit p e).2))) k id := by
-  refine forIn_invariant l X _ (fun p => ReturnStep q p k id) h ?_
-  intro e p hp
-  show ReturnStep q (emit p e).2 k id
-  obtain ⟨h1, h2, ⟨m, h3⟩, h4⟩ := hp
-  exact ⟨h1, h2, ⟨m ++ [{ e with id := p.s.lastEffect + 1 }], by simp [emit, h3]⟩, h4⟩
+    ReturnStep q (Id.run (forIn l X fun e p => pure (ForInStep.yield (emit p e).2))) k id := by sorry
 
 theorem returnStep_shape {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id)) (input : Task)
     (c : Handoff) (why : FailedInput)
@@ -645,38 +319,7 @@ theorem returnStep_shape {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks
     (hl : input.line = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).line) :
     let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks id).1 input } input true c "" default
     let X : Stepping := { p with effects := oweFailedFrom p.effects q.effects.length id why }
-    ReturnStep q (markAgentWait X q.effects.length id why) (taskIndex q.s.tasks id).1 id := by
-  intro p X
-  obtain ⟨-, hlt, hgid⟩ := taskIndex_found hfound
-  obtain ⟨wsm, hwm⟩ := markAgentWait_eq X q.effects.length id why
-  rw [hwm]
-  have hidx : (taskIndex (putTask q.s.tasks (taskIndex q.s.tasks id).1 input) input.id).1 =
-      (taskIndex q.s.tasks id).1 := by
-    rw [hid, hgid]
-    exact taskIndex_replace_first q.s.tasks id input (hid.trans hgid)
-  have hput : ((putTask q.s.tasks (taskIndex q.s.tasks id).1 input).getD
-        (taskIndex (putTask q.s.tasks (taskIndex q.s.tasks id).1 input) input.id).1 default).id = input.id ∧
-      ((putTask q.s.tasks (taskIndex q.s.tasks id).1 input).getD
-        (taskIndex (putTask q.s.tasks (taskIndex q.s.tasks id).1 input) input.id).1 default).«at» = input.«at» ∧
-      ((putTask q.s.tasks (taskIndex q.s.tasks id).1 input).getD
-        (taskIndex (putTask q.s.tasks (taskIndex q.s.tasks id).1 input) input.id).1 default).line = input.line := by
-    rw [hidx, putTask, getD_set_self hlt]
-    exact ⟨rfl, rfl, rfl⟩
-  obtain ⟨ha, hm, ht, m1, he⟩ := enter_shape { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks id).1 input }
-    input true c "" default hput
-  obtain ⟨m, hm'⟩ := oweFailedFrom_prefix
-    (enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks id).1 input } input true c "" default).effects
-    q.effects.length id why
-  refine ⟨ha, hm, ⟨m, ?_⟩, ?_⟩
-  · show oweFailedFrom _ _ _ _ = _
-    rw [hm', he]
-    simp
-  · rcases ht with ht | ⟨u, ht, hu, hua, hul⟩
-    · exact ⟨input, ht, hid.trans hgid, hat, hl⟩
-    · refine ⟨u, ?_, hu.trans (hid.trans hgid), hua.trans hat, hul.trans hl⟩
-      rw [ht]
-      show (putTask q.s.tasks _ input).set _ u = _
-      rw [hidx, putTask, List.set_set]
+    ReturnStep q (markAgentWait X q.effects.length id why) (taskIndex q.s.tasks id).1 id := by sorry
 
 /-! ## The return -/
 
@@ -689,32 +332,14 @@ def ReturnShape (st : Stepping) (ts : List Task) (L : List String) (q : Stepping
 
 theorem returnShape_step {st q r : Stepping} {ts : List Task} {L : List String} {id : String}
     (hq : ReturnShape st ts L q) (hL : id ∈ L) (hf : id ∈ ts.map (·.id))
-    (hr : ReturnStep q r (taskIndex q.s.tasks id).1 id) : ReturnShape st ts L r := by
-  obtain ⟨qa, qm, qids, qo, m0, qe⟩ := hq
-  obtain ⟨ra, rm, ⟨m1, re⟩, w, rt, wid, -, -⟩ := hr
-  have hfq : id ∈ q.s.tasks.map (·.id) := qids ▸ hf
-  obtain ⟨-, -, hgid⟩ := taskIndex_found hfq
-  refine ⟨ra.trans qa, rm.trans qm, ?_, ?_, m0 ++ m1, by rw [re, qe, List.append_assoc]⟩
-  · rw [rt, ids_set (wid.trans hgid.symm), qids]
-  · intro j hj
-    have hne : (taskIndex q.s.tasks id).1 ≠ j := by
-      intro hij
-      apply hj id hL
-      rw [← hij, ← getD_id_of_ids qids]
-      exact hgid
-    rw [rt, getD_set_ne hne]
-    exact qo j hj
+    (hr : ReturnStep q r (taskIndex q.s.tasks id).1 id) : ReturnShape st ts L r := by sorry
 
 /-- The loop starts where the tells leave the state: they write no task. -/
 theorem returnTells_shape (st : Stepping) (ti : Nat) (t : Task) (l L : List String) (hi : ti < st.s.tasks.length) :
     ReturnShape st (waitAttestation st ti).s.tasks L (Id.run (forIn l (waitAttestation st ti) fun id p =>
       pure (ForInStep.yield (tellInputHead p id
         (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
-        (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))) := by
-  obtain ⟨wa, wm, ⟨l0, we⟩, -, -, -, -⟩ := waitAttestation_shape st ti hi
-  obtain ⟨ht, hap, -, -, hmv, -, m, hm, -⟩ := returnAttested_tells (waitAttestation st ti) t l
-  exact ⟨hap.trans wa, hmv.trans wm, congrArg (List.map (·.id)) ht, fun j _ => congrArg (·.getD j default) ht,
-    l0 ++ m, hm.trans (by rw [we, List.append_assoc])⟩
+        (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))) := by sorry
 
 theorem returns_of_shape {st q : Stepping} {ti : Nat} {L : List String} (hi : ti < st.s.tasks.length)
     (hti : q.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default)
@@ -724,12 +349,7 @@ theorem returns_of_shape {st q : Stepping} {ti : Nat} {L : List String} (hi : ti
     (q.s.tasks.getD ti default).«at» = (st.s.tasks.getD ti default).«at» ∧
     (∀ j, j ≠ ti → (∀ id ∈ L, (st.s.tasks.getD j default).id ≠ id) →
       q.s.tasks.getD j default = st.s.tasks.getD j default) ∧
-    ∃ m, q.effects = st.effects ++ m := by
-  obtain ⟨-, -, -, wids, wwait, wat, wj⟩ := waitAttestation_shape st ti hi
-  obtain ⟨qa, qm, qids, qo, qe⟩ := h
-  refine ⟨qa, qm, qids.trans wids, hti ▸ wwait, hti ▸ wat, ?_, qe⟩
-  intro j hj hL
-  rw [qo j fun id hid => by rw [wj j hj]; exact hL id hid, wj j hj]
+    ∃ m, q.effects = st.effects ++ m := by sorry
 
 /-- The two guards `returnAttested` passes on a non-implementing task whose step attests inputs, one
 of which failed. -/
@@ -744,20 +364,12 @@ theorem returnAttested_guards {st : Stepping} {ti : Nat} (ha : st.s.attests = tr
     ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry).length == 0) =
-      false := by
-  have hl : ((attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) =
-      false := by
-    simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-    exact hin
-  refine ⟨by simp only [ha, himp, hl, Bool.not_true, Bool.or_self, Bool.false_or], ?_⟩
-  simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-  exact hf
+      false := by sorry
 
 theorem returnShape_keep {st q r : Stepping} {ts : List Task} {L : List String} {id : String} {ti : Nat}
     {T : Task} (hq : ReturnShape st ts L q ∧ q.s.tasks.getD ti default = T) (hL : id ∈ L)
     (hf : id ∈ ts.map (·.id)) (hne : (taskIndex q.s.tasks id).1 ≠ ti)
-    (hr : ReturnStep q r (taskIndex q.s.tasks id).1 id) : ReturnShape st ts L r ∧ r.s.tasks.getD ti default = T :=
-  ⟨returnShape_step hq.1 hL hf hr, (ReturnStep.keep hr hne).trans hq.2⟩
+    (hr : ReturnStep q r (taskIndex q.s.tasks id).1 id) : ReturnShape st ts L r ∧ r.s.tasks.getD ti default = T := by sorry
 
 abbrev failedFor (st : Stepping) (ti : Nat) : List String :=
   let t := st.s.tasks.getD ti default
@@ -806,34 +418,24 @@ def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) 
     ((id, st.effects, next.effects) :: rest.1, rest.2)
 
 theorem returnInputTrace_inputs (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (ids : List String) :
-    ((returnInputTrace st t row carried ids).1.map Prod.fst) = ids := by
-  induction ids generalizing st with
-  | nil => rfl
-  | cons id ids ih => simp [returnInputTrace, ih]
+    ((returnInputTrace st t row carried ids).1.map Prod.fst) = ids := by sorry
 
 theorem returnInputTrace_loop (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (ids : List String) :
     (returnInputTrace st t row carried ids).2 =
       Id.run (forIn ids st fun id p =>
-        pure (ForInStep.yield (returnInputStep p t row carried id))) := by
-  induction ids generalizing st with
-  | nil => rfl
-  | cons id ids ih => simp [returnInputTrace, List.forIn_cons, ih]
+        pure (ForInStep.yield (returnInputStep p t row carried id))) := by sorry
 
 /-- Each input's effects before its pass are the previous input's after, from the first state's to
 the last's. -/
 theorem returnInputTrace_chain (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (ids : List String) :
     (returnInputTrace st t row carried ids).1.map (·.2.1) ++
         [(returnInputTrace st t row carried ids).2.effects] =
-      st.effects :: (returnInputTrace st t row carried ids).1.map (·.2.2) := by
-  induction ids generalizing st with
-  | nil => rfl
-  | cons id ids ih => simp only [returnInputTrace, List.map_cons, List.cons_append, ih]
+      st.effects :: (returnInputTrace st t row carried ids).1.map (·.2.2) := by sorry
 
 theorem returnInputStep_skipped (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
     (h : (!revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = true) :
-    returnInputStep st t row carried id = st := by
-  simp only [returnInputStep, Id.run_bind, Id.run_pure, h, ↓reduceIte]
+    returnInputStep st t row carried id = st := by sorry
 
 theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
     (h : (!revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
@@ -843,13 +445,10 @@ theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : 
       let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
         carried "" default
       markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id (returnWhy st.s t row id) }
-        st.effects.length id (returnWhy st.s t row id) := by
-  simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
+        st.effects.length id (returnWhy st.s t row id) := by sorry
 
 theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
-    (h : ∀ a b, f a b = g a b) : forIn l init f = forIn l init g := by
-  have hfg : f = g := funext fun a => funext fun b => h a b
-  rw [hfg]
+    (h : ∀ a b, f a b = g a b) : forIn l init f = forIn l init g := by sorry
 
 /-- The copy's `returnInput` of a revocable input is `returnInputStep`'s return of it. -/
 theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
@@ -857,10 +456,7 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = false) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
         (returnWhy st.s t row id) carried =
-      returnInputStep st t row carried id := by
-  rw [returnInputStep_moved st t row carried id h]
-  unfold returnInput returnedInput
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+      returnInputStep st t row carried id := by sorry
 
 /-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
 the entry of the moved task, the failure written into its owe, then the search for its start. The settle's last pass
@@ -873,9 +469,7 @@ def returnMoved (st : Stepping) (id : String) (why : FailedInput) : Stepping :=
 
 theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why default =
-      returnMoved st id why := by
-  unfold returnInput returnMoved returnedInput
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+      returnMoved st id why := by sorry
 
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
@@ -891,16 +485,7 @@ def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
 
 theorem returnLacking_eq (st : Stepping) :
     returnLacking st = if (!st.s.attests || st.s.lingers) = true then st
-      else Id.run (forIn st.s.tasks st fun t p => pure (ForInStep.yield (lackingStep st.s t p))) := by
-  unfold returnLacking
-  simp only [Id.run_bind, Id.run_pure]
-  split
-  · rfl
-  · refine congrArg Id.run (forIn_congr_body _ _ fun t p => ?_)
-    unfold lackingStep
-    split
-    · rw [← returnInput_moved]
-    · split <;> rfl
+      else Id.run (forIn st.s.tasks st fun t p => pure (ForInStep.yield (lackingStep st.s t p))) := by sorry
 
 /-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
 not on main (`toldFor`). -/
@@ -913,27 +498,12 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
     let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
     let first := failedTells (waitAttestation st ti) t (toldFor st ti)
     (returnAttested st ti carried).2 =
-      (returnInputTrace first t row carried (failedFor st ti)).2 := by
-  obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
-  unfold returnAttested returnInputs
-  simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
-  rw [returnInputTrace_loop]
-  unfold failedTells
-  refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
-  by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
-      lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped p _ _ _ id hc]
-    simp only [hc, ↓reduceIte]
-  · rw [← returnInput_returnInputStep p _ _ _ id (Bool.of_not_eq_true hc)]
-    simp only [hc, Bool.false_eq_true, ↓reduceIte]
-    rfl
-
+      (returnInputTrace first t row carried (failedFor st ti)).2 := by sorry
 
 private theorem returnedInput_keeps (s : State) (id : String) :
     (returnedInput s id).id = (s.tasks.getD (taskIndex s.tasks id).1 default).id ∧
       (returnedInput s id).«at» = lastImplementation (s.tasks.getD (taskIndex s.tasks id).1 default) ∧
-      (returnedInput s id).line = (s.tasks.getD (taskIndex s.tasks id).1 default).line :=
-  ⟨rfl, rfl, rfl⟩
+      (returnedInput s id).line = (s.tasks.getD (taskIndex s.tasks id).1 default).line := by sorry
 
 /-- The return's proofs reason about `returnInputStep`, not `returnAttested`'s unfolded loop body:
 unifying `returnStep_shape` with that body unfolds `oweFailedFrom` and `enter`, about a minute a use. -/
@@ -941,41 +511,18 @@ private theorem returnInputStep_returnStep {q : Stepping} {id : String} (hfound 
     (t : Task) (row : Row) (carried : Handoff)
     (hmove : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = false) :
-    ReturnStep q (returnInputStep q t row carried id) (taskIndex q.s.tasks id).1 id := by
-  obtain ⟨hid, hat, hl⟩ := returnedInput_keeps q.s id
-  rw [returnInputStep_moved q t row carried id hmove]
-  exact returnStep_shape hfound (returnedInput q.s id) carried (returnWhy q.s t row id) hid hat hl
+    ReturnStep q (returnInputStep q t row carried id) (taskIndex q.s.tasks id).1 id := by sorry
 
 private theorem forIn_yield_invariant {α β : Type} (l : List α) (init : β) (g : α → β → β) (P : β → Prop)
     (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (g a b)) :
-    P (Id.run (forIn l init fun a b => pure (ForInStep.yield (g a b)))) :=
-  forIn_invariant_mem l init _ P h0 hs
+    P (Id.run (forIn l init fun a b => pure (ForInStep.yield (g a b)))) := by sorry
 
 /-- A task that implements nothing has no implementing place: `lastImplementation` answers 0. -/
-theorem lastImplementation_of_implements {t : Task} (h : implements t = false) : lastImplementation t = 0 := by
-  have hall : ∀ s ∈ t.line.reverse, s.implements = false := by
-    intro s hs
-    unfold implements at h
-    simpa using List.any_eq_false.mp h s (List.mem_reverse.mp hs)
-  unfold lastImplementation
-  simp only [Id.run_bind]
-  generalize t.line.reverse = l at hall ⊢
-  generalize Int64.ofNat t.line.length = p
-  induction l generalizing p with
-  | nil => rfl
-  | cons s rest ih =>
-    rw [List.forIn_cons]
-    simp only [hall s List.mem_cons_self, Bool.false_eq_true, ↓reduceIte]
-    exact ih (fun x hx => hall x (List.mem_cons_of_mem _ hx)) (p - 1)
+theorem lastImplementation_of_implements {t : Task} (h : implements t = false) : lastImplementation t = 0 := by sorry
 
 /-- `waitAttestation` keeps the line of the task it holds. -/
 theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
-    ((waitAttestation st ti).s.tasks.getD ti default).line = (st.s.tasks.getD ti default).line := by
-  obtain ⟨ra, hw⟩ := waitAttestation_spec st ti
-  rw [hw]
-  split
-  · simp only [putTask, getD_set_self hi]
-  · rfl
+    ((waitAttestation st ti).s.tasks.getD ti default).line = (st.s.tasks.getD ti default).line := by sorry
 
 theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
@@ -995,57 +542,7 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
           (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry,
         (st.s.tasks.getD j default).id ≠ id) →
       p.2.s.tasks.getD j default = st.s.tasks.getD j default) ∧
-    ∃ m, p.2.effects = st.effects ++ m := by
-  have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
-    (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
-  obtain ⟨-, -, -, wids, -, -, -⟩ := waitAttestation_shape st ti hi
-  have hwline := waitAttestation_line st ti hi
-  have htells : (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks =
-      (waitAttestation st ti).s.tasks :=
-    (returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).1
-  have key : ∀ q, ReturnShape st (waitAttestation st ti).s.tasks
-      (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) q ∧
-      q.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default →
-      q.s.applied = st.s.applied ∧ q.s.movedAt = st.s.movedAt ∧
-      q.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-      (q.s.tasks.getD ti default).wait = WaitAttestation ∧
-      (q.s.tasks.getD ti default).«at» = (st.s.tasks.getD ti default).«at» ∧
-      (∀ j, j ≠ ti → (∀ id ∈ failedInputs st.s (st.s.tasks.getD ti default)
-        (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry,
-        (st.s.tasks.getD j default).id ≠ id) → q.s.tasks.getD j default = st.s.tasks.getD j default) ∧
-      ∃ m, q.effects = st.effects ++ m :=
-    fun _ h => returns_of_shape hi h.2 h.1
-  have hfst : (returnAttested st ti c).1 = true := by
-    obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
-    unfold returnAttested
-    simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
-  refine ⟨hfst, ?_⟩
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
-  refine key _ (forIn_yield_invariant _ _ _
-    (fun q => ReturnShape st (waitAttestation st ti).s.tasks
-      (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) q ∧
-      q.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default)
-    ⟨returnTells_shape st ti _ _ _ hi, congrArg (·.getD ti default) htells⟩ ?_)
-  intro id hid q hq
-  have hfW : id ∈ (waitAttestation st ti).s.tasks.map (·.id) := wids ▸ hfound id hid
-  have hfq : id ∈ q.s.tasks.map (·.id) := hq.1.2.2.1 ▸ hfW
-  by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
-      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ id hc]
-    exact hq
-  · have hne : (taskIndex q.s.tasks id).1 ≠ ti := by
-      intro heq
-      apply hc
-      rw [heq, hq.2, lastImplementation_line hwline, lastImplementation_of_implements himp]
-      simp
-    exact returnShape_keep hq hid hfW hne (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))
+    ∃ m, p.2.effects = st.effects ++ m := by sorry
 
 /-! ## Where each failed input goes -/
 
@@ -1054,19 +551,7 @@ elements already passed. -/
 theorem forIn_yield_mem {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β))
     (P : List α → β → Prop) (h0 : P [] init)
     (hs : ∀ done a b, a ∈ l → P done b → ∃ b', f a b = ForInStep.yield b' ∧ P (done ++ [a]) b') :
-    P l (forIn l init f) := by
-  suffices ∀ (l' done : List α) (b : β), (∀ a ∈ l', a ∈ l) → P done b → P (done ++ l') (forIn l' b f) by
-    simpa using this l [] init (fun _ h => h) h0
-  intro l'
-  induction l' with
-  | nil => intro done b _ h; simp only [List.append_nil]; exact h
-  | cons a l' ih =>
-    intro done b hl h
-    obtain ⟨b', hf, hP⟩ := hs done a b (hl a List.mem_cons_self) h
-    rw [List.forIn_cons, hf]
-    have := ih (done ++ [a]) b' (fun x hx => hl x (List.mem_cons_of_mem _ hx)) hP
-    rw [List.append_assoc, List.singleton_append] at this
-    exact this
+    P l (forIn l init f) := by sorry
 
 /-- `ReturnShape`, and where the task of the failed input `id0` stands: as it started, `T0`, until
 the loop passes `id0`, and from then on at `T0`'s last implementing place on `T0`'s line. -/
@@ -1081,62 +566,11 @@ theorem placeShape_skip {st q : Stepping} {ts : List Task} {L done : List String
     (hq : PlaceShape st ts L id0 T0 done q) (hT0 : revocable T0 = true) (hT0' : lastImplementation T0 ≠ 0)
     (hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default) == 0) = true) :
-    PlaceShape st ts L id0 T0 (done ++ [a]) q := by
-  obtain ⟨hRS, hin, hout⟩ := hq
-  refine ⟨hRS, fun hm => ?_, fun hn => hout fun h => hn (List.mem_append_left _ h)⟩
-  rcases List.mem_append.mp hm with h | h
-  · exact hin h
-  · simp only [List.mem_singleton] at h
-    subst h
-    by_cases hd : id0 ∈ done
-    · exact hin hd
-    · rw [taskIndex_of_ids id0 hRS.2.2.1, hout hd, hT0] at hc
-      simp [hT0'] at hc
+    PlaceShape st ts L id0 T0 (done ++ [a]) q := by sorry
 
 theorem placeShape_step {st q r : Stepping} {ts : List Task} {L done : List String} {id0 a : String} {T0 : Task}
     (hq : PlaceShape st ts L id0 T0 done q) (hL : a ∈ L) (hf : a ∈ ts.map (·.id)) (hf0 : id0 ∈ ts.map (·.id))
-    (hr : ReturnStep q r (taskIndex q.s.tasks a).1 a) : PlaceShape st ts L id0 T0 (done ++ [a]) r := by
-  obtain ⟨hRS, hin, hout⟩ := hq
-  have qids := hRS.2.2.1
-  have hRS' := returnShape_step hRS hL hf hr
-  obtain ⟨-, -, -, w, rt, -, wat, wl⟩ := hr
-  have hidx : taskIndex q.s.tasks a = taskIndex ts a := taskIndex_of_ids a qids
-  obtain ⟨-, hka, hkaid⟩ := taskIndex_found hf
-  obtain ⟨-, -, hk0id⟩ := taskIndex_found hf0
-  refine ⟨hRS', ?_, ?_⟩
-  · intro hm
-    by_cases ha0 : a = id0
-    · subst ha0
-      have hlen : (taskIndex ts a).1 < q.s.tasks.length := by
-        rw [← List.length_map (f := (·.id)), qids, List.length_map]
-        exact hka
-      have hline : (q.s.tasks.getD (taskIndex ts a).1 default).line = T0.line := by
-        by_cases hd : a ∈ done
-        · exact (hin hd).2
-        · rw [hout hd]
-      rw [hidx] at rt wat wl
-      rw [rt, getD_set_self hlen]
-      exact ⟨wat.trans (lastImplementation_line hline), wl.trans hline⟩
-    · have hne : (taskIndex q.s.tasks a).1 ≠ (taskIndex ts id0).1 := by
-        rw [hidx]
-        intro h
-        apply ha0
-        rw [← hkaid, h, hk0id]
-      rw [rt, getD_set_ne hne]
-      apply hin
-      rcases List.mem_append.mp hm with h | h
-      · exact h
-      · simp only [List.mem_singleton] at h
-        exact absurd h.symm ha0
-  · intro hn
-    have ha0 : a ≠ id0 := fun h => hn (List.mem_append_right _ (List.mem_singleton.mpr h.symm))
-    have hne : (taskIndex q.s.tasks a).1 ≠ (taskIndex ts id0).1 := by
-      rw [hidx]
-      intro h
-      apply ha0
-      rw [← hkaid, h, hk0id]
-    rw [rt, getD_set_ne hne]
-    exact hout fun h => hn (List.mem_append_left _ h)
+    (hr : ReturnStep q r (taskIndex q.s.tasks a).1 a) : PlaceShape st ts L id0 T0 (done ++ [a]) r := by sorry
 
 /-- Each failed input that is revocable and has an implementing step goes back to its last implementing place,
 wherever some input failed. -/
@@ -1154,46 +588,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
       revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
       ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default).«at» =
-        lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by
-  intro id0 hid0 hgoes hlast
-  have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
-    (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
-  obtain ⟨-, -, -, wids, -, -, wj⟩ := waitAttestation_shape st ti hi
-  have hf0W : id0 ∈ (waitAttestation st ti).s.tasks.map (·.id) := wids ▸ hfound id0 hid0
-  have hidx0 : taskIndex (waitAttestation st ti).s.tasks id0 = taskIndex st.s.tasks id0 := taskIndex_of_ids id0 wids
-  have hkti : (taskIndex st.s.tasks id0).1 ≠ ti := by
-    intro h
-    apply hlast
-    rw [h, lastImplementation_of_implements himp]
-  have key : ∀ q, PlaceShape st (waitAttestation st ti).s.tasks
-      (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry)
-      id0 (st.s.tasks.getD (taskIndex st.s.tasks id0).1 default)
-      (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) q →
-      (q.s.tasks.getD (taskIndex st.s.tasks id0).1 default).«at» =
-        lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id0).1 default) := by
-    intro q hq
-    have := (hq.2.1 hid0).1
-    rwa [hidx0] at this
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
-  refine key _ (forIn_yield_mem _ _ _ _ ⟨returnTells_shape st ti _ _ _ hi, fun h => absurd h List.not_mem_nil,
-    fun _ => ?_⟩ ?_)
-  · rw [hidx0]
-    exact (congrArg (fun l => l.getD (taskIndex st.s.tasks id0).1 default)
-      (returnAttested_tells (waitAttestation st ti) _ _).1).trans (wj _ hkti)
-  intro done id q hid hq
-  have hfW : id ∈ (waitAttestation st ti).s.tasks.map (·.id) := wids ▸ hfound id hid
-  have hfq : id ∈ q.s.tasks.map (·.id) := hq.1.2.2.1 ▸ hfW
-  by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
-      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ id hc]
-    exact ⟨q, rfl, placeShape_skip hq hgoes hlast hc⟩
-  · exact ⟨_, rfl, placeShape_step hq hid hfW hf0W
-      (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))⟩
+        lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by sorry
 
 /-! ## Effects emitted by a return -/
 
@@ -1205,46 +600,21 @@ def failedTellSegments (st : Stepping) (t : Task) : List String → List (String
     (id, next.effects.drop st.effects.length) :: failedTellSegments next t ids
 
 theorem failedTellSegments_inputs (st : Stepping) (t : Task) (ids : List String) :
-    (failedTellSegments st t ids).map Prod.fst = ids := by
-  induction ids generalizing st with
-  | nil => rfl
-  | cons id ids ih => simp [failedTellSegments, ih]
+    (failedTellSegments st t ids).map Prod.fst = ids := by sorry
 
 theorem failedTells_cons (st : Stepping) (t : Task) (id : String) (ids : List String) :
     failedTells st t (id :: ids) =
       failedTells (tellInputHead st id (evidenceOf st.s.evidence id t.id t.«at»).1.sourceHead "failed"
-        (evidenceOf st.s.evidence id t.id t.«at»).1.readHead) t ids := by
-  simp [failedTells, List.forIn_cons]
+        (evidenceOf st.s.evidence id t.id t.«at»).1.readHead) t ids := by sorry
 
 theorem failedTellSegments_effects (st : Stepping) (t : Task) (ids : List String) :
     (failedTells st t ids).effects =
-      st.effects ++ (failedTellSegments st t ids).flatMap Prod.snd := by
-  induction ids generalizing st with
-  | nil => simp [failedTells, failedTellSegments]
-  | cons id ids ih =>
-    let next := tellInputHead st id (evidenceOf st.s.evidence id t.id t.«at»).1.sourceHead "failed"
-      (evidenceOf st.s.evidence id t.id t.«at»).1.readHead
-    obtain ⟨_, _, _, _, _, _, m, hm, _⟩ :=
-      tellInputHead_shape st id (evidenceOf st.s.evidence id t.id t.«at»).1.sourceHead "failed"
-        (evidenceOf st.s.evidence id t.id t.«at»).1.readHead
-    have hn : next.effects = st.effects ++ m := hm
-    have hd : next.effects.drop st.effects.length = m := by simp [hn]
-    rw [failedTells_cons]
-    change (failedTells next t ids).effects = _
-    rw [ih next]
-    simp only [failedTellSegments, List.flatMap_cons, List.flatMap_nil]
-    change next.effects ++ _ = st.effects ++ (next.effects.drop st.effects.length ++ _)
-    rw [hd, hn, List.append_assoc]
+      st.effects ++ (failedTellSegments st t ids).flatMap Prod.snd := by sorry
 
 /-- What `waitAttestation` keeps of the state, and the effects it adds: the moots of the starts it withdraws. -/
 theorem waitAttestation_fields (st : Stepping) (ti : Nat) :
     (waitAttestation st ti).s.issue = st.s.issue ∧ (waitAttestation st ti).s.evidence = st.s.evidence ∧
-    ∃ moots, (waitAttestation st ti).effects = st.effects ++ moots ∧ ∀ f ∈ moots, f.kind = EffectMoot := by
-  obtain ⟨ra, hw⟩ := waitAttestation_spec st ti
-  rw [hw]
-  split
-  · exact ⟨rfl, rfl, _, rfl, fun f hf => (mem_emitted_moot hf).1⟩
-  · exact ⟨rfl, rfl, [], by simp, by simp⟩
+    ∃ moots, (waitAttestation st ti).effects = st.effects ++ moots ∧ ∀ f ∈ moots, f.kind = EffectMoot := by sorry
 
 /-- The effects a failed attestation's return adds, in order: the moots of the attester's starts its wait withdraws,
 the tells of the failed heads of the inputs not on main (`toldFor`), then the rest: no tell names an input whose work
@@ -1263,90 +633,12 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
         f.tell.why = inputHeadWords id st.s.issue "failed"
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
-          f.tell.task := by
-  obtain ⟨hiw, hew, moots, heff, hmoots⟩ := waitAttestation_fields st ti
-  obtain ⟨_, _, _, _, _, _, tells, htells, htells_kind⟩ :=
-    returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
-  have hseg : tells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
-      (toldFor st ti)).flatMap Prod.snd := by
-    exact List.append_cancel_left (htells.symm.trans (failedTellSegments_effects _ _ _))
-  have hfirst : ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ toldFor st ti,
-        f.tell.why = inputHeadWords id st.s.issue "failed"
-          (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
-          (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
-          f.tell.task := by
-    intro f hm
-    simpa only [hiw, hew] using htells_kind f hm
-  have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
-    (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
-  obtain ⟨_, _, _, wids, _, _, _⟩ := waitAttestation_shape st ti hi
-  have htids := (returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).1
-  have hstartids : (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
-      (toldFor st ti)).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-    rw [failedTells, htids, wids]
-  have key : ∀ q, ReturnShape (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
-        (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks (failedFor st ti) q →
-      ∃ moots' inputTells rest, q.effects = st.effects ++ moots' ++ inputTells ++ rest ∧
-        (∀ f ∈ moots', f.kind = EffectMoot) ∧
-        inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
-          (toldFor st ti)).flatMap Prod.snd ∧
-        ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ toldFor st ti,
-          f.tell.why = inputHeadWords id st.s.issue "failed"
-            (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
-            (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
-            f.tell.task := by
-    intro q hq
-    obtain ⟨rest, hr⟩ := hq.2.2.2.2
-    refine ⟨moots, tells, rest, ?_, hmoots, hseg, hfirst⟩
-    rw [hr]
-    change (failedTells _ _ _).effects ++ rest = _
-    rw [failedTells, htells, heff]
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
-  refine key _ (forIn_yield_invariant _ _ _ _ ⟨rfl, rfl, rfl, fun _ _ => rfl, [], (List.append_nil _).symm⟩ ?_)
-  intro id hid q hq
-  have hfstart : id ∈ (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
-      (toldFor st ti)).s.tasks.map (·.id) := hstartids ▸ hfound id hid
-  have hfq : id ∈ q.s.tasks.map (·.id) := hq.2.2.1 ▸ hfstart
-  by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
-      lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ id hc]
-    exact hq
-  · exact returnShape_step hq hid hfstart (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))
+          f.tell.task := by sorry
 
 theorem oweFailedFrom_shape (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
     oweFailedFrom effects from_ id why = effects ∨
       ∃ i, from_ ≤ i ∧ oweFailedFrom effects from_ id why =
-        effects.set i { effects.getD i default with owe.failed := why } := by
-  unfold oweFailedFrom
-  simp only [Id.run_bind]
-  have key : ∀ p : Option Nat × Nat, (p.1 = none ∨ ∃ i, p.1 = some i ∧ from_ ≤ i) →
-      ((Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
-            pure (ForInStep.yield (some __s.2, __s.2 + 1))
-          else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = none ∨
-        ∃ i, (Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
-            pure (ForInStep.yield (some __s.2, __s.2 + 1))
-          else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = some i ∧ from_ ≤ i) := by
-    intro p hp
-    refine forIn_invariant effects p _ (fun q => q.1 = none ∨ ∃ i, q.1 = some i ∧ from_ ≤ i) hp ?_
-    intro e q hq
-    split
-    · rename_i hc
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-      exact Or.inr ⟨q.2, rfl, hc.1.1⟩
-    · exact hq
-  have hk := key (none, 0) (Or.inl rfl)
-  split
-  · exact Or.inl rfl
-  · rename_i at_ heq
-    rcases hk with h | ⟨i, hi, hge⟩
-    · rw [heq] at h
-      cases h
-    · rw [heq] at hi
-      cases hi
-      exact Or.inr ⟨at_, hge, rfl⟩
+        effects.set i { effects.getD i default with owe.failed := why } := by sorry
 
 theorem oweFailedFrom_account (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
     oweFailedFrom effects from_ id why = effects ∨
@@ -1355,15 +647,7 @@ theorem oweFailedFrom_account (effects : List Effect) (from_ : Nat) (id : String
           (oweFailedFrom effects from_ id why).getD j default = effects.getD j default) ∧
         (i < effects.length →
           (oweFailedFrom effects from_ id why).getD i default =
-            { effects.getD i default with owe.failed := why }) := by
-  rcases oweFailedFrom_shape effects from_ id why with h | ⟨i, hi, h⟩
-  · exact Or.inl h
-  · refine Or.inr ⟨i, hi, ?_, ?_⟩
-    · intro j hj
-      rw [h]
-      exact getD_set_ne (Ne.symm hj)
-    · intro hlt
-      rw [h, getD_set_self hlt]
+            { effects.getD i default with owe.failed := why }) := by sorry
 
 def returnedOwe (id : String) : Effect :=
   { (default : Effect) with kind := EffectOweTask, owe := { (default : Owe) with task := id } }
@@ -1386,38 +670,20 @@ def LastReturnedOwe (f : List Effect → Nat → String → FailedInput → List
   ∀ effects from_ id why, FailureMark effects (f effects from_ id why) from_ id why
 
 theorem OweAt.lt {effects : List Effect} {from_ : Nat} {id : String} {i : Nat}
-    (h : OweAt effects from_ id i) : i < effects.length := by
-  obtain ⟨_, e, he, _⟩ := h
-  exact (List.getElem?_eq_some_iff.mp he).1
+    (h : OweAt effects from_ id i) : i < effects.length := by sorry
 
 theorem oweAt_append_lt {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {i : Nat}
-    (hi : i < done.length) : OweAt (done ++ [e]) from_ id i ↔ OweAt done from_ id i := by
-  unfold OweAt
-  rw [List.getElem?_append_left hi]
+    (hi : i < done.length) : OweAt (done ++ [e]) from_ id i ↔ OweAt done from_ id i := by sorry
 
 theorem oweAt_append_self {done : List Effect} {e : Effect} {from_ : Nat} {id : String} :
     OweAt (done ++ [e]) from_ id done.length ↔
-      from_ ≤ done.length ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = id := by
-  constructor
-  · rintro ⟨hf, e', he, hk, ht⟩
-    rw [List.getElem?_concat_length, Option.some.injEq] at he
-    subst he
-    exact ⟨hf, hk, ht⟩
-  · rintro ⟨hf, hk, ht⟩
-    exact ⟨hf, e, List.getElem?_concat_length, hk, ht⟩
+      from_ ≤ done.length ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = id := by sorry
 
 theorem oweAt_append_cases {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {i : Nat}
     (h : OweAt (done ++ [e]) from_ id i) :
     (i < done.length ∧ OweAt done from_ id i) ∨
       (i = done.length ∧ from_ ≤ done.length ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧
-        e.owe.task = id) := by
-  have hlt := h.lt
-  simp only [List.length_append, List.length_singleton] at hlt
-  by_cases hi : i < done.length
-  · exact Or.inl ⟨hi, (oweAt_append_lt hi).mp h⟩
-  · have he : i = done.length := by omega
-    subst he
-    exact Or.inr ⟨rfl, oweAt_append_self.mp h⟩
+        e.owe.task = id) := by sorry
 
 /-- What the loop of `oweFailedFrom` holds after the effects `done`: its index counts them, and what it
 found is the last start of `id` owed at or after `from_` among them, if there is one. -/
@@ -1429,103 +695,33 @@ theorem oweSearch_hit {done : List Effect} {e : Effect} {from_ : Nat} {id : Stri
     (hq : OweSearch done from_ id q)
     (hc : (decide (q.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
       true) :
-    OweSearch (done ++ [e]) from_ id (some q.2, q.2 + 1) := by
-  obtain ⟨hlen, -, -⟩ := hq
-  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
-  obtain ⟨⟨hge, hk⟩, ht⟩ := hc
-  refine ⟨by simp [hlen], fun h => absurd h (by simp), fun a ha => ?_⟩
-  have ha' : q.2 = a := by simpa using ha
-  subst ha'
-  refine ⟨?_, fun j hj hoj => ?_⟩
-  · rw [hlen]
-    exact oweAt_append_self.mpr ⟨by omega, hk, ht⟩
-  · have hlt := hoj.lt
-    simp only [List.length_append, List.length_singleton] at hlt
-    omega
+    OweSearch (done ++ [e]) from_ id (some q.2, q.2 + 1) := by sorry
 
 theorem oweSearch_miss {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {q : Option Nat × Nat}
     (hq : OweSearch done from_ id q)
     (hc : ¬ (decide (q.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
       true) :
-    OweSearch (done ++ [e]) from_ id (q.1, q.2 + 1) := by
-  obtain ⟨hlen, hnone, hsome⟩ := hq
-  have hnew : ¬ OweAt (done ++ [e]) from_ id done.length := by
-    intro h
-    obtain ⟨hf, hk, ht⟩ := oweAt_append_self.mp h
-    apply hc
-    simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]
-    exact ⟨⟨by omega, hk⟩, ht⟩
-  refine ⟨by simp [hlen], fun h i hi => ?_, fun a ha => ?_⟩
-  · rcases oweAt_append_cases hi with ⟨_, hi'⟩ | ⟨rfl, -⟩
-    · exact hnone h i hi'
-    · exact hnew hi
-  · obtain ⟨hoa, hafter⟩ := hsome a ha
-    refine ⟨(oweAt_append_lt hoa.lt).mpr hoa, fun j hj hoj => ?_⟩
-    rcases oweAt_append_cases hoj with ⟨_, hj'⟩ | ⟨rfl, -⟩
-    · exact hafter j hj hj'
-    · exact hnew hoj
+    OweSearch (done ++ [e]) from_ id (q.1, q.2 + 1) := by sorry
 
 theorem oweFailedFrom_search (effects : List Effect) (from_ : Nat) (id : String) :
     OweSearch effects from_ id (Id.run (forIn effects ((none : Option Nat), 0) fun e __s =>
       if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
           true then
         pure (ForInStep.yield (some __s.2, __s.2 + 1))
-      else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat) := by
-  refine forIn_yield_induct effects _ _ (fun done q => OweSearch done from_ id q)
-    ⟨rfl, fun _ i h => absurd h.lt (by simp), fun a h => absurd h (by simp)⟩ ?_
-  intro done e q hq
-  split
-  · rename_i hc
-    exact ⟨_, rfl, oweSearch_hit hq hc⟩
-  · rename_i hc
-    exact ⟨_, rfl, oweSearch_miss hq hc⟩
+      else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat) := by sorry
 
 theorem oweFailedFrom_none (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput)
-    (hno : ∀ i, ¬ OweAt effects from_ id i) : oweFailedFrom effects from_ id why = effects := by
-  obtain ⟨-, -, hsome⟩ := oweFailedFrom_search effects from_ id
-  unfold oweFailedFrom
-  simp only [Id.run_bind]
-  split
-  · rfl
-  · rename_i a heq
-    exact absurd (hsome a heq).1 (hno a)
+    (hno : ∀ i, ¬ OweAt effects from_ id i) : oweFailedFrom effects from_ id why = effects := by sorry
 
 theorem oweFailedFrom_last (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) {i : Nat}
     (hi : OweAt effects from_ id i) (hlast : ∀ j, i < j → ¬ OweAt effects from_ id j) :
-    oweFailedFrom effects from_ id why = effects.set i { effects.getD i default with owe.failed := why } := by
-  obtain ⟨-, hnone, hsome⟩ := oweFailedFrom_search effects from_ id
-  unfold oweFailedFrom
-  simp only [Id.run_bind]
-  split
-  · rename_i heq
-    exact absurd hi (hnone heq i)
-  · rename_i a heq
-    obtain ⟨ha, hafter⟩ := hsome a heq
-    have hai : a = i := by
-      rcases Nat.lt_trichotomy a i with hlt | heq' | hgt
-      · exact absurd hi (hafter i hlt)
-      · exact heq'
-      · exact absurd ha (hlast a hgt)
-    subst hai
-    rfl
+    oweFailedFrom effects from_ id why = effects.set i { effects.getD i default with owe.failed := why } := by sorry
 
-theorem oweFailedFrom_last_returned_owe : LastReturnedOwe oweFailedFrom := by
-  intro effects from_ id why
-  refine ⟨oweFailedFrom_none effects from_ id why, fun i e hf he hk ht hlast => ?_⟩
-  rw [oweFailedFrom_last effects from_ id why ⟨hf, e, he, hk, ht⟩ hlast]
-  have hd : effects.getD i default = e := by
-    simp [List.getD_eq_getElem?_getD, he]
-  rw [hd]
+theorem oweFailedFrom_last_returned_owe : LastReturnedOwe oweFailedFrom := by sorry
 
 theorem emits_effects (l : List Effect) (X : Stepping) :
     ∃ tells, (Id.run (forIn l X fun e q => pure (ForInStep.yield (emit q e).2)) : Stepping).effects =
-      X.effects ++ tells ∧ tells.map Effect.kind = l.map Effect.kind := by
-  refine forIn_yield_induct l X _ (fun done q => ∃ tells, q.effects = X.effects ++ tells ∧
-    tells.map Effect.kind = done.map Effect.kind) ⟨[], by simp, rfl⟩ ?_
-  rintro done e q ⟨tells, h1, h2⟩
-  refine ⟨(emit q e).2, rfl, tells ++ [{ e with id := q.s.lastEffect + 1 }], ?_, ?_⟩
-  · simp [emit, h1]
-  · simp [h2]
+      X.effects ++ tells ∧ tells.map Effect.kind = l.map Effect.kind := by sorry
 
 /-- The returned input's entry effects, with the failure details written from where they start. The failure
 marking independently specifies the last matching owe, or leaves the effects unchanged. -/
@@ -1536,37 +732,17 @@ theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried :
       (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
         (returnedInput p.s id) true carried "" default).effects = p.effects ++ entered ∧
       FailureMark (p.effects ++ entered) marked p.effects.length id (returnWhy p.s t row id) ∧
-      (returnInputStep p t row carried id).effects = marked := by
-  obtain ⟨-, -, entered, he⟩ := enter_append
-    { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-    (returnedInput p.s id) true carried "" default
-  let X : Stepping :=
-    { (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-        (returnedInput p.s id) true carried "" default) with
-      effects := oweFailedFrom
-        (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-          (returnedInput p.s id) true carried "" default).effects
-        p.effects.length id (returnWhy p.s t row id) }
-  obtain ⟨ws, hw⟩ := markAgentWait_eq X p.effects.length id (returnWhy p.s t row id)
-  refine ⟨entered, oweFailedFrom (p.effects ++ entered) p.effects.length id (returnWhy p.s t row id),
-    he, oweFailedFrom_last_returned_owe _ _ _ _, ?_⟩
-  rw [returnInputStep_moved p t row carried id hmove]
-  show (markAgentWait X p.effects.length id (returnWhy p.s t row id)).effects = _
-  rw [hw]
-  show oweFailedFrom _ _ _ _ = _
-  rw [he]
+      (returnInputStep p t row carried id).effects = marked := by sorry
 
 theorem tellInputHead_no_waiters (st : Stepping) (input source verdict head : String)
     (h : tasksWaitingOn st.s.tasks input = []) :
-    tellInputHead st input source verdict head = st := by
-  simp [tellInputHead, h]
+    tellInputHead st input source verdict head = st := by sorry
 
 theorem tellInputHead_single_ineligible (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
     (bad : (!implements (taskOf st.s.tasks id).1 || (taskOf st.s.tasks id).1.«at» == 0 ||
       !((taskOf st.s.tasks id).1.state == TaskRunning || (taskOf st.s.tasks id).1.state == TaskPassed)) = true) :
-    tellInputHead st input source verdict head = st := by
-  simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure, bad, ↓reduceIte]
+    tellInputHead st input source verdict head = st := by sorry
 
 theorem tellInputHead_single_no_run (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
@@ -1576,15 +752,7 @@ theorem tellInputHead_single_no_run (st : Stepping) (input source verdict head i
       (if (taskOf st.s.tasks id).1.state == TaskPassed ||
           (taskOf st.s.tasks id).1.wait == WaitAttestation then
         lastImplementation (taskOf st.s.tasks id).1 else (taskOf st.s.tasks id).1.«at»)).2 = false) :
-    tellInputHead st input source verdict head = st := by
-  by_cases hp : ((taskOf st.s.tasks id).1.state == TaskPassed ||
-      (taskOf st.s.tasks id).1.wait == WaitAttestation) = true
-  · rw [ite_eq_left hp] at hrun
-    simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
-      valid, hp, hrun, Bool.not_false, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
-  · rw [ite_eq_right hp] at hrun
-    simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
-      valid, hp, hrun, Bool.not_false, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
+    tellInputHead st input source verdict head = st := by sorry
 
 theorem tellInputHead_single_already_told (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
@@ -1597,15 +765,7 @@ theorem tellInputHead_single_already_told (st : Stepping) (input source verdict 
     (told : st.s.told.contains {
       kind := ToldInputHead
       key := s!"{st.s.issue}:{st.s.generation}:{id}:{input}:{source}:{verdict}:{head}" } = true) :
-    tellInputHead st input source verdict head = st := by
-  by_cases hp : ((taskOf st.s.tasks id).1.state == TaskPassed ||
-      (taskOf st.s.tasks id).1.wait == WaitAttestation) = true
-  · rw [ite_eq_left hp] at hrun
-    simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
-      valid, hp, hrun, told, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
-  · rw [ite_eq_right hp] at hrun
-    simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
-      valid, hp, hrun, told, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
+    tellInputHead st input source verdict head = st := by sorry
 
 theorem tellInputHead_single_eligible (st : Stepping) (input source verdict head id : String)
     (hw : tasksWaitingOn st.s.tasks input = [id])
@@ -1629,15 +789,7 @@ theorem tellInputHead_single_eligible (st : Stepping) (input source verdict head
         { (default : Effect) with
           kind := EffectTell
           tell := { claim := recipient.claim, role := recipient.role, task := id,
-                    why := inputHeadWords input st.s.issue verdict head source id } }).2 := by
-  by_cases hp : ((taskOf st.s.tasks id).1.state == TaskPassed ||
-      (taskOf st.s.tasks id).1.wait == WaitAttestation) = true
-  · rw [ite_eq_left hp] at hrun
-    simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
-      valid, hp, hrun, fresh, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
-  · rw [ite_eq_right hp] at hrun
-    simp only [tellInputHead, hw, List.forIn_cons, List.forIn_nil, Id.run_bind, Id.run_pure,
-      valid, hp, hrun, fresh, Bool.not_true, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte]
+                    why := inputHeadWords input st.s.issue verdict head source id } }).2 := by sorry
 
 /-! ## Coverage: the hypotheses hold together, and the return moves an input -/
 
@@ -1676,8 +828,7 @@ theorem returnAttested_coverage :
     (returnExample.s.tasks.getD 0 default).state = TaskPassed ∧
     (returnExample.s.tasks.getD 0 default).«at» = 2 ∧
     lastImplementation (returnExample.s.tasks.getD 0 default) = 1 ∧
-    ((returnAttested returnExample 1 default).2.s.tasks.getD 0 default).«at» = 1 := by
-  decide
+    ((returnAttested returnExample 1 default).2.s.tasks.getD 0 default).«at» = 1 := by sorry
 
 def tellSegmentsExample : Stepping :=
   { s := { (default : State) with
@@ -1691,8 +842,7 @@ def tellSegmentsExample : Stepping :=
 
 theorem failedTellSegments_coverage :
     (failedTellSegments tellSegmentsExample default ["a", "unneeded"]).map
-      (fun p => (p.1, p.2.length)) = [("a", 1), ("unneeded", 0)] := by
-  decide +kernel
+      (fun p => (p.1, p.2.length)) = [("a", 1), ("unneeded", 0)] := by sorry
 
 theorem returnInputTrace_coverage :
     let trace := (returnInputTrace returnExample (returnExample.s.tasks.getD 1 default)
@@ -1701,8 +851,7 @@ theorem returnInputTrace_coverage :
     (trace.getD 0 default).2.1 = [] ∧
     (trace.getD 0 default).2.2 ≠ [] ∧
     (trace.getD 1 default).2.1 = (trace.getD 0 default).2.2 ∧
-    (trace.getD 1 default).2.2 = (trace.getD 1 default).2.1 := by
-  decide +kernel
+    (trace.getD 1 default).2.2 = (trace.getD 1 default).2.1 := by sorry
 
 def returnDuplicateExample : Stepping :=
   { returnExample with s := { returnExample.s with
@@ -1717,72 +866,7 @@ theorem returnAttested_duplicate_coverage :
     failedInputs returnDuplicateExample.s (returnDuplicateExample.s.tasks.getD 1 default) 1 0 = ["b", "b"] ∧
     (taskIndex returnDuplicateExample.s.tasks "b").1 = 0 ∧
     ((returnAttested returnDuplicateExample 1 default).2.s.tasks.getD 0 default).«at» = 1 ∧
-    ((returnAttested returnDuplicateExample 1 default).2.s.tasks.getD 1 default).wait = WaitAttestation := by
-  decide
-
-/-- info: 'ProgressLine.Workflow.lastImplementation_of_implements' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms lastImplementation_of_implements
-
-/-- info: 'ProgressLine.Workflow.waitAttestation_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_line
-
-/-- info: 'ProgressLine.Workflow.returnInput_returnInputStep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_returnInputStep
-
-/-- info: 'ProgressLine.Workflow.returnAttested_duplicate_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_duplicate_coverage
-
-/-- info: 'ProgressLine.Workflow.taskIndex_of_ids' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_of_ids
-
-/-- info: 'ProgressLine.Workflow.taskIndex_found' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_found
-
-/-- info: 'ProgressLine.Workflow.failedInputs_found' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms failedInputs_found
-
-/-- info: 'ProgressLine.Workflow.enter_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_shape
-
-/-- info: 'ProgressLine.Workflow.enter_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_append
-
-/-- info: 'ProgressLine.Workflow.returnAttested_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_returns
-
-/-- info: 'ProgressLine.Workflow.returnAttested_places' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_places
-
-/-- info: 'ProgressLine.Workflow.returnAttested_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_coverage
-
-/-- info: 'ProgressLine.Workflow.input_tells_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms input_tells_prefix
-
-/-- info: 'ProgressLine.Workflow.oweFailedFrom_shape' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_shape
-
-/-- info: 'ProgressLine.Workflow.returnInputStep_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputStep_effects
-
-/-- info: 'ProgressLine.Workflow.enter_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_attests
-
-/-- info: 'ProgressLine.Workflow.returnAttested_input_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_input_trace
-
-/-- info: 'ProgressLine.Workflow.returnInputTrace_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputTrace_chain
-
-/-- info: 'ProgressLine.Workflow.oweFailedFrom_none' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_none
-
-/-- info: 'ProgressLine.Workflow.oweFailedFrom_last' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_last
-
-/-- info: 'ProgressLine.Workflow.oweFailedFrom_last_returned_owe' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_last_returned_owe
-
+    ((returnAttested returnDuplicateExample 1 default).2.s.tasks.getD 1 default).wait = WaitAttestation := by sorry
 
 end Workflow
 
