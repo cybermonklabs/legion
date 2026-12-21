@@ -213,20 +213,24 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     rename_i hg
     refine hstill fun u hu hu' hat => ?_
     obtain rfl := hsame u hu hu'
-    obtain ⟨hr, -, hok2, hrole, hph, hcl⟩ := hSMt hat
+    obtain ⟨hr, hwt, hok2, hrole, hph, hcl⟩ := hSMt hat
     rw [hst] at hok2 hrole hph
     exfalso
     simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hg
-    rcases hg with ((((hg | hg) | hg) | hg) | hg) | hg
+    rcases hg with (((((hg | hg) | hg) | hg) | hg) | hg) | hg
     · rw [hg] at hok2; simp at hok2
     · exact hg hat
     · exact hg hr
+    · have hg : (s.tasks.getD ti default).wait = WaitAttestation := by simpa using hg
+      rcases hwt with hw | hw
+      · exact empty_ne_attestation (hw.symm.trans hg)
+      · exact agent_ne_attestation (hw.symm.trans hg)
     · exact hg hrole
     · exact hg hph
     · exact hg hcl
   rename_i hg
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
-  obtain ⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hrole⟩, hph⟩, hcl⟩ := hg
+  obtain ⟨⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, -⟩, hrole⟩, hph⟩, hcl⟩ := hg
   have hok2 : ok2 = true := by revert hok2; cases ok2 <;> simp
   obtain ⟨-, hwait, -, -, -, -⟩ := hSMt hat
   have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
