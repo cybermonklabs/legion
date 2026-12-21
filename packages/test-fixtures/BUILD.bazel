@@ -1,7 +1,8 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # Job test-arm64: the package's test script (`bun run test`). Its modules import only one another,
-# node: and bun:.
+# node: and bun:. postgres.test.ts makes its databases on the Postgres the postgres_bun service
+# starts (Bun's SQL client takes that server's verifier), and fails under GITHUB_ACTIONS without it.
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),
@@ -9,6 +10,7 @@ bun_test(
         ["**"],
         exclude = ["src/**/*.test.ts"],
     ),
+    services = ["postgres_bun"],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`).

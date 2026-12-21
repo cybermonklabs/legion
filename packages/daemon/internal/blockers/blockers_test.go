@@ -175,7 +175,7 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 			issue.Hold = &record.Hold{From: tc.from, Reason: record.HoldEscalated}
 		}
 		rows["LEGION-1"] = Row{Status: "in_progress", Blockers: []string{"LEGION-9"}}
-		if got := waitsOf(rows, issue, record.LineFacts{}); !reflect.DeepEqual(got, tc.want) {
+		if got := waitsOf(rows, issue, record.LineFacts{}).Issues; !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("an issue in %s (held from %q) waits on %v, want %v", tc.at, tc.from, got, tc.want)
 		}
 	}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  The answer engine's tool check no longer passes an MCP server whose first connection is still
+  pending. The answer's Oh My Pi now waits, before it is ready, until each MCP server it starts has
+  listed its tools or failed (`OMP_MCP_STARTUP_TIMEOUT_MS=0` and `OMP_MCP_TIMEOUT_MS=0` in its
+  environment). Before, Oh My Pi waited 250 ms and then went on, so a server slower than that was
+  missing from the tool list the engine read, the check passed, and the server's tools could reach
+  the model's request once it connected. A server whose first connection stays pending now holds
+  its answer until the answer's time bound, with no prompt sent. A server can still change its tool
+  list after its start, which the engine does not see.
+time: 2026-12-20T17:49:14Z
+custom:
+    Issue: answer-mcp-wait

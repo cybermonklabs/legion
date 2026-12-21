@@ -466,8 +466,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     setConfirmingDiscard(true);
   };
   // The dialog's multi-recipient write as the store holds it, for its state past the deadline.
-  const outWrite = useWriteSelection(`inbox-compose:${out ?? ""}`, (rows) =>
-    out === null ? undefined : rows.find((row) => row.key === out)
+  const outWrite = useWriteSelection(
+    `inbox-compose:${out ?? ""}`,
+    out === null ? [] : [{ key: out }],
+    (rows) => (out === null ? undefined : rows.find((row) => row.key === out))
   );
   // The press's hold on what answers it (`useHeldThroughAnswer`) ends at the write deadline from
   // the press at the latest, as a held Send's does (`MentionComposer`'s `heldSend`): a send still
