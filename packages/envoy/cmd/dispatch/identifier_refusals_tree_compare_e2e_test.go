@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -75,20 +79,35 @@ func readIdentifierTreeSide(role string, files identifierTreeFiles) (identifierT
 	return side, nil
 }
 
-// identifierTreeDumpEnv names, for B's run and H's, the directory its owner tests wrote their dumps
-// under: IDENTIFIER_TREE_DUMP_DIR of each test package's run, one subdirectory per package.
-var identifierTreeDumpEnv = [2]string{"IDENTIFIER_TREE_DUMP_B", "IDENTIFIER_TREE_DUMP_H"}
+// The owner tests' dumps of B's run, and of the other side's: H's, or a rehearsal tree's, which
+// is judged by the rehearsal's own rule and also reads the rehearsal's history. Each run wrote its
+// dumps under the directory its variable names: IDENTIFIER_TREE_DUMP_DIR of each test package's
+// run, one subdirectory per package.
+const (
+	identifierTreeDumpBEnv            = "IDENTIFIER_TREE_DUMP_B"
+	identifierTreeDumpHEnv            = "IDENTIFIER_TREE_DUMP_H"
+	identifierTreeDumpRehearsalEnv    = "IDENTIFIER_TREE_DUMP_REHEARSAL"
+	identifierTreeRehearsalHistoryEnv = "IDENTIFIER_TREE_REHEARSAL_HISTORY"
+)
 
-func readIdentifierTreeDumps(t *testing.T) [2]map[string]identifierTreeFiles {
+// readIdentifierTreeDumps reads B's dumps and the other side's, and names that side: "H", or
+// "rehearsal".
+func readIdentifierTreeDumps(t *testing.T) ([2]map[string]identifierTreeFiles, string) {
 	t.Helper()
-	b, h := os.Getenv(identifierTreeDumpEnv[0]), os.Getenv(identifierTreeDumpEnv[1])
-	if b == "" && h == "" {
-		t.Fatalf("%s and %s name no owner tree dumps", identifierTreeDumpEnv[0], identifierTreeDumpEnv[1])
+	b, h, rehearsal := os.Getenv(identifierTreeDumpBEnv), os.Getenv(identifierTreeDumpHEnv), os.Getenv(identifierTreeDumpRehearsalEnv)
+	other, role := h, "H"
+	switch {
+	case h != "" && rehearsal != "":
+		t.Fatalf("%s and %s are both set: the dumps of one tree are judged against B's at a time", identifierTreeDumpHEnv, identifierTreeDumpRehearsalEnv)
+	case rehearsal != "":
+		other, role = rehearsal, "rehearsal"
+	case b == "" && h == "":
+		t.Fatalf("%s and %s name no owner tree dumps", identifierTreeDumpBEnv, identifierTreeDumpHEnv)
 	}
 	var dumps [2]map[string]identifierTreeFiles
-	for i, dir := range []string{b, h} {
+	for i, dir := range []string{b, other} {
 		if dir == "" {
-			t.Fatalf("%s is unset beside %s", identifierTreeDumpEnv[i], identifierTreeDumpEnv[1-i])
+			t.Fatalf("%s names no dumps beside the %s side's", identifierTreeDumpBEnv, role)
 		}
 		read, err := readIdentifierTreeDumpDir(dir)
 		if err != nil {
@@ -99,19 +118,25 @@ func readIdentifierTreeDumps(t *testing.T) [2]map[string]identifierTreeFiles {
 		}
 		dumps[i] = read
 	}
-	return dumps
+	return dumps, role
 }
 
 // Each owner tree test's database and stand-in exchanges on H are B's but where H stores GitHub's
 // text with each lone CR a line feed, and each comparator control fails on those dumps (controls).
+// A rehearsal tree's are judged by the rehearsal's rule instead (judgeIdentifierTreeRehearsalDumps).
 func TestIdentifierTreeDumpsCompareBToH(t *testing.T) {
 	t.Parallel()
-	dumps := readIdentifierTreeDumps(t)
+	dumps, role := readIdentifierTreeDumps(t)
 	names := sortedMapKeys(dumps[0], dumps[1])
+	pair := func(name string) ([2]identifierTreeSide, error) { return identifierTreePair(name, dumps, role) }
+	if role == "rehearsal" {
+		judgeIdentifierTreeRehearsalDumps(t, names, pair)
+		return
+	}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			sides, err := identifierTreePair(name, dumps)
+			sides, err := pair(name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,16 +159,76 @@ func TestIdentifierTreeDumpsCompareBToH(t *testing.T) {
 	}
 	t.Run("controls", func(t *testing.T) {
 		t.Parallel()
-		runIdentifierTreeControls(t, names, func(name string) ([2]identifierTreeSide, error) { return identifierTreePair(name, dumps) })
+		runIdentifierTreeControls(t, names, pair)
 	})
 }
 
-// identifierTreePair reads name's dumps on both sides; a file one side holds and the other lacks is
-// an error naming it.
-func identifierTreePair(name string, dumps [2]map[string]identifierTreeFiles) ([2]identifierTreeSide, error) {
+// judgeIdentifierTreeRehearsalDumps judges each dump of the rehearsal tree against B's by the
+// rehearsal's rule (judgeIdentifierTreeRehearsal), with the commits of the rehearsal's history
+// that change its pinned test's path, and runs the rehearsal judge's controls on those dumps. A
+// dump no pinned test owns is a failure.
+func judgeIdentifierTreeRehearsalDumps(t *testing.T, names []string, pair func(name string) ([2]identifierTreeSide, error)) {
+	t.Helper()
+	list, err := readIdentifierTreeList(identifierTreeListPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := os.Getenv(identifierTreeRehearsalHistoryEnv)
+	if file == "" {
+		t.Fatalf("%s names no history beside the rehearsal's dumps", identifierTreeRehearsalHistoryEnv)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history identifierTreeHistory
+	if err := json.Unmarshal(raw, &history); err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	if history.BCommit == "" || history.ImageCommit == "" {
+		t.Fatalf("%s names no B commit or no image commit", file)
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test, ok := list.owner(name)
+			if !ok {
+				t.Fatalf("no pinned owner tree test of %s owns the dump %s", identifierTreeListPath, name)
+			}
+			sides, err := pair(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := judgeIdentifierTreeRehearsal(name, sides[0], sides[1], identifierTreePathChanges(test, history), false)
+			on := "B's own path, which no commit after H changes"
+			if len(v.Changes) > 0 {
+				on = "a path that " + strings.Join(v.Changes, ", ") + " of the history change"
+			}
+			t.Logf("tree-rehearsal %s (%s) on %s: kept=%d unexplained=%d recorded=%d", name, test.Case, on, len(v.Kept), len(v.Unexplained), len(v.Recorded))
+			for _, d := range v.Recorded {
+				t.Logf("tree-rehearsal %s recorded with %s: %s", name, strings.Join(v.Changes, ", "), d)
+			}
+			for _, k := range v.Kept {
+				t.Errorf("%s", k)
+			}
+			if len(v.Unexplained) > 0 {
+				t.Errorf("the rehearsal differs from B where no commit after H changes the path of %s:\n  %s", test.Case, strings.Join(v.Unexplained, "\n  "))
+			}
+		})
+	}
+	t.Run("controls", func(t *testing.T) {
+		t.Parallel()
+		runIdentifierTreeRehearsalControls(t, names, pair)
+	})
+}
+
+// identifierTreePair reads name's dumps on both sides, B's and role's; a file one side holds and
+// the other lacks is an error naming it.
+func identifierTreePair(name string, dumps [2]map[string]identifierTreeFiles, role string) ([2]identifierTreeSide, error) {
 	var sides [2]identifierTreeSide
 	var missing []string
-	for i, role := range []string{"B", "H"} {
+	roles := [2]string{"B", role}
+	for i, role := range roles {
 		files, other := dumps[i][name], dumps[1-i][name]
 		if files.tables == "" && other.tables != "" {
 			missing = append(missing, fmt.Sprintf("%s holds no %s.tables.json", role, name))
@@ -155,11 +240,117 @@ func identifierTreePair(name string, dumps [2]map[string]identifierTreeFiles) ([
 	if len(missing) > 0 {
 		return sides, errors.New(strings.Join(missing, "; "))
 	}
-	for i, role := range []string{"B", "H"} {
+	for i, role := range roles {
 		var err error
 		if sides[i], err = readIdentifierTreeSide(role, dumps[i][name]); err != nil {
 			return sides, err
 		}
 	}
 	return sides, nil
+}
+
+// identifierTreeTestFiles is each top-level test function the _test.go files of dir declare, by
+// its name, with the file, relative to root, that declares it.
+func identifierTreeTestFiles(root, dir string) (map[string]string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		return nil, err
+	}
+	declared := map[string]string{}
+	for _, file := range files {
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(root, file)
+		if err != nil {
+			return nil, err
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") || len(fn.Type.Params.List) != 1 {
+				continue
+			}
+			if star, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr); ok {
+				if sel, ok := star.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "T" {
+					declared[fn.Name.Name] = filepath.ToSlash(rel)
+				}
+			}
+		}
+	}
+	return declared, nil
+}
+
+// identifierTreeListProblems names each way the pinned list does not hold of the tree at root, the
+// repository's root: a file it copies that the tree lacks, a pinned test that no test file of its
+// package declares or that a file the list does not copy declares, a selector that does not pick
+// the test alone at its top level or does not compile, and a path the tree holds no file of.
+func identifierTreeListProblems(list identifierTreeList, root string) []string {
+	var problems []string
+	if len(list.Tests) == 0 {
+		problems = append(problems, "the list pins no test")
+	}
+	for _, file := range list.Copied {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(file))); err != nil {
+			problems = append(problems, fmt.Sprintf("the copied file %s is not in the tree", file))
+		}
+	}
+	seen := map[string]bool{}
+	for _, e := range list.Tests {
+		if seen[e.Package+" "+e.Test] {
+			problems = append(problems, fmt.Sprintf("%s of %s is pinned twice", e.Test, e.Package))
+		}
+		seen[e.Package+" "+e.Test] = true
+		declared, err := identifierTreeTestFiles(root, filepath.Join(root, "packages", "envoy", filepath.FromSlash(e.Package)))
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("read the test files of %s: %v", e.Package, err))
+			continue
+		}
+		if file, ok := declared[e.Test]; !ok {
+			problems = append(problems, fmt.Sprintf("the pinned test %s (%s) is declared in no test file of %s", e.Test, e.Case, e.Package))
+		} else if !slices.Contains(list.Copied, file) {
+			problems = append(problems, fmt.Sprintf("the pinned test %s is declared in %s, which the list does not copy", e.Test, file))
+		}
+		top, sub, _ := strings.Cut(e.Run, "/")
+		if top != "^"+regexp.QuoteMeta(e.Test)+"$" {
+			problems = append(problems, fmt.Sprintf("the selector %q of %s does not pick it alone at the top level", e.Run, e.Test))
+		}
+		for _, part := range []string{top, sub} {
+			if _, err := regexp.Compile(part); err != nil {
+				problems = append(problems, fmt.Sprintf("the selector %q of %s: %v", e.Run, e.Test, err))
+			}
+		}
+		if e.Case == "" || len(e.Path) == 0 {
+			problems = append(problems, fmt.Sprintf("%s names no case or no path", e.Test))
+		}
+		for _, p := range e.Path {
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+				problems = append(problems, fmt.Sprintf("the path %s of %s is not in the tree", p, e.Test))
+			}
+		}
+	}
+	return problems
+}
+
+// Each pinned owner tree test is a test of this tree, declared in a file the step copies, with a
+// selector that picks it alone, and a list that pins a test the tree lacks fails naming it.
+func TestIdentifierTreeListNamesTestsOfTheTree(t *testing.T) {
+	t.Parallel()
+	list, err := readIdentifierTreeList(identifierTreeListPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join("..", "..", "..", "..")
+	if problems := identifierTreeListProblems(list, root); len(problems) > 0 {
+		t.Fatalf("the pinned list does not hold of this tree:\n  %s", strings.Join(problems, "\n  "))
+	}
+	missing := list
+	missing.Tests = slices.Clone(list.Tests)
+	gone := &missing.Tests[0]
+	gone.Test += "Gone"
+	gone.Run = "^" + gone.Test + "$"
+	want := fmt.Sprintf("the pinned test %s (%s) is declared in no test file of %s", gone.Test, gone.Case, gone.Package)
+	if problems := identifierTreeListProblems(missing, root); !slices.Contains(problems, want) {
+		t.Fatalf("a list pinning a test the tree lacks was not refused naming it: %q", problems)
+	}
 }
