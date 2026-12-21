@@ -287,6 +287,13 @@ update on every `Ensure` and never keep a listed consumer; envoy-infra's `gcp:Cl
 has no such input, and the deployment sets none. A refused paused candidate stays on the server
 once the operator's replay has overwritten its operation, named by no record and holding a slot
 of the stream's consumer limit, until the cutover hold's streams census removes it as an orphan.
+That census keeps every durable the code declares, though no record names it: Dispatch's and the
+daemons' intake durables, `clickhouse-notifications` (`bus.ClickHouseDurable`), each
+listener's, and every retention durable, `keep-to-max-age-g<stream generation>` of any generation
+(`bus.RetentionDurable` is this build's): a start deletes a lower generation's only once its own
+covers it, and leaves one that keeps more on purpose. Under interest retention a deleted durable
+takes with it every message only it still wants, so a census that deleted one would lose those
+messages.
 
 Two limits of where the protocol runs. On nats-server 2.10.29 a consumer created by start
 sequence on a replicated stream can deliver from before its start: every replica that creates

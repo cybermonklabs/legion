@@ -10,7 +10,7 @@ async function runHook(
   raw: string,
   env: Record<string, string>,
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const run = Bun.spawn(["bun", hookEntry], {
+  const run = Bun.spawn([process.execPath, hookEntry], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(raw),
     stdout: "pipe",
