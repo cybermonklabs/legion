@@ -169,7 +169,7 @@ export function listLineNewline(text: string, start: number, end: number): Newli
     marker = next + marker.slice(-1);
   }
   const outer = column(text, line.start, last.start) - column(text, line.start, line.indentEnd);
-  const box = line.box === undefined ? "" : `[ ]${text.slice(line.box.start + 3, line.box.after)}`;
+  const box = line.box === undefined ? "" : text.slice(line.box.start, line.box.after);
   const inserted = `\n${text.slice(line.start, line.indentEnd)}${" ".repeat(outer)}${marker}${text.slice(last.end, last.after)}${box}`;
   return { caret: caret + inserted.length, end: caret, start: caret, text: inserted };
 }
