@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// producerRun is the run every row of testdata/producer-rows names (its README).
 const producerRun = 424242
 
 // The rows the result reader itself wrote over captured Bazel runs give each target the keys of its
