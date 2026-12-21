@@ -116,19 +116,19 @@ var runtimeControls = map[string]runtimeControl{
 	"results-no-map": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked",
 		"ciSelect(recorded, s.deps.DispatchChecks, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
 	// The gate's ordinary read takes a check the record cannot decide for a read that failed.
-	"results-gap-read-failed": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "at.undecided = ciCaseRecordUndecided",
-		"at.undecided = ciCaseRecordUndecided\n\t\t\tif reader.at == noCommitNamed {\n\t\t\t\tat.undecided = ciCaseReadFailed\n\t\t\t}"}}},
+	"results-gap-read-failed": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "unreadCase = ciCaseRecordUndecided",
+		"unreadCase = ciCaseRecordUndecided\n\t\t\t\t\tif reader.at == noCommitNamed {\n\t\t\t\t\t\tunreadCase = ciCaseReadFailed\n\t\t\t\t\t}"}}},
 	// The gate's read at a head takes a check the record cannot decide for a read that failed.
-	"results-gap-read-failed-at-head": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "at.undecided = ciCaseRecordUndecided",
-		"at.undecided = ciCaseRecordUndecided\n\t\t\tif reader.at != noCommitNamed {\n\t\t\t\tat.undecided = ciCaseReadFailed\n\t\t\t}"}}},
+	"results-gap-read-failed-at-head": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "unreadCase = ciCaseRecordUndecided",
+		"unreadCase = ciCaseRecordUndecided\n\t\t\t\t\tif reader.at != noCommitNamed {\n\t\t\t\t\t\tunreadCase = ciCaseReadFailed\n\t\t\t\t\t}"}}},
 	// The gate's read at a head also lists the head's check runs at GitHub, as a results read did
 	// before it read Dispatch's CI record alone.
-	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := s.deps.ciEvidence().Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil && reader.at != noCommitNamed {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := s.deps.ciEvidence().Read(ctx, head.Repo, head.HeadSHA)"}}},
+	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil && reader.at != noCommitNamed {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
 	// The gate's ordinary read also lists the head's check runs at GitHub, as it did before it read
 	// the record.
-	"results-ordinary-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := s.deps.ciEvidence().Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil && reader.at == noCommitNamed {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := s.deps.ciEvidence().Read(ctx, head.Repo, head.HeadSHA)"}}},
+	"results-ordinary-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil && reader.at == noCommitNamed {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
 	// The gate logs nothing of a check the record cannot decide.
 	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
 		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
