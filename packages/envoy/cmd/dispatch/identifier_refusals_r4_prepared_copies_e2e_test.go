@@ -2122,13 +2122,27 @@ type r4PreparedRefreshSources struct {
 	times map[string]time.Time
 	// tree is the document the window's version row was written from (r4PreparedReadStoredTree).
 	tree r4PreparedStoredTree
+	// versions is, by its number, each version of the document read whole after the edit
+	// (r4PreparedObserveVersions).
+	versions map[string]r4PreparedVersionStamp
+}
+
+// r4PreparedVersionStamp is one version row read whole: its key on its observation's table, and
+// the xmin of the doc_updates row standing at its head_version as the statement that read the row
+// found it ("" where none stands), which the row's doc_update_row holds when that row is the one
+// its write found there.
+type r4PreparedVersionStamp struct {
+	key   string
+	stamp string
 }
 
 // r4PreparedStoredTree is one side's document as the version row its window wrote stamped it: the
-// row's key in the window, and the token encoding (pmdoc EncodeTokenJSON) of the tree the side's
-// stored history holds where that row was written, or err, why the history holds no such tree.
+// row's key in the window and its number, and the token encoding (pmdoc EncodeTokenJSON) of the
+// tree the side's stored history holds where that row was written, or err, why the history holds
+// no such tree.
 type r4PreparedStoredTree struct {
 	row     string
+	number  string
 	encoded []byte
 	err     error
 }
@@ -2203,7 +2217,7 @@ func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID strin
 			tree.err = fmt.Errorf("the window wrote versions %s and %s of the document with a token", tree.row, row.Key)
 			return tree
 		}
-		version, tree.row = after, row.Key
+		version, tree.row, tree.number = after, row.Key, fmt.Sprint(after["number"])
 	}
 	if version == nil {
 		tree.err = fmt.Errorf("the window wrote no version of the document with a token")
@@ -2364,7 +2378,10 @@ marks:
 // window's rows and the JSON texts of its calls carry that pair (identifierEffectContext.timeBinding,
 // which looks the pair up before any window): a value one second off its own side's source, or
 // another of its own side's rows', binds through no source. The document_token of the version row
-// B's window wrote binds to each side's own stored tree (r4PreparedDocumentTokenCheck).
+// B's window wrote binds to each side's own stored tree (r4PreparedDocumentTokenCheck), in the
+// window and in the versions read whole after it. Each version's doc_update_row in that read binds
+// to its own side's stamp, read by the same statement (identifierRenderStampOwn): a transaction id
+// of each side's own database, not a serial.
 func r4PreparedRefreshBindings(cfg *r4ComparisonConfig, b, h r4PreparedRefreshSources) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -2391,7 +2408,72 @@ func r4PreparedRefreshBindings(cfg *r4ComparisonConfig, b, h r4PreparedRefreshSo
 			Location: r4PreparedWindowLocation(name, "artifact_versions", b.tree.row, "after.document_token"),
 			Check:    r4PreparedDocumentTokenCheck(b.tree, h.tree, cfg.IDBinder),
 		})
+		if version, ok := b.versions[b.tree.number]; ok {
+			cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
+				RuleID:   r4PreparedDocumentTokenRule,
+				Location: r4TableLocation(r4PreparedVersionsTable, version.key, "document_token"),
+				Check:    r4PreparedDocumentTokenCheck(b.tree, h.tree, cfg.IDBinder),
+			})
+		}
 	}
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	for number, left := range b.versions {
+		right := h.versions[number]
+		cfg.TableTimestamps[fmt.Sprintf("table:%s[%s].doc_update_row", r4PreparedVersionsTable, left.key)] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+			lImage, rImage := map[string]any{"doc_update_row": l}, map[string]any{"doc_update_row": r}
+			if identifierRenderStampOwn(lImage, left.stamp) && identifierRenderStampOwn(rImage, right.stamp) {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "render-stamp", Source: "xmin of each side's own head doc_updates row, read by the same statement"})
+				return
+			}
+			res.differ(path+" is not the xmin of its own side's head doc_updates row", identifierGeneratedFact("render-stamp", path, "doc_update_row is not its own side's head doc_updates row", l, r))
+		}}
+	}
+}
+
+// r4PreparedVersionsTable is the table name anchor-refresh's versions read goes under.
+const r4PreparedVersionsTable = "versions|artifact_versions"
+
+// r4PreparedObserveVersions adds every artifact_versions row of artifactID on s's database to obs
+// as r4PreparedVersionsTable, whole and keyed by artifact_id and number, and answers each by its
+// number with its key and the xmin of the doc_updates row standing at its head_version, which the
+// same statement reads beside it, as a window reads a version row's stamp (captureSchemaRows).
+func r4PreparedObserveVersions(t *testing.T, obs *r4Observation, s *r4PreparedStack, artifactID string) map[string]r4PreparedVersionStamp {
+	t.Helper()
+	rows, err := s.Pool.Query(context.Background(), `
+		select row_to_json(v)::text,
+			(select u.xmin::text from doc_updates u where u.artifact_id = v.artifact_id and u.version = v.head_version)
+		from artifact_versions v where artifact_id = $1 order by number`, artifactID)
+	if err != nil {
+		t.Fatalf("%s read %s: %v", s.Role, r4PreparedVersionsTable, err)
+	}
+	defer rows.Close()
+	versions := map[string]r4PreparedVersionStamp{}
+	for rows.Next() {
+		var raw string
+		var stamp *string
+		if err := rows.Scan(&raw, &stamp); err != nil {
+			t.Fatalf("%s scan %s: %v", s.Role, r4PreparedVersionsTable, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s decode %s row: %v", s.Role, r4PreparedVersionsTable, err)
+		}
+		columns := decoded.(map[string]any)
+		number := fmt.Sprint(columns["number"])
+		version := r4PreparedVersionStamp{key: fmt.Sprintf("artifact_id=%v,number=%s", columns["artifact_id"], number)}
+		if stamp != nil {
+			version.stamp = *stamp
+		}
+		r4PreparedObserveRow(obs, r4PreparedVersionsTable, version.key, columns)
+		versions[number] = version
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s rows %s: %v", s.Role, r4PreparedVersionsTable, err)
+	}
+	r4PreparedObserveSources(t, obs, s)
+	return versions
 }
 
 // r4PreparedHistoryCheck holds fixture's reader to B's stored bytes on name's surface, and adds to
@@ -2424,8 +2506,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		// drew itself, so each version row's id binds by the document and number it is. Each row is
 		// read whole: the versions the fixture's seeding wrote are in no window, and the reader's
 		// start and sweeps can rewrite them.
-		r4PreparedObserveRows(t, obs, "versions|artifact_versions", []string{"artifact_id", "number"}, head, `
-			select row_to_json(v)::text from artifact_versions v where artifact_id = $1 order by number`, fixture.artifactID)
+		refreshed.versions = r4PreparedObserveVersions(t, obs, head, fixture.artifactID)
 	}
 	for _, variant := range fixture.variants {
 		label := "historical/" + name + "/" + variant.name
@@ -2697,4 +2778,33 @@ func r4PreparedOpenEventsLive(t *testing.T, s *r4PreparedStack) *gws.Conn {
 		t.Fatalf("%s subscribe the live socket to the event feed: %v", s.Role, err)
 	}
 	return conn
+}
+
+// TestPreparedRefreshBindingsHoldVersionsToTheirOwnStamps holds the versions anchor-refresh reads
+// whole to their render stamps (r4PreparedRefreshBindings): versions whose doc_update_row is each
+// its own side's stamp compare equal, and an H doc_update_row that is B's stamp, or no side's,
+// differs at that column.
+func TestPreparedRefreshBindingsHoldVersionsToTheirOwnStamps(t *testing.T) {
+	const key = "artifact_id=a1,number=1"
+	observe := func(role, row string) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		r4PreparedObserveRow(obs, r4PreparedVersionsTable, key, map[string]any{"artifact_id": "a1", "number": json.Number("1"), "doc_update_row": row})
+		return obs
+	}
+	b := observe("B", "100")
+	bSources := r4PreparedRefreshSources{versions: map[string]r4PreparedVersionStamp{"1": {key: key, stamp: "100"}}}
+	hSources := r4PreparedRefreshSources{versions: map[string]r4PreparedVersionStamp{"1": {key: key, stamp: "200"}}}
+	compare := func(h *r4Observation) identifierComparisonResult {
+		cfg := r4Control(r4ComparisonConfig{})
+		r4PreparedRefreshBindings(&cfg, bSources, hSources)
+		return compareR4BToH(*b, *h, cfg)
+	}
+	if res := compare(observe("H", "200")); !res.Equal {
+		t.Fatalf("versions holding their own stamps compared unequal: %v", res.Differences)
+	}
+	for name, row := range map[string]string{"b's-stamp": "100", "no-side's-stamp": "201"} {
+		if res := compare(observe("H", row)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "doc_update_row") }) {
+			t.Errorf("%s: no difference at doc_update_row: %v", name, res.Differences)
+		}
+	}
 }

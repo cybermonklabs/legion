@@ -467,24 +467,32 @@ func r4PreparedBindPublished(cfg *r4ComparisonConfig, left, right *r4Observation
 	return errors.Join(failures...)
 }
 
-// r4PreparedEmbedsBoundID reports whether right is left with each token the binder pairs from a
-// source written as its pair (identifierEmbeddedTokens), one such token at least, a token the
-// binder pairs with itself included: so two equal texts that embed the same bound id bind too.
+// r4PreparedEmbedsBoundID reports whether right is left with its tokens (identifierEmbeddedTokens)
+// taken place by place: where the two differ, right's is the pair the binder holds from a source
+// for left's, one such place at least; where they are equal, the token stands as it is, since a
+// small number the binder pairs as one table's key can stand in the text as another value, as the
+// 1 of an issue key. Two equal texts bind where one of their tokens is one the binder pairs with
+// itself.
 func r4PreparedEmbedsBoundID(binder *identifierIDBinder, left, right string) bool {
 	if binder == nil {
 		return false
 	}
-	var rebuilt strings.Builder
-	bound := false
-	for _, token := range identifierEmbeddedTokens(left) {
-		if mapped, ok := binder.leftToRight[token]; ok && binder.leftSource[token] != "" {
-			rebuilt.WriteString(mapped)
-			bound = true
-			continue
-		}
-		rebuilt.WriteString(token)
+	lTokens, rTokens := identifierEmbeddedTokens(left), identifierEmbeddedTokens(right)
+	if len(lTokens) != len(rTokens) {
+		return false
 	}
-	return bound && rebuilt.String() == right
+	bound := false
+	for index, token := range lTokens {
+		mapped, paired := binder.leftToRight[token]
+		paired = paired && binder.leftSource[token] != "" && mapped == rTokens[index]
+		switch {
+		case paired:
+			bound = true
+		case token != rTokens[index]:
+			return false
+		}
+	}
+	return bound
 }
 
 // r4PreparedListenerCalls is how many requests s's listener proxy passed on whose path begins
@@ -2171,6 +2179,31 @@ func TestPreparedPublishedRowsBindThroughTheirEvents(t *testing.T) {
 		res := compare(row(7, hCreated, c.mutate))
 		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "table:published[event_id=5]."+c.at) }) {
 			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
+		}
+	}
+}
+
+// TestPreparedEmbeddedIDsBindPlaceByPlace holds a published text's embedded ids to the binder place
+// by place (r4PreparedEmbedsBoundID): a Nats-Msg-Id whose event id is the pair the binder holds
+// binds though its subject's issue key holds a 1 the binder pairs with 2 as another table's key;
+// an event id the binder does not pair, the left's own event id kept, and a different token
+// count do not.
+func TestPreparedEmbeddedIDsBindPlaceByPlace(t *testing.T) {
+	binder := newIdentifierIDBinder()
+	for _, pair := range [][3]string{{"25", "26", "events.id"}, {"1", "2", "comments.id"}} {
+		if err := binder.BindPair(pair[0], pair[1], pair[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const left = "dispatch-25:notifications.dispatch.issue.IDRF.IDRF-1.comment.delivery"
+	for right, want := range map[string]bool{
+		"dispatch-26:notifications.dispatch.issue.IDRF.IDRF-1.comment.delivery":   true,
+		"dispatch-27:notifications.dispatch.issue.IDRF.IDRF-1.comment.delivery":   false,
+		"dispatch-25:notifications.dispatch.issue.IDRF.IDRF-1.comment.delivery":   false,
+		"dispatch-26:notifications.dispatch.issue.IDRF.IDRF-1.comment.delivery.x": false,
+	} {
+		if got := r4PreparedEmbedsBoundID(binder, left, right); got != want {
+			t.Errorf("%q against %q: bound=%t, want %t", left, right, got, want)
 		}
 	}
 }
