@@ -132,9 +132,11 @@ type Reads struct {
 	checks          *bytelru.Cache[string, []byte]
 	workflows       *bytelru.Cache[string, []byte]
 	defaultBranches *bytelru.Cache[string, []byte]
+	actionsJobs     *bytelru.Cache[string, []byte]
+	actionsHeads    *bytelru.Cache[string, []byte]
 }
 
-// The bounds of the four caches: a check run is a hundred bytes, a commit's checks a few hundred
+// The bounds of the caches: a check run, job or pull request head is about a hundred bytes, a commit's checks a few hundred
 // bytes each, and a workflow file's jobs a name each. The names are a part of a file of at most
 // notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache. A default
 // branch is a name of a few bytes, charged its JSON alone, so its cache holds some thousands of
@@ -144,6 +146,7 @@ const (
 	specChecksCacheBytes        = 16 << 20
 	specWorkflowCacheBytes      = 4 << 20
 	specDefaultBranchCacheBytes = 16 << 10
+	actionsIdentityCacheBytes   = 1 << 20
 )
 
 // defaultBranchWindow is how long DefaultBranch holds what GitHub named a repository's default
@@ -157,6 +160,8 @@ func (c *Reads) init() {
 		c.checks = bytelru.New[string, []byte](specChecksCacheBytes)
 		c.workflows = bytelru.New[string, []byte](specWorkflowCacheBytes)
 		c.defaultBranches = bytelru.New[string, []byte](specDefaultBranchCacheBytes)
+		c.actionsJobs = bytelru.New[string, []byte](actionsIdentityCacheBytes)
+		c.actionsHeads = bytelru.New[string, []byte](actionsIdentityCacheBytes)
 	})
 }
 
@@ -222,23 +227,31 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 	})
 }
 
-// ActionsJob reads the job GitHub associates with a selection producer's check run.
-func (c *Reads) ActionsJob(ctx context.Context, reader *Repository, checkRunID int64) (githubapp.ActionsJob, error) {
-	token, err := reader.installationToken(ctx)
-	if err != nil {
-		return githubapp.ActionsJob{}, err
-	}
-	return reader.github.ActionsJobOfCheckRun(ctx, token, reader.owner, reader.name, checkRunID)
+// ActionsJob reads the immutable producer job GitHub associates with a selection check run.
+func (c *Reads) ActionsJob(ctx context.Context, reader *Repository, repositoryID, checkRunID int64) (githubapp.ActionsJob, error) {
+	c.init()
+	key := reader.full + "#" + strconv.FormatInt(repositoryID, 10) + "#" + strconv.FormatInt(checkRunID, 10)
+	return readCached(c.actionsJobs, key, func() (githubapp.ActionsJob, error) {
+		token, err := reader.installationToken(ctx)
+		if err != nil {
+			return githubapp.ActionsJob{}, err
+		}
+		return reader.github.ActionsJobOfCheckRun(ctx, token, reader.owner, reader.name, checkRunID)
+	})
 }
 
 // ActionsPullRequestHead reads the head repository from the authenticated attempt, not the
 // token's repository claim, which names the base repository even for a fork.
-func (c *Reads) ActionsPullRequestHead(ctx context.Context, reader *Repository, run, attempt int64) (githubapp.ActionsPullRequestHead, error) {
-	token, err := reader.installationToken(ctx)
-	if err != nil {
-		return githubapp.ActionsPullRequestHead{}, err
-	}
-	return reader.github.ActionsRunPullRequestHead(ctx, token, reader.owner, reader.name, run, attempt)
+func (c *Reads) ActionsPullRequestHead(ctx context.Context, reader *Repository, repositoryID int64, workflow string, run, attempt int64) (githubapp.ActionsPullRequestHead, error) {
+	c.init()
+	key := reader.full + "#" + strconv.FormatInt(repositoryID, 10) + "#" + strconv.FormatInt(run, 10) + "#" + strconv.FormatInt(attempt, 10) + "#" + workflow
+	return readCached(c.actionsHeads, key, func() (githubapp.ActionsPullRequestHead, error) {
+		token, err := reader.installationToken(ctx)
+		if err != nil {
+			return githubapp.ActionsPullRequestHead{}, err
+		}
+		return reader.github.ActionsRunPullRequestHead(ctx, token, reader.owner, reader.name, workflow, run, attempt)
+	})
 }
 
 // DefaultBranch is the name of the default branch of reader's repository: the process's answer

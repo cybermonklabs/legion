@@ -89,6 +89,26 @@ func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 	}
 }
 
+func TestCIReportsRefuseAnUndeclaredIdentityField(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := relayToken(t, rig, "selection-report")
+	for _, row := range []struct {
+		path, message string
+		body          map[string]any
+	}{
+		{targetReportPath, "target reports take observations only, not caller-selected identity", targetReportBody(actionsPullHead)},
+		{selectionReportPath, "selection reports take observations only, not caller-selected identity", selectionReportBody(actionsPullHead, actionsMergeCommit, "")},
+	} {
+		row.body["run_id"] = 1
+		response := agentRequest(t, rig.handler, http.MethodPost, row.path, row.body, token)
+		assertReportRefusal(t, response, http.StatusBadRequest, "RESULT_INPUT")
+		if !strings.Contains(response.Body.String(), row.message) {
+			t.Fatalf("report %s: %s", row.path, response.Body.String())
+		}
+	}
+}
+
 func TestReportResourceNotFoundIsNotMissingRoute(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)

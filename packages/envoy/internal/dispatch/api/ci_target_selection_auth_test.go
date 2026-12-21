@@ -92,6 +92,59 @@ func observeSelectionGitHubReads(t *testing.T, g *specGitHub, forbidden ...strin
 	}
 }
 
+func TestSelectionReportGitHubReadCache(t *testing.T) {
+	t.Parallel()
+	const attempt = "/repos/" + actionsRepository + "/actions/runs/47761148249/attempts/1"
+	const producer = "/repos/" + actionsRepository + "/actions/jobs/146500009991"
+	for _, row := range []struct {
+		name                      string
+		failRead                  func(*specGitHub)
+		wantAttempt, wantProducer int
+	}{
+		{"successes are reused", nil, 1, 1},
+		{"attempt failures retry", func(g *specGitHub) { g.reportAttemptStatus = http.StatusServiceUnavailable }, 2, 0},
+		{"producer failures retry", func(g *specGitHub) { g.reportJobStatus = http.StatusServiceUnavailable }, 1, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newActionsResultsRig(t)
+			token := relayToken(t, rig, "selection-report")
+			if row.failRead != nil {
+				row.failRead(rig.github)
+			}
+			var wantStored int64
+			for _, configuration := range []string{"ci", "race"} {
+				body := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+				body["configuration"] = configuration
+				response := agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token)
+				if row.failRead == nil {
+					assertReportStored(t, response)
+					wantStored++
+				} else {
+					assertReportRefusal(t, response, http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
+				}
+			}
+			if n := countRows(t, rig.database, `select count(*) from ci_selection_reports`); n != wantStored {
+				t.Errorf("stored %d snapshots, want %d", n, wantStored)
+			}
+			rig.github.mu.Lock()
+			defer rig.github.mu.Unlock()
+			var attempts, producers int
+			for _, uri := range rig.github.requestURIs {
+				switch uri {
+				case attempt:
+					attempts++
+				case producer:
+					producers++
+				}
+			}
+			if attempts != row.wantAttempt || producers != row.wantProducer {
+				t.Errorf("GitHub reads across two posts: attempts=%d, producers=%d; want %d, %d",
+					attempts, producers, row.wantAttempt, row.wantProducer)
+			}
+		})
+	}
+}
+
 func TestStagingSelectionStoresTheSelectorBase(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)

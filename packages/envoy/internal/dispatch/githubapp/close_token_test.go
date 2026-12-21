@@ -399,7 +399,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			case jobs:
 				fmt.Fprint(w, actionsJobAnswer("https://api.github.com/repos/acme/web/check-runs/97"))
 			case attempts:
-				fmt.Fprintf(w, `{"id":501,"run_attempt":2,"event":"pull_request","path":".github/workflows/ci.yaml","head_sha":%q,"head_repository":{"id":42}}`, checkRunCommit)
+				fmt.Fprintf(w, `{"id":501,"run_attempt":2,"event":"pull_request","path":".github/workflows/probe.yaml","head_sha":%q,"head_repository":{"id":42}}`, checkRunCommit)
 			default:
 				t.Errorf("unexpected GitHub read: %s", r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
@@ -408,7 +408,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		if _, err := client.ActionsJobOfCheckRun(t.Context(), "installation-token", "acme", "web", 97); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.ActionsRunPullRequestHead(t.Context(), "installation-token", "acme", "web", 501, 2); err != nil {
+		if _, err := client.ActionsRunPullRequestHead(t.Context(), "installation-token", "acme", "web", ".github/workflows/probe.yaml", 501, 2); err != nil {
 			t.Fatal(err)
 		}
 		fake.mu.Lock()

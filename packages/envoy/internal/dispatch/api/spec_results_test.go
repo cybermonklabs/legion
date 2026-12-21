@@ -260,6 +260,8 @@ type specGitHub struct {
 	reportJobs             map[int64]reportJobFixture
 	reportHeadRepositoryID int64
 	reportAttemptHead      string
+	reportAttemptStatus    int
+	reportJobStatus        int
 	files                  map[string]map[string]string
 	workflows              map[string]map[string]string
 	repositoryStatus       int
@@ -331,6 +333,9 @@ func (g *specGitHub) serve(t *testing.T) string {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if specGitHubRefusal(w, g.reportJobStatus) {
+			return
+		}
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		job, ok := g.reportJobs[id]
 		if !ok {
@@ -343,6 +348,9 @@ func (g *specGitHub) serve(t *testing.T) string {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{attempt}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if specGitHubRefusal(w, g.reportAttemptStatus) {
+			return
+		}
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		attempt, _ := strconv.ParseInt(r.PathValue("attempt"), 10, 64)
 		if id != reportProbeRunID || attempt != 1 {
