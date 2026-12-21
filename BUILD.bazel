@@ -628,6 +628,7 @@ filegroup(
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/actions/spec-check:all_files",
+        "//.github/drill:all_files",
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
