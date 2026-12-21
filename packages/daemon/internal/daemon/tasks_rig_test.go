@@ -214,11 +214,18 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 // whose pane the walk plays at each step of a task it is given, as the retro of a task with no
 // implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
 // (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
-func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
+func newTasksRig(t *testing.T, conflicting bool, configure ...func(*config.Config)) *tasksRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	return startTasksRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), conflicting, configure...)
+}
+
+func startTasksRig(t *testing.T, proof liveProof, board *scratchDispatch, conflicting bool, configure ...func(*config.Config)) *tasksRig {
+	t.Helper()
 	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	for _, set := range configure {
+		set(&r.cfg)
+	}
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -894,6 +901,9 @@ func (r *tasksRig) attach() {
 		case !ok:
 			r.agentOf(spec)
 		case c.bootToken == spec.BootToken:
+		case c.role != spec.Role:
+			c.closeConn()
+			r.agentOf(spec)
 		case r.ended[token]:
 			delete(r.ended, token)
 			c.closeConn()
