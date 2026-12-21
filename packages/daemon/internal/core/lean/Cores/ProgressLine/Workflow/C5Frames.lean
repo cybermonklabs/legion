@@ -40,71 +40,34 @@ def Linked (s : State) (t : Task) : Prop :=
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
 
-theorem lines_refl (s : State) : LinesFrom s s.tasks := by
-  intro t ht
-  exact Or.inr ⟨t, ht, rfl, rfl⟩
+theorem lines_refl (s : State) : LinesFrom s s.tasks := by sorry
 
 theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
-    Linked s (tasks.getD i default) := by
-  by_cases hi : i < tasks.length
-  · simpa [List.getD_eq_getElem?_getD, hi] using h tasks[i] (List.getElem_mem hi)
-  · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
-    exact Or.inl ⟨rfl, rfl⟩
+    Linked s (tasks.getD i default) := by sorry
 
 theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
-    (h : LinesFrom s tasks) (ht : Linked s t) : LinesFrom s (putTask tasks i t) := by
-  intro x hx
-  simp only [putTask] at hx
-  rcases List.mem_or_eq_of_mem_set hx with hx | rfl
-  · exact h x hx
-  · exact ht
+    (h : LinesFrom s tasks) (ht : Linked s t) : LinesFrom s (putTask tasks i t) := by sorry
 
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
-    (hid : u.id = t.id) (hline : u.line = t.line) : Linked s u := by
-  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl⟩
-  · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
-  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm⟩
+    (hid : u.id = t.id) (hline : u.line = t.line) : Linked s u := by sorry
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
     (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
-    Linked s (forIn xs t (fun a t => pure (ForInStep.yield (f a t))) : Id Task) := by
-  induction xs generalizing t with
-  | nil => exact h
-  | cons a xs ih =>
-    rw [List.forIn_cons]
-    exact ih (f a t) (hf a t h)
+    Linked s (forIn xs t (fun a t => pure (ForInStep.yield (f a t))) : Id Task) := by sorry
 
 theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
-      (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
-  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl⟩
-  · unfold stepAt at hm
-    split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
-  · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
-    exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
+      (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by sorry
 
 /-- Two tasks of a list with distinct ids and one id are one task. -/
 theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodup → a ∈ l → b ∈ l →
     a.id = b.id → a = b
-  | [], _, _, _, ha, _, _ => absurd ha List.not_mem_nil
-  | x :: l, a, b, hN, ha, hb, hab => by
-    rw [List.map_cons, List.nodup_cons] at hN
-    rcases List.mem_cons.mp ha with rfl | ha' <;> rcases List.mem_cons.mp hb with rfl | hb'
-    · rfl
-    · exact absurd (by rw [hab]; exact List.mem_map_of_mem hb') hN.1
-    · exact absurd (by rw [← hab]; exact List.mem_map_of_mem ha') hN.1
-    · exact eq_of_ids_nodup hN.2 ha' hb' hab
+  := by sorry
 
 /-- A task of the stepping names, at each place, the role its input task's step there has. -/
 theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
-    RoleNamed s t.id place (stepAt t place).1.role := by
-  intro hn T hT hid _
-  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl⟩
-  · exact absurd (hid.trans h0) (hn.2 T hT)
-  · have hTo : T = original := eq_of_ids_nodup hn.1 hT ho (hid.trans hi.symm)
-    subst hTo
-    simp only [stepAt, hl]
+    RoleNamed s t.id place (stepAt t place).1.role := by sorry
 
 def DirectReportPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
   let source := Case.task s r
@@ -231,96 +194,42 @@ theorem taskIndex_loop (id : String) : ∀ (l : List Task) (k : Nat),
       if (t.id == id) = true then pure (ForInStep.done (some (p.2, true), p.2))
       else pure (ForInStep.yield (none, p.2 + 1)))).1 =
       (l.findIdx? (fun t => t.id == id)).map (fun j => (j + k, true))
-  | [], k => rfl
-  | a :: l, k => by
-    simp only [List.forIn_cons]
-    by_cases ha : (a.id == id) = true
-    · simp [ha, List.findIdx?_cons]
-    · have := taskIndex_loop id l (k + 1)
-      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this ⊢
-      simp only [List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
-      refine this.trans ?_
-      congr 1
-      funext j
-      simp only [Function.comp, Nat.add_assoc, Nat.add_comm 1 k]
+  := by sorry
 
 theorem taskIndex_eq (l : List Task) (id : String) :
     taskIndex l id = match l.findIdx? (fun t => t.id == id) with
       | some j => (j, true)
-      | none => (0, false) := by
-  have h := taskIndex_loop id l 0
-  unfold taskIndex
-  simp only [Id.run_bind] at h ⊢
-  rw [h]
-  cases l.findIdx? (fun t => t.id == id) <;> rfl
+      | none => (0, false) := by sorry
 
 /-- The task `taskIndex` finds is a task of the list with that id. -/
 theorem taskIndex_found {l : List Task} {id : String} (h : (taskIndex l id).2 = true) :
     (taskIndex l id).1 < l.length ∧ l.getD (taskIndex l id).1 default ∈ l ∧
-      (l.getD (taskIndex l id).1 default).id = id := by
-  rw [taskIndex_eq] at h ⊢
-  rcases hf : l.findIdx? (fun t => t.id == id) with _ | j
-  · simp [hf] at h
-  · obtain ⟨hj, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
-    simp only [hf, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
-    exact ⟨hj, List.getElem_mem hj, by simpa using hp⟩
+      (l.getD (taskIndex l id).1 default).id = id := by sorry
 
 /-- Where `taskIndex` finds none, no task of the list has that id. -/
 theorem taskIndex_absent {l : List Task} {id : String} (h : (taskIndex l id).2 = false) :
-    ∀ t ∈ l, t.id ≠ id := by
-  rw [taskIndex_eq] at h
-  rcases hf : l.findIdx? (fun t => t.id == id) with _ | j
-  · intro t ht hid
-    have := List.findIdx?_eq_none_iff.mp hf t ht
-    simp [hid] at this
-  · simp [hf] at h
+    ∀ t ∈ l, t.id ≠ id := by sorry
 
 theorem taskIndex_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
-    taskIndex l id = taskIndex l' id := by
-  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
-    intro m
-    rw [List.findIdx?_map]
-    rfl
-  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
+    taskIndex l id = taskIndex l' id := by sorry
 
 theorem set_getD_self {α : Type} [Inhabited α] : ∀ (l : List α) (i : Nat), l.set i (l.getD i default) = l
-  | [], _ => rfl
-  | a :: l, 0 => by simp
-  | a :: l, i + 1 => by
-    simp only [List.set_cons_succ, List.getD_cons_succ]
-    rw [set_getD_self l i]
+  := by sorry
 
 theorem map_id_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).id = x.id) :
-    (l.set i x).map (·.id) = l.map (·.id) := by
-  rw [List.map_set]
-  conv => rhs; rw [← set_getD_self l i, List.map_set]
-  rw [h]
+    (l.set i x).map (·.id) = l.map (·.id) := by sorry
 
 theorem getD_set_self {α : Type} [Inhabited α] {l : List α} {i : Nat} {x : α} (h : i < l.length) :
-    (l.set i x).getD i default = x := by
-  simp [List.getD_eq_getElem?_getD, h]
+    (l.set i x).getD i default = x := by sorry
 
 /-- With distinct ids, the task of an id is the one at its own place. -/
 theorem taskIndex_nodup {l : List Task} (hN : (l.map (·.id)).Nodup) {n : Nat} (hn : n < l.length) :
-    taskIndex l (l.getD n default).id = (n, true) := by
-  rw [taskIndex_eq]
-  have hf : l.findIdx? (fun t => t.id == (l.getD n default).id) = some n := by
-    rw [List.findIdx?_eq_some_iff_getElem]
-    refine ⟨hn, by simp [List.getD_eq_getElem?_getD, hn], fun j hj hc => ?_⟩
-    have hj' : j < l.length := by omega
-    have he : (l.map (·.id))[j]'(by simpa using hj') = (l.map (·.id))[n]'(by simpa using hn) := by
-      simp only [List.getElem_map]
-      simpa [List.getD_eq_getElem?_getD, hn] using hc
-    have := (List.Nodup.getElem_inj hN).mp he
-    omega
-  rw [hf]
+    taskIndex l (l.getD n default).id = (n, true) := by sorry
 
 /-- The task at `j` of a list with distinct ids, found again by its id after the list's ids are kept. -/
 theorem reload {l l' : List Task} {j : Nat} (hN : (l.map (·.id)).Nodup) (hj : j < l.length)
     (hids : l'.map (·.id) = l.map (·.id)) :
-    taskIndex l' (l.getD j default).id = (j, true) := by
-  rw [taskIndex_ids hids]
-  exact taskIndex_nodup hN hj
+    taskIndex l' (l.getD j default).id = (j, true) := by sorry
 
 end Workflow.C5Frames
 

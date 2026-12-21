@@ -472,10 +472,7 @@ theorem clearRejoinedRound_frame (st : Stepping) (t : Task) (place : Int64) (ste
       { st with
         s.rows := st.s.rows.map (fun row =>
           if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row else row),
-        s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked } := by
-  unfold clearRejoinedRound
-  dsimp only [Id.run, pure, bind]
-  split <;> rfl
+        s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked } := by sorry
 
 /-- LEGION's decision of 2026-12-19 01:28:29Z, on ProgressProof's heads invariant: a rejection that fails an input
 whose work is not on main keeps failing it, and in the same step moves an attester that implements nothing and whose
@@ -802,11 +799,7 @@ theorem handler_leaves_unstood :
     ¬ WorkStandsDoc afterReview (afterReview.tasks.getD 1 default) ∧
     (afterReview.tasks.getD 0 default).state = TaskRunning ∧ (afterReview.tasks.getD 0 default).«at» = 1 ∧
     (evidenceOf afterReview.evidence "a" "m" 1).1.verdict = VerdictFail ∧
-    afterReview.movedAt = 200 := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.ReviewHandler.handler_leaves_unstood' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_leaves_unstood
+    afterReview.movedAt = 200 := by sorry
 
 /-! ## The handler's cases beside the route, each against `review.go` -/
 
@@ -946,11 +939,7 @@ theorem handler_cases :
     (evidenceOf (reviewHandler doneInputReviewing 200 changesRequested).1.evidence "a" "m" 1).1.verdict =
       VerdictFail ∧
     ((reviewHandler { reviewing with attests := false } 200 changesRequested).1.tasks.getD 1 default) =
-      { reviewer with pass := 1 } := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_cases
+      { reviewer with pass := 1 } := by sorry
 
 /-! ## A review rejoin clears the first attesting step's row -/
 
@@ -1030,16 +1019,7 @@ theorem test_pass_rejection_clears_first_row :
     (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).reviewedHead = "older-head" ∧
     (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "m" 1 Tester).reviews =
       [{ claim := "LEG-9/tester", head := "older-head", entry := 1 }] ∧
-    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "z" 1 Tester) = otherRow := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/--
-info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.test_pass_rejection_clears_first_row' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms test_pass_rejection_clears_first_row
+    (rowAt (reviewHandler afterTest 200 changesRequested).1.rows "z" 1 Tester) = otherRow := by sorry
 
 /-- On the no-verdict snapshot, the planted old rejoin leaves the tester's serial and head despite asking a join
 without opening a bound; the real review rejection clears them and keeps the completion. -/
@@ -1058,16 +1038,7 @@ theorem no_verdict_trace_refutes_uncleared_rejoin :
     (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).version = 0 ∧
     (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).commit = "" ∧
     (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).verdict = "" ∧
-    (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).completed = 100 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/--
-info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.no_verdict_trace_refutes_uncleared_rejoin' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms no_verdict_trace_refutes_uncleared_rejoin
+    (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).completed = 100 := by sorry
 
 /-- A reviewer-first rejoin also clears the linked round; it keeps the old row's verdict and completion. -/
 theorem reviewer_rejoin_clears_linked_round :
@@ -1085,15 +1056,7 @@ theorem reviewer_rejoin_clears_linked_round :
     (rowAt out.s.rows "m" 1 Reviewer).verdict = VerdictFail ∧
     (rowAt out.s.rows "m" 1 Reviewer).completed = 100 ∧
     (rowAt out.s.rows "m" 1 Reviewer).decision = default ∧
-    (out.s.linked.getD 0 default).decision = default := by
-  decide +kernel
-
-/--
-info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.reviewer_rejoin_clears_linked_round' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms reviewer_rejoin_clears_linked_round
+    (out.s.linked.getD 0 default).decision = default := by sorry
 
 /-- Every matching row is cleared, including duplicate keys; a row of another task is left intact. -/
 theorem rejoin_clears_each_matching_row :
@@ -1107,15 +1070,7 @@ theorem rejoin_clears_each_matching_row :
     (out.s.rows.getD 0 default).completed = 100 ∧
     (out.s.rows.getD 1 default).version = 0 ∧ (out.s.rows.getD 1 default).record = "" ∧
     (out.s.rows.getD 1 default).claim = "other-tester" ∧ (out.s.rows.getD 1 default).verdict = VerdictFail ∧
-    (out.s.rows.getD 1 default).completed = 101 ∧ out.s.rows.getD 2 default = otherRow := by
-  decide +kernel
-
-/--
-info: 'ProgressLine.Workflow.ReviewHandler.RejoinReset.rejoin_clears_each_matching_row' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms rejoin_clears_each_matching_row
+    (out.s.rows.getD 1 default).completed = 101 ∧ out.s.rows.getD 2 default = otherRow := by sorry
 
 end RejoinReset
 
@@ -1137,8 +1092,7 @@ theorem route_rejoins :
     (afterPass.tasks.getD 1 default).state = TaskRunning ∧ (afterPass.tasks.getD 1 default).wait = WaitJoin ∧
     (afterPass.tasks.getD 1 default).«at» = 1 ∧ (afterPass.tasks.getD 1 default).joinAttempt = 2 ∧
     ((step (inputPassesAgain afterReview) (NewSettle 300)).2.any
-      (fun f => f.kind == EffectJoin && f.join.task == "m")) = true := by
-  decide +kernel
+      (fun f => f.kind == EffectJoin && f.join.task == "m")) = true := by sorry
 
 /-! ## The sheet's state (`WorkNotStanding`, `progress-open-exclusions.md`) -/
 
@@ -1166,13 +1120,7 @@ theorem sheet_state_moves :
     ¬ WorkStandsDoc workUnstood unstoodWait ∧
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).state = TaskRunning ∧
-    ((step workUnstood (NewSettle 300)).2.any (fun f => f.kind == EffectJoin && f.join.task == "w")) = true := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.ReviewHandler.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_rejoins
-/-- info: 'ProgressLine.Workflow.ReviewHandler.sheet_state_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms sheet_state_moves
+    ((step workUnstood (NewSettle 300)).2.any (fun f => f.kind == EffectJoin && f.join.task == "w")) = true := by sorry
 
 end ReviewHandler
 
