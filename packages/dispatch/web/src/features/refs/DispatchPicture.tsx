@@ -112,10 +112,10 @@ function BlockPicture({
  * until they format, and the image carries an identifier from its first paint, so the open waits
  * for its load: its body's (`inboxOpenTiming`), or its own (`useInboxOpenElementTiming`) in an
  * inline body, whose words the part around it times in its own text box, as an option's label
- * does. In a body with an identifier, so does the box the reference's words are drawn in where no
- * picture is: a box of its own inside the placeholder link, so Chromium times those words, which
- * a body holding only a picture that fails to load holds alone. Outside a scope it draws none of
- * these.
+ * does. So does the box the reference's words are drawn in where no picture is: a box of its own
+ * inside the placeholder link, so Chromium times those words, which a body holding only a picture
+ * that fails to load holds alone, and which a part's text box painted before its picture failed
+ * never showed. Outside a scope it draws none of these.
  */
 export function DispatchPicture({
   caption,
@@ -158,11 +158,11 @@ export function DispatchPicture({
     if (pinned === undefined && latest.artifactPending) {
       return <span data-markdown-pending="true">{words}</span>;
     }
-    if (inboxOpenTiming === undefined) return words;
+    if (tag === undefined) return words;
     return (
       <InboxOpenTextBox
         className="inline-block [text-decoration:inherit]"
-        identifier={inboxOpenTiming}
+        identifier={tag}
         shows={[]}
       >
         {words}
