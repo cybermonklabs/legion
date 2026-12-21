@@ -214,7 +214,7 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	for _, id := range []string{"ses_gone", "ses_back"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
