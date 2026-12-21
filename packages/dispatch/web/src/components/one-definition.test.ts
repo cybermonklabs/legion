@@ -135,7 +135,7 @@ const SHARED_MARKS: readonly Mark[] = [
 /** The exact request URL expressions the mark sees that do not build app addresses. */
 const API_QUERY_EXCEPTIONS = [
   {
-    file: "features/artifacts/ArtifactHeader.tsx",
+    file: "features/artifacts/version-address.ts",
     text: `\`\${url}?download=true\``,
     reason: "The artifact version download requests the Dispatch API, not a page.",
   },

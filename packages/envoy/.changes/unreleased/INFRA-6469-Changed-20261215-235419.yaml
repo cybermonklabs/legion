@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+    Each legion-envoy release now pushes the branch `release-pin` once the GitHub release is
+    tagged: one commit on the release's commit that sets `PREVIOUS_RELEASE_COMMIT` in
+    `packages/envoy/scripts/dispatch-build-pins.txt` to that commit. INFRA's controller opens or
+    updates the one pull request from that branch. The release job pushes it with the deploy key, in the step that
+    pushes the tag, and reads the branch back; a re-run writes the same commit. Until that pull request
+    merges, `dispatch_twobuild_previous_test` runs beside the release before; the scheduled run's
+    `dispatch_twobuild_newest_release_test` compares main with the newest release. The two-build
+    tests `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` now hold every build
+    they run as a Bazel output, release N+1 of their next-release rows among them, and run in the
+    sandbox with a Postgres server of their own, so Bazel reuses their result while their inputs do
+    not change. Each pinned release is fetched once with its install and Go modules, then built with
+    no network.
+time: 2026-12-15T23:54:19Z
+custom:
+    Issue: INFRA-6469
