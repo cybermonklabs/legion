@@ -59,6 +59,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A key or value a contract entry adds to the state is held back from a caller below that entry, so an older caller reads the shape it knows.
 
+- `internal/testsessionproxy` shares local credential, certificate and PostgreSQL peers between `launcher` and `sessionproxy` tests.
+  It imports neither production package, so launcher tests can exercise the built-in connector without a production test hook.
+
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
 ## Decisions
@@ -174,6 +177,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 
 - The worker image is public and ships no Claude Code, whose license grants no redistribution, and no Chrome: a pod downloads each when it needs it.
+
+- `internal/launcher` owns one `internal/sessionproxy` for each generation's IAM session store.
+  Client traffic is forwarded unchanged.
+  The proxy refreshes pooled credentials with separate, sequential PostgreSQL sign-ins at each new login token, each a startup and one `SELECT 1` that must return its row.
+  Each round uses a connector certificate issued with that token and ends when the proxy closes.
 
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.
 

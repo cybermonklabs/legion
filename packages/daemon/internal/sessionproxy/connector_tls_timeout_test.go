@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testsessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -33,13 +34,13 @@ import (
 func TestTheSessionProxysWriterTokenExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets environment variables (neverAskThePodsCredentials, in dialWithAWriterToken).
 	noConnectorGoroutineOutlives(t)
-	iam := &iamCredentialsFake{t: t}
+	iam := &testsessionproxy.IAMCredentials{T: t}
 	host := tlstimeouttest.Silent(t)
 	dial := dialWithAWriterToken(t, handlerTransport{iam}, "https://"+host+"/v1/token")
 	if !tlstimeout.IsTimeout(dial.err) {
 		t.Errorf("Dial = %v, want net/http's TLS handshake timeout of the writer token's exchange", dial.err)
 	}
-	if asked := iam.requests(); len(asked) != 0 {
+	if asked := iam.Requests(); len(asked) != 0 {
 		t.Errorf("IAM Credentials was sent %d requests, want none: no federated token was ever given to sign one", len(asked))
 	}
 	dial.checkRecord(t, "the exchange", host, tlsTimeoutWriterToken, "/v1", "token")
@@ -167,7 +168,7 @@ func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *w
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "token")
 	writeWriterToken(t, tokenFile, tlsTimeoutWriterToken)
-	admin := newAdminAPIFake(t)
+	admin := testsessionproxy.NewAdminAPI(t)
 	dialed := &writerTokenDial{curl: filepath.Join(dir, "no-curl")}
 	start := func(cmd *exec.Cmd) (func(), error) {
 		dialed.mu.Lock()
@@ -186,7 +187,7 @@ func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *w
 		t.Fatalf("connectorOptions: %v", err)
 	}
 	before := connectorGoroutines()
-	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts.options(opts.login, false), cloudsqlconn.WithAdminAPIEndpoint(admin.URL+"/"))...)
 	if err != nil {
 		t.Fatalf("NewDialer: %v", err)
 	}

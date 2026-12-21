@@ -126,6 +126,17 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A test of a TLS handshake timeout's record (`tlstimeout.Recorder`) points the record's probes at it, or at a proxy that is one (`HTTPS_PROXY`), so no probe reaches a host on the network; `cmd/legion`'s TestMain keeps the record of every run that names no stamps directory from probing at all (`testTLSStampsEnv`).
   It answers no byte, so a test of a handshake that ends, or of an HTTP answer, keeps a server of its own (`httptest.NewTLSServer`), and a test of a dial that is refused takes `testport.Refused`.
 
+- The daemon module's `internal/testsessionproxy` serves the local peers that launcher and session proxy tests use with the real Cloud SQL connector.
+  `UsePodCredentials` and `PodCredentialsServedBy` write generated service-account ADC credentials whose token endpoint belongs to the test; `IAMCredentials` records the impersonated account, scopes and authorization of each mint.
+  `AdminAPI` signs the connector's actual public key and associates each issued certificate with its login token.
+  `Instance` verifies mutual TLS, reads PostgreSQL startup principals, serves scripted startup and query replies, answers `SELECT 1` with its row and counts completed `Terminate` messages.
+  Its caller supplies the listener and expected principal: launcher tests bind a test-owned loopback address on Cloud SQL's fixed port 3307, while session proxy tests redirect instance dials to an ephemeral listener.
+  `Snapshot` returns the received user, database, application and certificate token, and whether the connection's `SELECT 1` was answered, so assertions need not infer a principal from a client URL.
+  A wrong principal still receives the success replies, so a mapping regression fails without spending the production round's retry budget.
+  `SetScript` changes startup and query replies under the fixture's lock, including while a round runs.
+  `StopServing` uses `Shutdown` before `Close` for fake HTTP servers whose connector clients can abandon requests.
+  The package imports neither launcher nor sessionproxy, and does not choose production endpoints, configure a proxy or change connector probes.
+
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()`, in `packages/envoy` and in `packages/daemon` alike: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel or Docker gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
   So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start in its process: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and, in `packages/envoy`, a container's published client port, so a leftover client cannot reach it, whichever port it gets.

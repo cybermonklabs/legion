@@ -1920,6 +1920,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	generation := command.Generation
 	config := sessionproxy.Config{
 		Instance: database.Instance, ImpersonateServiceAccount: database.ImpersonateServiceAccount, NewDialer: m.cfg.SessionDialer,
+		User: database.User, Database: database.Name,
 		ProofTimeout: m.proofTimeout(), Drain: sessionDrain, Log: m.stderr, StartCurl: m.guard.starter(),
 	}
 	if database.WriterAudience != "" {
