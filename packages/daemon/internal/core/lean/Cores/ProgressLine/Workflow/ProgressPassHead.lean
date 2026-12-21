@@ -1255,7 +1255,7 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
       ⟨ti, stp, since, -, -, hc⟩ <;> rw [hc]
   · exact h
   · exact h
-  · exact Ph.enterReady (st := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := at_ }) h
+  · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=

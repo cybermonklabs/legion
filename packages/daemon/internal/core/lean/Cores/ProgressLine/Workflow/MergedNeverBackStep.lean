@@ -107,16 +107,11 @@ theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks
       have := (C5Frames.taskIndex_found (l := s.tasks) (id := start.task) (by rw [hT.1])).1
       rwa [hT.1] at this
     exact await_facts hN hti hT.2.2.2.1
-  have hKE : ∀ ti, KeepsMerged { s, effects := [], «at» := t }
-      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } := fun ti =>
-    KeepsMerged.put (KeepsMerged.refl _ hN) rfl
-      (TaskOK.congr ((KeepsMerged.refl { s, effects := [], «at» := t } hN).task ti) rfl rfl rfl rfl rfl rfl)
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨_, _, _, _, _, h⟩ | ⟨ti, stp, hT, _, _, h⟩ |
       ⟨ti, stp, since, hT, _, h⟩ <;> rw [h]
   · exact mout_same hN []
   · exact mout_same hN []
-  · have h1 := hS ti stp hT
-    exact mout_keeps (KeepsMerged.enterReady (hKE ti) ⟨TaskOK.congr h1.1 rfl rfl rfl rfl rfl rfl, h1.2⟩)
+  · exact mout_keeps (KeepsMerged.enterReady (KeepsMerged.refl _ hN) (hS ti stp hT))
   · exact mout_keeps (KeepsMerged.waitAgent
       (KeepsMerged.forgetRunningAgent (KeepsMerged.mootOwed (KeepsMerged.refl _ hN))) (hS ti stp hT))
 
