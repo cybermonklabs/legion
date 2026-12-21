@@ -50,7 +50,7 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 - Where the default branch's rules require a code owner's review, the App reads the CODEOWNERS file and each pull request's changed files with Contents and Pull requests read.
   It reads no team's members, which needs an organization permission: for a file a team owns, the pull request's `reviewDecision`, which GitHub computes with team code owners included, answers.
 
-Eight tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
+`pull_request_heads` records a pull request's current head and branches. Other tables hold the window's observations.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
 `pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base mergeability observations.
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
@@ -70,28 +70,32 @@ A present head is always recorded and protected.
 `pull_request_window_files` holds, for each open pull request the window reads in such a repository, its changed files at the head and base they were read at, a renamed file's earlier path too, or why the read failed.
 A complete pass reads them for each repository whose read it completed, after every repository's read and the mergeability repair, in the order the pass read the repositories.
 It first chooses each repository's pull requests, within 10 seconds, and then reads until the later of the pass's four-minute deadline and 35 seconds after the choosing ends: neither the repositories' reads nor the choosing can leave the reads less, and a pass at its longest, 4 minutes 45 seconds (`windowPassMost`), still leaves 15 seconds before the next is due.
-It reads at most 100 pull requests a repository, first those whose own read never failed at their head and base, in number order, then the least recently failed (`merge_window_file_failures`).
+It reads at most 100 pull requests a repository and chooses ordinary missing lists before upgrade catch-up lists. In each set, it chooses lists that never failed at their head and base in number order, then the least recently failed (`merge_window_file_failures`).
 The refresh that confirms a pull request's approval reads them too.
 Each wakes the evaluator when it records any list.
 The window reads a list again if the pull request's head or base branch name changes, if GitHub reports a force push to that base branch, or if that branch is deleted or created.
 `merge_window_base_force_pushes` records these base branch events.
 A recorded event makes listings that started before it unread, even if those listings finish after it.
 The next pass or an approval refresh reads the missing list with the normal bounds.
-If Dispatch cannot record the event within its retry limit, it logs the failure and keeps using the old lists until the head or base branch name changes or another recorded event invalidates them.
-When enabling this behavior, roll Dispatch first and finish draining old Dispatch processes before deploying a listener that forwards the force flag.
-Older Dispatch processes do not use the invalidation time when they read or record a file list.
-The migration marks each base with a saved list once to catch changes that happened before the listener reported them.
-The regular scheduler reads eligible lists again within its existing bounds.
+If Dispatch cannot record the invalidation within its retry limit, the old lists remain eligible, even if the separate default-branch tip and journal writes succeed.
+To repair the invalidation, replay the push or remove the affected saved lists after any in-flight file reads have drained.
+Deploy the listener first. Then replace Dispatch without overlapping the previous and new merge-window writers, keeping the listener and its delivery queue running.
+The previous Dispatch build can acknowledge a push without marking it or finish a file read without checking the mark, so both its intake and file reads must stop before the new build migrates.
+An undelivered push from an older listener that changes the tip still invalidates its base when the new intake handles it.
+The migration treats saved lists as unread on every previously cached base: neither the default-branch name nor the current branch rules prove that a branch could not move during the lifetime of those lists.
+The scheduler and approval refresh share an allowance of 360 catch-up REST request attempts per hour across all repositories and Dispatch processes using the database, including file pages, retries and confirmation reads.
+An exhausted allowance opens again one hour after its last admitted request. A partially read list stays unread and starts over when it can be read again.
+The allowance does not apply to normal file reads for new heads or retargets.
 Dispatch records a list only if GitHub still reports the expected head and base branch name after listing.
 A pass forgets the files and failed file reads of a pull request that is no longer open.
 Each page of the list is read within 16 MiB, the bound of the other large GitHub listings.
 A page of 100 files past that bound is read again from the first page as pages of 10.
 A successful page of 10 still past the bound is recorded as unread at that head and base.
 One pull request's file read, its pages and the read that confirms its head and base, takes at most 30 seconds, less than the file reads' least time, so the first read of every pass meets its own bound before their end; a read that bound cuts short records no list, so that pull request's code owners stay unread until a later read, and the reads go on to the next pull request.
-A read that fails on its own, its bound among the reasons, records its failure, which puts that pull request behind those whose read never failed there; a read the end of the file reads or a rate limit cut records none and keeps its place.
+A read that fails on its own, its bound among the reasons, records its failure, which puts that pull request behind those whose read never failed there; a read cut off by the end of file reads, a rate limit, or the catch-up allowance keeps its place.
 The end of the file reads stops them where they stand and is no failure of the pass, so a backlog of file lists never keeps a repository's read from completing; a rate limit ends that repository's file reads and is a failure of the pass.
-The pass's log line counts the repositories read completely (`complete`), the lists recorded whole (`files_read`), those recorded unread because GitHub lists its most files or a page passes the bound (`files_capped`), those whose read failed on its own (`files_failed`), and those chosen and not read once a rate limit or the end of the reads stopped them, a repository they never reached included (`files_left`), and gives the time the choosing took (`files_choosing`) and the longest a read that recorded its list took (`files_longest`); none of them is the `unread` of a pull request's facts.
-Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody, and neither do the last two: a complete read writes `merge_window_code_owners` before its write of `merge_window_repositories` wakes the evaluator, and the file reads wake it themselves.
+The pass log counts completed repository reads (`complete`), whole lists recorded (`files_read`), lists recorded unread because the page or list reached a bound (`files_capped`), failed file reads (`files_failed`), and chosen lists left unread (`files_left`), including those held by the catch-up allowance. It gives the time spent choosing lists (`files_choosing`) and the longest read that recorded a list (`files_longest`).
+Changes to reviews, window facts, checks, repository facts, and merge groups notify the evaluator on `dispatch_merge_window`. Base invalidation wakes it when the branch has an open pull request or saved files. A complete read writes `merge_window_code_owners` before its repository update wakes the evaluator; a file read wakes it after storing the list.
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.

@@ -212,7 +212,10 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes add check (base_ref <> 'blocked')`); err != nil {
+	if _, err := pool.Exec(ctx, `
+		alter table merge_window_base_force_pushes add check (base_ref <> 'blocked');
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'blocked', 'before', '{}', clock_timestamp())`); err != nil {
 		t.Fatal(err)
 	}
 	redeliverHeadWritesSoon(t)
@@ -233,6 +236,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload["forced"] = "true"
+	payload["before"], payload["after"] = "before", "after"
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
@@ -254,5 +258,16 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	}
 	if counts["blocked"] != 2 || counts["ordinary"] != 1 {
 		t.Fatalf("push handoffs = %v; want two refused force pushes and one ordinary push", counts)
+	}
+	var sha string
+	var journalled int
+	if err := pool.QueryRow(ctx, `
+		select base_sha, (select count(*) from merge_window_events
+			where repo = 'acme/widgets' and kind = 'main_push' and head = 'after')
+		from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &journalled); err != nil {
+		t.Fatal(err)
+	}
+	if sha != "after" || journalled != 1 {
+		t.Fatalf("after exhausting the invalidation retry: default base = %q, push journal entries = %d; want 'after' and one", sha, journalled)
 	}
 }

@@ -77,6 +77,19 @@ func (e *ResponseReadError) Unwrap() error { return e.err }
 // read the answer and classified it, and raw readers need the complete body even on errors.
 var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
 
+type restRequestPermitKey struct{}
+
+// WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
+// including retries, redirects and token requests. A refused permit sends nothing.
+func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
+	return context.WithValue(ctx, restRequestPermitKey{}, permit)
+}
+
+func restRequestPermit(ctx context.Context) func(context.Context) error {
+	permit, _ := ctx.Value(restRequestPermitKey{}).(func(context.Context) error)
+	return permit
+}
+
 type restTransport func(*http.Request) (*http.Response, error)
 
 func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
@@ -103,6 +116,14 @@ func (c *Client) buildREST() error {
 		network = c.rate.ReceiptTransport(network)
 	}
 	var counted http.RoundTripper = restTransport(func(req *http.Request) (*http.Response, error) {
+		if permit := restRequestPermit(req.Context()); permit != nil {
+			if err := permit(req.Context()); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, err
+			}
+		}
 		response, err := network.RoundTrip(req)
 		if call, _ := req.Context().Value(restCallKey{}).(*restCall); call != nil && err == nil {
 			c.readRESTAnswer(req, response, call)

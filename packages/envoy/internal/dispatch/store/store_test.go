@@ -1786,11 +1786,16 @@ func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
 	ctx := t.Context()
 	store := openMigratedTestStore(t, version-1)
 	if _, err := store.Pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'replacement-tip', '{}', clock_timestamp());
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at) values
 			('acme/widgets', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
 			('acme/widgets', 8, 'head-8', 'stack/base', array['README.md'], '', clock_timestamp()),
 			('acme/widgets', 9, 'head-9', 'Stack/base', array['README.md'], '', clock_timestamp()),
-			('acme/other', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp())`); err != nil {
+			('acme/other', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 10, 'head-10', 'main', array['README.md'], '', clock_timestamp() - interval '1 second');
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'replacement-tip', 'main_push', 'github', 'replacement-tip', clock_timestamp(), clock_timestamp())`); err != nil {
 		t.Fatalf("seed saved file lists: %v", err)
 	}
 	if err := store.Migrate(ctx); err != nil {
@@ -1804,8 +1809,8 @@ func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
 			(select count(*) from merge_window_current_file_lists)`).Scan(&marked, &saved, &current); err != nil {
 		t.Fatal(err)
 	}
-	if marked != 3 || saved != 4 || current != 0 {
-		t.Fatalf("after migration: %d marked bases, %d saved lists, %d current; want 3, 4, 0", marked, saved, current)
+	if marked != 4 || saved != 5 || current != 0 {
+		t.Fatalf("after migrating a repository with a recorded default-branch push: %d marked bases, %d saved lists, %d current; want 4, 5, 0", marked, saved, current)
 	}
 	if _, err := store.Pool.Exec(ctx, `
 		update pull_request_window_files set read_at = clock_timestamp()

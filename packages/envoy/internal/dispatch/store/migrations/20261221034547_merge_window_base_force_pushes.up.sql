@@ -8,12 +8,20 @@ create table merge_window_base_force_pushes (
     after_sha text not null,
     pushed_at timestamptz not null,
     invalidated_at timestamptz not null,
+    bootstrap_at timestamptz,
     primary key (repo, base_ref)
 );
 
--- Lists saved before the listener reported base moves may already be stale.
-insert into merge_window_base_force_pushes (repo, base_ref, after_sha, pushed_at, invalidated_at)
-    select distinct repo, base_ref, '', now(), now() from pull_request_window_files;
+-- The catch-up fences existing reads, but it is not a GitHub push and cannot order one.
+insert into merge_window_base_force_pushes (repo, base_ref, after_sha, pushed_at, invalidated_at, bootstrap_at)
+    select distinct repo, base_ref, '', '-infinity'::timestamptz, now(), now() from pull_request_window_files;
+
+-- Approval refreshes and scheduled passes must spend the same recovery allowance across replicas.
+create table merge_window_file_bootstrap_budget (
+    singleton boolean primary key check (singleton),
+    used integer not null,
+    last_admitted_at timestamptz not null
+);
 
 -- Use one freshness rule for approval refreshes, regular passes and evaluation.
 create view merge_window_current_file_lists as

@@ -261,10 +261,9 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 	c.mu.Unlock()
 }
 
-// get returns key's cached value when fresh; otherwise it calls fetch exactly once across every
-// concurrent caller for this key (singleflight, keyed by key's string form) and caches the
-// result for the rest. calls is the most API calls fetch sends one after another, which sizes
-// its deadline.
+// get shares a cold fetch with callers under the same admission policy. An exhausted
+// catch-up allowance may refuse a fetch that an ordinary caller is still allowed to make.
+// calls is the most API calls fetch sends one after another, which sizes its deadline.
 //
 // The one fetch serves every waiting caller, so it runs on ctx without its cancellation or
 // deadline: whichever caller started it may go away (a closed browser tab, an ended sync) while
@@ -284,7 +283,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	results := c.group.DoChan(fmt.Sprint(key), func() (any, error) {
+	results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 		// Re-check: a sibling caller may have already refreshed this key while this one waited
 		// to acquire the singleflight call.
 		if value, ok := c.fresh(key); ok {

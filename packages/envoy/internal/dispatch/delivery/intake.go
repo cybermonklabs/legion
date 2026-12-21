@@ -342,10 +342,11 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
 		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
 			if errors.Is(windowErr, errWindowBasePushNotRecorded) {
-				return handled, errors.Join(err, windowErr)
+				err = errors.Join(err, windowErr)
+			} else {
+				in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
+					"kind", kind, "error", windowErr)
 			}
-			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
-				"kind", kind, "error", windowErr)
 		}
 		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowCI, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
 			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)

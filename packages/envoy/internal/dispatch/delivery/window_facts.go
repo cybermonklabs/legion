@@ -661,49 +661,53 @@ var errWindowBasePushNotRecorded = errors.New("merge window base branch move was
 // the reconcile settles any base no push extends. Rewriting or replacing a branch can move a
 // pull request's merge base without moving its head, so stale file lists must not count as answers.
 func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
-	ref := e.p["ref"]
+	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
 	var invalidated bool
-	// GitHub can report a branch deletion or creation as forced: false.
-	moved := e.p[contracts.GithubPushForcedField] == "true" || e.p["before"] == deletedRef || e.p["after"] == deletedRef
+	var invalidationErr error
+	forced := e.p[contracts.GithubPushForcedField]
+	// A queued push from an older listener can't distinguish an update from a rewrite.
+	moved := forced == "true" || before == deletedRef || after == deletedRef ||
+		(forced == "" && before != "" && after != "" && before != after)
 	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && moved {
-		var err error
-		invalidated, err = markWindowBaseForcePush(ctx, pool, e, branch)
-		if err != nil {
-			return false, fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, err)
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, pool, e, branch)
+		if invalidationErr != nil {
+			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
 	}
 	tag, err := pool.Exec(ctx, `
 		update merge_window_repositories set base_sha = $3
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
-		e.repo, ref, e.p["after"], e.p["before"])
-	return invalidated || tag.RowsAffected() > 0, err
+		e.repo, ref, after, before)
+	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
-// Keep the invalidation through a listing already in flight, and through a retarget that may
-// return to a retained list. A redelivery of the same observation must not invalidate its repair.
+// An untimed delivery has no position in GitHub's order: use its delivery ID, not its
+// destination, to distinguish a replay from a later rollback to the same tip.
 func markWindowBaseForcePush(ctx context.Context, pool *store.Pool, e windowEnvelope, branch string) (bool, error) {
 	var wrote bool
 	err := appliedOnce(ctx, pool, "merge_window_base_force_push", func(q dbWriter) error {
-		tag, err := q.Exec(ctx, `
+		err := q.QueryRow(ctx, `
 		with marked as (
 			insert into merge_window_base_force_pushes as kept (repo, base_ref, after_sha, pushed_at, invalidated_at)
-			values ($1, $2, $3, coalesce($4::timestamptz, clock_timestamp()), clock_timestamp())
-			on conflict (repo, base_ref) do update set after_sha = excluded.after_sha,
-				pushed_at = excluded.pushed_at, invalidated_at = clock_timestamp()
-			where case when $4::timestamptz is null then kept.after_sha <> excluded.after_sha
-				else excluded.pushed_at > kept.pushed_at
-					or (excluded.pushed_at = kept.pushed_at and excluded.after_sha <> kept.after_sha)
-				end
+			values ($1, $2, case when $4::timestamptz is null then '' else $3 end,
+				coalesce($4::timestamptz, '-infinity'), clock_timestamp())
+			on conflict (repo, base_ref) do update
+			set after_sha = case when $4::timestamptz is null then kept.after_sha else excluded.after_sha end,
+				pushed_at = greatest(kept.pushed_at, excluded.pushed_at), invalidated_at = clock_timestamp()
+			where $4::timestamptz is null or excluded.pushed_at > kept.pushed_at
+				or (excluded.pushed_at = kept.pushed_at and excluded.after_sha <> kept.after_sha)
 			returning repo, base_ref
 		)
-		select pg_notify($5, repo) from marked m
-		where exists (
+		select true, case when exists (
 			select from pull_request_heads h where lower(h.repo) = lower(m.repo)
 				and h.state = 'open' and h.base_ref = m.base_ref
 		) or exists (
 			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
-		)`, e.repo, branch, e.p["after"], envelopeTime(e.p["pushed_at"]), mergewindow.MergeWindowChannel)
-		wrote = tag.RowsAffected() > 0
+		) then pg_notify($5, m.repo) end from marked m`,
+			e.repo, branch, e.p["after"], envelopeTime(e.p["pushed_at"]), mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		return err
 	})
 	return wrote, err
