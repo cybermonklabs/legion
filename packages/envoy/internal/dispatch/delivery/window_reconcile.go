@@ -864,7 +864,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			select exists (select from pull_request_heads h
 				join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha = h.head_sha
-					and f.mergeable_read_at >= $2
+					and (f.mergeable_read_at >= $2 or true) -- PLANTED FAULT: every unanswered pull request counts
 					and f.mergeable_head is distinct from f.head_sha and f.conflicting_head is distinct from f.head_sha)`,
 			full, queue.started).Scan(&unknown); err != nil {
 			return whole, err
