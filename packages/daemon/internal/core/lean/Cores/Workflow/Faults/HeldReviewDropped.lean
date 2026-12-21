@@ -9,13 +9,10 @@ line `if !roundStands t && !roundHeld t then` planted back as `if !roundStands t
 engine's (`TaskScope.reviewRoundStands`, `workflow/scope.go:158-161` at 3e5132c7, which counts that hold as standing
 at the round). `roundEvent` and `step` route each widened pull request event through the planted `reviewOn`.
 
-On the table's case (`Witnesses/HeldReview.lean`, the engine's `hold_test.go:754-786`) the person's request for changes
-at the hold records nothing, so the retry after the release finds no decision: the round is stuck undecided and task `a`
-stays at its review (`fires`).
-
-- `refutes`: `HeldReviewSettles` refuses the planted step; the copy meets it (`Witnesses.HeldReview.held_review_settles`).
-- `control`: a person's review submitted more than ten seconds before the run's start (`answerSkew`) decides nothing in
-  both the copy and the plant.
+The historical dropped-review plant did not write the held task's row. That alone is no longer wrong:
+today no webhook may write it. The registered refutation therefore uses the former writer, which does
+write the held task's row. The early-review control still distinguishes accepted historical reviews from
+reviews of an earlier run.
 -/
 
 namespace Workflow.Faults.HeldReviewDropped
@@ -115,22 +112,23 @@ def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEvent s e.«at» e.pullRequest
   else Workflow.step s e
 
-/-- The fault fires: the person's request for changes at the hold records nothing on the reviewer's row, and the retry
-after the release, finding no decision, leaves task `a` at its review. -/
-theorem fires :
+/-- In the historical dropped-review plant, the webhook records nothing. -/
+theorem historical_dropped :
     (rowAt (step held review).1.rows "a" 2 Reviewer).decision.state = "" ∧
       (step held review).1.tasks.map (·.state) = [TaskHeld] ∧
       (step (released (step held review).1) retry).1.tasks.map (·.«at») = [2] := by
   decide +kernel
 
-/-- CLOSED: `HeldReviewSettles` refuses the planted step. -/
-theorem refutes : ¬ HeldReviewSettles step := fun h => by
-  have f := fires
-  exact absurd (h.2.symm.trans f.2.2) (by decide)
+/-- The former writer changes the held state, even though no webhook may write a verdict. -/
+theorem fires : githubWrites held review ≠ (held, []) := by
+  decide +kernel
 
-/-- The control: a person's review submitted more than ten seconds before the run's start decides nothing at the hold,
-in the copy and in the plant alike. -/
-theorem control : Workflow.step held earlyReview = (held, []) ∧ step held earlyReview = (held, []) := by
+theorem refutes : ¬ HeldReviewSettles githubWrites := fun h => fires h.1
+
+/-- The early webhook leaves the held task unchanged under both historical routes and current execution. -/
+theorem control :
+    githubWrites held earlyReview = (held, []) ∧ step held earlyReview = (held, []) ∧
+      Workflow.step held earlyReview = (held, []) := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.HeldReviewDropped.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

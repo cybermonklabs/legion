@@ -3,20 +3,10 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # The table of the approval's reset events (`resetBy`)
 
-INFRA-3570 spec v117, R13, with the owner's answer to D7 (INFRA-3570 ask cb294037; LEGION 2026-12-19 00:52:59Z): the
-approval of a task's own pull request is yes or no, and these events, and only these, set it to no when they happen:
-
-1. a new commit that is no merge of main: a change of the task's work, a rebase, a force-push with new commits, or a
-   commit of the reviewing agent (`new_work_resets`, with the testers' passes stale too);
-2. a dismissal (`dismissal_resets`);
-3. a request for changes (`request_for_changes_resets`).
-
-A change of the base branch resets nothing (`base_change_keeps`, `base_change_with_work_flag_keeps`), and a merge of
-main never resets, extra edits included (`merge_of_main_keeps`): the engine reads a merge commit with main among its
-parents as a merge of main (`PullRequestEvent.newWork` false), with no comparison. An approving review and a comment
-are no reset events (`approval_keeps`, `comment_keeps`), nor is an event that leaves the head where it was
-(`same_head_keeps`). Each case is `decide` on the copy's one definition of the list, `resetBy` (`Step.lean`), so D7's
-list changes only there and here.
+A new commit that is no merge of main resets approval and stales the reviewers' and testers' passes.
+Changes that keep the head, including a base change, and merges of main do not reset approval. A
+GitHub review, including a dismissal or request for changes, is not a workflow verdict and does not
+even reach the reset classifier. The reviewer's authorized completion can set or clear approval.
 
 The merger told to hold while the approval reads no hears why it last reset, in brackets, and no brackets where it
 never reset (`hold_words_never_reset`, `hold_words_reset`; `holdWhy`, `Step.lean`).
@@ -38,14 +28,26 @@ theorem new_work_resets :
       some ("a new commit that is no merge of main: a change of the task's work, a rebase or a force-push", true) := by
   decide
 
-/-- 2. A dismissal resets; no tester's pass goes stale. -/
-theorem dismissal_resets : resetBy (.review (review "dismissed")) = some ("a review was dismissed", false) := by
-  decide
+/-- An approved own pull request at its merge. -/
+def approvedAtMerge : State := atMerge (approval true)
 
-/-- 3. A request for changes resets; no tester's pass goes stale. -/
+/-- A GitHub dismissal is inert even when approval reads yes. -/
+theorem dismissal_resets :
+    step approvedAtMerge (reviewEvent (review "dismissed") MergeStateClean) = (approvedAtMerge, []) := by
+  decide +kernel
+
+/-- A GitHub request for changes is inert even when approval reads yes. -/
 theorem request_for_changes_resets :
-    resetBy (.review (review DecisionChangesRequested)) = some ("a request for changes", false) := by
-  decide
+    step approvedAtMerge (reviewEvent (review DecisionChangesRequested) MergeStateClean) = (approvedAtMerge, []) := by
+  decide +kernel
+
+/-- The reviewer's authorized changes verdict clears approval and returns the task. -/
+theorem completion_clears_approval :
+    let s := { at_ 2 1 MergeStateClean with pullRequest.approval := { yes := true, head := "h2" } }
+    let out := step s (NewReport 200 { completion VerdictFail with returnTo := 1 })
+    out.1.pullRequest.approval = default ∧ out.1.pullRequest.resetWhy = "the reviewer requested changes" ∧
+      (out.1.tasks.getD 0 default).«at» = 1 := by
+  decide +kernel
 
 /-- A merge of main moves the head and resets nothing, extra edits included. -/
 theorem merge_of_main_keeps : resetBy (.change (at_head "h2" "main") (at_head "h3" "main") false) = none := by
@@ -64,13 +66,15 @@ theorem base_change_with_work_flag_keeps :
 theorem same_head_keeps : resetBy (.change (at_head "h2" "main") (at_head "h2" "main") true) = none := by
   decide
 
-/-- An approving review is no reset event. -/
-theorem approval_keeps : resetBy (.review (review DecisionApproved)) = none := by
-  decide
+/-- A GitHub approval does not affect state or effects. -/
+theorem approval_keeps :
+    step approvedAtMerge (reviewEvent (review DecisionApproved) MergeStateClean) = (approvedAtMerge, []) := by
+  decide +kernel
 
-/-- A comment is no reset event. -/
-theorem comment_keeps : resetBy (.review (review "commented")) = none := by
-  decide
+/-- A GitHub comment does not affect state or effects. -/
+theorem comment_keeps :
+    step approvedAtMerge (reviewEvent (review "commented") MergeStateClean) = (approvedAtMerge, []) := by
+  decide +kernel
 
 /-- The merger at a merge whose approval never read yes and never reset (`resetWhy` empty: a push before a first
 approval) is told to hold with no empty brackets. -/
