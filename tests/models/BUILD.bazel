@@ -96,6 +96,12 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    ["agentsession/agentsession.qnt"],
+    visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
+)
+
 # The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],

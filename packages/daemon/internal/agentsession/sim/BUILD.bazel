@@ -1,0 +1,75 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sim",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sim",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# TestSimulation replays the agent-session model's runs with the declared Quint (bazel/tools/defs.bzl's
+# quint tool: with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME), and runs the
+# harness's own driver under faults on a Postgres server of the target's own. block-network: Quint
+# fetches an evaluator it cannot find, and that read must fail here rather than pass. The executor's
+# toolwrap is this test binary itself, which the linux-sandbox lets it start.
+go_test(
+    name = "sim_test",
+    srcs = [
+        "check_test.go",
+        "model_test.go",
+        "random_test.go",
+        "replay_test.go",
+        "sim_test.go",
+        "world_test.go",
+    ],
+    data = [
+        "//tests/models:agentsession/agentsession.qnt",  # keep
+    ],
+    deadline = 900,  # keep
+    embed = [":sim"],
+    services = ["postgres"],
+    tags = [
+        "block-network",  # keep
+        "x86_64",  # keep
+    ],
+    tools = ["quint"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/core/agentsession/leancopy",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/modelreplay",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# TestSimulation's controls (doc.go), each a go_control_test beside the package its patch mutates.
+# keep
+exports_files(
+    glob(["controls/*.patch"]) + ["controls/run.sh"],
+    visibility = [
+        "//packages/daemon/internal/agentsession:__subpackages__",
+        "//packages/daemon/internal/core/agentsession:__pkg__",
+    ],
+)
+
+# Every patch of controls/, for //scripts:simulation_control_patches, which holds each to one
+# go_control_test.
+filegroup(
+    name = "control_patches",
+    srcs = glob(["controls/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)

@@ -466,9 +466,9 @@ module agentsession {
   def newestWith(cmd: Cmd): int = if (cmd.epoch > ex.newest) cmd.epoch else ex.newest
 
   // Run, first step: a starting record, toolwrap with the tool held at its gate, then the fenced
-  // tool_started, refused when the lease moved or the call's turn has cancel_applied. If the write
-  // fails, the tool never runs and the record goes. A stale Run, and a Run of a call this executor
-  // already has a record of, are refused before any of it.
+  // tool_started, refused when the lease moved, the call's turn has cancel_applied, or the log
+  // already holds the call's tool_started or result. If the write fails, the tool never runs and
+  // the record goes. A stale Run, and a Run of a call with a record, are refused before any of it.
   action exRun(cmd: Cmd): bool = all {
     cmd.kind == "run",
     ex.inbox.contains(cmd),
@@ -480,7 +480,7 @@ module agentsession {
     } else if (ex.records.get(cmd.call) != "none") all {
       log' = log,
       ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
-    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call)))) all {
+    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
       log' = log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }),
       ex' = { ...ex,
         inbox: inbox,
@@ -1139,6 +1139,38 @@ module agentsession {
       .then(toolwrapGateClosed("c1"))
       .then(exCollect("c1"))
       .expect(not(startedIn("c1")) and notStartedReported and ghost.starts.length() == 0 and NotStartedOnlyWithoutStart)
+
+  // Found by PlanA13; the ci leg's random runs did not find it. d1's Run of c1 dies before its
+  // fenced write, and d2 takes the session with c1 not started and sends its own Run. toolwrap
+  // records c1 not_started, its result reaches the log and the record goes. d2's Run then reaches
+  // the executor: its fenced write is refused, because the log already holds c1's result, so the
+  // tool never runs. Without that refusal the tool starts after its not_started result.
+  run runAfterResultRefusedTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .expect(drivers.get("d2").phase == "active")
+      .then(sendRun("d2", "c1"))
+      .then(toolwrapGateClosed("c1"))
+      .then(exCollect("c1"))
+      .then(exForget("c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(all {
+        not(startedIn("c1")),
+        ex.busyCall == "",
+        ex.records.get("c1") == "none",
+        ghost.starts.length() == 0,
+        NoSecondStart,
+        NotStartedOnlyWithoutStart,
+        OneResultPerCall,
+      })
 
   // A compaction while c1 runs stops before the reply that made c1, not only before its
   // tool_planned: the log is input, turn_started, model_reply, tool_planned.

@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -38,8 +38,12 @@
+ 		}
+ 		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
+ 	case core.MarkMayHaveRun:
+-		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
+-			Result: event.TextResult(mayHaveRunText, true)})
++		plan := s.planned[e.Call]
++		plan.CallID += "-again"
++		if err := s.write(event.KindToolPlanned, plan); err != nil {
++			return err
++		}
++		return s.runTool(core.CallID(plan.CallID))
+ 	case core.Attach:
+ 		// The executor follows an attached call itself since it answered Reconcile, and appends its
+ 		// result to the log, where the driver reads it.
