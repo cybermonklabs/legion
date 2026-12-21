@@ -328,22 +328,6 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-// queueIssueHeldV2 is requireIssueV2 for a batch: it queues the read of whether issue key exists,
-// whose callback refuses a missing one with ISSUE_NOT_FOUND (issueNotFoundV2) before any later
-// result of its stage applies.
-func queueIssueHeldV2(b *pgx.Batch, key string) {
-	b.Queue(issueHeldV2Query, key).QueryRow(func(row pgx.Row) error {
-		var held bool
-		if err := row.Scan(&held); err != nil {
-			return fmt.Errorf("read whether the issue exists: %w", err)
-		}
-		if !held {
-			return issueNotFoundV2(key)
-		}
-		return nil
-	})
-}
-
 const commentHeldV2Query = `select exists (select 1 from comments where id = $1)`
 
 // requireCommentV2 answers whether the comment id names exists, and where it does not writes 404

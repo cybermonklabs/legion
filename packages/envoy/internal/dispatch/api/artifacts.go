@@ -3259,9 +3259,7 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 // nor does a read that answers one version or the live text (loadArtifactRowForRequest), and a
 // /api/v2 row reads the artifact's head in place of its versions (loadArtifactHeads).
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
-// saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
-// there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
-// ctx marks as one its request's caller does not read (hidesDocument).
+// saw it (resolveIDPrefixes). It holds the id and hidden-document rules (seenArtifactID).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }

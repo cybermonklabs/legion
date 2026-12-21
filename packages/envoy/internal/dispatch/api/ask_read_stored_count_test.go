@@ -72,8 +72,8 @@ func relationRows(node map[string]any, into map[string]float64) {
 // row of the tables the count is computed from: under EXPLAIN ANALYZE of the count statement the
 // read sent, with the read's own arguments, every row read is a row of the kept count's tables or
 // of the catalogs its storage identity hashes. The statement's pending-row expansion still probes
-// the counted tables, for keys no pending row names, and reads nothing there. A build that
-// computes the count on each read reads the citing rows there.
+// the counted tables, for keys no pending row names, and reads nothing there. A read that sends
+// another count statement fails at the capture, which takes the kept count's text alone.
 func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *testing.T) {
 	t.Parallel()
 	capture := &askCountCapture{}
@@ -92,9 +92,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 			t.Fatalf("post a citing comment: status=%d body=%s", posted.Code, posted.Body.String())
 		}
 	}
-	if askCountFill != nil {
-		askCountFill(t, database)
-	}
+	askCountFill(t, database)
 
 	var probe pgx.Batch
 	if err := refs.QueueAskBacklinkCounts(t.Context(), &probe, model.Actor{Kind: "user", ID: "alice"}, []string{ask}, nil); err != nil {

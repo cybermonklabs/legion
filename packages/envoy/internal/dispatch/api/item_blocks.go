@@ -48,12 +48,11 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 }
 
 // itemBlocks is comment or message id's blocks as the blocks routes answer them, read through q.
-// A comment's thread read queues the same reads across its two stages, in one read-only
-// transaction (queueCommentBlocks, queueEmbedding), so that its body and its blocks are of one
-// snapshot. A read never indexes: an item owed an index, or whose index was made from another body
-// than the one it stores, answers Indexed false and no blocks, and the dashboard's editor then
-// edits without carrying block ids. Each block's text, From and To are its place in the stored
-// body (indexedBlocks).
+// A comment's thread read queues the same reads (queueCommentBlocks, queueEmbedding), so that its
+// body and its blocks are of one snapshot. A read never indexes: an item owed an index, or whose
+// index was made from another body than the one it stores, answers Indexed false and no blocks,
+// and the dashboard's editor then edits without carrying block ids. Each block's text, From and To
+// are its place in the stored body (indexedBlocks).
 func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
 	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
