@@ -17,6 +17,7 @@ import (
 var recordWriters = map[string]string{
 	"Put":                "registration",
 	"PutWithin":          "registration",
+	"PutSettingTold":     "registration",
 	"PutAt":              "unchanged registration",
 	"PutClearingGap":     "role claim",
 	"RenewWithin":        "edge renewal",

@@ -1593,9 +1593,12 @@ func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string,
 
 // StreamPresence is what a reader of which stored messages the stream still holds reads of it
 // (SessionConsumers.StreamPresence): its identity, the first sequence it still holds, and how many
-// messages between that and its last sequence it no longer holds (num_deleted). The stream
-// discards new messages when full and its age limit removes the oldest first, so only a DeleteMsg
-// of a message inside it makes NumDeleted above 0.
+// messages between that and its last sequence it no longer holds (num_deleted). Under limits
+// retention the stream discards new messages when full and its age limit removes the oldest first,
+// so only a DeleteMsg of a message inside it makes NumDeleted above 0. Under interest retention
+// (ENVOY_NOTIFICATIONS_RETENTION=interest) a CI copy also leaves from inside the stream, once every
+// consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
+// The server counts every hole inside the stream in NumDeleted, whatever made it.
 type StreamPresence struct {
 	StreamID   string
 	FirstSeq   uint64

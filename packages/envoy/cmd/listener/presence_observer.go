@@ -3,11 +3,11 @@
 // for, and counts each once as expired under stream_removed. It judges a message by its stored
 // sequence, not only by the stream's first sequence, so a copy a DeleteMsg removed from inside the
 // stream counts too. It changes no acknowledgement: it reads the stream and the relays' identity
-// records (delivery_identity.go), and lets go of the identities it proves removed. Each read it
-// makes also gives the listener the stream's identity and first sequence it holds
-// (heldStreamFront), held as soon as the read answers, which decides an unchanged heartbeat's
-// delivery.gap for a resume point whose next sequence is below that first sequence
-// (sessionDelivery.heldResumeGap).
+// records (delivery_identity.go), and lets go of the identities it proves removed. Its read of the
+// stream's state, the first read of each cycle, also gives the listener the stream's identity and
+// first sequence it holds (heldStreamFront), held as soon as that read answers, which decides an
+// unchanged heartbeat's delivery.gap for a resume point whose next sequence is below that first
+// sequence (sessionDelivery.heldResumeGap).
 
 package main
 
@@ -100,7 +100,8 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 	return ended
 }
 
-// cycle is one presence cycle. It reads the stream's state once, then:
+// cycle is one presence cycle. It reads the stream's state once and holds the identity and first
+// sequence that read gives as the listener's (sessionRelays.holdStreamFront), then:
 //
 //  1. An owed message below the first sequence was removed: it counts one stream_removed, with no
 //     message read.

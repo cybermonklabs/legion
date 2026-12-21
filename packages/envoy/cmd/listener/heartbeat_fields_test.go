@@ -568,7 +568,13 @@ func TestAnUnchangedHeartbeatWhoseWriteLostToTheTellerOfItsGapCountsNone(t *test
 // stream's own, as a held read can be once the stream is restored under the same identity, and
 // whose fence then fails, so the full path answers in the same request from its own read of the
 // stream, which holds the point: the unchanged pass's gap is withdrawn, the answer carries no gap,
-// and the heartbeat counts no gap notice and leaves no mark for the session's next frame.
+// and the heartbeat counts no gap notice and leaves no mark for the session's next frame. No answer
+// told the point the unchanged write recorded, so the full path's write sets the entry's told point
+// back to the one before that write, none here (registrationGap.toldToRestore). Once the stream's
+// first sequence then passes the point plus 1 and a presence read shows it, the heartbeat after
+// that, with the same point, is answered gap true and counts one gap notice. Control: a full path
+// whose write keeps the point the unchanged write recorded leaves the entry recording it, and the
+// later heartbeat is answered no gap and counts none.
 func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -645,5 +651,25 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone
 	c.a.relays.gaps.mu.Unlock()
 	if mark != gapNone {
 		t.Errorf("after %s the gap mark of %s is %d, want none (%d): an answer with no gap leaves no mark", what, s.id, mark, gapNone)
+	}
+	if told := c.a.entry(t, s.id).ToldResumeGap; told != nil {
+		t.Errorf("after %s the entry of %s records the told point %+v, want none: no answer told the point the unchanged write recorded, so the full path's write sets back the none it replaced", what, s.id, told)
+	}
+
+	kept := c.a.store(t, other)
+	if err := c.a.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: kept}); err != nil {
+		t.Fatalf("purge the stream below %d: %v", kept, err)
+	}
+	if held := readPresenceOnce(t, c.a); held.streamID != stream || held.firstSeq != kept || kept <= resume+1 {
+		t.Fatalf("the plant did not take: after the purge a presence cycle left the listener holding %+v, want stream %s at first sequence %d, above %d", held, stream, kept, resume+1)
+	}
+	before = gaps()
+	what = "the heartbeat with the same point after the stream's first sequence passed it"
+	answer = c.register(t, s, what, wantUnchangedPath)
+	if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+		t.Errorf("%s was answered %s, want gap true: the held first sequence %d passed the point %d, whose gap no answer told", what, answer.raw, kept, resume)
+	}
+	if got := gaps() - before; got != 1 {
+		t.Errorf("%s counted %g gap notices, want 1", what, got)
 	}
 }

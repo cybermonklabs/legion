@@ -717,11 +717,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 
 		// A listener whose only credential is the broker token reaches here with a request that
 		// presents none, so it records the refusal as a trusted proxy's is recorded: a caller left
-		// without a broker token shows in the count and the log, not only in its own errors.
+		// without a broker token shows in the count and the log, not only in its own errors. Its
+		// cause, broker_token_required, tells it from the wrong bearer a bearer listener refuses.
 		if auth.brokerRequired {
 			path := routeOf(r)
 			auth.directRefusals.Inc([2]string{"path", path})
 			warnings.refused(auth.logger, path, r)
+			auth.refusals.writeError(w, r, refusedBrokerTokenRequired, http.StatusUnauthorized, "unauthorized")
+			return
 		}
 		auth.refusals.writeError(w, r, refusedUnauthorized, http.StatusUnauthorized, "unauthorized")
 	})

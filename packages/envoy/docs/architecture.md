@@ -734,7 +734,9 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
 1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read.
 
 2. With `num_deleted` at 0, every owed message at or above the first sequence is present, and the cycle reads nothing more.
-   The stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` makes a hole.
+   Under limits retention the stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` makes a hole.
+   Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
+   The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
 3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
@@ -746,7 +748,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
 5. A new stream identity retires every record of the old stream, with no expiry.
 
 The observer changes no acknowledgement, and with no hole in the stream it costs one stream info read a minute.
-Each successful read also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
+Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
 A message the stream removed before any relay framed it has no record of whom it was for: it counts no expiry and no lost message, and a gap notice may tell it.
 
 ### Gap notices
@@ -773,9 +775,11 @@ A heartbeat that the listener answers on its unchanged path reads no stream (`re
 Each listener holds the stream's identity and first sequence from the presence observer's read of the stream's state every 60 seconds ("The presence observer", `sessionDelivery.heldStream`), a read it makes apart from registrations and never on the unchanged path.
 The unchanged path compares the resume point plus 1 with that held first sequence and tells the gap once for each resume point, as the full path does, recording the told point in its one write of the session's entry (`heldResumeGap`).
 So when the stream's first sequence rises above a resume point plus 1, the point is told at the first heartbeat after the listener's next successful read: at most 150 seconds after the rise, while the reads succeed and the heartbeats come on time.
+When the known-session fence fails after an unchanged write that recorded a told point, the full path answers the registration in that write's place and judges the point from its own read; where its answer tells no gap from that point and the entry still records it, the full path's write sets the entry's told point back to the one the unchanged write replaced, none included, so a later registration with that point is compared again.
 A resume point that names another stream than the kept answer's takes the full path, which tells the gap; a point past the stream's end is answered no gap on the unchanged path, and the session's next full registration tells it.
 A client shows its host a new notice for each answer that carries a gap, and a session owed nothing the stream still holds keeps its resume point until a frame arrives, so an answer at each registration would repeat the notice at each heartbeat.
-A registration that recorded a told resume point and then answers anything but 200 writes one WARN naming the session and that resume point, so the lost notice is not silent; the frame's floor comparison can still tell the gap.
+A registration that answers anything but 200 while the entry still records the told resume point its own write recorded writes one WARN naming the session and that resume point, so the lost notice is not silent; after a set-back it writes none.
+The frame's floor comparison can still tell the gap.
 
 A registration can run several passes, the unchanged path's and then each of the full path's, and each may compute a gap; the answer's gap counts once, where its 200 is written (`answerRegistration`, or the unchanged path's own 200 in `subscribeHandler`).
 The client reads an answer's gap and the next frame's gap as one notice when the answer arrives first: `answered` sets `gapTold` (`packages/envoy-client/src/consumer-delivery.ts`), and the next frame clears it.
@@ -888,7 +892,9 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `identity_token_refused` (`refuseIdentityToken`): an identity token the verifier did not admit, answered 401.
 
-- `unauthorized` (`apiAuth`): no credential the listener admits, a wrong bearer among them, answered 401.
+- `broker_token_required` (`apiAuth`): a listener whose only credential is a broker token it requires, one bound off loopback without `ENVOY_API_ALLOW_UNAUTHENTICATED=1` (`listenerRequiresBrokerToken`), gets a request from a peer outside `ENVOY_TRUSTED_PROXY_RANGES` that presents no broker token, whatever its `Authorization` header holds, answered 401.
+
+- `unauthorized` (`apiAuth`): a listener that takes a shared bearer or an identity token gets no credential it admits, a wrong bearer among them, answered 401.
 
 - `method` (`subscribeHandler`): a method other than `POST`, answered 405.
 

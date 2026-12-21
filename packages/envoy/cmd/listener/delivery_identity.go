@@ -48,7 +48,12 @@ const relayForgottenTokensKept = 4
 // other subjects' adds a range at each completion, and a relay start or a full registration prunes
 // those too. The bound keeps such a record a few KiB, and the prune drops every range at or below
 // the consumer's ack floor, so a session that completes in order passes the bound again only after
-// about as many completions more.
+// about as many completions more. It does not hold for a session that leaves an early frame
+// unanswered and completes later ones: the unanswered message pins the ack floor below it, and the
+// prune keeps every range above the ack floor, since the consumer can still deliver those messages
+// again, so the session's ranges pass the bound until it completes that message, or until the
+// stream's age limit removes the message and the server moves the floor past it, which the limit
+// does under interest retention as under limits retention. The relay's end drops them all.
 const relayDoneRangesBound = 256
 
 // relayFloorReadInterval is the least time, on the relays' clock, from one start of a relay's read

@@ -46,6 +46,7 @@ const (
 	refusedEdgeCredential            registrationRefusal = "edge_credential_refused"
 	refusedIdentityIssuerUnavailable registrationRefusal = "identity_issuer_unavailable"
 	refusedIdentityToken             registrationRefusal = "identity_token_refused"
+	refusedBrokerTokenRequired       registrationRefusal = "broker_token_required"
 	refusedUnauthorized              registrationRefusal = "unauthorized"
 	refusedMethod                    registrationRefusal = "method"
 	refusedBodyTooLarge              registrationRefusal = "body_too_large"
@@ -109,6 +110,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedEdgeCredential,
 	refusedIdentityIssuerUnavailable,
 	refusedIdentityToken,
+	refusedBrokerTokenRequired,
 	refusedUnauthorized,
 	refusedMethod,
 	refusedBodyTooLarge,

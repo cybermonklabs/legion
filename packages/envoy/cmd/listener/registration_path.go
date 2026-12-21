@@ -49,7 +49,10 @@ func (m *sessionDelivery) bindingHeld() bool {
 // A resume point whose gap the listener's held first sequence shows (heldResumeGap) is told here,
 // once: the answer carries gap true, notice marks it before the write, as a full registration's
 // pass marks its own (registrationGap.found), and the one write records the point as told. A write
-// another one won leaves the mark to the full path that answers in this one's place.
+// another one won leaves the mark to the full path that answers in this one's place. A full path
+// that answers in place of a write that landed, and tells no gap from the point, sets the entry's
+// told point back to the one this write replaced where the entry still records the point
+// (registrationGap.recordedOver, toldToRestore).
 func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
@@ -113,10 +116,11 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		registered.delivery.answer = &answer
 		notice.found()
 	}
-	// Rebuild the known fields from the body and carry only the retained entry's gap mark, told
-	// point and unknown keys, without merging onto the cache or reading the bucket. The heartbeat is an admitted
-	// registration, so it writes a new admission token as the full path does: the absence census
-	// reads a session whose token stops changing as absent.
+	// Rebuild the known fields from the body and carry only the retained entry's gap mark and
+	// unknown keys and the told point read from the cache above, with no merge in the write and no
+	// read of the bucket. The heartbeat is an admitted registration, so it writes a new admission
+	// token as the full path does: the absence census reads a session whose token stops changing as
+	// absent.
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, retained)
 	entry.AdmissionToken = id.New()
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
@@ -129,7 +133,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		notice.withdrawn()
 		return registeredSession{}, nil, nil
 	}
-	notice.recorded(registered.delivery.toldResume, written)
+	notice.recordedOver(registered.delivery.toldResume, retained.ToldResumeGap, written)
 	// The renewal stamps the claims at the time this write stamped, not the kept registration's.
 	registered.registeredAt = registeredAt
 	m.registrations.written(body.SessionID, generation, written)

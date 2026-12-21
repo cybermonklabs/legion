@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -74,6 +76,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
 			refusedUnauthorized, refusedIdentityIssuerUnavailable, refusedIdentityToken,
 		}, run: identityRefusals},
+		{name: "a listener whose only credential is a broker token it requires", causes: []registrationRefusal{refusedBrokerTokenRequired}, run: brokerRequiredRefusals},
 		{name: "a listener whose grant manages no session consumer", causes: []registrationRefusal{refusedNoGrant}, run: grantRefusals},
 		{name: "a listener on a server with a small max payload", causes: []registrationRefusal{refusedTooLarge}, run: payloadRefusals},
 		{name: "the listener's handler chain", chain: true, causes: []registrationRefusal{
@@ -711,6 +714,62 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 			return "status " + strconv.Itoa(status), status == http.StatusUnauthorized
 		})
 		return made
+	})
+}
+
+// brokerRequiredRefusals is the row of a listener whose only credential is the stub broker's
+// tokens, on a socket on every interface that it inherits, without ENVOY_API_ALLOW_UNAUTHENTICATED,
+// so it requires a broker token (listenerRequiresBrokerToken). Its registrations come from
+// loopback, a peer no trusted proxy range names, one with no credential and one on a bearer it does
+// not take: each counts under broker_token_required, and unauthorized, the cause of a bearer
+// listener's refusal, does not move.
+func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
+	uri := testnats.URL(t)
+	listenertest.Provision(t, uri, nil)
+	wildcard, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("listen on every interface: %v", err)
+	}
+	port := wildcard.Addr().(*net.TCPAddr).Port
+	socket, err := wildcard.(*net.TCPListener).File()
+	_ = wildcard.Close() // The descriptor being passed now holds the socket.
+	if err != nil {
+		t.Fatalf("take the listening socket's descriptor: %v", err)
+	}
+	account := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const machineID = "refusals-broker-required"
+	cmd := exec.Command(binary)
+	cmd.Env = []string{
+		"ENVOY_MACHINE_ID=" + machineID,
+		"NATS_URLS=" + uri,
+		"ENVOY_LISTEN_FD=3",
+		EnvBrokerURL + "=" + ciphertokentest.NewStubBroker(t).Server.URL,
+		EnvBrokerAccountTokenFile + "=" + account,
+		EnvPublicURL + "=" + listenerBrokerOrigin,
+	}
+	cmd.ExtraFiles = []*os.File{socket}
+	listener := cmdtest.Start(t, "the listener "+machineID, cmd)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's log:\n%s", listener.Output.String())
+		}
+	})
+	testwait.Until(t, "the listener's /readyz to answer 200", func() (string, bool) {
+		status, body := callListener(t, port, http.MethodGet, "/readyz", "")
+		return fmt.Sprintf("%d %s", status, strings.TrimSpace(body)), status == http.StatusOK
+	})
+	origin := listenerOrigin(port)
+	rows.on(t, processMetrics(port))
+	rows.row(t, refusedBrokerTokenRequired, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID = "ses_refused_no_broker_token"
+		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"))
+		requireAnswer(t, "a registration with no credential", status, body, http.StatusUnauthorized, "unauthorized")
+		status, body = postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), bearer(listenerTestToken))
+		requireAnswer(t, "a registration on a bearer the listener does not take", status, body, http.StatusUnauthorized, "unauthorized")
+		return map[registrationRefusal]int{refusedBrokerTokenRequired: 2}
 	})
 }
 

@@ -201,10 +201,11 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 
 // registrationGap is one registration's part in its session's gap mark (gapNotices): whether a
 // pass of it computed an answer gap, which set the mark, the resume point its entry write
-// recorded as told (session.SessionEntry.ToldResumeGap), and the revision of the entry it wrote,
-// which an answered mark stands on. subscribeHandler makes one for each registration and settles
-// it once: answerRegistration where it writes the full path's 200, subscribeHandler itself where
-// it writes the unchanged path's 200, and the handler's deferred settle on every other answer.
+// recorded as told (session.SessionEntry.ToldResumeGap), the told point the unchanged path's write
+// replaced, and the revision of the entry it wrote, which an answered mark stands on.
+// subscribeHandler makes one for each registration and settles it once: answerRegistration where
+// it writes the full path's 200, subscribeHandler itself where it writes the unchanged path's 200,
+// and the handler's deferred settle on every other answer.
 type registrationGap struct {
 	notices   *gapNotices
 	sessionID string
@@ -212,8 +213,11 @@ type registrationGap struct {
 	// carried is a mark an earlier pass of the registration set and withdrew (withdrawn), which
 	// stands for the registration's answer to settle: a later pass that computes a gap marks it
 	// again, and an answer with no gap clears it, counting a frame's notice it holds.
-	carried  bool
-	told     *session.ToldResumePoint
+	carried bool
+	told    *session.ToldResumePoint
+	// replaced is the told point the session's entry held before the unchanged path's write
+	// recorded told over it (recordedOver), nil for none.
+	replaced *session.ToldResumePoint
 	revision uint64
 	settled  bool
 }
@@ -238,16 +242,41 @@ func (g *registrationGap) found() {
 }
 
 // recorded is the registration's entry write, which has taken effect at revision and recorded told
-// as the resume point whose gap its answer tells. The revision is the successful PutWithin's own,
-// not a later cache read that another write could have changed.
+// as the resume point whose gap its answer tells, nil for none. The revision is the successful
+// write's own, not a later cache read that another write could have changed. A full path's write
+// that tells no point leaves none of this registration's on the entry: it sets back a point the
+// unchanged path's write recorded where the entry still records it, and otherwise keeps another
+// write's (toldToRestore).
 func (g *registrationGap) recorded(told *session.ToldResumePoint, revision uint64) {
 	if g == nil {
 		return
 	}
-	if told != nil {
-		g.told = told
+	g.told, g.revision = told, revision
+}
+
+// recordedOver is recorded for the unchanged path's write, with replaced, the told point the
+// session's entry held before that write, which the write replaced where it recorded told.
+func (g *registrationGap) recordedOver(told, replaced *session.ToldResumePoint, revision uint64) {
+	if g == nil {
+		return
 	}
-	g.revision = revision
+	g.recorded(told, revision)
+	g.replaced = replaced
+}
+
+// toldToRestore is the told point a full path's entry write sets the session's entry back to, the
+// point the unchanged path's write of this registration recorded, and whether it sets one, for a
+// pass whose answer tells toldResume. It does where that write recorded a point as told
+// (recordedOver) and the full path, answering in its place, tells no resume point's gap: no answer
+// tells the recorded point, so where the entry still records that point the write puts back the
+// point the entry held before that write, none included (session.SessionRegistry.PutSettingTold),
+// and a later registration with the recorded point is compared again rather than read as told. It
+// is read before the full path's own write records.
+func (g *registrationGap) toldToRestore(toldResume *session.ToldResumePoint) (restore, recorded *session.ToldResumePoint, ok bool) {
+	if g == nil || g.told == nil || toldResume != nil {
+		return nil, nil, false
+	}
+	return g.replaced, g.told, true
 }
 
 // withdrawn is a pass whose answer gap its registration will not answer: the unchanged path's,

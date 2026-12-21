@@ -4084,7 +4084,10 @@ func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (
 // point whose gap the session was told is read from this listener's copy of the session's entry,
 // with no bucket call, and the entry this pass writes records the point its answer tells
 // (sessionDeliveryOutcome.toldResume), or keeps the one of the entry it replaces
-// (session.SessionRegistry.PutWithin).
+// (session.SessionRegistry.PutWithin). Where this registration's unchanged write recorded a point
+// as told and this pass's answer tells no resume point's gap, it instead sets the entry back to the
+// point that write replaced, none included, where the entry still records the recorded point
+// (registrationGap.toldToRestore, session.SessionRegistry.PutSettingTold).
 //
 // A relayed pass whose previous entry, read from this listener's copy before the entry write,
 // names consumer delivery on another machine id sets the session's machine mark through move
@@ -4170,7 +4173,15 @@ func (d *listenerDeps) registerPass(
 	// registration time the write stamped is kept for the renewal (registeredSession.registeredAt).
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, session.SessionEntry{})
 	entry.AdmissionToken = id.New()
-	written, registeredAt, err := d.sessions.PutWithin(locked, body.SessionID, entry, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
+	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
+	var written uint64
+	var registeredAt int64
+	if restore, recorded, ok := notice.toldToRestore(outcome.toldResume); ok {
+		entry.ToldResumeGap = restore
+		written, registeredAt, err = d.sessions.PutSettingTold(locked, body.SessionID, entry, recorded, sent)
+	} else {
+		written, registeredAt, err = d.sessions.PutWithin(locked, body.SessionID, entry, sent)
+	}
 	if err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass

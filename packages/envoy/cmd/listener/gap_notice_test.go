@@ -1002,3 +1002,47 @@ func TestAGapAnUnchangedPassWithdrewCountsOnceWhateverTheFullPathAnswers(t *test
 		})
 	}
 }
+
+// A full path's entry write sets back only a point the unchanged path's write of its registration
+// recorded and the full path's answer does not tell (registrationGap.toldToRestore): after that
+// write recorded P over Q (recordedOver), a full path that tells no resume point's gap sets the
+// entry back to Q where it still records P, and one over a write that replaced no point sets it
+// back to none. A full path that tells P itself sets nothing back, and neither does one after an
+// unchanged write that recorded no point. No row reads the bus.
+func TestAFullPathSetsBackOnlyAToldPointItsUnchangedWriteRecordedAndItDidNotTell(t *testing.T) {
+	t.Parallel()
+	p := session.ToldResumePoint{StreamID: "stream-a", Seq: 41}
+	q := session.ToldResumePoint{StreamID: "stream-a", Seq: 17}
+	for _, row := range []struct {
+		name           string
+		told, replaced *session.ToldResumePoint
+		fullTells      *session.ToldResumePoint
+		wantRestore    *session.ToldResumePoint
+		wantRecorded   *session.ToldResumePoint
+		wantOK         bool
+	}{
+		{name: "the unchanged write recorded P over Q, and the full path tells none", told: &p, replaced: &q, wantRestore: &q, wantRecorded: &p, wantOK: true},
+		{name: "the unchanged write recorded P over none, and the full path tells none", told: &p, wantRecorded: &p, wantOK: true},
+		{name: "the unchanged write recorded P over Q, and the full path tells P", told: &p, replaced: &q, fullTells: &p},
+		{name: "the unchanged write recorded no point over Q, and the full path tells none", replaced: &q},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := &registrationGap{sessionID: "ses_told_restore"}
+			g.recordedOver(row.told, row.replaced, 7)
+			restore, recorded, ok := g.toldToRestore(row.fullTells)
+			if ok != row.wantOK || !sameToldPoint(restore, row.wantRestore) || !sameToldPoint(recorded, row.wantRecorded) {
+				t.Errorf("toldToRestore(%+v) = %+v, %+v, %t; want %+v, %+v, %t", row.fullTells, restore, recorded, ok, row.wantRestore, row.wantRecorded, row.wantOK)
+			}
+		})
+	}
+}
+
+// sameToldPoint reports whether two told resume points name the same stream and sequence, none
+// being the same as none.
+func sameToldPoint(a, b *session.ToldResumePoint) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
