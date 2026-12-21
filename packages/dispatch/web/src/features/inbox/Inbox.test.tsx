@@ -10411,6 +10411,40 @@ test("j and k move the selection down and up the list, the address following eac
   }
 });
 
+test("a burst of row keys opens only the Inbox row it lands on", async () => {
+  const narrow = widenToReadingPane();
+  const rows = ["a", "b", "c", "d"].map((id, index) =>
+    inboxIssue(`ask-${id}`, `ACME-${index + 1}`, `Question ${id}?`)
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const commits = recordCommits<null>(() => selectedIds().join());
+  const { unmount } = renderInbox("/?item=ask-a", { commits });
+  try {
+    await screen.findByTestId("ask-ask-a");
+    expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c", "ask-d"]);
+    const fromFirstKey = commits.markAt(window, "keydown");
+    act(() => {
+      for (const key of ["j", "j", "j", "k"]) {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
+      }
+    });
+    await afterFrameAndTasks();
+    expect(selectedIds()).toEqual(["ask-c"]);
+    expect(address()).toBe("/?item=ask-c");
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-c")).toBeTruthy();
+    expect(document.body).toHaveFocus();
+    expect(new Set(fromFirstKey().map(({ drawn }) => drawn))).toEqual(new Set(["ask-c"]));
+  } finally {
+    unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("a click on a row selects it", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();

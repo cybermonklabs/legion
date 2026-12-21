@@ -190,7 +190,7 @@ export interface PaneSelection {
   /** Returns the destination's `rowId` in display order: `1` moves down and `-1` moves up.
    *  If the selected row is gone, step from its last place. If that place is unknown, choose
    *  the first row when moving down or the last when moving up. No destination returns undefined. */
-  neighbour: (delta: 1 | -1) => string | undefined;
+  neighbour: (delta: 1 | -1, from?: string) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
   /**
@@ -380,9 +380,9 @@ export function usePaneSelection({
     }
   };
 
-  const neighbour = (delta: 1 | -1): string | undefined => {
+  const neighbour = (delta: 1 | -1, from = selectedId): string | undefined => {
     const visible = presented.current;
-    const at = visible.findIndex((placed) => rowId(placed.row) === selectedId);
+    const at = visible.findIndex((placed) => rowId(placed.row) === from);
     if (at !== -1) {
       const next = visible[at + delta];
       return next === undefined ? undefined : rowId(next.row);

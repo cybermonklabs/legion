@@ -2,6 +2,7 @@ import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -16,6 +17,7 @@ import {
 import { flushSync } from "react-dom";
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
+import { afterComponents } from "../../components/after-components";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
@@ -36,6 +38,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { READER_ACTS } from "../../components/reader-acts";
 import { SearchBox } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import {
@@ -628,6 +631,7 @@ function RowWriteNote({
  *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
  *  follow the issue or document. */
 function AskShortRow({
+  age,
   ask,
   group: groupKey,
   marked,
@@ -642,6 +646,7 @@ function AskShortRow({
   viewer,
 }: InboxRowProps &
   ShortRowProps & {
+    age: string | undefined;
     ask: InboxRow;
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
@@ -687,7 +692,7 @@ function AskShortRow({
   );
   return (
     <ShortRowFrame
-      age={formatAskAge(rowLastActivityAt(row))}
+      age={age}
       check={
         <>
           {reads}
@@ -957,6 +962,54 @@ function AnsweredShortRow({
     </ShortRowFrame>
   );
 }
+
+const InboxShortRow = memo(function InboxShortRow({
+  age,
+  ordinalIndex,
+  ordinalTotal,
+  row,
+  titleOpensRow,
+  viewer,
+  ...props
+}: Omit<InboxRowProps, "ordinal"> &
+  ShortRowProps & {
+    age: string | undefined;
+    ordinalIndex: number | undefined;
+    ordinalTotal: number | undefined;
+    titleOpensRow: boolean;
+    viewer: string;
+  }): ReactNode {
+  if (row.kind === "ask") {
+    const ordinal =
+      ordinalIndex === undefined || ordinalTotal === undefined
+        ? undefined
+        : { index: ordinalIndex, total: ordinalTotal };
+    return (
+      <InAskRowContext value>
+        <AskShortRow
+          {...props}
+          age={age}
+          ask={row.ask}
+          ordinal={ordinal}
+          row={row}
+          viewer={viewer}
+        />
+      </InAskRowContext>
+    );
+  }
+  if (row.kind === "answered") {
+    return <AnsweredShortRow {...props} answered={row.answered} ordinal={undefined} row={row} />;
+  }
+  return (
+    <ThreadShortRow
+      {...props}
+      ordinal={undefined}
+      row={row}
+      thread={row.thread}
+      titleOpensRow={titleOpensRow}
+    />
+  );
+});
 
 /**
  * The drawer's row: the question's whole card, under a head of two lines, each a named group:
@@ -1854,7 +1907,7 @@ function InboxBody({
   const viewport = useRef<ViewportAnchor>(null);
   const anchor = viewport.current?.interacted() ?? null;
   const [, setReleased] = useState(0);
-  const release = () => setReleased((count) => count + 1);
+  const release = useCallback(() => setReleased((count) => count + 1), []);
   /** What the reading column's head tells this list of the reader's review (`reviewedHere`): the
    *  same object on every render, since the review's write calls it after the head has gone. A
    *  failure renders the list again, so a row the review alone kept is let go. */
@@ -1900,18 +1953,25 @@ function InboxBody({
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
   const asksOnly = agent !== undefined || filter.section === "needs-you";
-  const fromAgent =
-    agent === undefined
-      ? (adoptedInbox ?? [])
-      : (adoptedInbox ?? []).filter(
-          (ask) => ask.author.kind === "session" && ask.author.id === agent
-        );
-  const askRows: InboxListRow[] = done
-    ? []
-    : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
-        ask,
-        kind: "ask",
-      }));
+  const fromAgent = useMemo(
+    () =>
+      agent === undefined
+        ? (adoptedInbox ?? [])
+        : (adoptedInbox ?? []).filter(
+            (ask) => ask.author.kind === "session" && ask.author.id === agent
+          ),
+    [adoptedInbox, agent]
+  );
+  const askRows = useMemo(
+    (): InboxListRow[] =>
+      done
+        ? []
+        : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
+            ask,
+            kind: "ask",
+          })),
+    [done, filter.section, fromAgent]
+  );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
@@ -2245,6 +2305,16 @@ function InboxBody({
     startOpenTiming(id, event);
     landOnRow(id, target);
   };
+  const rowActions = useRef({ mark: markRow, open: openRow });
+  useLayoutEffect(() => {
+    rowActions.current = { mark: markRow, open: openRow };
+  });
+  const markShortRow = useCallback((id: string, range: boolean) => {
+    rowActions.current.mark(id, range);
+  }, []);
+  const openShortRow = useCallback((id: string, event?: Event) => {
+    rowActions.current.open(id, event);
+  }, []);
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
    *  reading view: what Enter, `1`-`9`, `y` and `h` do there. */
   const openFocused = (target?: ReadingViewTarget, event?: Event) => {
@@ -2629,17 +2699,11 @@ function InboxBody({
    *
    *  A step taken with the focus in the column is the reader's own act there, so it arms the
    *  column's hand-off as a press in the column does (`armPaneKey`). */
-  const move = (delta: 1 | -1, event: Event, onFocus?: (id: string) => void) => {
+  const finishMove = (next: string, event: Event, onFocus?: (id: string) => void) => {
     const inPane = focusInPane();
     const inColumn = mode === "columns" && inPane;
     if (inPane) armPaneKey();
     else paneFocus.current = null;
-    if (!keysOnShownRow) {
-      step(delta, onFocus);
-      return;
-    }
-    const next = paneSelection.neighbour(delta);
-    if (next === undefined) return;
     const from = mode === "columns" ? paneSelection.selectedRow() : null;
     const handle = dismissedWindow.current;
     const index = handle === null ? -1 : dismissedRowIndex(next);
@@ -2667,6 +2731,86 @@ function InboxBody({
     readerStep.current = { from: paneSelection.id, to: next };
     paneSelection.select(next);
     onFocus?.(next);
+  };
+  const move = (delta: 1 | -1, event: Event, onFocus?: (id: string) => void) => {
+    if (!keysOnShownRow) {
+      step(delta, onFocus);
+      return;
+    }
+    const next = paneSelection.neighbour(delta);
+    if (next !== undefined) finishMove(next, event, onFocus);
+  };
+
+  // Keep one destination until the browser has had a paint. Repeats walk from that destination
+  // without opening its pane, scrolling it into view, or writing its address.
+  const pendingStep = useRef<{
+    destination: string;
+    from: string | undefined;
+    event: KeyboardEvent;
+    cancel: () => void;
+  } | null>(null);
+  const landStep = useRef<(pending: NonNullable<typeof pendingStep.current>) => void>(() => {});
+  useLayoutEffect(() => {
+    landStep.current = ({ destination, from, event }) => {
+      if (
+        mode === "columns" &&
+        from === paneSelection.id &&
+        destination !== from &&
+        listedRow(destination) !== null
+      ) {
+        finishMove(destination, event);
+      }
+    };
+  });
+  const commitStep = useCallback(() => {
+    const pending = pendingStep.current;
+    if (pending === null) return;
+    pendingStep.current = null;
+    pending.cancel();
+    // A repeat may arrive as soon as this task ends. Its starting row must already be selected.
+    flushSync(() => landStep.current(pending));
+  }, []);
+  useLayoutEffect(() => {
+    const beforeOtherInput = (event: Event) => {
+      if (
+        event instanceof KeyboardEvent &&
+        (event.key === "j" || event.key === "k") &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        !event.isComposing
+      )
+        return;
+      // A different action, such as Mark or Dismiss, must act on the new row, not the old pane.
+      commitStep();
+    };
+    for (const type of READER_ACTS) window.addEventListener(type, beforeOtherInput, true);
+    window.addEventListener("click", beforeOtherInput, true);
+    return () => {
+      for (const type of READER_ACTS) window.removeEventListener(type, beforeOtherInput, true);
+      window.removeEventListener("click", beforeOtherInput, true);
+      pendingStep.current?.cancel();
+      pendingStep.current = null;
+    };
+  }, [commitStep]);
+  const keyboardStep = (delta: 1 | -1, event: KeyboardEvent) => {
+    // Done may owe focus to a row its window has not drawn; its own hand-off moves that focus.
+    if (mode !== "columns" || done) return move(delta, event);
+    const pending = pendingStep.current;
+    const next = paneSelection.neighbour(delta, pending?.destination);
+    if (next === undefined) return;
+    if (pending !== null) {
+      pending.destination = next;
+      pending.event = event;
+    } else {
+      pendingStep.current = {
+        cancel: afterComponents(commitStep),
+        destination: next,
+        event,
+        from: paneSelection.id,
+      };
+    }
   };
   /** Shift changes a column's range immediately after selection; list mode waits for focus. */
   const moveInRange = (delta: 1 | -1, event: Event) => {
@@ -3075,8 +3219,8 @@ function InboxBody({
       keys: "j",
       label: "Next row",
       palette: false,
-      run: (event) => move(1, event),
-      when: () => rows().length > 0,
+      run: (event) => keyboardStep(1, event),
+      when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
     },
     {
       effect: "moves the reader",
@@ -3084,8 +3228,8 @@ function InboxBody({
       keys: "k",
       label: "Previous row",
       palette: false,
-      run: (event) => move(-1, event),
-      when: () => rows().length > 0,
+      run: (event) => keyboardStep(-1, event),
+      when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
     },
     {
       effect: "moves the reader",
@@ -4840,42 +4984,20 @@ function InboxBody({
       section,
     };
     if (mode !== "cards") {
-      // The Inbox's question controls announce a held refusal through the shared row context.
-      if (row.kind === "ask") {
-        return (
-          <InAskRowContext key={id} value>
-            <AskShortRow
-              {...shared}
-              ask={row.ask}
-              onSelect={openRow}
-              phone={phonePage}
-              selected={id === paneSelection.id}
-              viewer={viewer}
-            />
-          </InAskRowContext>
-        );
-      }
-      if (row.kind === "answered") {
-        return (
-          <AnsweredShortRow
-            {...shared}
-            answered={row.answered}
-            key={id}
-            onSelect={openRow}
-            phone={phonePage}
-            selected={id === paneSelection.id}
-          />
-        );
-      }
+      const { ordinal, ...short } = shared;
       return (
-        <ThreadShortRow
-          {...shared}
+        <InboxShortRow
+          {...short}
+          age={row.kind === "ask" ? formatAskAge(rowLastActivityAt(row), place) : undefined}
           key={id}
-          onSelect={openRow}
+          onMark={markShortRow}
+          onSelect={openShortRow}
+          ordinalIndex={ordinal?.index}
+          ordinalTotal={ordinal?.total}
           phone={phonePage}
           selected={id === paneSelection.id}
-          thread={row.thread}
           titleOpensRow={mode !== "columns"}
+          viewer={viewer}
         />
       );
     }
