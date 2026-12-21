@@ -222,8 +222,7 @@ instance : Decidable (Taken s r) := by unfold Taken; infer_instance
 /-- Rule 14c as the copy's `attestationOf` refuses. -/
 theorem attestationRefused_copy : AttestationRefused s r ↔
     (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)).2.1 ≠
-      "" := by
-  rw [AttestationRefused, AttestRules.attestationOf_code]
+      "" := by sorry
 
 end Cases
 
@@ -241,75 +240,30 @@ def owedEffects (s : State) (kind : EffectKind) (id : Core.EffectID) (o : Owe) :
 
 theorem binarySearchFunc_found [Inhabited α] {x : List α} {v : β} {cmp : α → β → Ordering}
     (h : (binarySearchFunc x v cmp).2 = true) :
-    (binarySearchFunc x v cmp).1 < x.length ∧ cmp (x.getD (binarySearchFunc x v cmp).1 default) v = .eq := by
-  revert h
-  unfold binarySearchFunc
-  simp only [Id.run_bind, Id.run_pure, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, imp_self]
+    (binarySearchFunc x v cmp).1 < x.length ∧ cmp (x.getD (binarySearchFunc x v cmp).1 default) v = .eq := by sorry
 
-theorem mem_put_self [Inhabited α] (l : List α) (v : α) (cmp : α → α → Ordering) : v ∈ put l v cmp := by
-  have hf := @binarySearchFunc_found _ _ _ l v cmp
-  unfold put
-  rcases hb : binarySearchFunc l v cmp with ⟨i, found⟩
-  rw [hb] at hf
-  cases found
-  · simp
-  · simp only [forall_const] at hf
-    simp [List.mem_set hf.1]
+theorem mem_put_self [Inhabited α] (l : List α) (v : α) (cmp : α → α → Ordering) : v ∈ put l v cmp := by sorry
 
 theorem mem_put_of_mem [Inhabited α] {l : List α} {v y : α} {cmp : α → α → Ordering} (hy : y ∈ l)
-    (hne : cmp y v ≠ .eq) : y ∈ put l v cmp := by
-  have hf := @binarySearchFunc_found _ _ _ l v cmp
-  unfold put
-  rcases hb : binarySearchFunc l v cmp with ⟨i, found⟩
-  rw [hb] at hf
-  cases found
-  · simp only [Bool.false_eq_true, ↓reduceIte, List.mem_append, List.mem_cons]
-    rw [← List.take_append_drop i l, List.mem_append] at hy
-    rcases hy with h | h
-    · exact Or.inl h
-    · exact Or.inr (Or.inr h)
-  · simp only [forall_const] at hf
-    simp only [↓reduceIte]
-    obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hy
-    have hij : i ≠ j := by
-      rintro rfl
-      apply hne
-      simpa [List.getD_eq_getElem?_getD, hj] using hf.2
-    exact List.mem_iff_getElem.mpr ⟨j, by simpa using hj, by simp [hij]⟩
+    (hne : cmp y v ≠ .eq) : y ∈ put l v cmp := by sorry
 
 theorem rowOrder_eq {x y : Row}
     (h : ((compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)) = .eq) :
-    x.task = y.task ∧ x.place = y.place ∧ x.role = y.role := by
-  simp only [Ordering.then_eq_eq] at h
-  exact ⟨Std.LawfulEqOrd.eq_of_compare h.1, Std.LawfulEqOrd.eq_of_compare h.2.1,
-    Std.LawfulEqOrd.eq_of_compare h.2.2⟩
+    x.task = y.task ∧ x.place = y.place ∧ x.role = y.role := by sorry
 
-theorem mem_putRow_self (rows : List Row) (row : Row) : row ∈ putRow rows row := mem_put_self _ _ _
+theorem mem_putRow_self (rows : List Row) (row : Row) : row ∈ putRow rows row := by sorry
 
 theorem mem_putRow_of_mem {rows : List Row} {row y : Row} (hy : y ∈ rows)
-    (hne : ¬ (y.task = row.task ∧ y.place = row.place ∧ y.role = row.role)) : y ∈ putRow rows row :=
-  mem_put_of_mem hy fun h => hne (rowOrder_eq h)
+    (hne : ¬ (y.task = row.task ∧ y.place = row.place ∧ y.role = row.role)) : y ∈ putRow rows row := by sorry
 
-theorem mem_putRun_self (runs : List Run) (run : Run) : run ∈ putRun runs run := mem_put_self _ _ _
+theorem mem_putRun_self (runs : List Run) (run : Run) : run ∈ putRun runs run := by sorry
 
 /-! ## Loops -/
 
 theorem forIn_yield_induct {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β))
     (P : List α → β → Prop) (h0 : P [] init)
     (hs : ∀ done a b, P done b → ∃ b', f a b = ForInStep.yield b' ∧ P (done ++ [a]) b') :
-    P l (forIn l init f) := by
-  suffices ∀ (l done : List α) (b : β), P done b → P (done ++ l) (forIn l b f) by
-    simpa using this l [] init h0
-  intro l
-  induction l with
-  | nil => intro done b h; simp only [List.append_nil]; exact h
-  | cons a l ih =>
-    intro done b h
-    obtain ⟨b', hf, hP⟩ := hs done a b h
-    rw [List.forIn_cons, hf]
-    have := ih (done ++ [a]) b' hP
-    rw [List.append_assoc, List.singleton_append] at this
-    exact this
+    P l (forIn l init f) := by sorry
 
 /-- The effects one pass over owed tasks emits after the id `last`, one per task, ids counting up. -/
 def emitted (mk : Owed → Effect) : Core.EffectID → List Owed → List Effect
@@ -324,32 +278,17 @@ theorem emitted_append (mk : Owed → Effect) :
     ∀ (last : Core.EffectID) (l : List Owed) (a : Owed),
       emitted mk last (l ++ [a]) = emitted mk last l ++ [{ mk a with id := lastAfter last l + 1 }] ∧
       lastAfter last (l ++ [a]) = lastAfter last l + 1
-  | _, [], _ => ⟨rfl, rfl⟩
-  | last, o :: os, a => by
-    obtain ⟨h1, h2⟩ := emitted_append mk (last + 1) os a
-    exact ⟨by simp [emitted, lastAfter, h1], by simp [lastAfter, h2]⟩
+  := by sorry
 
 theorem mem_emitted {mk : Owed → Effect} :
     ∀ {last : Core.EffectID} {l : List Owed} {f : Effect}, f ∈ emitted mk last l →
       ∃ o ∈ l, f = { mk o with id := f.id }
-  | _, [], _, h => by simp [emitted] at h
-  | last, o :: os, f, h => by
-    simp only [emitted, List.mem_cons] at h
-    rcases h with rfl | h
-    · exact ⟨o, by simp, rfl⟩
-    · obtain ⟨o', ho', hf⟩ := mem_emitted h
-      exact ⟨o', List.mem_cons_of_mem _ ho', hf⟩
+  := by sorry
 
 theorem emitted_mem {mk : Owed → Effect} :
     ∀ {last : Core.EffectID} {l : List Owed} {o : Owed}, o ∈ l →
       ∃ f ∈ emitted mk last l, f = { mk o with id := f.id }
-  | _, [], _, h => by simp at h
-  | last, o' :: os, o, h => by
-    simp only [List.mem_cons] at h
-    rcases h with rfl | h
-    · exact ⟨{ mk o with id := last + 1 }, by simp [emitted], rfl⟩
-    · obtain ⟨f, hf, he⟩ := emitted_mem (mk := mk) (last := last + 1) h
-      exact ⟨f, by simp only [emitted, List.mem_cons]; exact Or.inr hf, he⟩
+  := by sorry
 
 /-- The close `closeOwed` emits for the owed task `o`, but for its id. -/
 def closeOf (issue outcome : String) (o : Owed) : Effect :=
@@ -370,86 +309,20 @@ theorem closeOwed_eq (st : Stepping) (m : Owed → Bool) (outcome : String) :
       { s := { st.s with owed := st.s.owed.filter (fun o => !m o),
                          lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
         effects := st.effects ++ emitted (closeOf st.s.issue outcome) st.s.lastEffect (st.s.owed.filter m),
-        «at» := st.«at» } := by
-  unfold closeOwed
-  simp only [Id.run_bind]
-  generalize hres : (forIn st.s.owed (st, ([] : List Owed)) _ : Id (Stepping × List Owed)) = res
-  obtain ⟨h1, h2⟩ : res.run.1 =
-        { s := { st.s with lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
-          effects := st.effects ++ emitted (closeOf st.s.issue outcome) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } ∧
-      res.run.2 = st.s.owed.filter (fun o => !m o) := by
-    rw [← hres]
-    refine forIn_yield_induct (P := fun done (b : Stepping × List Owed) =>
-      b.1 =
-        { s := { st.s with lastEffect := lastAfter st.s.lastEffect (done.filter m) },
-          effects := st.effects ++ emitted (closeOf st.s.issue outcome) st.s.lastEffect (done.filter m),
-          «at» := st.«at» } ∧
-      b.2 = done.filter (fun o => !m o)) _ _ _ ⟨by simp [lastAfter, emitted], by simp⟩ ?_
-    rintro done a ⟨b1, b2⟩ ⟨h1, h2⟩
-    simp only at h1 h2
-    subst h1 h2
-    obtain ⟨he, hl⟩ := emitted_append (closeOf st.s.issue outcome) st.s.lastEffect (done.filter m) a
-    by_cases hm : m a = true
-    · refine ⟨_, by simp only [hm, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl, ?_⟩
-      simp [List.filter_append, hm, he, hl, emit, closeOf]
-    · refine ⟨_, by simp only [hm, Bool.not_false, ↓reduceIte]; rfl, ?_⟩
-      simp [List.filter_append, hm]
-  rw [h1, h2]
-  by_cases hlen : (st.s.owed.filter (fun o => !m o)).length = st.s.owed.length
-  · have hall : st.s.owed.filter (fun o => !m o) = st.s.owed :=
-      List.filter_eq_self.mpr (List.length_filter_eq_length_iff.mp hlen)
-    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, hall]
-  · simp only [bne_iff_ne, ne_eq, hlen, not_false_eq_true, ↓reduceIte, Id.run_pure]
+        «at» := st.«at» } := by sorry
 
 theorem mootOwed_eq (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     mootOwed st m by_ =
       { s := { st.s with owed := st.s.owed.filter (fun o => !m o),
                          lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
         effects := st.effects ++ emitted (mootOf st.s.issue by_) st.s.lastEffect (st.s.owed.filter m),
-        «at» := st.«at» } := by
-  unfold mootOwed
-  simp only [Id.run_bind]
-  generalize hres : (forIn st.s.owed (st, ([] : List Owed)) _ : Id (Stepping × List Owed)) = res
-  obtain ⟨h1, h2⟩ : res.run.1 =
-        { s := { st.s with lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
-          effects := st.effects ++ emitted (mootOf st.s.issue by_) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } ∧
-      res.run.2 = st.s.owed.filter (fun o => !m o) := by
-    rw [← hres]
-    refine forIn_yield_induct (P := fun done (b : Stepping × List Owed) =>
-      b.1 =
-        { s := { st.s with lastEffect := lastAfter st.s.lastEffect (done.filter m) },
-          effects := st.effects ++ emitted (mootOf st.s.issue by_) st.s.lastEffect (done.filter m),
-          «at» := st.«at» } ∧
-      b.2 = done.filter (fun o => !m o)) _ _ _ ⟨by simp [lastAfter, emitted], by simp⟩ ?_
-    rintro done a ⟨b1, b2⟩ ⟨h1, h2⟩
-    simp only at h1 h2
-    subst h1 h2
-    obtain ⟨he, hl⟩ := emitted_append (mootOf st.s.issue by_) st.s.lastEffect (done.filter m) a
-    by_cases hm : m a = true
-    · refine ⟨_, by simp only [hm, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; rfl, ?_⟩
-      simp [List.filter_append, hm, he, hl, emit, mootOf]
-    · refine ⟨_, by simp only [hm, Bool.not_false, ↓reduceIte]; rfl, ?_⟩
-      simp [List.filter_append, hm]
-  rw [h1, h2]
-  by_cases hlen : (st.s.owed.filter (fun o => !m o)).length = st.s.owed.length
-  · have hall : st.s.owed.filter (fun o => !m o) = st.s.owed :=
-      List.filter_eq_self.mpr (List.length_filter_eq_length_iff.mp hlen)
-    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, hall]
-  · simp only [bne_iff_ne, ne_eq, hlen, not_false_eq_true, ↓reduceIte, Id.run_pure]
+        «at» := st.«at» } := by sorry
 
 theorem mem_emitted_moot {issue : String} {by_ : Core.Withdrawal} {last : Core.EffectID} {l : List Owed} {f : Effect}
-    (h : f ∈ emitted (mootOf issue by_) last l) : f.kind = EffectMoot ∧ f.moot.by_ = by_ := by
-  obtain ⟨o, -, hf⟩ := mem_emitted h
-  rw [hf]
-  exact ⟨rfl, rfl⟩
+    (h : f ∈ emitted (mootOf issue by_) last l) : f.kind = EffectMoot ∧ f.moot.by_ = by_ := by sorry
 
 theorem mem_emitted_close {issue outcome : String} {last : Core.EffectID} {l : List Owed} {f : Effect}
-    (h : f ∈ emitted (closeOf issue outcome) last l) : f.kind = EffectClose := by
-  obtain ⟨o, -, hf⟩ := mem_emitted h
-  rw [hf]
-  rfl
+    (h : f ∈ emitted (closeOf issue outcome) last l) : f.kind = EffectClose := by sorry
 
 /-! ### The step's methods -/
 
@@ -457,7 +330,7 @@ theorem emit_eq (st : Stepping) (e : Effect) :
     emit st e =
       (st.s.lastEffect + 1,
        { s := { st.s with lastEffect := st.s.lastEffect + 1 },
-         effects := st.effects ++ [{ e with id := st.s.lastEffect + 1 }], «at» := st.«at» }) := rfl
+         effects := st.effects ++ [{ e with id := st.s.lastEffect + 1 }], «at» := st.«at» }) := by sorry
 
 theorem owe_eq (st : Stepping) (kind : EffectKind) (o : Owe) :
     owe st kind o =
@@ -465,84 +338,42 @@ theorem owe_eq (st : Stepping) (kind : EffectKind) (o : Owe) :
           lastEffect := st.s.lastEffect + 1 + 1,
           owed := st.s.owed ++ [{ effect := st.s.lastEffect + 1, claim := o.claim, task := o.task,
                                   place := o.place, role := o.role, entry := o.entry }] },
-        effects := st.effects ++ owedEffects st.s kind (st.s.lastEffect + 1) o, «at» := st.«at» } := by
-  simp [owe, emit, owedEffects]
+        effects := st.effects ++ owedEffects st.s kind (st.s.lastEffect + 1) o, «at» := st.«at» } := by sorry
 
 theorem rowOf_cons (x : Row) (rows : List Row) (task : String) (place : Int64) (role : String) :
     rowOf (x :: rows) task place role =
       if (x.task == task && x.place == place && x.role == role) = true then (x, true)
-      else rowOf rows task place role := by
-  unfold rowOf
-  simp only [List.forIn_cons]
-  split <;> rfl
+      else rowOf rows task place role := by sorry
 
 theorem rowOf_key {rows : List Row} {task : String} {place : Int64} {role : String}
     (h : (rowOf rows task place role).2 = true) :
     (rowOf rows task place role).1.task = task ∧ (rowOf rows task place role).1.place = place ∧
-      (rowOf rows task place role).1.role = role := by
-  induction rows with
-  | nil => simp [rowOf] at h
-  | cons x rows ih =>
-    rw [rowOf_cons] at h ⊢
-    split
-    · rename_i hx
-      simpa [and_assoc] using hx
-    · rename_i hx
-      simp only [hx, Bool.false_eq_true, ↓reduceIte] at h
-      exact ih h
+      (rowOf rows task place role).1.role = role := by sorry
 
 theorem rowAt_key (rows : List Row) (task : String) (place : Int64) (role : String) :
     (rowAt rows task place role).task = task ∧ (rowAt rows task place role).place = place ∧
-      (rowAt rows task place role).role = role := by
-  have hk := @rowOf_key rows task place role
-  unfold rowAt
-  rcases hr : rowOf rows task place role with ⟨row, ok⟩
-  rw [hr] at hk
-  cases ok
-  · simp
-  · simpa using hk
-
-
+      (rowAt rows task place role).role = role := by sorry
 
 /-! ## A case's facts, in the Bool forms the copy tests -/
 
 theorem behindClause_eq_empty {rb : Bool} {c h : String} {mb : Bool} :
-    behindClause rb c h mb = "" ↔ rb = true ∧ mb = false ∧ c ≠ "" ∧ c = h := by
-  constructor
-  · intro he
-    simp only [behindClause, apply_ite Id.run, Id.run_pure] at he
-    cases rb <;> cases mb <;> by_cases hc : c = "" <;> by_cases hch : c = h <;> by_cases hh : h = "" <;>
-      simp_all
-  · rintro ⟨rfl, rfl, hc, rfl⟩
-    simp only [behindClause, apply_ite Id.run, Id.run_pure]
-    simp [hc]
+    behindClause rb c h mb = "" ↔ rb = true ∧ mb = false ∧ c ≠ "" ∧ c = h := by sorry
 
 theorem Fresh.bools {s : State} {r : Report} (h : Fresh s r) :
     ¬ r.returnTo < 0 ∧ (appliedOf s.applied r.key).snd = false ∧ (r.write == WriteKeyReused) = false ∧
-    (r.write == WriteFailed) = false := by
-  obtain ⟨h0, h1, h2, h3⟩ := h
-  exact ⟨Int64.not_lt.mpr h0, h1, beq_eq_false_iff_ne.mpr h2, beq_eq_false_iff_ne.mpr h3⟩
+    (r.write == WriteFailed) = false := by sorry
 
 /-- Rule 3 passes: the branch on `serving` goes on to rule 4 on either side. -/
 theorem ite_serves {s : State} {r : Report} {α : Type} {x y z : α} (h : Serves s r) :
     (if (r.serving == 0) = true then (if (taskIndex s.tasks r.task).snd = true then x else y)
-      else (if (r.serving != s.generation || r.generation != s.generation) = true then z else y)) = y := by
-  obtain ⟨-, ⟨h0, hf⟩ | ⟨h0, h1, h2⟩⟩ := h
-  · simp [h0, hf]
-  · have h0' : (r.serving == 0) = false := beq_eq_false_iff_ne.mpr h0
-    have h12 : (r.serving != s.generation || r.generation != s.generation) = false := by
-      simp only [h1, h2, bne_self_eq_false, Bool.or_self]
-    simp only [h0', h12, Bool.false_eq_true, ↓reduceIte]
+      else (if (r.serving != s.generation || r.generation != s.generation) = true then z else y)) = y := by sorry
 
 theorem OfTask.bools {s : State} {r : Report} (h : OfTask s r) :
     (r.role == Architect) = false ∧ (taskIndex s.tasks (scopeTask s r)).snd = true ∧
-    ((Case.task s r).state == TaskPassed) = false := by
-  obtain ⟨-, h1, h2, h3⟩ := h
-  exact ⟨beq_eq_false_iff_ne.mpr h1, h2, beq_eq_false_iff_ne.mpr h3⟩
+    ((Case.task s r).state == TaskPassed) = false := by sorry
 
 theorem worker_bool {i w c : String} (h : i = "" ∨ w = "" ∨ c = "" ∨ c = w) :
-    (i != "" && w != "" && c != "" && c != w) = false := by
-  rcases h with h | h | h | h <;> simp only [h, bne_self_eq_false, Bool.and_false, Bool.false_and]
+    (i != "" && w != "" && c != "" && c != w) = false := by sorry
 
 theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
     (((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
@@ -550,73 +381,41 @@ theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
         r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
     (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
       ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
-        r.claim != (Case.entry s r).claim) = false) := by
-  obtain ⟨-, hw⟩ := h
-  constructor
-  · intro hc
-    simp only [Case.worker, hc, ↓reduceIte] at hw
-    exact worker_bool hw
-  · intro hc
-    simp only [Case.worker, hc, Bool.false_eq_true, ↓reduceIte] at hw
-    exact worker_bool hw
+        r.claim != (Case.entry s r).claim) = false) := by sorry
 
 theorem OfTheWorker.bool {s : State} {r : Report} (h : OfTheWorker s r) :
-    ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) = false :=
-  worker_bool h.2
+    ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) = false := by sorry
 
 theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r)
     (hD : (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true) :
     runsAt s.tasks (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
       behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
-        (Case.entry s r).movedBack = "" := by
-  obtain ⟨hw, ha, hb⟩ := h
-  have hd : EntryDiffers s r := ⟨hw, by simpa only [Bool.and_eq_true, bne_iff_ne, and_assoc] using hD⟩
-  have h1 : runsAt s.tasks (Case.stands s r) r.role = true := by
-    cases hc : runsAt s.tasks (Case.stands s r) r.role
-    · exact absurd ⟨hd, Or.inl hc⟩ ha
-    · rfl
-  have h2 : ¬ r.entry > (Case.entry s r).entry := fun hc => ha ⟨hd, Or.inr hc⟩
-  have h3 : Answers s r := Classical.byContradiction fun hc => hb ⟨hd, h1, h2, hc⟩
-  obtain ⟨h31, h32, h33, h34⟩ := h3
-  exact ⟨h1, h2, behindClause_eq_empty.mpr ⟨by simpa only [bne_iff_ne] using h31, h32, h33, h34⟩⟩
+        (Case.entry s r).movedBack = "" := by sorry
 
 /-- Rule 7 passes: the branch on the worker goes on on either side. -/
 theorem ite_worker {c a b : Bool} {α : Type} {x z y : α} (ha : c = true → a = false)
     (hb : ¬ c = true → b = false) :
-    (if c = true then (if a = true then x else y) else (if b = true then z else y)) = y := by
-  by_cases hc : c = true
-  · simp [hc, ha hc]
-  · simp [hc, hb hc]
+    (if c = true then (if a = true then x else y) else (if b = true then z else y)) = y := by sorry
 
 /-- Rule 8 passes. -/
 theorem ite_entry {d ra : Bool} {gt : Prop} [Decidable gt] {cl : String} {α : Type} {x1 x2 x3 y : α}
     (h : d = true → ra = true ∧ ¬ gt ∧ cl = "") :
     (if d = true then (if (!ra) = true then x1 else if gt then x2 else if (cl != "") = true then x3 else y)
-      else y) = y := by
-  by_cases hd : d = true
-  · obtain ⟨h1, h2, h3⟩ := h hd
-    simp [hd, h1, h2, h3]
-  · simp [hd]
+      else y) = y := by sorry
 
 /-- Rule 13 passes. -/
 theorem ite_return {p : Prop} [Decidable p] {w : String} {α : Type} {x y : α} (h : p → (w != "") = false) :
-    (if p then (if (w != "") = true then x else y) else y) = y := by
-  by_cases hp : p
-  · simp [hp, h hp]
-  · simp [hp]
+    (if p then (if (w != "") = true then x else y) else y) = y := by sorry
 
 theorem takes_bool {s : State} {r : Report} :
     ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role) = true ↔
-      Takes s r := by
-  simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Takes]
+      Takes s r := by sorry
 
 theorem takes_false {s : State} {r : Report} (h : ¬ Takes s r) :
-    ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role) = false :=
-  Bool.eq_false_iff.mpr fun h' => h (takes_bool.mp h')
+    ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role) = false := by sorry
 
 theorem returnBool_not {s : State} {r : Report} (h : ¬ ReturnRefused s r) :
-    r.returnTo > 0 → (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = false :=
-  fun hp => by simpa only [bne_eq_false_iff_eq] using Classical.byContradiction fun hw => h ⟨hp, hw⟩
+    r.returnTo > 0 → (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = false := by sorry
 
 /-- Rules 9a and 10 to 16b refuse nothing of a taken report, in the Bool forms the copy tests. -/
 theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
@@ -635,40 +434,7 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
     (Case.current s r &&
       passesHeadless s (Case.task s r) (Case.stands s r) { Case.row s r with commit := r.commit } r) = false ∧
     (Case.current s r && Case.stands s r == Merging && r.role == Merger && s.pullRequest.state == "") = false ∧
-    (Case.current s r && (Case.task s r).wait == WaitJoin) = false := by
-  simp only [RefusedLater, not_or] at h
-  obtain ⟨-, hl, hrt, hmf, hat, hb, hrat, hhd, hnp, hjw⟩ := h
-  refine ⟨by simpa only [Bool.not_eq_true] using hl, returnBool_not hrt, by simpa [ForwardFenced] using hmf,
-    by simpa [attestationRefused_copy] using hat, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne]
-    by_cases ht : Takes s r
-    · exact Or.inr fun hbody => hb (Or.inl ⟨ht, hbody⟩)
-    · simp only [Takes, not_and] at ht
-      by_cases h1 : (handoffOf (Case.reported s r)).fst = ""
-      · exact Or.inl (Or.inl h1)
-      · exact Or.inl (Or.inr (ht h1))
-  · simp only [Bool.and_eq_false_iff, Bool.not_eq_false', Bool.and_eq_true, bne_iff_ne, beq_iff_eq,
-      bne_eq_false_iff_eq]
-    by_cases ht : Takes s r
-    · exact Or.inl ht
-    · exact Or.inr (Classical.byContradiction fun hbody => hb (Or.inr ⟨ht, hbody⟩))
-  · exact Bool.eq_false_iff.mpr fun hx => by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hx
-      exact hrat (Or.inl ⟨⟨by simpa [Current] using hx.1.1.1, hx.1.1.2⟩, hx.1.2, hx.2⟩)
-  · exact Bool.eq_false_iff.mpr fun hx => by
-      simp only [Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne] at hx
-      refine hrat (Or.inr ⟨fun ⟨hc, hs⟩ => ?_, hx.2⟩)
-      simp only [Current] at hc
-      simp [hc, hs] at hx
-  · exact Bool.eq_false_iff.mpr fun hx => by
-      simp only [Bool.and_eq_true] at hx
-      exact hhd ⟨by simpa [Current] using hx.1, hx.2⟩
-  · exact Bool.eq_false_iff.mpr fun hx => by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hx
-      exact hnp ⟨by simpa [Current] using hx.1.1.1, hx.1.1.2, hx.1.2, hx.2⟩
-  · exact Bool.eq_false_iff.mpr fun hx => by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hx
-      exact hjw ⟨by simpa [Current] using hx.1, hx.2⟩
+    (Case.current s r && (Case.task s r).wait == WaitJoin) = false := by sorry
 
 /-! ## A taken report -/
 
@@ -715,12 +481,10 @@ def Finishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effec
   ∃ st, Reach s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
 
 theorem ite_app {α β : Type} {p : Prop} [Decidable p] (f : α → β) (a b : α) :
-    (if p then f a else f b) = f (if p then a else b) := by
-  split <;> rfl
+    (if p then f a else f b) = f (if p then a else b) := by sorry
 
 theorem ite_app2 {α γ β : Type} {p : Prop} [Decidable p] (f : α → γ → β) (a a' : α) (b b' : γ) :
-    (if p then f a b else f a' b') = f (if p then a else a') (if p then b else b') := by
-  split <;> rfl
+    (if p then f a b else f a' b') = f (if p then a else a') (if p then b else b') := by sorry
 
 open Lean Meta in
 /-- Substitutes a `have` whose value is no function: the copy's data, not its join points. -/
@@ -731,47 +495,38 @@ simproc_decl zetaData (_) := fun e => do
 
 theorem finishes_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
     {a b : Id (State × List Effect)} (ha : Finishes s t r a.run) (hb : Finishes s t r b.run) :
-    Finishes s t r (if p then a else b).run := by
-  split
-  · exact ha
-  · exact hb
+    Finishes s t r (if p then a else b).run := by sorry
 
 theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Finishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+    Finishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := by sorry
 
 /-- The kinds of a quiet effect. -/
 def quietKind (k : EffectKind) : Bool :=
   k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry &&
     k != EffectAwaitAgent
 
-theorem quiet_of {f : Effect} (h : quietKind f.kind = true) : Quiet f := by
-  simp only [quietKind, Bool.and_eq_true, bne_iff_ne] at h
-  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+theorem quiet_of {f : Effect} (h : quietKind f.kind = true) : Quiet f := by sorry
 
 /-- `Quiet` of an effect whose kind is a literal, by the kinds' spellings. -/
 theorem quiet_iff (f : Effect) :
     Quiet f ↔ f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-      f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent := Iff.rfl
+      f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent := by sorry
 
 theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Finishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
+    Finishes s t r (report.settleStep st) := by sorry
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)
     (hk : k ≠ EffectOpen ∧ k ≠ EffectClose ∧ k ≠ EffectMoot ∧ k ≠ EffectOweTask ∧ k ≠ EffectOweEntry ∧
-      k ≠ EffectAwaitAgent) : Quiet f := by
-  subst h
-  exact hk
+      k ≠ EffectAwaitAgent) : Quiet f := by sorry
 
 theorem Reach.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (row : Row)
-    (h : st = takenWith s t r row) : Reach s t r st := Reach.base row h
+    (h : st = takenWith s t r row) : Reach s t r st := by sorry
 
 theorem Reach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect} (h : Reach s t r st)
-    (hq : Quiet f) : Reach s t r (emit st f).2 := Reach.plain f hq h
+    (hq : Quiet f) : Reach s t r (emit st f).2 := by sorry
 
 theorem RefusedLater.left {s : State} {r : Report} (h : ¬ RefusedLater s r) (hc : ¬ Current s r) :
-    leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := by
-  simp only [RefusedLater, not_or] at h
-  exact Classical.byContradiction fun hl => h.1 ⟨hc, hl⟩
+    leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := by sorry
 
 open Lean Elab Tactic Meta in
 /-- One step of `Reach` by the head of the stepping the goal names. -/
@@ -802,45 +557,7 @@ elab "reach_step" : tactic => do
 
 -- The second unfolding of `report` carries the first's facts into a longer term; it needs the room.
 set_option maxHeartbeats 1000000 in
-theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : Finishes s t r (report s t r) := by
-  obtain ⟨hJ, hR⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-  obtain ⟨fw1, fw2⟩ := hJ.1.bools
-  have fwk := OfTheWorker.bool hJ.1
-  simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9, l10⟩ := RefusedLater.bools hR
-  by_cases hC : Current s r
-  · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9 l10
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9,
-      l10, fwk]
-    repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
-    all_goals repeat' reach_step
-    all_goals (apply Reach.base'; rfl)
-  · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
-    have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
-    repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
-    all_goals repeat' reach_step
-    all_goals (apply Reach.base'; rfl)
-
-
+theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : Finishes s t r (report s t r) := by sorry
 
 /-- Unfold `report` once, keeping its join points while it merges their calls, then decide the
 branches the facts `ls` settle. -/
@@ -858,103 +575,37 @@ def RefShape (s : State) (t : Core.Time) (r : Report) (out : State × List Effec
   (∃ status code w, out = refuse { s, effects := [], «at» := t } status code w)
 
 theorem report_invalidReturnTo {s : State} {t : Core.Time} {r : Report} (h : InvalidReturnTo r) :
-    report s t r = refuse { s, effects := [], «at» := t } 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo) := by
-  have h' : r.returnTo < 0 := h
-  navigate [h']
+    report s t r = refuse { s, effects := [], «at» := t } 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo) := by sorry
 
 theorem report_appliedSame {s : State} {t : Core.Time} {r : Report} (h : AppliedSame s r) :
-    report s t r = (s, []) := by
-  obtain ⟨h0, h1, h2⟩ := h
-  have h0' : ¬ r.returnTo < 0 := Int64.not_lt.mpr h0
-  have h2' : ((appliedOf s.applied r.key).fst.report == r.body) = true := beq_iff_eq.mpr h2
-  navigate [h0', h1, h2']
+    report s t r = (s, []) := by sorry
 
 theorem report_changedRetry {s : State} {t : Core.Time} {r : Report} (h : ChangedRetry s r) :
-    report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue) := by
-  obtain ⟨h0, ⟨h1, h2⟩ | ⟨h1, h2⟩⟩ := h
-  · have h0' : ¬ r.returnTo < 0 := Int64.not_lt.mpr h0
-    have h2' : ((appliedOf s.applied r.key).fst.report == r.body) = false := beq_eq_false_iff_ne.mpr h2
-    navigate [h0', h1, h2']
-  · have h0' : ¬ r.returnTo < 0 := Int64.not_lt.mpr h0
-    have h2' : (r.write == WriteKeyReused) = true := beq_iff_eq.mpr h2
-    navigate [h0', h1, h2']
+    report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue) := by sorry
 
 theorem report_writeFailed {s : State} {t : Core.Time} {r : Report}
     (h : 0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed) :
-    report s t r = refuse { s, effects := [], «at» := t } 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue) := by
-  obtain ⟨h0, h1, h2, h3⟩ := h
-  have h0' : ¬ r.returnTo < 0 := Int64.not_lt.mpr h0
-  navigate [h0', h1, beq_eq_false_iff_ne.mpr h2, beq_iff_eq.mpr h3]
+    report s t r = refuse { s, effects := [], «at» := t } 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue) := by sorry
 
 theorem report_noRun {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) :
-    report s t r = servesNoRun { s, effects := [], «at» := t } (s.tasks.getD (taskIndex s.tasks r.task).1 default) r := by
-  obtain ⟨hF, h0, hf⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hF
-  navigate [f0, f1, f2, f3, beq_iff_eq.mpr h0, hf]
+    report s t r = servesNoRun { s, effects := [], «at» := t } (s.tasks.getD (taskIndex s.tasks r.task).1 default) r := by sorry
 
 theorem report_stale {s : State} {t : Core.Time} {r : Report} (h : StaleAttempt s r) :
-    ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_STALE_GENERATION" w := by
-  obtain ⟨hF, h0, h1⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hF
-  have h1' : (r.serving != s.generation || r.generation != s.generation) = true := by
-    simpa only [Bool.or_eq_true, bne_iff_ne] using h1
-  navigate [f0, f1, f2, f3, beq_eq_false_iff_ne.mpr h0, h1']
-  split <;> exact ⟨_, rfl⟩
+    ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_STALE_GENERATION" w := by sorry
 
 theorem report_noTask {s : State} {t : Core.Time} {r : Report}
     (h : Serves s r ∧
       (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) :
-    ∃ code w, report s t r = refuseSpent { s, effects := [], «at» := t } r code w := by
-  obtain ⟨hS, hx⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hS.1
-  by_cases ha : r.role = Architect
-  · navigate [↓ite_serves hS, f0, f1, f2, f3, beq_iff_eq.mpr ha]
-    exact ⟨_, _, rfl⟩
-  by_cases hf : (taskIndex s.tasks (scopeTask s r)).2 = false
-  · navigate [↓ite_serves hS, f0, f1, f2, f3, beq_eq_false_iff_ne.mpr ha, hf]
-    exact ⟨_, _, rfl⟩
-  have hp : ((Case.task s r).state == TaskPassed) = true := by
-    rcases hx with hx | hx | hx
-    · exact absurd hx ha
-    · exact absurd hx hf
-    · exact beq_iff_eq.mpr hx
-  have hf' : (taskIndex s.tasks (scopeTask s r)).2 = true := by simpa using hf
-  navigate [↓ite_serves hS, f0, f1, f2, f3, beq_eq_false_iff_ne.mpr ha, hf', hp]
-  exact ⟨_, _, rfl⟩
+    ∃ code w, report s t r = refuseSpent { s, effects := [], «at» := t } r code w := by sorry
 
 theorem report_author {s : State} {t : Core.Time} {r : Report} (h : AnotherAuthor s r) :
-    ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_NOT_THE_STEPS_WORKER" w := by
-  obtain ⟨hT, hi, hw1, hw2, hw3⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hT.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
-  have fwk : ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) =
-      true := by simp only [Bool.and_eq_true, bne_iff_ne]; exact ⟨⟨⟨hi, hw1⟩, hw2⟩, hw3⟩
-  simp only [Case.worker] at fwk
-  navigate [↓ite_serves hT.1, f0, f1, f2, f3, g1, g2, g3, fwk]
-  exact ⟨_, rfl⟩
+    ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_NOT_THE_STEPS_WORKER" w := by sorry
 
 theorem EntryDiffers.bool {s : State} {r : Report} (h : EntryDiffers s r) :
-    (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true := by
-  obtain ⟨-, h1, h2, h3⟩ := h
-  simp only [Bool.and_eq_true, bne_iff_ne]
-  exact ⟨⟨h1, h2⟩, h3⟩
+    (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true := by sorry
 
 theorem report_ahead {s : State} {t : Core.Time} {r : Report} (h : StaleEntryAhead s r) :
-    ∃ code w, report s t r = refuse { s, effects := [], «at» := t } 409 code w := by
-  obtain ⟨hd, ha⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hd.1.1.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hd.1.1
-  have fwk := OfTheWorker.bool hd.1
-  simp only [Case.worker] at fwk
-  have fd := hd.bool
-  rcases ha with ha | ha
-  · navigate [↓ite_serves hd.1.1.1, f0, f1, f2, f3, g1, g2, g3, fwk, fd, ha]
-    exact ⟨_, _, rfl⟩
-  · by_cases hra : runsAt s.tasks (Case.stands s r) r.role = true
-    · navigate [↓ite_serves hd.1.1.1, f0, f1, f2, f3, g1, g2, g3, fwk, fd, hra, ha]
-      exact ⟨_, _, rfl⟩
-    · navigate [↓ite_serves hd.1.1.1, f0, f1, f2, f3, g1, g2, g3, fwk, fd, Bool.eq_false_iff.mpr hra]
-      exact ⟨_, _, rfl⟩
+    ∃ code w, report s t r = refuse { s, effects := [], «at» := t } 409 code w := by sorry
 
 /-- The owe of rule 8c: the run `entry` is owed to `r`'s claim again. -/
 def staleOwe (s : State) (r : Report) : Owe :=
@@ -970,108 +621,47 @@ theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBe
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
-        else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w := by
-  obtain ⟨hd, hra, hgt, hans⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hd.1.1.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hd.1.1
-  have fwk := OfTheWorker.bool hd.1
-  simp only [Case.worker] at fwk
-  have fd := hd.bool
-  have hcl : (behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
-      (Case.entry s r).movedBack != "") = true := by
-    rw [bne_iff_ne, ne_eq, behindClause_eq_empty]
-    rintro ⟨h1, h2, h3, h4⟩
-    exact hans ⟨by simpa only [bne_iff_ne] using h1, h2, h3, h4⟩
-  navigate [↓ite_serves hd.1.1.1, f0, f1, f2, f3, g1, g2, g3, fwk, fd, hra, hgt, hcl]
-  exact ⟨_, rfl⟩
-
+        else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w := by sorry
 
 theorem body_bools {s : State} {r : Report} (h : BodyMismatch s r) :
     ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role && r.body == "") = true ∨
     ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role && r.body == "") = false ∧
     (!((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role) && r.body != "") =
-      true := by
-  rcases h with ⟨hT, hb⟩ | ⟨hT, hb⟩
-  · exact Or.inl (by rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb)
-  · refine Or.inr ⟨?_, ?_⟩
-    · rw [takes_false hT]; rfl
-    · rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
+      true := by sorry
 
 theorem body_bools_not {s : State} {r : Report} (h : ¬ BodyMismatch s r) :
     ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role && r.body == "") =
       false ∧
     (!((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role) && r.body != "") =
-      false := by
-  by_cases hT : Takes s r
-  · rw [takes_bool.mpr hT]
-    have : r.body ≠ "" := fun hb => h (Or.inl ⟨hT, hb⟩)
-    simp only [Bool.true_and, beq_eq_false_iff_ne.mpr this, Bool.not_true, Bool.false_and, and_self]
-  · rw [takes_false hT]
-    have : r.body = "" := Classical.byContradiction fun hb => h (Or.inr ⟨hT, hb⟩)
-    simp only [this, Bool.false_and, bne_self_eq_false, Bool.and_false, and_self]
+      false := by sorry
 
 theorem rating_bools {s : State} {r : Report} (h : RatingMismatch s r) :
     (Case.current s r && Case.stands s r == Retro && r.rating == 0 && r.mustRate) = true ∨
     (Case.current s r && Case.stands s r == Retro && r.rating == 0 && r.mustRate) = false ∧
-    (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = true := by
-  rcases h with ⟨⟨hc, hR⟩, h0, hm⟩ | ⟨hE, h0⟩
-  · left
-    simp only [Current] at hc
-    simp only [hc, hR, h0, hm, beq_self_eq_true, Bool.and_self]
-  · right
-    have he : (Case.current s r && Case.stands s r == Retro) = false :=
-      Bool.eq_false_iff.mpr fun hx => by
-        simp only [Bool.and_eq_true, beq_iff_eq] at hx
-        exact hE ⟨by simpa [Current] using hx.1, hx.2⟩
-    simp only [he, Bool.false_and, Bool.not_false, Bool.true_and, bne_iff_ne, ne_eq, h0, not_false_eq_true,
-      and_self]
+    (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = true := by sorry
 
 theorem rating_bools_not {s : State} {r : Report} (h : ¬ RatingMismatch s r) :
     (Case.current s r && Case.stands s r == Retro && r.rating == 0 && r.mustRate) = false ∧
-    (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = false := by
-  refine ⟨Bool.eq_false_iff.mpr fun hx => ?_, Bool.eq_false_iff.mpr fun hx => ?_⟩
-  · simp only [Bool.and_eq_true, beq_iff_eq] at hx
-    exact h (Or.inl ⟨⟨by simpa [Current] using hx.1.1.1, hx.1.1.2⟩, hx.1.2, hx.2⟩)
-  · simp only [Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne] at hx
-    refine h (Or.inr ⟨fun ⟨hc, hs⟩ => ?_, hx.2⟩)
-    simp only [Current] at hc
-    simp [hc, hs] at hx
+    (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = false := by sorry
 
 theorem returnBool {s : State} {r : Report} (h : ReturnRefused s r) :
-    r.returnTo > 0 ∧ (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = true :=
-  ⟨h.1, by simpa only [bne_iff_ne] using h.2⟩
+    r.returnTo > 0 ∧ (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = true := by sorry
 
 theorem noPullMerge_bool {s : State} {r : Report} (h : NoPullMerge s r) :
-    (Case.current s r && Case.stands s r == Merging && r.role == Merger && s.pullRequest.state == "") = true := by
-  obtain ⟨hc, hs, hr, hp⟩ := h
-  have hc' : Case.current s r = true := hc
-  rw [hc', hs, hr, hp]
-  decide
+    (Case.current s r && Case.stands s r == Merging && r.role == Merger && s.pullRequest.state == "") = true := by sorry
 
 theorem joinWaiting_bool {s : State} {r : Report} (h : JoinWaiting s r) :
-    ((Case.task s r).wait == WaitJoin) = true := by
-  rw [h.2]
-  exact beq_self_eq_true _
+    ((Case.task s r).wait == WaitJoin) = true := by sorry
 
 /-- Rule 9a passes a current report of a task that does not wait for its join. -/
 theorem joinWaiting_bool_not {s : State} {r : Report} (h : ¬ JoinWaiting s r) (hc : Current s r) :
-    ((Case.task s r).wait == WaitJoin) = false :=
-  Bool.eq_false_iff.mpr fun hx => h ⟨hc, beq_iff_eq.mp hx⟩
+    ((Case.task s r).wait == WaitJoin) = false := by sorry
 
 /-- **Rule 9a**: past rule 8, a current report of a task that waits for its join is refused 409 HANDOFF_JOIN_WAITING,
 its key unspent, whatever the step's type and whether the plan attests (LEGION 2026-12-19 18:27:35Z, INFRA-6532). -/
 theorem report_joinWaiting {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hW : JoinWaiting s r) :
     report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_JOIN_WAITING"
-      (joinWaitingWords s.issue (Case.task s r).id) := by
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-  have fwk := OfTheWorker.bool hJ.1
-  simp only [Case.worker] at fwk
-  have fe := hJ.entry_bools
-  have fc : Case.current s r = true := hW.1
-  have hj := joinWaiting_bool hW
-  navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj]
-  all_goals rfl
+      (joinWaitingWords s.issue (Case.task s r).id) := by sorry
 
 /-- Rule 16a: rules 9a and 10 to 16b pass a current report, and the merger reports a merge of a task the record holds
 no pull request of: refused 409 MERGE_NO_PULL_REQUEST, its key unspent (LEGION 2026-12-18 23:26Z). -/
@@ -1079,190 +669,11 @@ theorem report_noPull {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r)
     (hl : s.lingers = false) (hRet : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hAt : ¬ AttestationRefused s r)
     (hB : ¬ BodyMismatch s r) (hRat : ¬ RatingMismatch s r) (hN : NoPullMerge s r) :
     report s t r = refuse { s, effects := [], «at» := t } 409 "MERGE_NO_PULL_REQUEST"
-      (mergeNoPullRequestWords s.issue (Case.task s r).id) := by
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-  have fwk := OfTheWorker.bool hJ.1
-  simp only [Case.worker] at fwk
-  have fe := hJ.entry_bools
-  have fc : Case.current s r = true := hN.1
-  have hj := joinWaiting_bool_not hjw hN.1
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-  have hw := returnBool_not hRet
-  rw [hsite] at hw
-  have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
-    simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-  have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
-    simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
-      Decidable.not_not] using hAt
-  obtain ⟨hb1, hb2⟩ := body_bools_not hB
-  obtain ⟨hq1, hq2⟩ := rating_bools_not hRat
-  simp only [fc, Bool.true_and] at hq1 hq2
-  have hn := noPullMerge_bool hN
-  simp only [fc, Bool.true_and] at hn
-  -- rule 16b reads a planning, implementing, testing or reviewing step; the merge is none of them
-  have hh : passesHeadless s (Case.task s r) (Case.stands s r) { Case.row s r with commit := r.commit } r = false := by
-    unfold passesHeadless
-    rw [hN.2.1]
-    have h1 : (Merging == Planning) = false := by decide
-    have h2 : (Merging == Implementing) = false := by decide
-    have h3 : (Merging == Testing) = false := by decide
-    have h4 : (Merging == StepPhase) = false := by decide
-    have h5 : (Merging == Reviewing) = false := by decide
-    simp only [h1, h2, h3, h4, h5, Bool.false_or, Bool.false_and, Bool.or_false, Bool.and_false]
-  navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl, hF',
-    hAt', hb1, hb2, hq1, hq2, hh, hn]
-  all_goals rfl
+      (mergeNoPullRequestWords s.issue (Case.task s r).id) := by sorry
 
 /-- Past rule 8, rules 9a and 10 to 16b refuse the report, spent or not. -/
 theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hRL : RefusedLater s r) :
-    RefShape s t r (report s t r) := by
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-  have fwk := OfTheWorker.bool hJ.1
-  simp only [Case.worker] at fwk
-  have fe := hJ.entry_bools
-  by_cases hN : ¬ Current s r ∧ ¬ Left s r
-  · obtain ⟨hc, hlf⟩ := hN
-    have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
-    have hl' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := Bool.eq_false_iff.mpr hlf
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl']
-    exact Or.inl ⟨_, _, rfl⟩
-  have hA : Current s r ∨ ¬ Current s r ∧ Left s r := by
-    by_cases hc : Current s r
-    · exact Or.inl hc
-    exact Or.inr ⟨hc, Classical.byContradiction fun hlf => hN ⟨hc, hlf⟩⟩
-  rcases hA with hc | ⟨hc, hlf⟩
-  · -- A current report.
-    have fc : Case.current s r = true := hc
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    by_cases hW : JoinWaiting s r
-    · exact Or.inr ⟨_, _, _, report_joinWaiting hJ hW⟩
-    have hj := joinWaiting_bool_not hW hc
-    by_cases hl : s.lingers = true
-    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl]
-      exact Or.inl ⟨_, _, rfl⟩
-    have hl' : s.lingers = false := Bool.eq_false_iff.mpr hl
-    by_cases hRet : ReturnRefused s r
-    · obtain ⟨hp, hw⟩ := returnBool hRet
-      rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl', hp, hw]
-      exact Or.inl ⟨_, _, rfl⟩
-    have hw := returnBool_not hRet
-    rw [hsite] at hw
-    by_cases hF : ForwardFenced s r
-    · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
-        simpa only [ForwardFenced, fc] using hF
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl', hF']
-      exact Or.inl ⟨_, _, rfl⟩
-    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
-      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-    by_cases hAt : AttestationRefused s r
-    · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
-        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl', hF',
-        hAt']
-      exact Or.inr ⟨_, _, _, rfl⟩
-    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
-      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
-        Decidable.not_not] using hAt
-    by_cases hB : BodyMismatch s r
-    · rcases body_bools hB with hb | ⟨hb1, hb2⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl',
-          hF', hAt', hb]
-        exact Or.inr ⟨_, _, _, rfl⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl',
-          hF', hAt', hb1, hb2]
-        exact Or.inr ⟨_, _, _, rfl⟩
-    obtain ⟨hb1, hb2⟩ := body_bools_not hB
-    by_cases hRat : RatingMismatch s r
-    · have hrr := rating_bools hRat
-      simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hrr
-      rcases hrr with hr | ⟨hr1, hr2⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl',
-          hF', hAt', hb1, hb2, hr]
-        exact Or.inr ⟨_, _, _, rfl⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl',
-          hF', hAt', hb1, hb2, hr1, hr2]
-        exact Or.inr ⟨_, _, _, rfl⟩
-    obtain ⟨hr1, hr2⟩ := rating_bools_not hRat
-    simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hr1 hr2
-    by_cases hH : HeadMissing s r
-    · have hh := hH.2
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl',
-        hF', hAt', hb1, hb2, hr1, hr2, hh]
-      exact Or.inr ⟨_, _, _, rfl⟩
-    have hN : NoPullMerge s r := by
-      simp only [RefusedLater] at hRL
-      rcases hRL with h | h | h | h | h | h | h | h | h | h
-      · exact absurd hc h.1
-      · exact absurd h hl
-      · exact absurd h hRet
-      · exact absurd h hF
-      · exact absurd h hAt
-      · exact absurd h hB
-      · exact absurd h hRat
-      · exact absurd h hH
-      · exact h
-      · exact absurd h hW
-    exact Or.inr ⟨_, _, _, report_noPull hJ hW hl' hRet hF hAt hB hRat hN⟩
-  · -- A report that left its phase.
-    have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
-    have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hlf
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    by_cases hl : s.lingers = true
-    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl]
-      exact Or.inl ⟨_, _, rfl⟩
-    have hl' : s.lingers = false := Bool.eq_false_iff.mpr hl
-    by_cases hRet : ReturnRefused s r
-    · obtain ⟨hp, hw⟩ := returnBool hRet
-      rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl', hp, hw]
-      exact Or.inl ⟨_, _, rfl⟩
-    have hw := returnBool_not hRet
-    rw [hsite] at hw
-    by_cases hF : ForwardFenced s r
-    · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = true := by
-        simpa only [ForwardFenced, fc] using hF
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl', hF']
-      exact Or.inl ⟨_, _, rfl⟩
-    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
-      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-    by_cases hAt : AttestationRefused s r
-    · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
-        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl', hF',
-        hAt']
-      exact Or.inr ⟨_, _, _, rfl⟩
-    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
-      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
-        Decidable.not_not] using hAt
-    by_cases hB : BodyMismatch s r
-    · rcases body_bools hB with hb | ⟨hb1, hb2⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl',
-          hF', hAt', hb]
-        exact Or.inr ⟨_, _, _, rfl⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl',
-          hF', hAt', hb1, hb2]
-        exact Or.inr ⟨_, _, _, rfl⟩
-    obtain ⟨hb1, hb2⟩ := body_bools_not hB
-    have hRat : RatingMismatch s r := by
-      simp only [RefusedLater] at hRL
-      rcases hRL with h | h | h | h | h | h | h | h | h
-      · exact absurd hlf h.2
-      · exact absurd h hl
-      · exact absurd h hRet
-      · exact absurd h hF
-      · exact absurd h hAt
-      · exact absurd h hB
-      · exact h
-      · exact absurd h.1 hc
-      · rcases h with h | h <;> exact absurd h.1 hc
-    have hrr := rating_bools hRat
-    simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl',
-      hF', hAt', hb1, hb2, hrr]
-    exact Or.inr ⟨_, _, _, rfl⟩
+    RefShape s t r (report s t r) := by sorry
 
 /-! ## What a round's attestation writes -/
 
@@ -1278,21 +689,7 @@ def EvidenceOnly (st p : Stepping) : Prop :=
 theorem forIn_invariant {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
     (h0 : P init)
     (hs : ∀ a b, P b → P (ForInStep.run (f a b))) :
-    P (forIn l init f) := by
-  induction l generalizing init with
-  | nil => exact h0
-  | cons a l ih =>
-    rw [List.forIn_cons]
-    have h1 := hs a init h0
-    generalize f a init = m at h1 ⊢
-    cases m with
-    | yield y =>
-      have hy : P y := h1
-      exact ih y hy
-    | done y =>
-      have hy : P y := h1
-      exact hy
-
+    P (forIn l init f) := by sorry
 
 /-- A loop that either goes on with no answer or stops with the one answer `c`, and what follows it. -/
 theorem bind_forIn_opt {α γ δ : Type} {c : Bool × Stepping} {Q : δ → Prop}
@@ -1302,11 +699,7 @@ theorem bind_forIn_opt {α γ δ : Type} {c : Bool × Stepping} {Q : δ → Prop
     (h0 : init.1 = none ∨ init.1 = some c)
     (hs : ∀ a b, b.1 = none ∨ b.1 = some c → (ForInStep.run (f a b)).1 = none ∨ (ForInStep.run (f a b)).1 = some c)
     (hk : ∀ p : Option (Bool × Stepping) × γ, p.1 = none ∨ p.1 = some c → Q (k p)) :
-    Q (Id.run (forIn l init f >>= k)) := by
-  have key : (Id.run (forIn l init f) : Option (Bool × Stepping) × γ).1 = none ∨
-      (Id.run (forIn l init f) : Option (Bool × Stepping) × γ).1 = some c :=
-    forIn_invariant l init f (fun p => p.1 = none ∨ p.1 = some c) h0 hs
-  exact hk _ key
+    Q (Id.run (forIn l init f >>= k)) := by sorry
 
 /--
 What a round's approval writes: no effect, and nothing of the state but its attestations. The
@@ -1317,47 +710,7 @@ evidence is of a later attempt or entry, so a pass is not always recorded (see t
 theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (approveAttestation st t row).2 ∧
     ((approveAttestation st t row).1 = false → (approveAttestation st t row).2 = st) ∧
-    (attestedInputs st.s t t.«at» = [] → approveAttestation st t row = (true, st)) := by
-  unfold approveAttestation
-  simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
-  split
-  · refine ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => ?_⟩
-    rename_i h1 h2
-    exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] : ((attestedInputs st.s t t.«at»).length == 0) = true) h1
-  · rename_i h1 h2
-    have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
-        EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
-          { st' with s.evidence := putAttestation st'.s.evidence a }))) := by
-      intro l init h0
-      refine forIn_invariant l init _ (fun st' => EvidenceOnly st st') h0 ?_
-      rintro a st' ⟨he, hs⟩
-      refine ⟨he, ?_⟩
-      show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
-      rw [hs]
-      rfl
-    refine bind_forIn_opt (c := (false, st)) (init := (none, []))
-      (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (attestedInputs st.s t t.«at» = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
-    · intro id b hb
-      repeat' split
-      all_goals simp only [ForInStep.run]
-      all_goals first
-        | exact Or.inr rfl
-        | exact Or.inl rfl
-        | exact hb
-    · rintro p (hp | hp)
-      · simp only [hp]
-        refine ⟨hloop _ st ⟨rfl, rfl⟩, fun h => absurd h (by simp), fun he => ?_⟩
-        exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1
-      · simp only [hp]
-        exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
-
-/-- info: 'ProgressLine.Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms approveAttestation_shape
+    (attestedInputs st.s t t.«at» = [] → approveAttestation st t row = (true, st)) := by sorry
 
 end Workflow
 

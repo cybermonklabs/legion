@@ -420,7 +420,38 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressCloseWhole": [
+        "Cores.ProgressLine.Workflow.AwaitAgentRepeat",
+        "Cores.ProgressLine.Workflow.ProgressCloseAvail",
+        "Cores.ProgressLine.Workflow.ProgressCloseSettle",
+        "Cores.ProgressLine.Workflow.ProgressEventsWhole",
+        "Cores.ProgressLine.Workflow.ProgressHeldBlocked",
+        "Cores.ProgressLine.Workflow.ProgressWhole",
+        "Cores.ProgressLine.Workflow.ProgressWrites",
+        "Cores.ProgressLine.Workflow.StartRunFrame",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressJoinedHeadEvents": [
+        "Cores.ProgressLine.Workflow.ProgressJoinedHeadWalk",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressReport": [
+        "Cores.ProgressLine.Workflow.C5",
+        "Cores.ProgressLine.Workflow.ProgressAttestPass",
+        "Cores.ProgressLine.Workflow.ProgressReportFrame",
+        "Cores.ProgressLine.Workflow.ProgressReportRound",
+        "Cores.ProgressLine.Workflow.ProgressReportTaken",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep3": [
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep2",
+    ],
+    "Cores.ProgressLine.Probe.Workflow.ProgressSelfCoveredStep6": [
+        "Cores.ProgressLine.Workflow.ProgressReportFrame",
+        "Cores.ProgressLine.Workflow.ProgressSelfCoveredStep5",
+    ],
+    "Cores.ProgressLine.StubMirror": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.ProgressLine.Workflow.AgentWaitRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.AttestHeadScope": [
@@ -449,6 +480,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.ProofsBase",
     ],
     "Cores.ProgressLine.Workflow.C5Queue": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Stepping",
     ],
     "Cores.ProgressLine.Workflow.C5Reach": [
@@ -467,9 +499,11 @@ MODULES = {
         "Cores.ProgressLine.Workflow.CoverSpec",
     ],
     "Cores.ProgressLine.Workflow.CaseRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.CoverSpec": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.DoneOnly": [
@@ -510,6 +544,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleAttest",
     ],
     "Cores.ProgressLine.Workflow.GateRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.HeadsWalk": [
@@ -861,6 +896,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.UnreadRules",
     ],
     "Cores.ProgressLine.Workflow.PullRequestMergeWitness": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.RejoinMono": [
@@ -883,6 +919,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.GateRules",
     ],
     "Cores.ProgressLine.Workflow.RoundRules": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Review",
     ],
     "Cores.ProgressLine.Workflow.Rows.Effects": [
@@ -896,6 +933,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Rows.Frame",
     ],
     "Cores.ProgressLine.Workflow.Rows.Frame": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Rows.Inputs": [
@@ -938,6 +976,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.SettleKeeps",
     ],
     "Cores.ProgressLine.Workflow.SettleRepeat": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.SettleRules": [
@@ -985,6 +1024,7 @@ MODULES = {
         "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.OwnHeadRead": [
+        "Cores.ProgressLine.StubMirror",
         "Cores.Workflow.Step",
     ],
     "Cores.ProgressLine.Workflow.Witnesses.UnreadReturn": [
