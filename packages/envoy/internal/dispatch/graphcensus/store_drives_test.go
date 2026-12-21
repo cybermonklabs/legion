@@ -379,7 +379,7 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindInteraction, graphstore.AttributeProject}:      {"command_bar_run"},
 			{graphstore.KindInteraction, graphstore.AttributeSource}:       {"command_bar_run"},
 			{graphstore.KindInteraction, graphstore.AttributeConversation}: {"command_bar_run"},
-			{graphstore.KindInteraction, graphstore.TupleAuthoredBy}:        {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.TupleAuthoredBy}:       {"command_bar_run"},
 			{graphstore.KindPerson, graphstore.AttributeVisibility}:        {graphstore.KindPerson},
 			{graphstore.KindPerson, graphstore.AttributeState}:             {graphstore.KindPerson},
 		},
