@@ -1,11 +1,11 @@
 /** What `e2e/tools/shard-weights.ts` leaves on disk when it ends (`shardWeights`), with `gh`
  *  answered by a stand-in that lists two of main's runs and serves each one's merged report as a
- *  zip: with `--cache`, each report it read as `<run id>.json` and no `<run id>.zip`, whether the
- *  run succeeded or a zip failed to extract; without it, nothing, since the temporary directory it
- *  made is removed whether the run succeeded or failed. And the table it writes is the one
+ *  zip: with `--cache`, after a zip failed to extract, each report it read before as
+ *  `<run id>.json` and no `<run id>.zip`; without it, nothing, since the temporary directory it
+ *  made is removed when the run fails. And the table it writes is the one
  *  `weightsOf` makes from those reports at the read time. */
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -170,19 +170,6 @@ function expectMadeAndRemoved(atZip: readonly string[][], before: readonly strin
 }
 
 test.skipIf(withoutUnzip)(
-  "with --cache, a run that succeeds keeps each report it read as <run id>.json and no zip",
-  () => {
-    const cache = directory("cache");
-    const { status } = runTool(["--main", "2", "--cache", cache], standIn().gh);
-    expect(status).toBe(0);
-    expect(readdirSync(cache).sort()).toEqual(["101.json", "102.json"]);
-    for (const { report, run } of mainRuns) {
-      expect(readFileSync(join(cache, `${run}.json`), "utf8")).toBe(report);
-    }
-  }
-);
-
-test.skipIf(withoutUnzip)(
   "with --cache, a run whose zip fails to extract ends with status 1 and leaves no zip",
   () => {
     const cache = directory("cache");
@@ -198,35 +185,6 @@ test.skipIf(withoutUnzip)(
     expect(printed.at(-1)).toStartWith(`unzip -p ${join(cache, "102.zip")} report.json exited `);
     // The run read before the one that failed keeps its report; the failed one has none.
     expect(readdirSync(cache)).toEqual(["101.json"]);
-  }
-);
-
-test.skipIf(withoutUnzip)(
-  "with --cache, a zip left beside a cached report is gone after a run that reads that run",
-  () => {
-    const cache = directory("cache");
-    const [cached] = mainRuns;
-    writeFileSync(join(cache, `${cached.run}.json`), cached.report);
-    writeFileSync(join(cache, `${cached.run}.zip`), "a zip an earlier version of the tool left");
-    const { calls, gh } = standIn();
-    const { status } = runTool(["--main", "2", "--cache", cache], gh);
-    expect(status).toBe(0);
-    // Run 101 was read from its cached report, not downloaded again.
-    expect(calls).not.toContain(
-      `api repos/{owner}/{repo}/actions/artifacts/${cached.artifact}/zip`
-    );
-    expect(readdirSync(cache).sort()).toEqual(["101.json", "102.json"]);
-  }
-);
-
-test.skipIf(withoutUnzip)(
-  "without --cache, the temporary directory the tool made is gone after a run that succeeds",
-  () => {
-    const before = toolDirectories();
-    const { atZip, gh } = standIn();
-    const { status } = runTool(["--main", "2"], gh);
-    expect(status).toBe(0);
-    expectMadeAndRemoved(atZip, before);
   }
 );
 

@@ -8,9 +8,8 @@
  *    bun e2e/tools/measure-summary.ts /tmp/measure/base.jsonl /tmp/measure/head.jsonl
  *
  *  A10 counts a part only for the rows that run it, and divides a part paid once per worker over
- *  that worker's rows; `summarise` is both rules and no I/O, so its arithmetic is unit-tested
- *  (e2e/__tests__/measure-summary.test.ts). A file it cannot read, or one with no records, is
- *  refused rather than summarised as zero: every figure of A10 is read off this table.
+ *  that worker's rows (`summarise`). A file it cannot read, or one with no records, is refused
+ *  rather than summarised as zero: every figure of A10 is read off this table.
  */
 import type { MeasureRecord } from "../measure-reporter";
 
@@ -40,14 +39,14 @@ const parts: readonly Part[] = [
  *  pays it counts nothing rather than a zero. */
 const WORKER_SCOPED_SHARE = 0.1;
 
-export interface PartSummary {
+interface PartSummary {
   part: string;
   medianMs: number;
   /** The rows that count this part: every row of a worker for a worker-scoped part. */
   rows: number;
 }
 
-export interface Summary {
+interface Summary {
   parts: PartSummary[];
   /** The median of each row's own summed parts, which is not the sum of the medians above. */
   sum: PartSummary;
@@ -86,7 +85,7 @@ function shares(records: readonly MeasureRecord[], field: MeasuredMs): (number |
   return counted;
 }
 
-export function summarise(records: readonly MeasureRecord[]): Summary {
+function summarise(records: readonly MeasureRecord[]): Summary {
   const rowTotals = records.map(() => 0);
   const rowCounts = records.map(() => false);
   const summaries = parts.map(({ part, field }) => {
@@ -106,7 +105,7 @@ export function summarise(records: readonly MeasureRecord[]): Summary {
   };
 }
 
-export function markdownTable(summary: Summary): string {
+function markdownTable(summary: Summary): string {
   const lines = ["| part | median ms | rows |", "| --- | ---: | ---: |"];
   for (const row of [...summary.parts, summary.sum]) {
     lines.push(`| ${row.part} | ${row.medianMs.toFixed(1)} | ${row.rows} |`);
