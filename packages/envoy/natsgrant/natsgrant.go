@@ -892,6 +892,7 @@ func Dispatch(machineID string) Permissions {
 		jsAck+bus.Stream+"."+durable+".>",
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
+	publish = append(publish, KVWrite("envoy_storeaudit_later")...)
 	// The info of ClickHouse's durable, which each pass of Dispatch's github_rate messages reads
 	// before it publishes (githubrateevents.DurableReads); no other call on that durable.
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
