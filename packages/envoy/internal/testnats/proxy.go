@@ -675,16 +675,19 @@ type Withheld struct {
 	ackStream   string
 	ackSequence uint64
 	// takes is set on the client's Withheld of a LoseAnswers, a SlowAnswers, a StaleAnswers, a
-	// NoMessageAnswers or a RecordAnswers, which holds nothing back and has takes take the reply
-	// subject of each publish it matches. answers is set on the server's Withheld that holds one of
-	// a LoseAnswers's answers, late where it releases it after the LoseAnswers's late, else for
-	// good; replaces on the one that replaces one of a StaleAnswers's answers, and records on the
-	// one that keeps one of a RecordAnswers's.
+	// NoMessageAnswers, a RecordAnswers or a RewriteAnswers, which holds nothing back and has takes
+	// take the reply subject of each publish it matches. answers is set on the server's Withheld
+	// that holds one of a LoseAnswers's answers, late where it releases it after the LoseAnswers's
+	// late, else for good; replaces on the one that replaces one of a StaleAnswers's answers,
+	// records on the one that keeps one of a RecordAnswers's, and rewrites on the one that passes
+	// one of a RewriteAnswers's on rewritten.
 	takes    answerTaker
 	answers  *LostAnswers
 	late     bool
 	replaces *ReplacedAnswers
 	records  *RecordedAnswers
+	rewrites *RewrittenAnswers
+	stream   *streamReplacement
 	// held is closed at the first publish held back.
 	held chan struct{}
 
@@ -1334,11 +1337,12 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 
 // withhold offers the message just kept whole to withholds, in the order they were made, and
 // returns what of it crosses: the message, none where one of them held it back, with queue for its
-// Release, or the answer a StaleAnswers or a NoMessageAnswers sends in its place. The first that
-// holds it back or replaces it decides, and the Withholds after it judge it no more, but for the
-// server's Withheld of a RecordAnswers, which keeps the server's answer whatever crosses. The
-// client's Withheld of a LoseAnswers, a SlowAnswers, a StaleAnswers, a NoMessageAnswers or a
-// RecordAnswers holds nothing back: it takes the reply subject of a publish it matches.
+// Release, the answer a StaleAnswers or a NoMessageAnswers sends in its place, or the answer a
+// RewriteAnswers rewrote. The first that holds it back, replaces or rewrites it decides, and the
+// Withholds after it judge it no more, but for the server's Withheld of a RecordAnswers, which
+// keeps the server's answer whatever crosses. The client's Withheld of a LoseAnswers, a
+// SlowAnswers, a StaleAnswers, a NoMessageAnswers, a RecordAnswers or a RewriteAnswers holds
+// nothing back: it takes the reply subject of a publish it matches.
 func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []byte {
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
@@ -1369,9 +1373,15 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []
 			if w.meet() {
 				w.records.keep(w, body[:s.headers], body[s.headers:])
 			}
+		case w.stream != nil:
+			crosses, decided = w.stream.instead(w, s.message[:s.body], body[:s.headers]), true
 		case w.replaces != nil:
 			if w.meet() {
 				crosses, decided = w.replaces.instead(w, s.message[:s.body]), true
+			}
+		case w.rewrites != nil:
+			if w.meet() {
+				crosses, decided = w.rewrites.instead(w, s.message[:s.body], body[:s.headers], body[s.headers:]), true
 			}
 		case w.hold(queue, s.message):
 			if w.answers != nil {

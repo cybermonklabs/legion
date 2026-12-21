@@ -20,8 +20,8 @@ func (o *Owner) HoldsOwnerKey(ctx context.Context) error { return o.checkOwnerKe
 func (o *Owner) Rewind(checkpoint listenerwire.FanoutCheckpoint) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.stopped != nil {
-		return o.stopped
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
 	}
 	if checkpoint.SourceStreamID != o.acceptedStream || checkpoint.SourceSeq > o.accepted {
 		return fmt.Errorf("store: partition %d's checkpoint at %d of %s is no restored one below its committed %d of %s",

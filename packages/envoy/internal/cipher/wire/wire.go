@@ -203,8 +203,10 @@ type LauncherCredentialResp struct {
 	// (google.MachineSubject); null for every login a person approved.
 	Subject *string `json:"subject"`
 	// For a person's pod login, the person it acts for. A person's pod login is the token login
-	// of a Kubernetes ServiceAccount that BROKER_POD_OPERATORS maps to a person, and this is that
-	// person as the setting maps the account now. Only that person lists and revokes the login.
+	// of a pod that acts for a person: one whose Kubernetes ServiceAccount BROKER_POD_OPERATORS
+	// maps to a person, and this is that person as the setting maps the account now; or one of a
+	// role namespace of BROKER_PERSON_ROSTER_GROUPS, and this is the person its owner label named
+	// at its login. Only that person lists and revokes the login.
 	// Null for every other login, a service's and a person's own machine's among them.
 	Person *string `json:"person"`
 	// The login of the person who approved the login (anyone signed in may have approved a service's

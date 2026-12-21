@@ -1,0 +1,17 @@
+Control unfenced-nonce-create of fanout-v-engine, case (dl22e): a nonce key's create is
+conditional on its own subject alone, not on the owner key's revision, so a paused former owner
+creates one after the successor's compare-and-set.
+It must fail TestAFormerOwnersNonceCreateCommitsNothingAfterOwnerCAS:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAFormerOwnersNonceCreateCommitsNothingAfterOwnerCAS$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/nonce.go
++++ b/packages/envoy/internal/fanout/store/nonce.go
+@@ -120,7 +120,7 @@
+ 		_, err := bus.CreateIfAbsent(ctx, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
+ 			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+ 				{key: key, value: value, last: &last},
+-				{key: key, value: value},
++				// Control unfenced-nonce-create: no message of the create names the owner revision.
+ 			})
+ 		})
+ 		switch {

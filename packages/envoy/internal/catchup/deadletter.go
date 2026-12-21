@@ -44,9 +44,10 @@ const (
 // is answered the sequence of the copy's dead-letter record once that record is durable and its
 // notice stored (deadLetter). Each request so answered is a permanent refusal a library reported,
 // and counts once on the refused series (RefusedSeries), a refusal sent again among them. A
-// sequence that holds no data copy of the session is refused copy_not_found; a dead letter whose
-// reads or writes fail or do not end within deadLetterOperationWait is answered unavailable;
-// neither counts. A request with no reply subject has no one to answer, and is not taken.
+// sequence below the stream's first, or one that holds no data copy of the session, is refused
+// copy_not_found; a sequence that reads as holding nothing at or above the first is answered
+// unavailable, and so is a dead letter whose reads or writes fail or do not end within
+// deadLetterOperationWait; none counts.
 func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDeadLetterRequest) (listenerwire.CatchupDeadLetterAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDeadLetterAnswer, bool) {
 		return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -54,9 +55,6 @@ func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, 
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbDeadLetter)
 	if !ok {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupDeadLetterAnswer{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, deadLetterOperationWait)
 	defer cancel()
@@ -149,7 +147,16 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 	notFound := refusedWith(listenerwire.CatchupRefusalCopyNotFound)
 	msg, err := s.store.MessageAt(ctx, native.MailboxStream, seq)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return refusedCopy{}, notFound
+		// "No message" proves no absence. The stream's first sequence, read after the miss, does
+		// once it is above the copy's: a stale answer is never above the true one.
+		status, err := s.store.StreamStatus(ctx, native.MailboxStream, "")
+		if err != nil {
+			return refusedCopy{}, fmt.Errorf("read the first sequence of %s after the copy at %d read as none: %w", native.MailboxStream, seq, err)
+		}
+		if status.FirstSequence > seq {
+			return refusedCopy{}, notFound
+		}
+		return refusedCopy{}, fmt.Errorf("the copy at %d of %s read as none at or above its first sequence %d", seq, native.MailboxStream, status.FirstSequence)
 	}
 	if err != nil {
 		return refusedCopy{}, fmt.Errorf("read the refused copy at %d of %s: %w", seq, native.MailboxStream, err)
@@ -174,7 +181,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 		if err != nil {
 			return refusedCopy{}, err
 		}
-		in := &inheritance{sid: sid, cid: cid, identity: pair.identity, tail: pair.tail, requestID: requestID, scope: scope}
+		in := &inheritance{sid: sid, cid: cid, identity: pair.identity, tail: pair.tail, requestID: requestID, scope: scope, conn: s.store}
 		p, err := s.predecessorOf(ctx, in, chain[index])
 		if err != nil {
 			return refusedCopy{}, err
@@ -300,8 +307,8 @@ func (s *Service) deadLetterOf(ctx context.Context, subject string, record liste
 // noticeAttemptWait is sent again under the same nonce, so one that did land is answered as a
 // duplicate. A duplicate answer is read, never taken as stored: the message at the sequence it
 // names is the notice when it is on the notice's subject and names the same refused message
-// (noticeAt); any other message took the nonce first, which reports false. A refusal of the stream
-// (streamRefused) and ctx's end are errors.
+// (noticeAt); any other message took the nonce first, which reports false. A read that finds no
+// message there, a refusal of the stream (streamRefused) and ctx's end are errors.
 func (s *Service) publishNotice(ctx context.Context, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
 	letter, err := noticeEnvelope(record, eventID, s.now())
 	if err != nil {
@@ -331,12 +338,12 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 
 // noticeAt reports whether ENVOY_NOTIFICATIONS holds letter at seq, read at the stream's leader
 // (bus.Client.MessageAt): a message on letter's topic there whose envelope is from letter's source
-// under letter's dedupe key, which names the refused message and its recipient.
+// under letter's dedupe key, which names the refused message and its recipient. Only a message that
+// differs reports false. "No message" at seq is an error, which the dead letter answers unavailable:
+// nats-server v2.15.4 answers it for a load error and from a leader that lost its quorum too, so it
+// proves no other message took the nonce.
 func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.Envelope) (bool, error) {
 	msg, err := s.store.MessageAt(ctx, bus.Stream, seq)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return false, nil
-	}
 	if err != nil {
 		return false, fmt.Errorf("read the message at %d that the notice's duplicate answer names: %w", seq, err)
 	}

@@ -2,11 +2,11 @@ Control recover-past-owner-key of fanout-v-engine: a live owner's recovery in pl
 fences alone, not the owner key, so after a restore of envoy_fanout that takes the owner key back it
 rebuilds and stores markers and copies, and stops only at its next state batch.
 It must fail TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -202,9 +202,8 @@ func (w *CopyWriter) RecoverInPlace(ctx
+@@ -226,9 +226,8 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
  	if err := w.owner.checkFences(ctx); err != nil {
  		return nil, err
  	}
@@ -17,4 +17,4 @@ It must fail TestALiveOwnerStopsAtARestoreThatTakesItsOwnerKeyBack:
 +	// owner whose owner key a restore took back stops only at its next state batch.
  	w.mu.Lock()
  	err := w.acceptRestore(ctx)
- 	streams := w.streams
+ 	streams, tail := w.streams, w.tail

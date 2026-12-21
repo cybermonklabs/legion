@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -70,6 +71,12 @@ func (u Update) ref() string {
 // deletion reports whether this update has no local commit to push.
 func (u Update) deletion() bool {
 	return u.LocalSHA == "" || zeroSHA(u.LocalSHA)
+}
+
+// addsObjects reports whether some update of the push is no deletion: a push of deletions alone
+// adds nothing, and the guard reads nothing of the repository for it.
+func (r PushRequest) addsObjects() bool {
+	return slices.ContainsFunc(r.Updates, func(update Update) bool { return !update.deletion() })
 }
 
 // ParseUpdates reads git's pre-push lines, four fields a line, as a `legion leak-check` standing
@@ -147,6 +154,17 @@ func PushName(remote string) string {
 // After that read the guard checks for a public fork parent and counts its advertised history
 // as held too. It reports a failed parent read without refusing the push.
 //
+// In a partial clone (Guard.pushPromisors) under a named rule file, the guard reads the
+// destination's visibility and what the push adds (Guard.planPush) before the shared check runs,
+// and fetches in one batch the blobs the clone lacks that its records are read from
+// (Guard.prefetch), so that neither the shared check nor the guard's own read fetches them one at
+// a time. A failure of those reads then refuses the push before the shared check runs, where in
+// any other clone it refuses it after. The shared check can fetch a tip of the destination into
+// the clone, so after it the guard lists the push again where the clone now holds more of the
+// destination's tips (Guard.relistPush), and reads the push as it would have read it after the
+// shared check. The rule file is read first in any clone, and a rule file that cannot be used
+// refuses the push after the shared check; where none is named, the guard runs no git at all.
+//
 // The records are scanned one at a time as they are read (pass), so the rule pass never holds the
 // push's whole content: a commit's files are read one at a time (Guard.fileLines).
 func (g *Guard) Push(ctx context.Context, req PushRequest) error {
@@ -156,6 +174,22 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return err
 	}
 	defer check.remove()
+	rules, rulesErr := g.rules(what)
+	// plan reads the destination's visibility and what the push adds (Guard.planPush) once: before
+	// the shared check in a partial clone, after it in any other.
+	plan := sync.OnceValues(func() (*pushRead, error) { return g.planPush(ctx, req, what) })
+	var remotes []string
+	if rulesErr == nil && rules != nil {
+		if remotes = g.pushPromisors(ctx, req); len(remotes) > 0 {
+			read, err := plan()
+			if err != nil {
+				return err
+			}
+			if read != nil {
+				g.prefetch(ctx, req, remotes, read)
+			}
+		}
+	}
 	if check.path != "" {
 		var lines strings.Builder
 		for _, update := range req.Updates {
@@ -172,28 +206,78 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 			return err
 		}
 	}
-	rules, err := g.rules(what)
-	if err != nil {
-		return err
+	if rulesErr != nil {
+		return rulesErr
 	}
 	if rules == nil {
 		return nil
 	}
-	slug := RepoFromURL(req.URL)
-	public, err := g.scanThrough(ctx, what, slug)
+	read, err := plan()
 	if err != nil {
 		return err
 	}
-	if !public {
+	if read == nil {
 		return nil
 	}
-	var not string
-	var objects []string
+	if len(remotes) > 0 {
+		// The push was listed before the shared check, which can fetch a tip of the destination
+		// into the clone (Guard.relistPush).
+		if err := g.relistPush(ctx, req, read); err != nil {
+			return &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+		}
+	}
+	pass := rules.newPass(ctx)
+	if err := g.pushRecords(ctx, req, read, pass.add); err != nil && pass.err == nil {
+		return &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+	}
+	return pass.end(what)
+}
+
+// planPush reads the destination's visibility (Guard.scanThrough) and, for a public destination,
+// what the push adds (Guard.readPush), and answers nil for a destination that is not public.
+func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pushRead, error) {
+	slug := RepoFromURL(req.URL)
+	public, err := g.scanThrough(ctx, what, slug)
+	if err != nil || !public {
+		return nil, err
+	}
+	return g.readPush(ctx, req, what, slug)
+}
+
+// pushRead is what the guard reads of a push before its records (Guard.readPush): tips, the
+// destination's advertised tips, and not and objects, the commits the clone holds of them as
+// rev-list exclusions and the tag objects, blobs and trees it holds at them (Guard.advertised);
+// and updates, the commits each update would add, listed with not (Guard.pushCommits).
+type pushRead struct {
+	tips    []string
+	not     string
+	objects []string
+	updates [][]pushCommit
+}
+
+// held is a walk's read map (Guard.walkPush) at its start: the objects the destination holds,
+// which are never read.
+func (r *pushRead) held() map[string]bool {
+	held := make(map[string]bool, len(r.objects))
+	for _, object := range r.objects {
+		held[object] = true
+	}
+	return held
+}
+
+// readPush reads what the destination holds, where an update is no deletion, and the destination's
+// fork parent, where slug names a repository on GitHub, and lists each update's commits. If a walk
+// with the parent's exclusions fails, every update is listed again using only the destination's
+// exclusions. A failed read of the destination, and a listing that fails, refuse the push as a
+// setup failure; a failed parent read is told in one line (Guard.parentWarning). It removes the
+// parent's scratch repository once the commits are listed, the scratch's last use.
+func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string) (*pushRead, error) {
+	read := &pushRead{}
 	var parent parentHistory
-	if slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
-		not, objects, err = g.advertised(ctx, req.Dir, req.URL)
-		if err != nil {
-			return &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
+	if req.addsObjects() {
+		var err error
+		if read.tips, read.not, read.objects, err = g.advertised(ctx, req.Dir, req.URL); err != nil {
+			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
 		if slug != "" {
 			parent = g.readParent(ctx, req, slug)
@@ -202,12 +286,69 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 			}
 		}
 	}
-	pass := rules.newPass(ctx)
-	if err := g.pushRecords(ctx, req, not, objects, parent, pass.add); err != nil && pass.err == nil {
-		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
+	not := read.not
+	updates, err := g.pushCommits(ctx, req, not, parent)
+	var walk *parentWalkError
+	switch {
+	case errors.As(err, &walk):
+		// One diagnostic describes both failures if the parent read was partial and the walk
+		// with the remaining tips also fails. Cleanup can still report a separate failure.
+		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(parent.readErr, err))
+		updates, err = g.pushCommits(ctx, req, not, parentHistory{})
+	case parent.readErr != nil:
+		g.parentWarning(ctx, req, parent.consequence, parent.readErr)
 	}
-	return pass.end(what)
+	if err != nil {
+		return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+	}
+	read.updates = updates
+	return read, nil
 }
+
+// relistPush lists read's commits again where the clone now holds more of the destination's tips
+// than when they were listed (Guard.readPush): the shared check fetches a tip of the destination
+// the clone lacks, such as its default branch's, before it reads the push, and a push listed
+// before that fetch would hold commits the destination already has. Each update keeps the commits
+// of its first listing that the new exclusions do not reach. The walk also excludes the first
+// listing's frontier, the parents of its commits that it did not list, which the destination, the
+// fork parent or the remote ref holds: it walks no commit the first listing did not, so it keeps
+// out what the parent's exclusions kept out, the parent's scratch being gone by now, and it meets
+// no shallow commit the first listing did not meet. Where the clone holds no more tips, nothing is
+// listed again.
+func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead) error {
+	not, objects, _, err := g.commitTips(ctx, req.Dir, read.tips, fetchesNothing)
+	if err != nil || not == read.not {
+		return err
+	}
+	for i, update := range req.Updates {
+		if update.deletion() || len(read.updates[i]) == 0 {
+			continue
+		}
+		first := make(map[string]bool, len(read.updates[i]))
+		for _, commit := range read.updates[i] {
+			first[commit.id] = true
+		}
+		var frontier strings.Builder
+		for _, commit := range read.updates[i] {
+			for _, parent := range commit.parents {
+				if !first[parent] {
+					frontier.WriteString("^" + parent + "\n")
+				}
+			}
+		}
+		listed, err := g.commits(ctx, req, not+frontier.String(), update, parentHistory{})
+		if err != nil {
+			return err
+		}
+		read.updates[i] = slices.DeleteFunc(listed, func(commit pushCommit) bool { return !first[commit.id] })
+	}
+	read.not, read.objects = not, objects
+	return nil
+}
+
+// pushReadFailed is the setup failure of a read of what a push adds: the listing of its commits
+// (Guard.readPush) and the read of its records (Guard.pushRecords).
+const pushReadFailed = "what the push adds could not be read"
 
 // RecheckPushRefs reads each source but a deletion's once more, as git's push resolves it after
 // the hook returns (Guard.pushSourceObject), and refuses the push where a source names another
@@ -284,30 +425,13 @@ func (g *Guard) pushSourceObject(ctx context.Context, dir, source string) (strin
 // (Guard.blobRecords) or the tree's paths and lines (Guard.treeRecords), and else, for each commit
 // the update would add, one for the author identity, one for the committer identity, one for each
 // other header (Guard.commitRecords), one for the message, one for each added or renamed path and
-// one for each added line. not is what the destination holds, as rev-list's exclusions, and
-// objects the tag objects, blobs and trees it holds at its refs (Guard.advertised). parent is the
-// fork parent's read (Guard.readParent). Every update's commits are listed before any record
-// reaches emit. If a walk with the parent's exclusions fails, every update is listed again using
-// only the destination's exclusions. A commit, a tag, a blob or a tree reached by two of the
-// push's refs is read once. A deletion adds nothing, and a push of deletions alone reads nothing
-// of the repository. An error of emit stops the read and is the answer. The guard reads no
-// attribute and no config of its own: git's own diff decides whether a commit's file with a zero
-// byte is binary (Guard.fileLines).
-func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, objects []string, parent parentHistory, emit func(Record) error) (err error) {
-	updates, err := g.pushCommits(ctx, req, not, parent)
-	var walk *parentWalkError
-	switch {
-	case errors.As(err, &walk):
-		// One diagnostic describes both failures if the parent read was partial and the walk
-		// with the remaining tips also fails. Cleanup can still report a separate failure.
-		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(parent.readErr, err))
-		updates, err = g.pushCommits(ctx, req, not, parentHistory{})
-	case parent.readErr != nil:
-		g.parentWarning(ctx, req, parent.consequence, parent.readErr)
-	}
-	if err != nil {
-		return err
-	}
+// one for each added line. read is what Guard.readPush read of the push: the objects the
+// destination holds, which are never read, and each update's commits. A commit, a tag, a blob or a
+// tree reached by two of the push's refs is read once. A deletion adds nothing, and a push of
+// deletions alone reads nothing of the repository. An error of emit stops the read and is the
+// answer. The read reads no attribute of its own: git's own diff decides whether a commit's file
+// with a zero byte is binary (Guard.fileLines).
+func (g *Guard) pushRecords(ctx context.Context, req PushRequest, read *pushRead, emit func(Record) error) (err error) {
 	// batch reads the push's commit objects and the blobs its refs are at, one git for the whole
 	// push rather than one apiece, started at the first of them (start) and ended once the push is
 	// read or has failed.
@@ -328,12 +452,39 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, ob
 		batch = &blobBatch{gitBatch: started}
 		return nil
 	}
-	// read are the commits, the tag objects, the blobs and the trees read already, and objects,
-	// which the destination holds and are never read.
-	read := make(map[string]bool, len(objects))
-	for _, object := range objects {
-		read[object] = true
-	}
+	return g.walkPush(ctx, req, read.updates, read.held(), emit, pushReader{
+		blob: func(blob string) error {
+			if err := start(); err != nil {
+				return err
+			}
+			return g.blobRecords(batch, blob, emit)
+		},
+		tree: func(tree string) error {
+			return g.treeRecords(ctx, req.Dir, tree, emit)
+		},
+		commit: func(commit pushCommit) error {
+			if err := start(); err != nil {
+				return err
+			}
+			return g.commitRecords(ctx, req.Dir, commit.id, batch, emit)
+		},
+	})
+}
+
+// pushReader reads the objects of a push that Guard.walkPush reaches: blob and tree, a blob or a
+// tree an update's tag chain ends at, and commit, each commit an update would add.
+type pushReader struct {
+	blob, tree func(object string) error
+	commit     func(commit pushCommit) error
+}
+
+// walkPush walks the push's updates in the order Guard.pushRecords reads them, and hands reader
+// each object the read reads, once, and emit each update's ref record and the records of its tag
+// chain (Guard.tagRecords). updates are the commits each update would add (Guard.pushCommits),
+// and read the objects not to read, which the walk adds every object it reaches to. The read of
+// the push and its prefetch (Guard.prefetch) both walk the push through it, so the objects the
+// prefetch lists are the ones the read reads.
+func (g *Guard) walkPush(ctx context.Context, req PushRequest, updates [][]pushCommit, read map[string]bool, emit func(Record) error, reader pushReader) error {
 	for i, update := range req.Updates {
 		if ref := update.ref(); ref != "" {
 			if err := emit(RefRecord(ref)); err != nil {
@@ -350,29 +501,23 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, ob
 		switch kind {
 		case "blob":
 			read[object] = true
-			if err := start(); err != nil {
-				return err
-			}
-			if err := g.blobRecords(batch, object, emit); err != nil {
+			if err := reader.blob(object); err != nil {
 				return err
 			}
 			continue
 		case "tree":
 			read[object] = true
-			if err := g.treeRecords(ctx, req.Dir, object, emit); err != nil {
+			if err := reader.tree(object); err != nil {
 				return err
 			}
 			continue
 		}
 		for _, commit := range updates[i] {
-			if read[commit] {
+			if read[commit.id] {
 				continue
 			}
-			read[commit] = true
-			if err := start(); err != nil {
-				return err
-			}
-			if err := g.commitRecords(ctx, req.Dir, commit, batch, emit); err != nil {
+			read[commit.id] = true
+			if err := reader.commit(commit); err != nil {
 				return err
 			}
 		}
@@ -380,10 +525,17 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, ob
 	return nil
 }
 
+// pushCommit is a commit an update would add, and its parents as `git rev-list --parents` lists
+// them (Guard.commits).
+type pushCommit struct {
+	id      string
+	parents []string
+}
+
 // pushCommits lists each non-deletion update before any records are emitted. The result is
 // indexed by update, so each ref still precedes its commits when the rule pass reads them.
-func (g *Guard) pushCommits(ctx context.Context, req PushRequest, not string, parent parentHistory) ([][]string, error) {
-	updates := make([][]string, len(req.Updates))
+func (g *Guard) pushCommits(ctx context.Context, req PushRequest, not string, parent parentHistory) ([][]pushCommit, error) {
+	updates := make([][]pushCommit, len(req.Updates))
 	for i, update := range req.Updates {
 		if update.deletion() {
 			continue
@@ -468,7 +620,7 @@ func withoutConfigFile([]string) func(name, value string) bool {
 // commit of the push with parents the repository does not hold is therefore refused rather than
 // read (shallowFloor). Only a rev-list that uses the parent's tips can ask for a fallback walk;
 // the shallow-floor check still refuses the push as it would without a parent.
-func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update Update, parent parentHistory) ([]string, error) {
+func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update Update, parent parentHistory) ([]pushCommit, error) {
 	fed := update.LocalSHA + "\n"
 	has, err := g.holds(ctx, req.Dir, update.RemoteSHA)
 	if err != nil {
@@ -490,7 +642,7 @@ func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update
 		}
 		return nil, err
 	}
-	var commits []string
+	var commits []pushCommit
 	for line := range strings.Lines(out) {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -501,7 +653,7 @@ func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update
 				return nil, err
 			}
 		}
-		commits = append(commits, fields[0])
+		commits = append(commits, pushCommit{id: fields[0], parents: fields[1:]})
 	}
 	return commits, nil
 }

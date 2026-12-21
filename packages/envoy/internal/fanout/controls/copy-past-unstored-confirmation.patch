@@ -1,0 +1,19 @@
+Control copy-past-unstored-confirmation of fanout-v-soft-limit: the owner answers a registration's
+confirmation that envoy_context_records' stream refused, for room or any other cause, as stored,
+so the partition applies the registration and copies the sources past it with the confirmation
+unstored.
+It must fail TestThePartitionCopiesNothingPastAnUnstoredConfirmation:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestThePartitionCopiesNothingPastAnUnstoredConfirmation$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -93,7 +93,8 @@
+ 		case err == nil:
+ 			return &atOwn, nil
+ 		case !errors.Is(err, bus.ErrWrongLastSequence) && !errors.Is(err, bus.ErrUnacknowledged):
+-			return nil, fmt.Errorf("store: confirm the registration on %s at revision %d: %w", subject, rec.Revision, err)
++			// Control copy-past-unstored-confirmation: a confirmation the stream refused is applied as stored.
++			return &atOwn, nil
+ 		}
+ 		settled, again, err := o.settle(ctx, subject, rec, atOwn, epoch)
+ 		if !again {

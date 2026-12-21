@@ -1,0 +1,30 @@
+Control owner-key-and-checkpoint-apart of fanout-v-engine, case (dl14): the first acquisition writes
+the owner key and the initial checkpoint one after the other, not in one atomic batch, so a first
+owner that crashes between them leaves an owner key with no checkpoint beside it, whose takeover's
+checkpoint read decides nothing for ever, and the partition stays unowned.
+It must fail the "before the owner key's creation" rows of
+TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -362,7 +362,18 @@
+ 		}
+ 	}
+ 	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
+-		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, CheckpointKey(c.cfg.Partition), read.data, read.seq)
++		// Control owner-key-and-checkpoint-apart: the owner key and the initial checkpoint are
++		// written one after the other, so a crash between them leaves an owner key with no
++		// checkpoint.
++		revision, err := c.h.client.PublishIfLastSubjectSequence(ctx, stateStream, bus.SubjectWrite{Subject: stateSubject(key), Data: value}, "", ownerLast)
++		if err != nil {
++			return 0, err
++		}
++		checkpoint := bus.SubjectWrite{Subject: stateSubject(CheckpointKey(c.cfg.Partition)), Data: read.data}
++		if _, err := c.h.client.PublishIfLastSubjectSequence(ctx, stateStream, checkpoint, "", read.seq); err != nil {
++			return 0, err
++		}
++		return revision, nil
+ 	})
+ }
+ 

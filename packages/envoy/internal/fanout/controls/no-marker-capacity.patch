@@ -1,0 +1,14 @@
+Control no-marker-capacity: mailbox markers have no complete stored-record
+size term even though the unresolved counts and source remain in the inventory.
+It must fail TestEveryPersistedFanoutKindHasACapacityTerm:
+  go -C packages/envoy test -tags natslive -count=1 -timeout=150s -run '^TestEveryPersistedFanoutKindHasACapacityTerm$' ./topology
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -220,5 +220,5 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
+ 		{
+ 			Store: native.MailboxStream, Form: native.SessionMailboxPrefix + "<sid>.<ctx>", Count: FanoutPerWrite,
+-			StoredMaxBytes: fanoutMailboxMarkerStoredMaxBytes,
++			StoredMaxBytes: nil,
+ 			Counts: map[string]FanoutCount{
+ 				native.MarkerRegistration:        FanoutPerConfirmedRegistration,

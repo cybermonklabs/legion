@@ -1,0 +1,20 @@
+Control damage-never-released of fanout-v-engine, case (dl13): a replica whose owner stopped at
+damage reads the damaged record each store.DamageRelease but never releases its hold, so it never
+takes the partition, or the router, again once the record reads whole, is deleted or has left the
+stream's front.
+It must fail TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves and
+TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -643,5 +643,7 @@ func (h *DamageHold) Release(ctx context.Context, conn *nats.Conn, now time.Time) (bool, error) {
+ 		return false, nil
+ 	}
+ 	h.next = now.Add(DamageRelease)
+-	return DamageCleared(ctx, conn, h.record)
++	// Control damage-never-released: the read of the damaged record releases nothing.
++	_, err := DamageCleared(ctx, conn, h.record)
++	return false, err
+ }

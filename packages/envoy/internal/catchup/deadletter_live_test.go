@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,8 +331,9 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 }
 
 // A dead letter whose mailbox sequence holds no data copy of the session is refused copy_not_found
-// and stores nothing: a sequence past the stream's tail, one that holds a marker of the
-// context's mailbox, and one that holds a copy of another session's mailbox.
+// and stores nothing: a copy the stream no longer holds, its first sequence above it, a sequence
+// that holds a marker of the context's mailbox, and one that holds a copy of another session's
+// mailbox.
 func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) {
 	const otherSession = "ses_deadletter_other"
 	r := newRig(t, rigConfig{})
@@ -341,7 +343,7 @@ func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) 
 		what string
 		seq  uint64
 	}{
-		{"a sequence past the tail", r.writer.MailboxTail() + 10},
+		{"a copy the stream no longer holds", r.purgedCopy(c.ctx)},
 		{"a marker", r.writer.Marker(rigSession, c.ctx, native.MarkerRegistration, "", "")},
 		{"another session's copy", r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: c.ctx, Data: envelopeFrom(t, letterSender, "for another session")})},
 	} {
@@ -351,6 +353,63 @@ func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) 
 	if letters := c.deadLetters(); len(letters) != 0 {
 		t.Errorf("the refused dead letters left %+v on the dead-letter subject, want nothing", letters)
 	}
+}
+
+// purgedCopy stores a copy in context ctx's mailbox and purges ENVOY_MAILBOXES through it, so the
+// stream's first sequence is above the copy's, and returns the copy's sequence.
+func (r *rig) purgedCopy(ctx string) uint64 {
+	r.t.Helper()
+	seq, _ := r.letterCopy(ctx, "", "a copy the stream no longer holds")
+	stream, err := r.js.Stream(testnats.Context(r.t), native.MailboxStream)
+	if err != nil {
+		r.t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSequence(seq+1)); err != nil {
+		r.t.Fatalf("purge %s through %d: %v", native.MailboxStream, seq, err)
+	}
+	return seq
+}
+
+// A dead letter whose copy a read answers "no message" for is unavailable while the stream's first
+// sequence, read after the miss, is at or below the copy's: "no message" proves no absence. The
+// copy's read answers "no message" while the copy is there, and a sequence past the stream's tail
+// misses too; each is answered unavailable and stores nothing. Once the read answers again the
+// copy's dead letter is stored.
+func TestADeadLetterWhoseCopyAnswersNoMessageIsUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	seq, _ := r.letterCopy(c.ctx, "", "a refused message")
+	var misses atomic.Int64
+	restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == native.MailboxStream && read.Subject == "" && read.Seq == seq {
+			misses.Add(1)
+			return bus.SubjectMessage{}, noMessage
+		}
+		return leader()
+	})
+	t.Cleanup(restore)
+	for _, row := range []struct {
+		what string
+		seq  uint64
+	}{
+		{"the copy whose read answers no message", seq},
+		{"a sequence past the tail", r.writer.MailboxTail() + 10},
+	} {
+		answer := c.deadLetter(refusal(row.seq))
+		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != 1000 {
+			raw, _ := json.Marshal(answer)
+			t.Errorf("the dead letter of %s was answered %s, want unavailable with a 1000 ms retry", row.what, raw)
+		}
+	}
+	if misses.Load() == 0 {
+		t.Fatalf("no read of the copy at %d was answered no message", seq)
+	}
+	if letters := c.deadLetters(); len(letters) != 0 {
+		t.Errorf("the unavailable dead letters left %+v on the dead-letter subject, want nothing", letters)
+	}
+	restore()
+	c.deadLettered(refusal(seq))
 }
 
 // heldWrite holds the first write of a dead letter on the subject it is armed with, at the
@@ -658,6 +717,53 @@ func TestANoticeNonceAnotherMessageTookIsReplacedByANewRecordAndNonce(t *testing
 	if held := r.messagesOn(other); len(held) == 0 || held[len(held)-1].Sequence != takenSeq || held[len(held)-1].Header.Get(jetstream.MsgIDHeader) != taken {
 		t.Errorf("the other subject %s holds %d messages, want the session's message under the taken nonce at %d", other, len(held), takenSeq)
 	}
+}
+
+// "No message" from the read of the message a notice's duplicate answer names is no proof that
+// another message took the nonce. A refusal sent again publishes its notice under the stored record's
+// nonce, which the stream answers as a duplicate of the notice; while the read of the notice's
+// sequence answers "no message", the dead letter answers unavailable and stores no second record,
+// notice or count. Once the read answers again, the refusal sent again answers the one record.
+func TestNoMessageOnANoticesDuplicateCheckIsUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(0, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	recordSeq := c.deadLettered(refusal(seq))
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].seq != recordSeq {
+		t.Fatalf("the dead-letter subject holds %+v, want the record answered at %d", letters, recordSeq)
+	}
+	notice := c.oneNotice("the first refusal's notice", letterNotice, letters[0])
+	var misses atomic.Int64
+	restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == bus.Stream && read.Subject == "" && read.Seq == notice.seq {
+			misses.Add(1)
+			return bus.SubjectMessage{}, noMessage
+		}
+		return leader()
+	})
+	t.Cleanup(restore)
+	answer := c.deadLetter(refusal(seq))
+	restore()
+	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+		raw, _ := json.Marshal(answer)
+		t.Errorf("the refusal sent again, whose duplicate check read no message at %d, was answered %s, want unavailable", notice.seq, raw)
+	}
+	if misses.Load() == 0 {
+		t.Fatalf("no read of the notice at %d was answered no message", notice.seq)
+	}
+	if again := lettersOf(c.deadLetters(), digest); len(again) != 1 {
+		t.Errorf("the dead letters of the copy are at %v, want the first record alone", letterSeqs(again))
+	}
+	c.oneNotice("after the duplicate check read no message", letterNotice, letters[0])
+	if n := counter(t, a.service, "envoy_catchup_dead_letter_notice_nonce_taken_total"); n != 0 {
+		t.Errorf("the service counted %d notices whose nonce was taken, want none", n)
+	}
+	if again := c.deadLettered(refusal(seq)); again != recordSeq {
+		t.Errorf("the refusal sent once the read answers again was answered %d, want the record at %d", again, recordSeq)
+	}
+	c.oneNotice("after the refusal was sent again", letterNotice, letters[0])
 }
 
 // letterSeqs is the sequence and the nonce of each of letters.

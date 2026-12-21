@@ -13,12 +13,14 @@ import (
 
 // modelSrc is one record of the model's ENVOY_NOTIFICATIONS (promise's Src): kind "msg" with a
 // topic, "follow", "register" with its topics, "retire" naming the record its writer read, or
-// "pass"; term is the fan-out term that wrote it under the copy fence, 0 for a record catch-up or
-// a producer stores; lost marks a record a restore of the stream lost.
+// "pass"; rev is a registration's revision of its head, its own position where it was committed
+// and the lost one's where the source landed it again after a restore; term is the fan-out term
+// that wrote it under the copy fence, 0 for a record catch-up or a producer stores; lost marks a
+// record a restore of the stream lost.
 type modelSrc struct {
 	kind, ctx, topic string
 	topics           []string
-	named            int
+	rev, named       int
 	ok               bool
 	term             int
 	lost             bool
@@ -81,7 +83,7 @@ func decodeState(s modelreplay.State) (modelState, error) {
 		r := d.record(v, fmt.Sprintf("stream[%d]", i))
 		src := modelSrc{
 			kind: d.str(r["kind"], "kind"), ctx: d.str(r["ctx"], "ctx"), topic: d.str(r["topic"], "topic"),
-			named: d.int(r["named"], "named"), ok: d.bool(r["ok"], "ok"), term: d.int(r["term"], "term"),
+			rev: d.int(r["rev"], "rev"), named: d.int(r["named"], "named"), ok: d.bool(r["ok"], "ok"), term: d.int(r["term"], "term"),
 			lost: d.bool(r["lost"], "lost"),
 		}
 		for _, topic := range d.set(r["topics"], "topics") {

@@ -1,0 +1,15 @@
+Control decision-held-as-final: an owner hands the decision hook a source its core holds for a read
+only when the core takes it, held, and not again once the read resumes and decides it.
+It must fail TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1449,7 +1449,6 @@
+ 		return nil
+ 	}
+ 	p.held = nil
+-	p.report(h.src, result)
+ 	p.enqueue(p.owedOf(h.src, result, h.before, h.backfill))
+ 	return nil
+ }

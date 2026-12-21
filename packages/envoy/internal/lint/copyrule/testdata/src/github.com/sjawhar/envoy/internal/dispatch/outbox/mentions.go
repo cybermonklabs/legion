@@ -12,7 +12,7 @@ import (
 // copyHolder asks Holder, as the fallback pass does, beside the plant: a statement of the rule
 // named in its first statement.
 func copyHolder(query func(string, ...any) *model.MentionCopyHolder, eventID int64, key string) *model.MentionCopyHolder {
-	_ = model.MentionCopyRolesSQL               // want `^copyrule: internal/dispatch/outbox/mentions\.go names model\.MentionCopyRolesSQL outside the rule's definitions in internal/dispatch/model/model\.go and the body of copyrule\.Holder \(internal/dispatch/outbox/copyrule/copyrule\.go\)\. Read the copy rule through copyrule\.Holder`
+	_ = model.MentionCopyRolesSQL               // want `^copyrule: internal/dispatch/outbox/mentions\.go names model\.MentionCopyRolesSQL outside the rule's definitions in package internal/dispatch/model and the body of copyrule\.Holder \(internal/dispatch/outbox/copyrule/copyrule\.go\)\. Read the copy rule through copyrule\.Holder`
 	return copyrule.Holder(query, eventID, key) // allowed: the road reads the rule through Holder
 }
 

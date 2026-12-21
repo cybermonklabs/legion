@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Fan-out's authority writer stores one record for each repository key, listing every repository
+  of the key with its own set, and each record names the message stored before it on its subject.
+  Before its first record on a key's subject or on the pass subject in an owner term, partition 0's
+  owner stores a validation record there, which expects the subject's last message, and the term's
+  first record names it. Before the term's first pass, the owner proves the last record of each key
+  its standing or the newest index names, and takes its standing and its index entries from those
+  records alone. It stores the authority index (`notifications.envoy.authority.index`,
+  `native.AuthorityIndexSubject`) whenever a key's record changes and at each rewrite, before the
+  pass record that names it, and refuses a project's added repositories that would take the index
+  past `CatchupAuthorityIndexKeysMax` keys, counted by `IndexRefusals`. A writer hold that gives
+  ENVOY_NOTIFICATIONS a new identity starts a new term of the chains. Every partition's core passes
+  over a validation record, decides a held GitHub source by the first pass after it and the index
+  that pass names, and decides a backfilled one by walking its key's chain back from that index by
+  message get; a record a walk names that the stream does not answer holds the source unless it is
+  proved aged out. Fan-out's grant writes the index subject.
+time: 2026-12-20T17:00:00Z
+custom:
+    Issue: INFRA-8633

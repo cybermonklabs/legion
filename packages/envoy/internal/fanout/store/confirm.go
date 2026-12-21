@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -30,17 +30,17 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // revision of the registration's identity and its change's where the head names none, every other
 // member kept, lost included, written on the head key of envoy_context_records conditional on
 // rec.Revision, the registration's revision, with no Nats-Msg-Id, no landing check and no sync
-// (bus.Client.PublishIfLastSubjectSequence). Admission takes it as a settling write on the
-// reservation that catch-up made when it admitted the registration, which already holds the bytes
-// of the head the bucket's source stores in ENVOY_NOTIFICATIONS: no reading, no further charge, and
-// no refusal at the soft limit.
+// (bus.Client.PublishIfLastSubjectSequence). A write the stream refuses for any other cause, the
+// bucket's stream full among them, is its error: the caller holds the source and confirms it again
+// on the same revision, so the confirmation is stored before the registration applies.
 //
 // Before it writes, the owner reads the head key at the bucket stream's leader, and over a head that
 // carries a loss mark it writes nothing and applies nothing (lost). A refusal on that revision means
 // a later write came first; an unanswered write may have landed or not. Either is decided by the
 // head key, read again (settle). A head key still at rec.Revision after an unanswered write is
 // written again, on that revision only; the owner never confirms on a newer revision. A stopped
-// owner writes nothing and answers its stop.
+// owner writes nothing and answers its stop; one whose replica's clock skew holds its writes
+// (ClockSkew.Held) writes nothing and answers the hold, so the source waits to be confirmed again.
 func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, rec protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, error) {
 	if o.cfg.Partition == RouterSlot {
 		return nil, errors.New("store: the router confirms no registration")
@@ -81,17 +81,15 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 		return nil, nil
 	}
 	for range maxAttempts {
-		if err := o.Err(); err != nil {
+		if err := o.cfg.ClockSkew.Held(); err != nil {
 			return nil, err
 		}
-		admitted, err := o.cfg.Notifications.Admit(softlimit.Settling, "", softlimit.StoredSize(src.Subject, src.Header, value))
-		if err != nil {
-			return nil, fmt.Errorf("store: admit the confirmation on %s: %w", subject, err)
+		if err := o.Err(); err != nil {
+			return nil, err
 		}
 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
 		_, err = o.h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
 		cancel()
-		answer(admitted, err)
 		switch {
 		case err == nil:
 			return &atOwn, nil
@@ -107,9 +105,11 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 }
 
 // settle decides rec's registration from its head key on subject, read at the bucket stream's leader
-// after a confirmation that was refused or had no answer, and answers the record the owner applies,
-// or nil where it applies nothing, or again where the head key is still at rec.Revision. atOwn is
-// rec at its own sourced record's position, the position its confirmation holds.
+// by the guard's reader rule (readLast) after a confirmation that was refused or had no answer, and
+// answers the record the owner applies, or nil where it applies nothing, or again where the head
+// key is still at rec.Revision. atOwn is rec at its own sourced record's position, the position its
+// confirmation holds. A head key the leader lists and cannot read decides nothing
+// (ErrKeyUnavailable).
 //
 //   - A head that carries a loss mark, of whatever registration, with or without a position and at
 //     whatever revision: nothing (lost).
@@ -134,12 +134,12 @@ func (o *Owner) settle(ctx context.Context, subject string, rec, atOwn protocol.
 		}
 		return superseded("")
 	}
-	msg, err := o.h.client.LastBySubject(ctx, ContextRecordsStream, subject)
+	msg, found, err := readLast(ctx, o.h, o.log, ContextRecordsStream, subject, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."))
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return ended()
 	case err != nil:
 		return nil, false, fmt.Errorf("store: read %s at its leader after a confirmation: %w", subject, err)
+	case !found:
+		return ended()
 	case o.lost(msg, subject, id):
 		return nil, false, nil
 	case msg.Sequence == rec.Revision:

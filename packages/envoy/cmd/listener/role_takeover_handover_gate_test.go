@@ -119,6 +119,40 @@ func (rig *gateRig) consentedToken(sessionID, person, signIn string) string {
 	return token
 }
 
+// boxToken is the access token of sessionID that the broker mints for person's own dev box: the
+// person scope, no project, and the creation time of the person's machine login.
+func (rig *gateRig) boxToken(sessionID, person string) string {
+	token := "access-token-of-" + sessionID + "-for-" + person + "-on-their-box"
+	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
+	answer.CredentialCreatedAt = 1797699775
+	rig.broker.Says(token, answer)
+	return token
+}
+
+// personPodToken is the access token of sessionID that the broker mints for a person's pod that
+// acts for person, whose trade named project (internal/cipher/oauth's
+// TestAPersonsPodTradesForItsPersonsToken pins its answer): the person scope and the projects its
+// trade named, and no credential time, since no credential of the person's made it.
+func (rig *gateRig) personPodToken(sessionID, person, project string) string {
+	token := "access-token-of-" + sessionID + "-for-" + person + "-in-a-pod-on-" + project
+	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
+	answer.Projects = []string{project}
+	rig.broker.Says(token, answer)
+	return token
+}
+
+// entryNoProjectToken is the access token of sessionID that an operator's entry naming person and
+// no project gives (ciphertoken.ProjectScopeNamed with no project, named::<person>): an agent's,
+// not the person's own, and the token a person's pod was minted before it carried the person
+// scope.
+func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
+	token := "access-token-of-" + sessionID + "-for-" + person + "-on-no-project"
+	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
+	answer.ProjectScope = ciphertoken.ProjectScopeNamed
+	rig.broker.Says(token, answer)
+	return token
+}
+
 // postOn sends one POST of body to path presenting token, through front, or past it with no
 // credential when token is empty.
 func (rig *gateRig) postOn(t *testing.T, token, path, body string) *httptest.ResponseRecorder {
@@ -294,6 +328,18 @@ func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T)
 			claimant:   func(rig *gateRig, s string) string { return rig.consentedToken(s, gatePerson, gateSignIn) },
 			handedOver: true,
 			principal:  "consented:" + gatePerson + ":" + gateSignIn,
+		},
+		{
+			name:       "a allowed: a session moved from the person's box into the person's pod",
+			replaced:   func(rig *gateRig, s string) string { return rig.boxToken(s, gatePerson) },
+			claimant:   func(rig *gateRig, s string) string { return rig.personPodToken(s, gatePerson, gateProject) },
+			handedOver: true,
+			principal:  "person:" + gatePerson,
+		},
+		{
+			name:     "b refused: an entry's token naming the person and no project names the person's box session",
+			replaced: func(rig *gateRig, s string) string { return rig.boxToken(s, gatePerson) },
+			claimant: func(rig *gateRig, s string) string { return rig.entryNoProjectToken(s, gatePerson) },
 		},
 		{
 			name:     "b refused: a service's session names a person's session",
@@ -1140,7 +1186,7 @@ func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingO
 	}
 	rig.deps.known.StopWatch()
 	rig.deps.known = known
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

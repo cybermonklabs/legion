@@ -91,6 +91,7 @@ The scenario tests (`run ...Test`) each walk one path of a profile, most of them
 
 The manifest checks the model in nineteen rows, so that each row's TLC run and planted faults end well within the `ci` limit on CI's `test-arm64` legs, and CI runs the rows side by side.
 `delivery-promise` checks the profiles with no restore.
+Its `ci` depth runs in two legs, each held to the `ci` limit: the Quint stages, and the Go checks, whose fan-out replays of both arms share one trace cache, so each module's traces are generated once.
 Each restore profile runs as split profiles (`SPLITS`), each in a row of its own.
 A split runs as its base profile, but publishes only one of its messages, takes only one form of its restore, takes its restore only before or only after N's registration, or takes a restore of both streams only with the snapshots it names.
 Those are a snapshot of ENVOY_MAILBOXES that keeps the owner's mailbox fence in force, or one that puts an older fence back; a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, the newest one, or one that loses it; and a snapshot of ENVOY_MAILBOXES that keeps a number of messages, the restore's `k`, in a given range.

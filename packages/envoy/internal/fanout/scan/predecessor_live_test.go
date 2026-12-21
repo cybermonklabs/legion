@@ -1,0 +1,171 @@
+//go:build natslive
+
+package scan_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Driving source and commit steps separately leaves no state batch in flight at the writer hold.
+func (w *world) mailboxOwner(t *testing.T, member int, holder string, ttl time.Duration, now clock.Clock) (*scan.Partition, *natsgo.Conn, *testnats.Proxy) {
+	t.Helper()
+	conn, proxy := w.rig.ConnectFanout(t, member, func(o *natsgo.Options) error { o.AllowReconnect = true; return nil }, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
+	proxy.SetLatency(90 * time.Millisecond)
+	cfg := w.config(holder)
+	cfg.TTL, cfg.Clock = ttl, now
+	cfg.CheckpointEvery = time.Second
+	cfg.FenceRefreshEvery, cfg.Authority.PassEvery = time.Hour, time.Hour
+	owner, err := scan.Activate(testnats.Context(t), conn, cfg, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	return owner, conn, proxy
+}
+
+// A lost publish acknowledgement ends one attempt, not the source's outer copy deadline.
+func mailboxThrough(owner *scan.Partition) func(context.Context, uint64) error {
+	return func(ctx context.Context, source uint64) error {
+		for owner.Settled() < source {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+			var err error
+			if owner.Seen() < source {
+				err = owner.CopyStep(attempt)
+			} else {
+				err = owner.Turn(attempt)
+			}
+			cancel()
+			if err != nil && (!errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil) {
+				return err
+			}
+			if owner.Settled() < source {
+				if err := clock.Real().Sleep(ctx, 100*time.Millisecond); err != nil {
+					return err
+				}
+			}
+		}
+		return owner.CommitStep(ctx)
+	}
+}
+
+func copyMailboxThrough(t *testing.T, owner *scan.Partition, source uint64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testnats.Context(t), 20*time.Second)
+	defer cancel()
+	if err := mailboxThrough(owner)(ctx, source); err != nil {
+		t.Fatalf("copy and commit through %d: %v", source, err)
+	}
+}
+
+func TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_predecessor", 0)
+	a, aConn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
+	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
+	first := w.directMail(t, sid)
+	copyMailboxThrough(t, a, first)
+	mailbox := mailboxOf(t, sid, ctxN(1))
+	if err := a.Drain(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	aConn.Close()
+	b, conn, proxy := w.mailboxOwner(t, 1, "replica-b", 0, nil)
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.LastRead(mailbox), 1)
+	lost := proxy.LoseAnswers(mailbox, native.HeaderPublicationDigest+": ", 1, 0)
+	second := w.directMail(t, sid)
+	copyMailboxThrough(t, b, second)
+	fanouttest.RequireLost(t, "B's first copy acknowledgement", lost)
+	fanouttest.RequireReplaced(t, "B's takeover mailbox read", missing)
+	before := w.messagesOn(t, native.MailboxStream, mailbox)
+	fanouttest.RequireMailboxPredecessors(t, before)
+	snapshot, err := testnats.SnapshotStream(testnats.Context(t), w.ops.Conn(native.MailboxStream), native.MailboxStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third := w.directMail(t, sid)
+	copyMailboxThrough(t, b, third)
+	fourth := w.directMail(t, sid)
+	copyMailboxThrough(t, b, fourth)
+	discarded := w.messagesOn(t, native.MailboxStream, mailbox)
+	oldTip := discarded[len(discarded)-1].Sequence
+	if len(discarded) < len(before)+2 {
+		t.Fatalf("the mailbox gained %d messages before restore, want at least two acknowledged tail copies", len(discarded)-len(before))
+	}
+	term := b.Term()
+	oldReconnects := conn.Stats().Reconnects
+	proxy.Cut()
+	testwait.Until(t, "B's storage connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
+	const identity = "mailbox-predecessor-restored"
+	fanouttest.RestoreMailbox(t, w.ops, snapshot, identity)
+	proxy.Restore()
+	testwait.Until(t, "B's storage connection to reconnect", func() (uint64, bool) {
+		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > oldReconnects
+	})
+	ctx, cancel := context.WithTimeout(testnats.Context(t), 20*time.Second)
+	defer cancel()
+	if began, err := b.RecoverAfterHold(ctx); err != nil || !began {
+		t.Fatalf("B's recovery after the mailbox restore: began %t, %v", began, err)
+	}
+	for done := false; !done; {
+		if err := ctx.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if done, err = b.RebuildStep(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fifth := w.directMail(t, sid)
+	copyMailboxThrough(t, b, fifth)
+	if b.Term() != term {
+		t.Fatalf("the restore changed B's term from %d to %d, want in-place recovery", term, b.Term())
+	}
+	fanouttest.RequireFirstRestoredMailboxWrite(t, w.ops, mailbox, identity, before, oldTip)
+	fanouttest.RequireMailboxPredecessors(t, w.messagesOn(t, native.MailboxStream, mailbox))
+	w.requireCopies(t, "after the mailbox restore", sid, ctxN(1), first, second, third, fourth, fifth)
+}
+
+func TestTheScanMailboxPassesAnExpiredDuplicateAfterTakeover(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_expired", 0)
+	a, conn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
+	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
+	if err := a.Drain(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	b, _, proxy := w.mailboxOwner(t, 1, "replica-b", time.Second, nil)
+	fanouttest.RequireExpiredMailboxExit(t, w.ops, proxy, mailboxOf(t, sid, ctxN(1)), func() uint64 { return w.directMail(t, sid) }, mailboxThrough(b))
+}
+
+func TestTheScanMailboxPassesAnExpiredReadBackAfterTakeover(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_expired_readback", 0)
+	a, conn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
+	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
+	if err := a.Drain(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	now := clocktest.Held()
+	b, _, proxy := w.mailboxOwner(t, 1, "replica-b", 2*time.Second, clocktest.WithNow(clock.Real(), now.Now))
+	if b.Term() <= a.Term() {
+		t.Fatalf("B's term %d did not succeed A's term %d", b.Term(), a.Term())
+	}
+	fanouttest.RequireExpiredMailboxReadBackExit(t, w.ops, proxy, mailboxOf(t, sid, ctxN(1)), func() uint64 { return w.directMail(t, sid) }, mailboxThrough(b), now.Advance)
+}

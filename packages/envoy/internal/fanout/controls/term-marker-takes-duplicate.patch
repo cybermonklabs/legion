@@ -1,0 +1,17 @@
+Control term-marker-takes-duplicate of fanout-v-engine, case (dl17): a duplicate answer to a term
+marker's publish counts as the marker's store at the answered sequence, though no expectation was
+checked for it, so the term's first write names that sequence as its predecessor.
+It must fail TestATermMarkerTakesNoDuplicateAnswerAsItsTip:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestATermMarkerTakesNoDuplicateAnswerAsItsTip$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -619,7 +619,7 @@
+ 	case ack.Duplicate:
+ 		// Each publish takes a fresh nonce, so a duplicate answer names no store of this one, and the
+ 		// leader checked no expectation for it.
+-		return mailboxTip{}, fmt.Errorf("%w: answered as a duplicate at %d", errTermMarkerRefused, ack.Sequence)
++		return mailboxTip{seq: ack.Sequence, unixMs: w.owner.clock.Now().UnixMilli()}, nil
+ 	}
+ 	return w.acknowledgedTip(ack.Sequence, published), nil
+ }

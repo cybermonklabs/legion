@@ -12,18 +12,18 @@ its inputs, so a leg whose go.sum files match an earlier run's reads the tree fr
 cache, and only where a test that holds it runs.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
-their workspace paths and runs, with the SDK rules_go selects for go.work, `go mod download` in
-workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules a
-build of the workspace reads, and those a build of one module alone reads. go verifies every
-module zip and go.mod it downloads against the go.sum entries of those files, or against
-sum.golang.org where they hold none; the action then fails where go added or changed any entry of
-them, and where a module zip it kept has no `h1:` line of its module and version in the checked-in
-go.sum and go.work.sum files (go in module mode verifies such a zip against sum.golang.org and
-writes no sum), so the tree holds no module source the checked-in sums do not pin. A .mod file is
-held to its sum line, or to sum.golang.org where the sums hold none, by go alone. It keeps the .mod
-and .zip files of the download cache, the form a GOPROXY serves, and writes each .info as
-{"Version":"<version>"} alone: the proxy's .info also carries a time and the module's VCS origin,
-which no checksum covers and no build reads.
+their paths in their own repository and runs, with the SDK rules_go selects for go.work,
+`go mod download` in workspace mode at the root and, with GOWORK=off, in each directory holding a
+go.mod: the modules a build of the workspace reads, and those a build of one module alone reads.
+go verifies every module zip and go.mod it downloads against the go.sum entries of those files, or
+against sum.golang.org where they hold none; the action then fails where go added or changed any
+entry of them, and where a module zip it kept has no `h1:` line of its module and version in the
+checked-in go.sum and go.work.sum files (go in module mode verifies such a zip against
+sum.golang.org and writes no sum), so the tree holds no module source the checked-in sums do not
+pin. A .mod file is held to its sum line, or to sum.golang.org where the sums hold none, by go
+alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
+writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
+module's VCS origin, which no checksum covers and no build reads.
 The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
 certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
 key is a sound key for them.
@@ -93,7 +93,11 @@ def _go_module_proxy_impl(ctx):
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
-        args.add("%s=%s" % (src.path, src.short_path))
+
+        # A file of another repository (dispatch-readme-guard's revisions.bzl names one revision's
+        # go.mod and go.sum) goes at its path in that repository, as a main repository file does.
+        root = src.owner.workspace_root
+        args.add("%s=%s" % (src.path, src.path[len(root) + 1:] if root else src.short_path))
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],

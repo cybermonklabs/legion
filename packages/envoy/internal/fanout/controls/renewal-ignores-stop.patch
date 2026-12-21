@@ -1,0 +1,53 @@
+Control renewal-ignores-stop of fanout-v-engine: an owner's liveness renewal runs on a context
+neither the owner's stop nor the end of its Run cancels, and renews whatever the owner's stop, so a
+stopped owner keeps its partition.
+It must fail TestAnOwnerWhoseControlWriteIsNeverAnsweredStopsRenewingAndIsTakenOver, both rows, in
+both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnOwnerWhoseControlWriteIsNeverAnsweredStopsRenewingAndIsTakenOver$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -813,9 +813,6 @@ func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.Fanou
+ // (ErrLivenessLost), since another replica may be taking the partition over. Any other failure
+ // renews nothing and answers its error. A stopped owner renews nothing and answers its stop.
+ func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, error) {
+-	if err := o.Err(); err != nil {
+-		return revision, err
+-	}
+ 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: o.cfg.Holder, Term: o.term})
+ 	if err != nil {
+ 		return revision, err
+@@ -1130,13 +1127,10 @@ func (o *Owner) Run(ctx context.Context) error {
+ 	refreshCtx, cancelRefresh := context.WithCancel(ctx)
+ 	defer cancelRefresh()
+ 	defer context.AfterFunc(o.ctx, cancelRefresh)()
+-	renewCtx, cancelRenewals := context.WithCancel(ctx)
+-	defer context.AfterFunc(o.ctx, cancelRenewals)()
++	// Control renewal-ignores-stop: the renewal runs on a context neither the owner's stop nor
++	// Run's end cancels, and renews whatever the owner's stop.
+ 	renewed := make(chan error, 1)
+-	var renewals sync.WaitGroup
+-	renewals.Go(func() { renewed <- o.renew(renewCtx) })
+-	defer renewals.Wait()
+-	defer cancelRenewals()
++	go func() { renewed <- o.renew(context.WithoutCancel(ctx)) }()
+ 	// refreshed answers the refresh under way, nil while none runs; ticked is whether a refresh tick
+ 	// began it, whose ticker is armed again once it ends; owed is whether the clock skew held the
+ 	// last one.
+@@ -1201,16 +1195,10 @@ func (o *Owner) renew(ctx context.Context) error {
+ 	for {
+ 		select {
+ 		case <-ctx.Done():
+-			if stop := o.Err(); stop != nil {
+-				return stop
+-			}
+ 			return ctx.Err()
+ 		case <-ticks.C():
+ 			ticks.Took()
+ 			renewed, err := o.renewLiveness(ctx, revision)
+-			if stop := o.Err(); stop != nil {
+-				return stop
+-			}
+ 			if err != nil {
+ 				o.log.Warn("the owner's liveness renewal failed; it renews again at its next tick",
+ 					"partition", o.cfg.Partition, "term", o.term, "error", err)

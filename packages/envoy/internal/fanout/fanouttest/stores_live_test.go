@@ -28,7 +28,9 @@ const errAtomicPublishDisabled = 10174
 // On the cluster Cluster starts, three HubImage containers in CI's natslive step, Stores makes
 // through the applier every store a fan-out test reads, each in its store account, and each store
 // account then holds exactly its own: ENVOY_NOTIFICATIONS, with the options' age and byte limit,
-// the native control families and the private wake lane, in the Notifications account;
+// the native control families and the private wake lane, refusing deletes, purges and per-message
+// TTLs, and ENVOY_CONTROL beside it, capturing notifications.envoy.control.>, with its 48-hour age
+// and the options' byte limit, refusing the same, both in the Notifications account;
 // ENVOY_MAILBOXES, with the options' byte limit, its republish of the session copies to their live
 // subjects and per-message TTLs, in the Mailboxes account; envoy_presence in the Presence account;
 // and envoy_fanout, its liveness bucket, envoy_session_positions and envoy_transfers in the Store
@@ -39,13 +41,13 @@ const errAtomicPublishDisabled = 10174
 func TestStoresMakesEveryFanoutStoreThroughTheApplier(t *testing.T) {
 	hub := fanouttest.Cluster(t, fanouttest.RigConfig{})
 	ops := hub.ConnectOperators(t)
-	options := fanouttest.Options{NotificationsAge: time.Hour, NotificationsMaxBytes: 64 << 20, MailboxesMaxBytes: 32 << 20}
+	options := fanouttest.Options{NotificationsAge: time.Hour, NotificationsMaxBytes: 64 << 20, MailboxesMaxBytes: 32 << 20, ControlMaxBytes: 16 << 20}
 	fanouttest.Stores(t, ops, options)
 
 	state, liveness := "KV_"+topology.FanoutStateBucket, "KV_"+topology.FanoutLivenessBucket
 	want := map[string][]string{
 		nativeaccounts.MailboxesAccount:     {native.MailboxStream},
-		nativeaccounts.NotificationsAccount: {bus.Stream},
+		nativeaccounts.NotificationsAccount: {bus.Stream, topology.ControlStream},
 		nativeaccounts.PresenceAccount:      {"KV_" + native.PresenceBucket},
 		nativeaccounts.StoreAccount:         {state, liveness, "KV_" + native.PositionsBucket, "KV_" + native.TransfersBucket},
 	}
@@ -91,9 +93,19 @@ func TestStoresMakesEveryFanoutStoreThroughTheApplier(t *testing.T) {
 	}{
 		{bus.Stream, "max_age", strconv.FormatInt(int64(time.Hour), 10)},
 		{bus.Stream, "max_bytes", strconv.Itoa(64 << 20)},
+		{bus.Stream, "deny_delete", "true"},
+		{bus.Stream, "deny_purge", "true"},
+		{bus.Stream, "allow_msg_ttl", "false"},
 		{native.MailboxStream, "max_bytes", strconv.Itoa(32 << 20)},
 		{native.MailboxStream, "allow_msg_ttl", "true"},
 		{native.MailboxStream, "republish", `{"src":"notifications.envoy.mailbox.session.\u003e","dest":"envoy.live.session.\u003e"}`},
+		{topology.ControlStream, "subjects", `["notifications.envoy.control.\u003e"]`},
+		{topology.ControlStream, "max_age", strconv.FormatInt(int64(48*time.Hour), 10)},
+		{topology.ControlStream, "max_bytes", strconv.Itoa(16 << 20)},
+		{topology.ControlStream, "discard", `"new"`},
+		{topology.ControlStream, "deny_delete", "true"},
+		{topology.ControlStream, "deny_purge", "true"},
+		{topology.ControlStream, "allow_msg_ttl", "false"},
 	} {
 		if !sameJSON(t, configs[setting.stream][setting.key], setting.want) {
 			t.Errorf("%s holds %s %s, want %s", setting.stream, setting.key, configs[setting.stream][setting.key], setting.want)

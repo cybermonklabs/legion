@@ -1,0 +1,15 @@
+Control predecessor-expired-readback-ack-time of fanout-v-engine, case (dl17): the writer names the
+late acknowledgement's arrival time after the stored-time read proves the known predecessor expired.
+It must fail TestTheScanMailboxPassesAnExpiredReadBackAfterTakeover and TestTheRouterMailboxPassesAnExpiredReadBackAfterTakeover:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanMailboxPassesAnExpiredReadBackAfterTakeover|TestTheRouterMailboxPassesAnExpiredReadBackAfterTakeover)$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -586,7 +586,6 @@
+ 				if !gone {
+ 					return mailboxTip{}, fmt.Errorf("store: %w: the predecessor at %d has no stored-time answer", ErrUndecided, tip.seq)
+ 				}
+-				tip.unixMs = 0
+ 			case err != nil:
+ 				return mailboxTip{}, fmt.Errorf("store: read the predecessor at %d: %w", tip.seq, err)
+ 			case msg.Subject != mw.mailbox:

@@ -1,0 +1,24 @@
+Control restore-judged-by-newest-copy of fanout-v-engine: a build that judges a restore of ENVOY_NOTIFICATIONS
+by ENVOY_CONTROL's newest copy instead of its oldest, so after a first new owner stored its first copy under
+the restored identity and stopped, the next owner takes no restore path and stops at damage or repairs that copy.
+It must fail the ENVOY_NOTIFICATIONS restore row's second-takeover schedule, its stored-copy run,
+TestARestoreOfNotificationsWaitsForTheFirstNewPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsWaitsForTheFirstNewPass$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -354,10 +354,12 @@
+ 	if s.n != nil {
+ 		return s.n.rec.NotificationsStreamID != s.notifications.Identity
+ 	}
+-	if s.oldest == nil || s.oldest.rec.NotificationsStreamID == s.notifications.Identity {
++	// Control restore-judged-by-newest-copy: the restore is judged by ENVOY_CONTROL's newest copy, not
++	// its oldest.
++	if s.c == nil || s.c.rec.NotificationsStreamID == s.notifications.Identity {
+ 		return false
+ 	}
+-	_, away := s.notifications.Path(s.oldest.rec.NotificationsStreamID)
++	_, away := s.notifications.Path(s.c.rec.NotificationsStreamID)
+ 	return away
+ }
+ 

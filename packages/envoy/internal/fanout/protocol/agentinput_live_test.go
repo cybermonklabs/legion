@@ -326,8 +326,8 @@ func TestAnAgentInputMessageReachesEveryPermittedContextOfItsSessionOnly(t *test
 			t.Fatalf("the family source is copied to %q, want c1 and c2 of its session", got)
 		}
 		for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
-			if w.OriginProject != "INFRA" || w.OriginSubject != agentInput(t, "infra", sid) || w.Settling {
-				t.Errorf("the copy to %s has origin %q of %q, settling %t; want the stored subject of INFRA, ordinary", names[w.Context], w.OriginSubject, w.OriginProject, w.Settling)
+			if w.OriginProject != "INFRA" || w.OriginSubject != agentInput(t, "infra", sid) {
+				t.Errorf("the copy to %s has origin %q of %q; want the stored subject of INFRA", names[w.Context], w.OriginSubject, w.OriginProject)
 			}
 		}
 		away := step(t, p, source(11, agentInput(t, "infra", elsewhere), at(11)))

@@ -39,6 +39,7 @@ const SOURCE = import.meta.dir;
  *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
  *  member added to the union with a payload nobody listed here fails. */
 const PAYLOAD_TYPES = [
+  "AccessGroupChangedEventPayload",
   "ArchitectureSourceUpdatedEventPayload",
   "ArchitectureSyncFailedEventPayload",
   "ArchitectureSyncedEventPayload",
@@ -287,6 +288,29 @@ describe("check.state_changed as Go writes it", () => {
         ci_case: "a_case_no_dispatch_writes",
       }).success
     ).toBe(false);
+  });
+
+  test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    const sha256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b";
+    for (const head of ["a".repeat(40), sha256]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        true
+      );
+    }
+    for (const head of [
+      "",
+      "abc",
+      "A".repeat(40),
+      sha256.toUpperCase(),
+      "a".repeat(41),
+      sha256.slice(0, 63),
+      `${sha256}a`,
+    ]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        false
+      );
+    }
   });
 });
 

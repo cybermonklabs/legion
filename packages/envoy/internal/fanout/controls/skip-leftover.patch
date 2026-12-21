@@ -1,21 +1,21 @@
-Control skip-leftover of fanout-v-engine: a fence's store deletes no version older than the fence's
-current one, so a takeover keeps a former owner's leftover beside the version it replaces and its
-own, three versions.
-It must fail TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions, and the
+Control skip-leftover of fanout-v-engine: a mailbox fence's store deletes no version older than the
+fence's current one, so a takeover keeps a former owner's leftover beside the version it replaces
+and its own, three versions.
+It must fail TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded, and the
 "reads each second, a leftover, one answer lost" row in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded$' ./internal/fanout/store/
   go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -155,7 +155,9 @@ func versionOf(f Fence, msg bus.SubjectM
- // answer before it decides nothing (ErrUndecided), and the install that called it stores nothing,
- // as after a delete no answer comes back for, so a fence never holds a third version.
- func deleteOlder(ctx context.Context, h handles, f Fence, below uint64, budget *deleteBudget) error {
+@@ -130,7 +130,9 @@ func versionOf(f Fence, msg bus.SubjectMessage) (*fenceVersion, error) {
+ // answer is the next read's (deleteVersion).
+ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below uint64, budget *deleteBudget) error {
+ 	var read *versionsRead
 -	for next := uint64(0); next < below; {
 +	// Control skip-leftover: no write deletes a version older than the fence's current one, a
 +	// former owner's leftover among them.
 +	for next := below; next < below; {
- 		msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
- 		if errors.Is(err, bus.ErrNoMessage) {
- 			return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its current version at %d: %w", ErrUndecided, f.Subject, next, below, err)
+ 		if read == nil {
+ 			read = &versionsRead{}
+ 			read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, next)

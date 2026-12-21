@@ -1,0 +1,36 @@
+Control state-read-after-fences of fanout-v-engine: the raw-state branch starts only once both
+fences are installed, not at the owner key's compare-and-set, so the takeover pays the state read's
+round trips after the fence installs' rather than beside them.
+It must fail TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -135,6 +135,8 @@
+ 	stateIdentity                          string
+ 	openingCheckpoint                      storedCheckpoint
+ 	openingNotifications, openingMailboxes bus.StreamStatus
++	// Control state-read-after-fences: the opening checkpoint waits here for both fences.
++	fencedOpening *storedCheckpoint
+ }
+ 
+ // NewContender is cfg's contender on conn, a connection as fan-out's storage user.
+@@ -292,7 +294,8 @@
+ 		if revision != 0 {
+ 			opening = &c.openingCheckpoint
+ 		}
+-		c.startStateRead(ctx, opening)
++		// Control state-read-after-fences: the compare-and-set starts no raw-state branch.
++		c.fencedOpening = opening
+ 		return nil
+ 	}
+ 	return fmt.Errorf("store: partition %d's owner key moved before each of %d writes: %w: %w", c.cfg.Partition, maxAttempts, ErrSuperseded, moved)
+@@ -354,6 +357,8 @@
+ 		return err
+ 	}
+ 	c.mailboxSeq, c.replaced = seq, replaced
++	// Control state-read-after-fences: the raw-state branch starts once both fences stand.
++	c.startStateRead(ctx, c.fencedOpening)
+ 	return nil
+ }
+ 

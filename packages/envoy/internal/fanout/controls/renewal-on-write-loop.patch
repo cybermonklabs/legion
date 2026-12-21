@@ -1,0 +1,49 @@
+Control renewal-on-write-loop of fanout-v-engine: an owner's liveness renewal is one more tick of
+its write loop (store.Owner.Run), so it waits for the loop's state batch, which waits for every
+write that holds the owner's lock, and a write that waits for its answer holds the renewal back.
+It must fail TestALiveOwnerRenewsItsLivenessWhileItsWritesWaitForTheirAnswers, both rows, in both
+arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestALiveOwnerRenewsItsLivenessWhileItsWritesWaitForTheirAnswers$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -1130,13 +1130,11 @@ func (o *Owner) Run(ctx context.Context) error {
+ 	refreshCtx, cancelRefresh := context.WithCancel(ctx)
+ 	defer cancelRefresh()
+ 	defer context.AfterFunc(o.ctx, cancelRefresh)()
+-	renewCtx, cancelRenewals := context.WithCancel(ctx)
+-	defer context.AfterFunc(o.ctx, cancelRenewals)()
+-	renewed := make(chan error, 1)
+-	var renewals sync.WaitGroup
+-	renewals.Go(func() { renewed <- o.renew(renewCtx) })
+-	defer renewals.Wait()
+-	defer cancelRenewals()
++	// Control renewal-on-write-loop: the renewal is one more tick of the write loop, after any
++	// state batch the loop is committing.
++	liveness := clock.NewTicker(o.clock, cmp.Or(o.cfg.LivenessEvery, LivenessEvery), true)
++	defer liveness.Stop()
++	var revision uint64
+ 	// refreshed answers the refresh under way, nil while none runs; ticked is whether a refresh tick
+ 	// began it, whose ticker is armed again once it ends; owed is whether the clock skew held the
+ 	// last one.
+@@ -1153,8 +1151,18 @@ func (o *Owner) Run(ctx context.Context) error {
+ 			return ctx.Err()
+ 		case <-o.ctx.Done():
+ 			return o.Err()
+-		case err := <-renewed:
+-			return err
++		case <-liveness.C():
++			liveness.Took()
++			renewed, err := o.renewLiveness(ctx, revision)
++			if stop := o.Err(); stop != nil {
++				return stop
++			}
++			if err != nil {
++				o.log.Warn("the owner's liveness renewal failed; it renews again at its next tick",
++					"partition", o.cfg.Partition, "term", o.term, "error", err)
++			}
++			revision = renewed
++			liveness.Next()
+ 		case <-checkpoints.C():
+ 			checkpoints.Took()
+ 			switch err := o.Checkpoint(ctx); {

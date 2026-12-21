@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -64,7 +66,7 @@ func TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves(t *testing
 	if err != nil {
 		t.Fatalf("the replay subject: %v", err)
 	}
-	operator := r.cluster.Connect(t, 2, r.cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+	operator := r.cluster.Connect(t, 2, r.cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 
 	before := len(a.subjects(t))
 	id := newRequestID()
@@ -135,6 +137,37 @@ func TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves(t *testing
 	}
 	if frames := c.framesOf(attempt, -1); len(frames) != 0 {
 		t.Errorf("a session's replay request sent %d frames", len(frames))
+	}
+}
+
+// A replay body that a writer stores in ENVOY_NOTIFICATIONS and a push consumer delivers to the
+// operator's replay subject, with the $JS.ACK. reply of its acknowledgement, is outside the operator
+// kind's reply family: the replica logs its refusal and starts no replay read, so it sends no
+// request that names ENVOY_MAILBOXES, no replay frame reaches the context's live subject, and its
+// active-reader gauge reads 0.
+func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	logs := &logLines{}
+	a := r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	ctx := newContext()
+	r.register(rigSession, ctx)
+	for range 2 {
+		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
+	}
+	c := r.client(1, ctx)
+	subject, err := listenerwire.CatchupReplaySubject(replayOperator)
+	if err != nil {
+		t.Fatalf("the replay subject: %v", err)
+	}
+	id := newRequestID()
+	mark := a.mark(t)
+	delivery := deliverByPushConsumer(t, r, listenerwire.CatchupOperatorKind, subject, encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: rigSession, ContextID: ctx, AfterSeq: 0}))
+	requireDropped(t, logs, a, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
+	if frames := c.framesOf(id, -1); len(frames) != 0 {
+		t.Errorf("the delivered replay sent %d frames to the context's live subject", len(frames))
+	}
+	if readers := scrape(t, a.service).values["envoy_catchup_active_readers"]; readers != 0 {
+		t.Errorf("the replica's active-reader gauge reads %d after the delivered replay, want 0", readers)
 	}
 }
 
@@ -284,7 +317,7 @@ func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
 	r.apart(older)
 	newer := v.own()
 	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream()})
 	at := r.storedAt(activation).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
@@ -292,7 +325,7 @@ func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
 		t.Errorf("before activation the oldest-owed age is %d s, want %d s, that of the eligible copy %d of the earlier context's mailbox; N's own newer copy %d is %d s old, the oldest excluded item %d s",
 			got, want, older, newer, ageAt(at, r.storedAt(newer)), ageAt(at, r.storedAt(excluded[0])))
 	}
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, ReadSeq: older})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: older})
 	v.c.tail()
 	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(newer)); got != want {
 		t.Errorf("with read_seq at the earlier copy %d the oldest-owed age is %d s, want %d s, that of N's own copy %d", older, got, want, newer)
@@ -315,13 +348,37 @@ func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
 	r.apart(gap)
 	outstanding := v.own()
 	v.own()
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, ReadSeq: activation})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: activation})
 	at := r.storedAt(outstanding).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
 	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(outstanding)); got != want {
 		t.Errorf("after activation the oldest-owed age is %d s, want %d s, that of the first outstanding own copy %d; the handled copy %d is %d s old, the other mailbox's copy %d %d s, the own gap marker %d %d s",
 			got, want, outstanding, handled, ageAt(at, r.storedAt(handled)), viewed, ageAt(at, r.storedAt(viewed)), gap, ageAt(at, r.storedAt(gap)))
+	}
+}
+
+// A position under another registration stream is void ((24g) fourth run): N's position holds its
+// registration's sequence with another identity's registration_stream, and a read_seq past both an
+// eligible older copy of the earlier context's mailbox and N's activation marker. Only a position of
+// the pair that names the registration in force keeps its read_seq, so N has not passed its
+// activation point and its merged view counts from its first item: the age is the older copy's.
+func TestAPositionUnderAnotherRegistrationStreamIsVoid(t *testing.T) {
+	clock := &fixedClock{}
+	v := newViewCase(t, replicaConfig{now: clock.now})
+	r := v.r
+	older := v.direct(v.x)
+	r.apart(older)
+	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
+	r.apart(activation)
+	newer := v.own()
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: resolutionStream(t, "another-identity"), ReadSeq: newer})
+	at := r.storedAt(newer).Add(time.Hour)
+	clock.set(at)
+	v.c.tail()
+	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(older)); got != want {
+		t.Errorf("under another registration_stream the oldest-owed age is %d s, want %d s, that of the earlier context's copy %d; N's own copy %d is %d s old",
+			got, want, older, newer, ageAt(at, r.storedAt(newer)))
 	}
 }
 
@@ -335,14 +392,14 @@ func TestAnEmptyEligibleViewReportsNoDebt(t *testing.T) {
 	r := v.r
 	eligible := v.direct(newContext())
 	excluded := v.excludedSet()
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream()})
 	at := r.storedAt(excluded[len(excluded)-1]).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
 	if got, want := owedAge(t, v.a.service), ageAt(at, r.storedAt(eligible)); got != want {
 		t.Fatalf("with the eligible copy %d outstanding the oldest-owed age is %d s, want %d s", eligible, got, want)
 	}
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, ReadSeq: eligible})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: eligible})
 	v.c.tail()
 	if got := owedAge(t, v.a.service); got != 0 {
 		t.Errorf("with only the excluded items %v after read_seq the oldest-owed age is %d s, want no debt", excluded, got)

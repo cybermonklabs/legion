@@ -2,21 +2,22 @@ package protocol
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// recipient is one context a source is copied to: the copy's origin project, the projects whose
-// wake lanes an absent session is woken on, and whether the copy is a sender notice's.
+// recipient is one context a source is copied to: the copy's origin project, and the projects
+// whose wake lanes an absent session is woken on.
 type recipient struct {
-	key      ContextKey
-	project  string
-	wake     []string
-	settling bool
+	key     ContextKey
+	project string
+	wake    []string
 }
 
 // step decides src, which Step took in order.
@@ -30,7 +31,7 @@ func (p *Partition) step(src Source) (Result, error) {
 	case ClassGitHub:
 		return p.github(src, cls, result)
 	case ClassAuthorityChange:
-		result.Unreadable = p.applyChange(src, cls)
+		result.Unreadable = p.applyChange(src)
 	case ClassAuthorityPass:
 		result.Unreadable = p.applyPass(src)
 	case ClassAgentInputMalformed:
@@ -44,6 +45,13 @@ func (p *Partition) step(src Source) (Result, error) {
 	case ClassDirect, ClassProjectlessDirect:
 		recipients = p.sessionRecipients(src, cls, false)
 	case ClassSenderNotice:
+		if !p.sessionPartition(cls.Session) {
+			break
+		}
+		if _, err := rolenotice.DecodeSenderNotice(src.Subject, src.Data); err != nil {
+			result.Unreadable = err
+			break
+		}
 		recipients = p.sessionRecipients(src, cls, true)
 	case ClassTopic:
 		recipients = p.topicRecipients(src, cls)
@@ -92,11 +100,15 @@ func (p *Partition) permits(st ContextState, project, subject string) bool {
 }
 
 // permitsScope asks the contracts' predicate whether scope permits a copy of project and subject,
-// with the project's visibility from the reader; a copy of no project has no visibility to read.
+// with the project's visibility from the reader, unknown where its read fails; a copy of no project
+// has no visibility to read.
 func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
 	visibility := native.ProjectVisibilityUnknown
 	if project != "" {
-		visibility = p.cfg.Visibility.Visibility(project)
+		// The core decides with no context of its own: the reader bounds its own read.
+		if read, err := p.cfg.Visibility.Visibility(context.Background(), project); err == nil {
+			visibility = read.Visibility
+		}
 	}
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
 }
@@ -123,7 +135,7 @@ func (p *Partition) sessionRecipients(src Source, cls Classification, notice boo
 		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src.Subject)) {
 			continue
 		}
-		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st), settling: notice})
+		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
 	}
 	return out
 }
@@ -174,7 +186,7 @@ func (p *Partition) copies(src Source, recipients []recipient, markers []Write) 
 		writes = append(writes, Write{
 			Kind: WriteCopy, Session: r.key.Session, Context: r.key.Context, Mailbox: mailbox,
 			Source: src.Position(), OriginSubject: src.Subject, OriginProject: r.project,
-			SessionContexts: stamps[r.key.Session], Settling: r.settling,
+			SessionContexts: stamps[r.key.Session],
 		})
 		if !p.absent(r.key.Session, src) {
 			continue

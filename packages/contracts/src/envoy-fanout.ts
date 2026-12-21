@@ -111,13 +111,13 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * is at most JSON_SEQUENCE_MAX, 16 digits; a time has nine fraction digits, 32 bytes with its
  * quotes; a holder is FANOUT_LIMITS.holder_bytes bytes; a phase is `acquiring`.
  *
- * - FanoutOwner: a term, a holder, a phase and two fence sequences, every one at its longest.
+ * - FanoutOwner: a term, a holder, a phase and three fence sequences, every one at its longest.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
- * - FanoutCheckpoint: nine stream identities of STREAM_ID_MAX_BYTES each (the source, the
- *   mailboxes, the cut, the applied pass, the lowest held source, the first unlinked position, the
- *   first withheld source and both readers' buckets), ten sequences, a last pass time and a
- *   recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two.
+ * - FanoutCheckpoint: ten stream identities of STREAM_ID_MAX_BYTES each (the source, the
+ *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
+ *   position, the first withheld source and both readers' buckets), ten sequences, a last pass time
+ *   and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two.
  * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
@@ -125,19 +125,20 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
  *   `envoy_context_records`.
  */
-export const FANOUT_OWNER_MAX_BYTES = 381;
+export const FANOUT_OWNER_MAX_BYTES = 418;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 1688;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 1780;
 export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
 
 /**
  * The version of FanoutCheckpoint's codec, which the role service reads beside fan-out: version 1,
  * the first that ships, declares every pair the checkpoint holds, the lowest held source's among
- * them, and each later change of the codec raises it by one.
+ * them, and each later change of the codec raises it by one. Version 2 adds
+ * pass_control_stream_id.
  */
-export const FANOUT_CHECKPOINT_CODEC_VERSION = 1;
+export const FANOUT_CHECKPOINT_CODEC_VERSION = 2;
 
 /**
  * The largest encoded authority state, one project's state on one partition. The state is one KV
@@ -242,7 +243,7 @@ const phase: FanoutField = {
 export const FANOUT_SHAPES = {
   FanoutOwner: {
     kind: "record",
-    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the two fences it installed, which each of its copies, markers and control records names in its publish condition. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition.",
+    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition.",
     fields: [
       term,
       holder,
@@ -258,6 +259,13 @@ export const FANOUT_SHAPES = {
         go: "MailboxFenceSeq",
         type: seq(0),
         doc: "The sequence of the owner's mailbox fence in ENVOY_MAILBOXES, notifications.envoy.mailbox.fence.<partition>; 0 before it is installed.",
+      },
+      {
+        name: "control_fence_seq",
+        go: "ControlFenceSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The sequence of partition 0's owner's control fence in ENVOY_CONTROL, notifications.envoy.control.fanout.fence.0, which guards its leading pass copies; absent before it is installed, and for every other partition and the router slot, which hold none.",
       },
     ],
   },
@@ -351,18 +359,25 @@ export const FANOUT_SHAPES = {
         doc: "The identity of ENVOY_NOTIFICATIONS under which the partition read the pass record at last_pass_seq.",
       },
       {
+        name: "pass_control_stream_id",
+        go: "PassControlStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_CONTROL that the pass record at last_pass_seq names, written with each checkpoint that records a pass; absent from a checkpoint written before it was declared, whose recovered pass then decides nothing until the partition applies a pass that decides.",
+      },
+      {
         name: "last_pass_seq",
         go: "LastPassSeq",
         type: seq(1),
         optional: true,
-        doc: "The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record the partition applied at or before source_seq, whatever projects it names read or failed; absent before any. The authority rule holds a GitHub source for the first pass after it only when no pass record was stored in the 60 seconds before it, so a restart reads this to decide as the owner before it did.",
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record that decides at or before source_seq, one that names both stores' identities the partition's sources were read under, whatever projects it names read or failed; absent before any. The authority rule holds a GitHub source for the first pass after it that decides there whenever no deciding pass covered a position stored in the 60 seconds before it, so a restart reads this to decide as the owner before it did.",
       },
       {
         name: "last_pass_at",
         go: "LastPassAt",
         type: { of: "time" },
         optional: true,
-        doc: "That pass record's stored time.",
+        doc: "That pass record's covered time (covered_at), which the authority rule's freshness reads.",
       },
       {
         name: "lowest_held_stream_id",
@@ -456,7 +471,7 @@ export const FANOUT_SHAPES = {
   },
   FanoutContextState: {
     kind: "record",
-    doc: "The value of envoy_fanout's key context.<sid>.<ctx>, which names the context's session and its ctx: the head in force of the context's head key in envoy_context_records as the partition's owner applied it at its own source position (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head the owner read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the owner reads again from envoy_context_records by them, and no follow history: fan-out reads the follow state at an earlier source position from the head records after it.",
+    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, and no follow history.",
     fields: [
       {
         name: "status",
@@ -570,7 +585,7 @@ export const FANOUT_SHAPES = {
         go: "PassAt",
         type: { of: "time" },
         optional: true,
-        doc: "That pass record's stored time, which the authority rule's freshness reads.",
+        doc: "That pass record's covered time (covered_at), which the authority rule's freshness reads.",
       },
     ],
   },
@@ -610,6 +625,7 @@ export interface FanoutOwner extends Kept {
   readonly phase: FanoutPhase;
   readonly copy_fence_seq: number;
   readonly mailbox_fence_seq: number;
+  readonly control_fence_seq?: number;
 }
 
 export interface FanoutFence extends Kept {
@@ -629,6 +645,7 @@ export interface FanoutCheckpoint extends Kept {
   readonly cut_stream_id?: string;
   readonly cut_seq?: number;
   readonly pass_stream_id?: string;
+  readonly pass_control_stream_id?: string;
   readonly last_pass_seq?: number;
   readonly last_pass_at?: string;
   readonly lowest_held_stream_id?: string;

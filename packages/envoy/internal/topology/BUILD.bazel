@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags odatrace
+
 # The test that lists cipher/config's sources and export data with the declared go and module
 # proxy, in the tree of the files topology_service_kinds_test declares (source_tree, testcheckout),
 # which runs it alone, in the sandbox.

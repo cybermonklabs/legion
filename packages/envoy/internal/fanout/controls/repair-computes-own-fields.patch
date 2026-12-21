@@ -1,0 +1,25 @@
+Control repair-computes-own-fields of fanout-v-engine: a contender's repair carries project lines it computes
+itself from its own reads of Cipher, so it lands a pass whose decided fields no copy in ENVOY_CONTROL carries.
+It must fail the late-repair row's invariant read, TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -616,6 +616,17 @@
+ // is its error.
+ func (a *AuthorityWriter) repair(ctx context.Context, s leadState) (bool, error) {
+ 	rec := s.c.rec
++	// Control repair-computes-own-fields: the repair carries the project lines the contender
++	// computes itself from its own reads of Cipher.
++	_, errs := a.readEach(ctx)
++	rec.Projects = nil
++	for i, project := range a.projects {
++		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
++		if errs[i] != nil {
++			line.Outcome = listenerwire.CatchupPassFailed
++		}
++		rec.Projects = append(rec.Projects, line)
++	}
+ 	rec.PredecessorSeq = s.r.Sequence
+ 	body, err := listenerwire.EncodeCatchup(rec)
+ 	if err != nil {

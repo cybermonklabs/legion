@@ -1,0 +1,20 @@
+Control nonce-create-over-marker-at-zero of fanout-v-engine: a nonce key's create, made through the
+expect-empty guard, expects the key's subject to hold nothing at all, not the last sequence the
+guard's reads found there, so over a purge marker those reads take as the key absent, one that
+lands between the guard's index read and its get among them, each create is refused and the copy
+that needs the nonce is not stored.
+It must fail TestANonceKeyWhosePurgeMarkerLandsBetweenTheReadsIsAbsent:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestANonceKeyWhosePurgeMarkerLandsBetweenTheReadsIsAbsent$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/nonce.go
++++ b/packages/envoy/internal/fanout/store/nonce.go
+@@ -118,6 +118,9 @@
+ 	ownerSubject := stateSubject(OwnerKey(o.cfg.Partition))
+ 	for range maxAttempts {
+ 		_, err := bus.CreateIfAbsent(ctx, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
++			// Control nonce-create-over-marker-at-zero: the create expects the key's subject empty,
++			// whatever last sequence the guard's reads found there, a purge marker's included.
++			last = 0
+ 			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+ 				{key: key, value: value, last: &last},
+ 				{key: key, value: value},

@@ -33,10 +33,12 @@ var errNoLiveHead = errors.New("the context's head key holds no value")
 // A key that needs no store needs no fence, so the key is read once before G, and most stores of a
 // change end there. Between G and the append it only reads, at the leader: the head key, which must
 // hold a value, a head or a creation record, else it stores nothing and is errNoLiveHead beside the
-// refusal of a context with no head; then the key again. Each append waits recordAttemptWait for
+// refusal of a context with no head, and which must still hold headRevision where that is not 0,
+// else it stores nothing and is errHeadMoved, so a retirement that lands after the collector proved
+// the head is not refreshed under; then the key again. Each append waits recordAttemptWait for
 // its acknowledgement; a refused or unacknowledged one starts again, and its first read finds the
 // key young where the append landed.
-func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, key string, value []byte, age time.Duration) error {
+func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, key string, value []byte, age time.Duration, headRevision uint64) error {
 	subject := keyPrefix() + key
 	decide := func() (revision uint64, data []byte, store bool, err error) {
 		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
@@ -66,6 +68,9 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 		}
 		if h.revision == 0 || h.marker {
 			return fmt.Errorf("store the key %s: %w: %w", key, errNoLiveHead, h.unregisteredRefusal())
+		}
+		if headRevision != 0 && h.revision != headRevision {
+			return fmt.Errorf("store the key %s under the head at %d, now at %d: %w", key, headRevision, h.revision, errHeadMoved)
 		}
 		revision, data, store, err := decide()
 		if err != nil || !store {

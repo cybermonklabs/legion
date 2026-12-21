@@ -1,0 +1,30 @@
+Control sender-notice-bypass-current of fanout-v-common: the live decision bypasses the shared
+decoder and copies a malformed sender notice to its addressed session.
+It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions,
+TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources and
+TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions$' ./internal/fanout/protocol/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -6,7 +6,6 @@
+ 	"slices"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+-	"github.com/sjawhar/envoy/internal/rolenotice"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -48,10 +47,6 @@
+ 		if !p.sessionPartition(cls.Session) {
+ 			break
+ 		}
+-		if _, err := rolenotice.DecodeSenderNotice(src.Subject, src.Data); err != nil {
+-			result.Unreadable = err
+-			break
+-		}
+ 		recipients = p.sessionRecipients(src, cls, true)
+ 	case ClassTopic:
+ 		recipients = p.topicRecipients(src, cls)

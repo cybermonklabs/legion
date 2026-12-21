@@ -446,10 +446,11 @@ printf 'going-smoke: seeded %s %s\n' "$issue_key" "$title"
 
 # The answer's first step is a keyword search of the project, and the stand-in model refuses a call
 # whose items name no issue: so the question is asked once that search finds the issue, which the
-# server's search index holds a moment after the POST answered, and not at a guess of a time.
+# server's search index holds a moment after the POST answered, and not at a guess of a time. The
+# keyword search alone is asked for on /api/v1/search/results, the route that declares keywords_only.
 findable=""
 for _ in $(seq 1 100); do
-  if api -G "${base}/api/v1/search" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
+  if api -G "${base}/api/v1/search/results" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
     --data-urlencode "keywords_only=true" |
     jq -e --arg href "/issues/${issue_key}" '[.results[]? | select(.kind == "issue" and .href == $href)] | length > 0' >/dev/null; then
     findable=yes

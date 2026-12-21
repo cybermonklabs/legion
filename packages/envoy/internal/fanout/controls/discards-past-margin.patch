@@ -1,0 +1,18 @@
+Control discards-past-margin of fanout-v-engine: the discard-margin row's first schedule runs its discards
+past the scaled 72 - 48 hour margin, so copy k+1 still stands beside the empty pass subject and its takeover
+takes the damage stop.
+It must fail the first schedule of the discard-margin row, TestADiscardRunPastTheAgeMarginStopsATakeoverWithTheDamageAlert:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADiscardRunPastTheAgeMarginStopsATakeoverWithTheDamageAlert$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead_live_test.go
++++ b/packages/envoy/internal/fanout/store/lead_live_test.go
+@@ -1090,7 +1090,8 @@
+ 		discards time.Duration
+ 		damaged  bool
+ 	}{
+-		{"a run of discards inside the margin", margin / 4, false},
++		// Control discards-past-margin: the first schedule's discards run past the margin.
++		{"a run of discards inside the margin", margin + margin/2, false},
+ 		{"a run of discards past the margin", margin + margin/2, true},
+ 	} {
+ 		t.Run(row.name, func(t *testing.T) {

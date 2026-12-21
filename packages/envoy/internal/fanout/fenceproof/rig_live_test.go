@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -41,8 +40,6 @@ const (
 	quiet       = "notifications.team.nobody"
 	stateStream = "KV_" + topology.FanoutStateBucket
 )
-
-var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
 // world is the fence proof's cluster, with the account layout of fan-out's rig: fanout is a
 // connection as fan-out's storage user, ops the operator's connections to each store account, and
@@ -66,8 +63,8 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 
 type privateProjects struct{}
 
-func (privateProjects) Visibility(string) native.ProjectVisibility {
-	return native.ProjectVisibilityPrivate
+func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 func newWorld(t *testing.T, arm string, expires bool) *world {
@@ -96,7 +93,7 @@ func newWorld(t *testing.T, arm string, expires bool) *world {
 		_ = json.NewEncoder(out).Encode(wire.ProjectRepositoriesResponse{Project: r.URL.Query().Get("project"), Repositories: []string{"proof/owned"}})
 	}))
 	t.Cleanup(server.Close)
-	w.authority = store.AuthorityConfig{Projects: []string{"INFRA"}, CipherURL: server.URL, CipherAccount: bearer("test"), PassEvery: time.Hour}
+	w.authority = store.AuthorityConfig{Projects: []string{"INFRA"}, CipherURL: server.URL, CipherAccount: bearer("test"), Visibility: privateProjects{}, PassEvery: time.Hour}
 	return w
 }
 
@@ -128,28 +125,13 @@ func (w *world) identity(stream string) string {
 	return s.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
 }
 
-func (w *world) config(conn *natsgo.Conn, partition uint32, holder string) store.Config {
-	w.t.Helper()
-	client := &bus.Client{Conn: conn}
-	admit := func(stream string) *softlimit.Writer {
-		writer, err := softlimit.New(stream, unbounded, func(ctx context.Context) (uint64, error) {
-			status, err := client.StreamStatus(ctx, stream, "")
-			return status.Bytes, err
-		})
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		if err := writer.Read(w.ctx()); err != nil {
-			w.t.Fatal(err)
-		}
-		return writer
-	}
-	return store.Config{Partition: partition, Holder: holder, Mailboxes: admit(native.MailboxStream), Notifications: admit(bus.Stream)}
+func (w *world) config(partition uint32, holder string) store.Config {
+	return store.Config{Partition: partition, Holder: holder}
 }
 
 func (w *world) acquire(conn *natsgo.Conn, partition uint32, holder string) *store.Owner {
 	w.t.Helper()
-	o, err := store.Acquire(w.ctx(), conn, w.config(conn, partition, holder))
+	o, err := store.Acquire(w.ctx(), conn, w.config(partition, holder))
 	if err != nil {
 		w.t.Fatalf("acquire %s: %v", holder, err)
 	}
@@ -201,6 +183,25 @@ func (w *world) lastState(key string) (bus.SubjectMessage, bool) {
 	return msg, true
 }
 
+// staleRecords is what of msgs a deposed holder may not have stored: every data-bearing record, and
+// each content-free record, a term marker or a validation record, past the first on its subject.
+// A content-free record holds no data and decides nothing, so it carries its subject's own condition
+// in place of a fence's, and a deposed holder may store one before the fence refuses its next write.
+func staleRecords(msgs []bus.SubjectMessage) []bus.SubjectMessage {
+	var out []bus.SubjectMessage
+	contentFree := map[string]bool{}
+	for _, msg := range msgs {
+		marker := msg.Header[native.HeaderMarker]
+		free := len(msg.Data) == 0 &&
+			(len(marker) == 1 && marker[0] == native.MarkerTerm || len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 1)
+		if !free || contentFree[msg.Subject] {
+			out = append(out, msg)
+		}
+		contentFree[msg.Subject] = contentFree[msg.Subject] || free
+	}
+	return out
+}
+
 func (w *world) move(enabled bool) {
 	if !enabled {
 		return
@@ -221,15 +222,15 @@ func (w *world) move(enabled bool) {
 	w.moves++
 }
 
-func (w *world) checkFences() {
+// checkFences fails the test unless the mailbox fence holds at most two versions, and, where
+// cleaned, one: once the cleanup of the owner whose takeover stored its newest version has ended
+// (store.Owner.CleanUpFence). The copy fence keeps each version until ENVOY_NOTIFICATIONS' age
+// removes it, so it has no such bound.
+func (w *world) checkFences(cleaned bool) {
 	w.t.Helper()
-	for _, f := range []store.Fence{
-		{Stream: bus.Stream, Subject: native.CopyFenceSubject(0)},
-		{Stream: native.MailboxStream, Subject: native.MailboxFenceSubject(0)},
-	} {
-		if versions := w.messages(f.Stream, f.Subject); len(versions) != 1 {
-			w.t.Fatalf("between acquisitions %s holds %d versions, want one", f.Subject, len(versions))
-		}
+	subject := native.MailboxFenceSubject(0)
+	if versions := w.messages(native.MailboxStream, subject); len(versions) > 2 || cleaned && len(versions) != 1 {
+		w.t.Fatalf("%s holds %d versions, want at most two, and one once its owner's cleanup has ended (ended: %t)", subject, len(versions), cleaned)
 	}
 }
 
@@ -244,7 +245,7 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 	for boundary := 1; boundary <= steps; boundary++ {
 		w.move(moving)
 		conn := w.hub.Connect(w.t, w.hub.Fanout)
-		c, err := store.NewContender(w.ctx(), conn, w.config(conn, partition, fmt.Sprintf("crash-%d-%d", partition, boundary)))
+		c, err := store.NewContender(w.ctx(), conn, w.config(partition, fmt.Sprintf("crash-%d-%d", partition, boundary)))
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -264,6 +265,9 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 			if err := c.InstallMailboxFence(w.ctx()); err != nil {
 				w.t.Fatal(err)
 			}
+			if err := c.InstallControlFence(w.ctx()); err != nil {
+				w.t.Fatal(err)
+			}
 		}
 		if boundary == steps {
 			if _, err := c.Activate(w.ctx()); err != nil {
@@ -272,7 +276,7 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 		}
 		conn.Close()
 		if partition == 0 {
-			w.checkFences()
+			w.checkFences(false)
 		}
 	}
 	return afterTerm
@@ -352,7 +356,7 @@ func (w *world) provePausedHolder(moving bool) {
 		t.Fatalf("the paused holder's copy landed or was not refused by the mailbox fence: %v", err)
 	}
 	mailbox, _ := native.SessionMailboxSubject(c.SID, c.Ctx)
-	if got := w.messages(native.MailboxStream, mailbox); len(got) != 0 {
+	if got := staleRecords(w.messages(native.MailboxStream, mailbox)); len(got) != 0 {
 		t.Fatalf("the stale copy is stored: %+v", got)
 	}
 	var acknowledged atomic.Bool
@@ -389,7 +393,10 @@ func (w *world) provePausedHolder(moving bool) {
 	if err := old.Hold(eligible.Seq, store.Delivery{Ack: func() error { t.Error("a stopped holder acknowledged a source"); return nil }}); !errors.Is(err, store.ErrStateWriteRefused) {
 		t.Fatalf("a stopped holder accepted an acknowledgement: %v", err)
 	}
-	w.checkFences()
+	if err := newOwner.CleanUpFence(w.ctx()); err != nil {
+		t.Fatalf("the completed takeover's cleanup: %v", err)
+	}
+	w.checkFences(true)
 	w.startArm(nil)
 	w.awaitCheckpoint(eligible.Seq)
 	w.requireCopies(c, eligible.Seq)
@@ -476,7 +483,7 @@ func (w *world) proveStaleAuthority(moving bool) {
 	if err := authority.Pass(w.ctx()); !errors.Is(err, store.ErrFenceRefused) {
 		t.Fatalf("the stopped holder's next authority pass: %v; want its stop", err)
 	}
-	if got := w.messages(bus.Stream, "notifications.envoy.authority.>"); len(got) != 0 {
+	if got := staleRecords(w.messages(bus.Stream, "notifications.envoy.authority.>")); len(got) != 0 {
 		t.Fatalf("the stale authority record is stored: %+v", got)
 	}
 	w.startArm(nil)
@@ -579,7 +586,7 @@ type armRun struct{ stop func() }
 
 func (w *world) startArm(fake *clocktest.Fake) *armRun {
 	w.t.Helper()
-	cfg := scan.Config{Partitions: 1, Holder: "real-" + w.arm, Mailboxes: unbounded, Notifications: unbounded,
+	cfg := scan.Config{Partitions: 1, Holder: "real-" + w.arm,
 		ContextCap: 8, ScopePermits: native.ScopePermits, Visibility: privateProjects{}, Authority: w.authority}
 	if fake != nil {
 		cfg.Clock = fake
@@ -703,7 +710,7 @@ func (w *world) proveCheckpointInterval() {
 		}
 		return false, false
 	})
-	key := "context." + c.SID + "." + c.Ctx
+	key := store.ContextPrefix(0) + c.SID + "." + c.Ctx
 	if _, exists := w.lastState(key); exists {
 		t.Fatal("the arm stored context state before the one-second checkpoint boundary")
 	}

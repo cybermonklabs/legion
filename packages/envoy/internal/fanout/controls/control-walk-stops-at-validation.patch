@@ -1,0 +1,36 @@
+Control control-walk-stops-at-validation of fanout-v-engine: the takeover's walk to the copy before C in
+ENVOY_CONTROL stops at a validation record, so a lead of one over a term's first pass reads as broken, a false
+damage stop.
+It must fail the cut row's second schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -480,9 +480,26 @@
+ 	if s.c, _, err = copyAtOrBefore(ctx, a.owner.h.client, controlTip, control.FirstSequence); err != nil || s.c == nil {
+ 		return err
+ 	}
+-	if s.prev, s.first, err = copyAtOrBefore(ctx, a.owner.h.client, s.c.rec.PredecessorSeq, control.FirstSequence); err != nil || s.n != nil {
+-		return err
++	// Control control-walk-stops-at-validation: the walk to the copy before C stops at a validation
++	// record, taking no copy before C.
++	if seq := s.c.rec.PredecessorSeq; seq == 0 || seq < control.FirstSequence {
++		s.first = true
++	} else {
++		msg, err := a.owner.h.client.MessageAt(ctx, topology.ControlStream, seq)
++		if err != nil {
++			return err
++		}
++		link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](msg.Sequence, msg.Header[listenerwire.CatchupAuthorityValidationHeader], msg.Data)
++		if err != nil {
++			return err
++		}
++		if !link.Validation {
++			s.prev = &controlLink{seq: msg.Sequence, rec: link.Record}
++		}
+ 	}
++	if s.n != nil {
++		return nil
++	}
+ 	s.oldest, err = oldestCopy(ctx, a.owner.h.client, control.FirstSequence)
+ 	return err
+ }

@@ -25,9 +25,11 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // StreamIDMetadataKey metadata it carries, empty for a stream that carries none), when it was
 // created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
-// max payload), whether it allows a per-message TTL (Nats-TTL), the streams it sources (Sources),
-// and, for a read under a filter, the count of messages it holds on each subject under that filter.
-// A bucket's status is its stream's, KV_<bucket>.
+// max payload), whether it allows a per-message TTL (Nats-TTL), whether it refuses a delete of one
+// message (DenyDelete), the streams it sources (Sources), when the leader built the answer by its
+// own clock (ServerTime, the answer's ts, zero from a server that sends none), and, for a read
+// under a filter, the count of messages it holds on each subject under that filter. A bucket's
+// status is its stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -37,7 +39,9 @@ type StreamStatus struct {
 	Metadata         map[string]string
 	MaxMessageSize   int32
 	AllowsMessageTTL bool
+	DenyDelete       bool
 	Sources          []StreamSource
+	ServerTime       time.Time
 	Subjects         map[string]uint64
 }
 
@@ -51,13 +55,16 @@ type StreamSource struct {
 }
 
 // streamStatusPage is one STREAM.INFO answer StreamStatus reads: the page of the stream's subject
-// list it holds (subjectsPage) beside the stream's creation and configuration.
+// list it holds (subjectsPage) beside the stream's creation and configuration, and the leader's
+// time of the answer.
 type streamStatusPage struct {
 	subjectsPage
-	Created time.Time `json:"created"`
-	Config  *struct {
+	Created    time.Time `json:"created"`
+	ServerTime time.Time `json:"ts"`
+	Config     *struct {
 		MaxMsgSize  int32             `json:"max_msg_size"`
 		AllowMsgTTL bool              `json:"allow_msg_ttl"`
+		DenyDelete  bool              `json:"deny_delete"`
 		Metadata    map[string]string `json:"metadata"`
 		Sources     []struct {
 			Name     string `json:"name"`
@@ -191,7 +198,9 @@ func (page *streamStatusPage) status() StreamStatus {
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
+		DenyDelete:       page.Config.DenyDelete,
 		Sources:          sources,
+		ServerTime:       page.ServerTime,
 	}
 }
 

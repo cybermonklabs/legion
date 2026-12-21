@@ -1,6 +1,7 @@
-Control retirement-not-kept of the absence retirement: a retirement request the admission refuses
-is dropped instead of kept for the owner's next check. The core owes a request once for each
-revision of the context's head, so the request never reaches the stream once capacity returns.
+Control retirement-not-kept of the absence retirement: a retirement request a full
+ENVOY_NOTIFICATIONS refuses is dropped instead of kept for the owner's next check. The core owes a
+request once for each revision of the context's head, so the request never reaches the stream once
+the stream accepts again.
 It must fail TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit:
   go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit$' ./internal/fanout/scan/
 

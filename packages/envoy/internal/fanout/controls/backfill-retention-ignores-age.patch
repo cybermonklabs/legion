@@ -1,0 +1,30 @@
+Control backfill-retention-ignores-age of fanout-v-engine: a backfilled repository's event with no
+pass in the freshness window before it takes that window as gone only where the first sequence's
+stored time is after it, never by the window's age by fan-out's clock, so a window past the
+stream's age and the skew bound, which an older first stored time does not prove gone, is decided
+by the first pass after it rather than withheld as not retained.
+It must fail TestABackfilledSourcesWindowIsGoneOnlyPastTheAgeAndTheSkewBound, its row past the bound:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfilledSourcesWindowIsGoneOnlyPastTheAgeAndTheSkewBound$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -5,7 +5,6 @@
+ 	"slices"
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -214,8 +213,9 @@
+ 		// window, or the window's age past the stream's by fan-out's clock and the shared skew
+ 		// bound, proves its passes gone.
+ 		from := src.StoredAt.Add(-p.freshnessWindow())
+-		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + contracts.ClockSkewBound)))
+-		if read.FirstStoredAt.After(from) || aged {
++		// Control backfill-retention-ignores-age: a window is taken as gone only where the first
++		// sequence's stored time is after it, never by its age by fan-out's clock.
++		if read.FirstStoredAt.After(from) {
+ 			return notRetained, true, nil
+ 		}
+ 		setAt = deciding.src.Seq

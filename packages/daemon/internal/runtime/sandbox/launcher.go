@@ -351,11 +351,25 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
 }
 
-// launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose: every
-// answer, an error's included, names pod. It reads through the pod's reading launcher
+// launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose, and
+// a launch's read of the pod it replaces: every answer, an error's included, names pod. It reads
+// through the pod's reading launcher (launcherWorkspaceRead), and weighs a read that lists work
+// against what origin holds now (leaveOutOriginHeld), which reads through the launcher again, in
+// the same scope, where origin holds a listed commit.
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
+	if err != nil {
+		return work, err
+	}
+	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads)
+	}), nil
+}
+
+// launcherWorkspaceRead is launcherWorkspaceWork's read through pod's reading launcher
 // (launchers.podLaunchers, launcherRead), and a pod with none is noLauncherRead's answer for it,
 // with no evidence of a shim and no shim left unasked.
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)

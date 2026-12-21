@@ -120,8 +120,9 @@ type readMessage struct {
 }
 
 // openReader opens the owner's reader of bucket through durable: it reads the bucket stream's
-// identity and last sequence at its leader, refusing a stream that carries no identity, and resets
-// durable to the sequence after recorded where that read holds recorded, and to the sequence start
+// identity and last sequence at its leader, refusing a stream that carries no identity, and the
+// durable's information, both reads sent together, and once both are answered resets durable to
+// the sequence after recorded where the stream's read holds recorded, and to the sequence start
 // answers for that read otherwise. Its caller starts its pulls (run), which hand take each value,
 // hand restarted each restore they see, and end at Stop or the owner's stop.
 func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded ReaderPosition, start func(bus.StreamStatus, ReaderPosition) (uint64, error), restarted func(string, uint64, bool), take func(readMessage)) (*reader, error) {
@@ -129,22 +130,28 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 		return nil, err
 	}
 	stream := "KV_" + bucket
-	status, err := o.h.client.StreamStatus(ctx, stream, "")
-	if err != nil {
-		return nil, fmt.Errorf("store: read %s's identity and last sequence: %w", bucket, err)
+	var status bus.StreamStatus
+	var consumer jetstream.Consumer
+	var statusErr, consumerErr error
+	var reads sync.WaitGroup
+	reads.Go(func() { status, statusErr = o.h.status(ctx, stream, "") })
+	reads.Go(func() { consumer, consumerErr = o.h.js.Consumer(ctx, stream, durable) })
+	reads.Wait()
+	if statusErr != nil {
+		return nil, fmt.Errorf("store: read %s's identity and last sequence: %w", bucket, statusErr)
 	}
 	if !native.ValidStreamID(status.ID) {
 		return nil, fmt.Errorf("store: %s's stream %s carries no stream identity in %s, and an owner reads a bucket only under one", bucket, stream, bus.StreamIDMetadataKey)
 	}
+	if consumerErr != nil {
+		return nil, fmt.Errorf("store: open %s's reader durable %s: %w", bucket, durable, consumerErr)
+	}
 	from := recorded.Seq + 1
 	if !holds(status, recorded) {
+		var err error
 		if from, err = start(status, recorded); err != nil {
 			return nil, fmt.Errorf("store: where %s's reader starts: %w", bucket, err)
 		}
-	}
-	consumer, err := o.h.js.Consumer(ctx, stream, durable)
-	if err != nil {
-		return nil, fmt.Errorf("store: open %s's reader durable %s: %w", bucket, durable, err)
 	}
 	r := &reader{
 		owner: o, bucket: bucket, stream: stream, durable: durable, consumer: consumer, take: take,
@@ -175,7 +182,7 @@ func (r *reader) reset(ctx context.Context, from uint64) error {
 // reads again before it pulls.
 func (r *reader) checkBucket() error {
 	r.signaled.Store(false)
-	status, err := r.owner.h.client.StreamStatus(r.owner.ctx, r.stream, "")
+	status, err := r.owner.h.status(r.owner.ctx, r.stream, "")
 	if err == nil && !native.ValidStreamID(status.ID) {
 		err = fmt.Errorf("store: %s's stream %s carries no stream identity in %s", r.bucket, r.stream, bus.StreamIDMetadataKey)
 	}
@@ -362,6 +369,31 @@ type tailWait struct {
 	restarted bool
 }
 
+// ReadReaders starts both of the owner's readers for its partition of partitions at once:
+// envoy_presence's through presenceDurable from presenceAt (ReadPresence), and
+// envoy_session_positions' through positionsDurable from positionsAt (ReadPositions). It answers
+// once both have answered; where either fails, it stops the one that started and answers the
+// failures.
+func (o *Owner) ReadReaders(ctx context.Context, partitions uint32, presenceDurable string, presenceAt ReaderPosition, positionsDurable string, positionsAt ReaderPosition) (*PresenceReader, *PositionReader, error) {
+	var presence *PresenceReader
+	var positions *PositionReader
+	var presenceErr, positionsErr error
+	var opens sync.WaitGroup
+	opens.Go(func() { presence, presenceErr = o.ReadPresence(ctx, partitions, presenceDurable, presenceAt) })
+	opens.Go(func() { positions, positionsErr = o.ReadPositions(ctx, partitions, positionsDurable, positionsAt) })
+	opens.Wait()
+	if err := errors.Join(presenceErr, positionsErr); err != nil {
+		if presence != nil {
+			presence.Stop()
+		}
+		if positions != nil {
+			positions.Stop()
+		}
+		return nil, nil, err
+	}
+	return presence, positions, nil
+}
+
 // ReadPresence starts the owner's reader of envoy_presence for its partition of partitions,
 // through durable, the partition's reader durable: reset to the sequence after recorded where the
 // bucket's stream holds recorded, and to sequence 1, the bucket's first stored message on,
@@ -464,7 +496,7 @@ func (p *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partit
 	if err := owner.Err(); err != nil {
 		return nil, err
 	}
-	tail, err := owner.h.client.StreamStatus(ctx, p.r.stream, "")
+	tail, err := owner.h.status(ctx, p.r.stream, "")
 	if err != nil {
 		if stop := owner.Err(); stop != nil {
 			return nil, stop

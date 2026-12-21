@@ -294,6 +294,7 @@ func Families() []string {
 		ContextPrefix + ">",
 		AuthorityRecordPrefix + ">",
 		AuthorityPassSubject,
+		AuthorityIndexSubject,
 		CopyFencePrefix + ">",
 		DeadLetterPrefix + ">",
 		AgentInputCutSubject,

@@ -94,6 +94,29 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 	}
 }
 
+// StreamStatus answers when the stream's leader built its answer, by the leader's own clock (the
+// answer's ts): a moment between the request's send and its answer, here where the in-process
+// server and the test read one clock, for an empty filter and for a filter's first page alike.
+func TestStreamStatusAnswersTheMomentTheLeaderBuiltItsAnswer(t *testing.T) {
+	t.Parallel()
+	const stream = "STATUS_SERVER_TIME"
+	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{Name: stream, Subjects: []string{"time.>"}, Storage: jetstream.MemoryStorage})
+	ctx := testwait.Context(t)
+	storeMessage(t, js, "time.a", nil, "a")
+	for _, filter := range []string{"", "time.*"} {
+		sent := time.Now()
+		status, err := client.StreamStatus(ctx, stream, filter)
+		answered := time.Now()
+		if err != nil {
+			t.Fatalf("StreamStatus(%s, %q): %v", stream, filter, err)
+		}
+		if status.ServerTime.Before(sent) || status.ServerTime.After(answered) {
+			t.Errorf("StreamStatus(%s, %q) answers the leader's time %s, want one from the send at %s to the answer at %s",
+				stream, filter, status.ServerTime, sent, answered)
+		}
+	}
+}
+
 // ConsumerState answers a durable's acknowledgement wait, the count it has yet to deliver, and the
 // stream sequences of its last delivery and of its ack floor, beside how it delivers (pulled, with
 // an explicit acknowledgement and no filter here); a durable the stream does not hold is

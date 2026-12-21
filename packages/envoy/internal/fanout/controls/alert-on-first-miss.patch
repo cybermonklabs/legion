@@ -1,0 +1,22 @@
+Control alert-on-first-miss of fanout-v-engine, case (dl13): the owner takes a skipped sequence
+that a message get and a deleted list reaching the delivery both miss for damage at its first
+miss, rather than at a read store.DamageRecheck later that misses it too, so it alerts and stops
+at a record that a deposed leader's window or a transient fault kept from one read.
+It must fail the rows "a sequence one read dropped", "a stale deleted list" and "real damage" of
+TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt, and the router arm's
+TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 400s -run '^TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt$/^(a_sequence_one_read_dropped|a_stale_deleted_list|real_damage)$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 400s -run '^TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -579,7 +579,8 @@ func (o *Owner) missedAt(seq, before uin
+ 	}
+ 	since := now.Sub(o.missedFirst)
+ 	o.mu.Unlock()
+-	if since < DamageRecheck || gap.last < before {
++	// Control alert-on-first-miss: a skipped sequence's first miss is damage.
++	if gap.last < before {
+ 		return fmt.Errorf("store: %w: the skipped sequence %d of %s reads no message and its deleted list does not name it; it is damage only where a read %v after the first misses it too",
+ 			ErrUndecided, seq, bus.Stream, DamageRecheck)
+ 	}

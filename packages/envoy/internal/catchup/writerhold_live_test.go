@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -193,6 +194,8 @@ type holdRun struct {
 	// The windows of each proxy's subjects: from the attempt's start, from the hold, and from the
 	// held attempt's end.
 	storeStart, pinnedStart, storeHold, pinnedHold int
+	// ungate opens readerHold's gate of admission readings; newHoldRun's run has none.
+	ungate func()
 }
 
 func newHoldRun(t *testing.T) *holdRun {
@@ -468,4 +471,113 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		h.next()
 		h.offTheReconnectingConnection()
 	})
+}
+
+// storageRead reports whether subject is a stream info, message get or direct get request on the
+// bucket's stream or ENVOY_NOTIFICATIONS.
+func storageRead(subject string) bool {
+	for _, stream := range []string{catchuptest.ContextRecordsStream, bus.Stream} {
+		for _, api := range []string{"$JS.API.STREAM.INFO.", "$JS.API.STREAM.MSG.GET.", "$JS.API.DIRECT.GET."} {
+			if subject == api+stream || strings.HasPrefix(subject, api+stream+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readsOnThePinnedConnectionAlone checks that the attempt's reads of the bucket's stream and
+// ENVOY_NOTIFICATIONS crossed the pinned proxy, and none the reconnecting one.
+func (h *holdRun) readsOnThePinnedConnectionAlone() {
+	h.t.Helper()
+	for _, subject := range h.a.subjects(h.t)[h.storeStart:] {
+		if storageRead(subject) {
+			h.t.Errorf("the replica sent %s on its reconnecting connection, want it on the pinned connection", subject)
+		}
+	}
+	if !slices.ContainsFunc(h.a.pinnedSubjects(h.t)[h.pinnedStart:], storageRead) {
+		h.t.Error("the replica read neither the bucket's stream nor ENVOY_NOTIFICATIONS on its pinned connection")
+	}
+}
+
+// readerHold is a holdRun for a reader whose write the replica holds: build leaves c's head as the
+// reader's state, and the replica's admission readings wait at a gate, so no reading crosses either
+// proxy while the reader's attempt runs. The test opens the gate (holdRun.ungate) before the next
+// attempt, whose landing wait's sync is an ordinary write, or at its end.
+func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)) *holdRun {
+	t.Helper()
+	r := newRig(t, rigConfig{})
+	logs := &logtest.Recorder{}
+	hold := newBucketHold()
+	gate := make(chan struct{})
+	var gated atomic.Bool
+	readings := func(ctx context.Context) {
+		if gated.Load() {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+		}
+	}
+	var opened sync.Once
+	ungate := func() { opened.Do(func() { close(gate) }) }
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing, AdmissionReading: readings}, logger: slog.New(logs)})
+	t.Cleanup(hold.end)
+	t.Cleanup(ungate)
+	c := r.contextOf(1, rigSession, 0)
+	build(t, r, c)
+	gated.Store(true)
+	return &holdRun{t: t, r: r, a: a, c: c, logs: logs, hold: hold, head: r.writer.Head(c.sid, c.ctx), ungate: ungate}
+}
+
+// A reader held before its write keeps the loss mark (case 25k): a tail check that classifies an
+// unconfirmed registration is held at its confirmation's append on the replica's pinned connection
+// while a writer hold restores the bucket one revision below the head and writes the loss mark at
+// the revision the restore reused. The held write ends with its connection, the tail check answers
+// unavailable, and the head keeps its loss mark; the held subject never crosses the reconnecting
+// proxy, and every read of the bucket's stream and ENVOY_NOTIFICATIONS goes on the pinned connection,
+// while no admission reading runs. Once admission readings run again, the next tail check, whose
+// landing wait proves the lost head by its sync, classifies the lost head on the replica's next
+// pinned connection and answers the unknown challenge. A merged read and a stored read on (24d)'s
+// state, each held at its witness record's append, keep the loss mark the same way, and after the
+// next tail check the next read of each kind is refused unknown.
+func TestAReaderHeldBeforeItsWriteKeepsTheLossMark(t *testing.T) {
+	t.Run("tail check", func(t *testing.T) {
+		h := readerHold(t, func(t *testing.T, r *rig, c *contextClient) { unconfirmedRegistration(t, r, c) })
+		h.arm(catchuptest.HeadKey(t, h.c.sid, h.c.ctx))
+		answer := askRawAsync(h.c, listenerwire.CatchupVerbTail, encode(t, listenerwire.CatchupTailRequest{RequestID: newRequestID()}))
+		h.writerHold()
+		got := testwait.Receive(t, "the held tail check's answer", answer)
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		held, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](got.answer)
+		if err != nil {
+			t.Fatalf("the held tail check answered %s: %v", got.answer, err)
+		}
+		tailUnavailable(t, "the held tail check", held)
+		h.ended(0, false)
+		h.offTheReconnectingConnection()
+		h.readsOnThePinnedConnectionAlone()
+		h.ungate()
+		tailChallenge(t, "the next tail check over the lost head", native.ContextChallengeUnknown, h.c.tailCheck())
+		h.next()
+	})
+	for i, name := range []string{"merged-view witness", "stored-read witness"} {
+		t.Run(name, func(t *testing.T) {
+			h := readerHold(t, func(t *testing.T, r *rig, c *contextClient) { testWrittenResolution(t, r, "24d") })
+			read := readersOf(t, h.r, h.r.client(1, h.c.ctx))[i]
+			h.arm(catchuptest.HeadKey(t, h.c.sid, h.c.ctx))
+			answer := read.start()
+			h.writerHold()
+			readRefused(t, "the held "+read.name, answer(), unavailableRead())
+			h.ended(0, false)
+			h.offTheReconnectingConnection()
+			h.readsOnThePinnedConnectionAlone()
+			h.ungate()
+			tailChallenge(t, "the next tail check over the lost head", native.ContextChallengeUnknown, h.c.tailCheck())
+			readRefused(t, "the next "+read.name+" over the lost head", read.start()(), listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown})
+			h.next()
+		})
+	}
 }

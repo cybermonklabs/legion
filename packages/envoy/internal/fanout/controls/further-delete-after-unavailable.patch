@@ -1,17 +1,17 @@
 Control further-delete-after-unavailable of fanout-v-engine: an attempt past its delete budget
 sends the delete once more before it stops.
-It must fail the "reads each second, three answers lost" row in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_three_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+It must fail the "reads each second, a leftover, two answers lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -207,6 +207,9 @@ func deleteVersion(ctx context.Context,
+@@ -207,6 +207,9 @@ func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg
  		}
  		if errors.Is(err, errNoAnswer) && ctx.Err() == nil {
  			if err := budget.spend(f, msg.Sequence, err); err != nil {
 +				// Control further-delete-after-unavailable: an attempt past its delete budget
 +				// sends the delete once more before it stops.
 +				_ = deleteBySequence(ctx, h.js, f.Stream, msg.Sequence)
- 				return err
+ 				return nil, err
  			}
  			continue

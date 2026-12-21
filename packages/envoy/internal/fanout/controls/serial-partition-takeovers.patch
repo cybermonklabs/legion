@@ -1,0 +1,30 @@
+Control serial-partition-takeovers of fanout-v-engine: the arm acquires the free partitions one
+after another, so the later partitions pay every earlier takeover's round trips and delete waits.
+It must fail TestAContenderStartsEveryFreePartitionTogether and the four-partition replica-loss row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAContenderStartsEveryFreePartitionTogether$' ./internal/fanout/scan/ ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^four_partitions,_two_answers_lost_per_takeover$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -476,7 +476,8 @@ func (a *Arm) acquire(ctx context.Context, partition uint32) {
+ 		return
+ 	}
+ 	a.runs.Add(1)
+-	go func() {
++	// Control serial-partition-takeovers: each acquisition ends before the next one starts.
++	func() {
+ 		defer a.runs.Done()
+ 		defer func() {
+ 			a.mu.Lock()
+--- a/packages/envoy/internal/fanout/router/arm.go
++++ b/packages/envoy/internal/fanout/router/arm.go
+@@ -157,7 +157,8 @@ func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Conte
+ 		return
+ 	}
+ 	a.runs.Add(1)
+-	go func() {
++	// Control serial-partition-takeovers: each acquisition ends before the next one starts.
++	func() {
+ 		defer a.runs.Done()
+ 		defer func() {
+ 			a.mu.Lock()

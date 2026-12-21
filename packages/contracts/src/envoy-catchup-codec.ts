@@ -3,6 +3,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_AUTHORITY_PROJECTS_MAX,
   CATCHUP_BUDGET_RECORD_VERSION,
   CATCHUP_CONTEXT_CHANGE_KINDS,
   CATCHUP_CONTEXT_LOSS_MARKS,
@@ -17,6 +18,8 @@ import {
   CATCHUP_RECOVERY_METADATA_PREFIX,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
+  CATCHUP_REPOSITORY_NAME_PATTERN,
+  CATCHUP_REPOSITORY_OWNER_PATTERN,
   CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SETTLE_OUTCOMES,
@@ -69,6 +72,7 @@ import {
   encodeEnvoyContextChallenge,
   encodeEnvoyContextCommitAnswer,
 } from "./envoy-native-context-records";
+import { SEQUENCE_MAX } from "./envoy-native-digest";
 import {
   type CatchupGap,
   decodeCatchupGap,
@@ -79,6 +83,7 @@ import {
   JSON_SEQUENCE_MAX,
   parseCanonicalTime,
   parseNatsTimeStamp,
+  parseSequence,
   STORED_READ_MAX_WAIT_MS,
   STORED_READ_PAGE_MAX_ITEMS,
   type StoredReadItem,
@@ -90,6 +95,7 @@ import {
   isContextId,
   isNativeSessionId,
   isSubjectToken,
+  repositoryAuthoritySubject,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
 import {
@@ -120,7 +126,9 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * decoder from the member's own text, as the Go twin's json.RawMessage holds it, so the piece keeps
  * its byte bound and its refusal of a member named twice. Two values of a context's records are
  * bytes rather than JSON, and have codecs of their own here: a topic text
- * (`decodeCatchupTopicText`) and the authority parts (`decodeCatchupAuthorityParts`).
+ * (`decodeCatchupTopicText`) and the authority parts (`decodeCatchupAuthorityParts`). A message of
+ * an authority subject or of the pass subject, a record or a validation record, is read with its
+ * sequence and header by `decodeCatchupChained`.
  */
 
 /** A refusal: its code and the fields its code carries. */
@@ -152,7 +160,7 @@ export interface CatchupCapture {
 export interface CatchupTailResult extends CatchupCapture {
   readonly predecessor_mail: PredecessorMail;
   readonly restored_through?: number;
-  readonly registration?: CatchupTailRegistration;
+  readonly registration: CatchupTailRegistration;
 }
 
 /** A tail check's answer: its result, the native challenge answer, or one refusal. */
@@ -352,10 +360,15 @@ export interface CatchupContextRecord extends CatchupAuthority {
   readonly named_seq?: number;
 }
 
-export interface CatchupRepositoryAuthorityRecord {
+export interface CatchupAuthorityRepository {
   readonly owner: string;
   readonly repo: string;
   readonly projects: readonly string[];
+}
+
+export interface CatchupRepositoryAuthorityRecord {
+  readonly predecessor_seq: number;
+  readonly repositories: readonly CatchupAuthorityRepository[];
 }
 
 export interface CatchupPassProject {
@@ -363,10 +376,28 @@ export interface CatchupPassProject {
   readonly outcome: CatchupPassOutcome;
   readonly last_succeeded_seq?: number;
   readonly visibility?: (typeof PROJECT_VISIBILITIES)[number];
+  readonly visibility_revision?: number;
+  readonly fanout_applied_revision?: number;
+  readonly refused_added?: number;
 }
 
 export interface CatchupPassRecord {
+  readonly predecessor_seq: number;
+  readonly authority_index_seq: number;
   readonly projects: readonly CatchupPassProject[];
+  readonly control_stream_id: string;
+  readonly notifications_stream_id: string;
+  readonly covered_seq: number;
+  readonly covered_at: string;
+}
+
+export interface CatchupAuthorityIndexKey {
+  readonly key: string;
+  readonly seq: number;
+}
+
+export interface CatchupAuthorityIndex {
+  readonly keys: readonly CatchupAuthorityIndexKey[];
 }
 
 export interface CatchupDeadLetterRecord {
@@ -600,6 +631,7 @@ export interface CatchupWireTypes {
   CatchupContextRecord: CatchupContextRecord;
   CatchupRepositoryAuthorityRecord: CatchupRepositoryAuthorityRecord;
   CatchupPassRecord: CatchupPassRecord;
+  CatchupAuthorityIndex: CatchupAuthorityIndex;
   CatchupDeadLetterRecord: CatchupDeadLetterRecord;
   CatchupDeadLetterNotice: CatchupDeadLetterNotice;
   CatchupBudgetRecord: CatchupBudgetRecord;
@@ -808,6 +840,16 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
       return text(isSubjectToken, "one subject token");
     case "project":
       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
+    case "repository_owner":
+      return text(
+        (t) => CATCHUP_REPOSITORY_OWNER_PATTERN.test(t),
+        "a repository owner in lower case"
+      );
+    case "repository_name":
+      return text(
+        (t) => CATCHUP_REPOSITORY_NAME_PATTERN.test(t) && t !== "." && t !== "..",
+        "a repository name in lower case"
+      );
     case "subject":
       return text(isConcreteSubject, "a subject with no wildcard");
     case "topic":
@@ -1152,8 +1194,39 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     onlyWhen(what, out, "named_seq", owner, owner);
   },
   CatchupPassProject(what, out) {
-    const { outcome } = out as Named<"outcome">;
-    onlyWhen(what, out, "last_succeeded_seq", outcome === "failed", false);
+    const line = out as Named<"outcome" | "visibility_revision" | "fanout_applied_revision">;
+    onlyWhen(what, out, "last_succeeded_seq", line.outcome === "failed", false);
+    if (form(out, "visibility", "visibility_revision") === "partial") {
+      fail(what, "visibility and visibility_revision come together");
+    }
+    onlyWhen(what, out, "fanout_applied_revision", "visibility_revision" in out, false);
+    if ((line.fanout_applied_revision as number) > (line.visibility_revision as number)) {
+      fail(what, "fanout_applied_revision is above visibility_revision");
+    }
+  },
+  CatchupRepositoryAuthorityRecord(what, out) {
+    const { repositories } = out as Named<"repositories">;
+    const keys = (repositories as readonly CatchupAuthorityRepository[]).map(({ owner, repo }) =>
+      repositoryAuthoritySubject(owner, repo)
+    );
+    if (new Set(keys).size > 1) fail(what, "repositories of more than one key");
+    const named = (repositories as readonly CatchupAuthorityRepository[]).reduce(
+      (sum, repository) => sum + repository.projects.length,
+      0
+    );
+    if (named > CATCHUP_AUTHORITY_PROJECTS_MAX) {
+      fail(what, `more than ${CATCHUP_AUTHORITY_PROJECTS_MAX} projects in all`);
+    }
+  },
+  CatchupAuthorityIndexKey(what, out) {
+    const [owner = "", name = "", ...rest] = ((out as Named<"key">).key as string).split(".");
+    if (
+      rest.length > 0 ||
+      !CATCHUP_REPOSITORY_OWNER_PATTERN.test(owner) ||
+      !CATCHUP_REPOSITORY_NAME_PATTERN.test(name)
+    ) {
+      fail(what, "key is not an owner and a name in lower case, a dot of the name written _");
+    }
   },
   CatchupDeadLetterRecord(what, out) {
     sessionMailbox(what, (out as Named<"mailbox_subject">).mailbox_subject as string);
@@ -1303,6 +1376,53 @@ export function encodeCatchup<K extends CatchupWireTypeName>(
   const text = encodeShape(type, value);
   decodeCatchup(type, text);
   return text;
+}
+
+/** The records fan-out's owner of partition 0 chains on their subjects, each naming the message
+ *  stored just before it as its `predecessor_seq`. */
+export type CatchupChainedTypeName = "CatchupRepositoryAuthorityRecord" | "CatchupPassRecord";
+
+/** A message of an authority subject or of the pass subject as `decodeCatchupChained` reads it: a
+ *  validation record or a record, and the sequence of the message it names. */
+export type CatchupChainLink<K extends CatchupChainedTypeName> =
+  | { readonly validation: true; readonly names: bigint }
+  | { readonly validation: false; readonly record: CatchupWireTypes[K]; readonly names: bigint };
+
+/**
+ * The message stored at `seq` in ENVOY_NOTIFICATIONS on a subject whose records are of type
+ * `type`, a repository key's authority subject or the pass subject, with the values of its
+ * CATCHUP_AUTHORITY_VALIDATION_HEADER, `validation`, and its body. A message with a value of that
+ * header is a validation record: it holds exactly one value, in `formatSequence`'s form, and an
+ * empty body, and names the sequence that value is. A message with none is a record `decodeCatchup`
+ * reads from its body, and names its `predecessor_seq`. Throws for anything else, and for a message
+ * at sequence 0 or naming a sequence not below its own. It reads no other message: a reader or a
+ * walk that reaches a validation record reads the message at the sequence it names in its place,
+ * none where it names 0, once the record's claim holds as CATCHUP_AUTHORITY_VALIDATION_HEADER
+ * states. The Go twin is listenerwire.DecodeCatchupChained, and both run
+ * testdata/catchup/CatchupAuthorityChain.json.
+ */
+export function decodeCatchupChained<K extends CatchupChainedTypeName>(
+  type: K,
+  seq: bigint,
+  validation: readonly string[],
+  body: string
+): CatchupChainLink<K> {
+  if (seq < 1n || seq > SEQUENCE_MAX) fail(type, `${seq} is no sequence of a stored message`);
+  if (validation.length > 0) {
+    const [value = ""] = validation;
+    const names = parseSequence(value);
+    if (validation.length !== 1) fail(type, `a validation record of ${validation.length} values`);
+    if (body !== "") fail(type, "a validation record with a body");
+    if (names === undefined) {
+      fail(type, `a validation value ${JSON.stringify(value)} not in formatSequence's form`);
+    }
+    if (names >= seq) fail(type, `a validation record at ${seq} naming ${names}, not below it`);
+    return { validation: true, names };
+  }
+  const record = decodeCatchup(type, body);
+  const names = BigInt(record.predecessor_seq);
+  if (names >= seq) fail(type, `a record at ${seq} whose predecessor_seq ${names} is not below it`);
+  return { validation: false, record, names };
 }
 
 /** Decode one metadata entry for its stream. The key must name the record's destination.

@@ -1,0 +1,21 @@
+Control liveness-marker-as-present of fanout-v-engine, case (dl20): a contender that finds the
+liveness key gone, whose index lists the key and whose leader read finds its DEL or PURGE marker,
+takes the marker for a key the stream does not hand over and answers unavailable with an alert,
+so a drained owner's absent liveness key raises an alert and holds the partition back until the
+marker ages out.
+It must fail TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -94,6 +94,10 @@ func (c *Contender) livenessFree(ctx context.Context) error {
+ 		return keyUnavailable(logger(c.cfg), livenessStream, key, err)
+ 	case err != nil:
+ 		return fmt.Errorf("store: weigh the read of %s that answered not found: %w", key, err)
++	case read.Read.Listed && read.Read.Marker:
++		// Control liveness-marker-as-present: a marker the index lists is a key that a read again
++		// does not hand over.
++		return keyUnavailable(logger(c.cfg), livenessStream, key, bus.ErrNoMessage)
+ 	case !read.Read.Listed || read.Read.Marker:
+ 		return nil
+ 	}

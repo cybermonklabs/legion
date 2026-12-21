@@ -20,8 +20,8 @@ import (
 // revision as before, and the bucket stored nothing after before but the landing wait's sync.
 func committedNothing(t *testing.T, r *rig, c *contextClient, what string, revision, before uint64) {
 	t.Helper()
-	if h := r.writer.Head(c.sid, c.ctx); h.Revision != revision {
-		t.Errorf("%s moved the head from %d to %d: %+v", what, revision, h.Revision, h)
+	if got := headRevision(t, r, c); got != revision {
+		t.Errorf("%s moved the head from %d to %d", what, revision, got)
 	}
 	onlyLandingSyncs(t, r, what, before)
 }

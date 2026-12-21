@@ -1,27 +1,36 @@
 Control derived-msg-id of fanout-v-ids: each fence version, a control record, carries a Nats-Msg-Id
 derived from its subject, term and the version it replaces, which a session could take first.
-It must fail TestEveryFanoutWriteKindHasItsIdFormAndCondition, its copy-fence and mailbox-fence rows,
-the store package's test of case 2 (the control records of the authority writer and of absence
-retirement join it with the plan's task f-control):
+It must fail TestEveryFanoutWriteKindHasItsIdFormAndCondition, its copy-fence and mailbox-fence rows:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryFanoutWriteKindHasItsIdFormAndCondition$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -70,7 +70,16 @@ func install(ctx context.Context, h handles, f Fence, version listenerwire.Fanou
+@@ -6,7 +6,9 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"strconv"
+ 
++	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -82,8 +84,17 @@
  		if err != nil {
- 			return 0, fmt.Errorf("admit a version of %s: %w", f.Subject, err)
+ 			return 0, 0, err
  		}
--		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
 +		// Control derived-msg-id: a fence version carries a Nats-Msg-Id derived from what it names.
-+		header := nats.Header{}
-+		header.Set(jetstream.MsgIDHeader, fmt.Sprintf("envoy-fanout-fence:%s:%d:%d", f.Subject, version.Term, version.FenceSeq))
-+		header.Set(jetstream.ExpectedStreamHeader, f.Stream)
-+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(version.FenceSeq, 10))
-+		var seq uint64
-+		ack, err := h.js.PublishMsg(ctx, &nats.Msg{Subject: f.Subject, Header: header, Data: body})
-+		if ack != nil {
-+			seq = ack.Sequence
-+		}
- 		answer(admitted, err)
- 		if errors.Is(err, bus.ErrWrongLastSequence) {
- 			moved = err
+ 		store := func(ctx context.Context, last uint64) (uint64, error) {
+-			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
++			header := nats.Header{}
++			header.Set(jetstream.MsgIDHeader, fmt.Sprintf("envoy-fanout-fence:%s:%d:%d", f.Subject, version.Term, version.FenceSeq))
++			header.Set(jetstream.ExpectedStreamHeader, f.Stream)
++			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(last, 10))
++			ack, err := h.js.PublishMsg(ctx, &nats.Msg{Subject: f.Subject, Header: header, Data: body})
++			if err != nil {
++				return 0, err
++			}
++			return ack.Sequence, nil
+ 		}
+ 		var seq uint64
+ 		if current == nil {

@@ -217,7 +217,7 @@ test("architecture: an attached issue's new title shows in its component's open 
   }
 });
 
-test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s", async ({
+test("inbox: a snooze from alice's other tab moves the row to Snoozed in this tab within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -229,11 +229,11 @@ test("inbox: a snooze from alice's other tab moves the row to Later in this tab 
     const page = await alice.newPage();
     await openLive(page, "/?assignee=everyone");
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Later \(/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Snoozed \(/ })).toHaveCount(0);
 
     // The other tab: alice's own write through the API, which this page did not make.
     await snoozeAsk(ask.id, new Date(Date.now() + 3_600_000).toISOString(), { login: "alice" });
-    await expect(page.getByRole("button", { name: "Later (1)" })).toBeVisible(live);
+    await expect(page.getByRole("button", { name: "Snoozed (1)" })).toBeVisible(live);
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toBeHidden(live);
   } finally {
     await alice.close();

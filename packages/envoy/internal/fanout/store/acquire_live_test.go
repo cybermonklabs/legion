@@ -5,15 +5,22 @@ package store_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -22,11 +29,12 @@ import (
 )
 
 // Each row of the state table "Acquisition": a partition's acquisition in its ordered steps (the
-// owner key at a higher term, acquiring; the copy fence and the mailbox fence; the owner key
-// active with both fence sequences), crashed after each step, raced by a contender at each step,
-// and an active owner's state batch, fence write and repair. Every row runs on its own partition
-// of one rig, three servers in this process, each replica as fan-out's storage user on a
-// connection of its own; every assertion reads the stream's leader.
+// owner key at a higher term, acquiring; the copy fence and the mailbox fence, and for partition 0
+// its control fence in ENVOY_CONTROL; the owner key active with every fence sequence), crashed
+// after each step, raced by a contender at each step, and an active owner's state batch, fence
+// write and repair. Every row runs on its own partition of one rig, three servers in this process,
+// each replica as fan-out's storage user on a connection of its own; every assertion reads the
+// stream's leader.
 func TestAcquisitionDecidesEachCase(t *testing.T) {
 	w := startWorld(t, durable(5), durable(9))
 	copyStream, mailboxStream := bus.Stream, native.MailboxStream
@@ -78,7 +86,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 
 		b, _, _ := w.acquire(t, 1, config(p, holderB))
 		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
-		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
 		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
 
 		// A never installed a mailbox fence, so the copy it would write expects the subject to hold
@@ -97,8 +105,10 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		_, err := a.Activate(testnats.Context(t))
 		requireStop(t, "A's activation after B acquired", err, store.ErrActivationRefused)
 		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
-		w.requireVersions(t, copyStream, copySubject(p), 2)
-		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
+		// B's store replaced A's mailbox-fence version, which stays until B's first copy
+		// (store.Owner.CleanUpFence).
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 1, 2)
 	})
 
 	t.Run("A active at term 1; B takes the key; A's next state batch is refused and A stops pulls and acknowledgements", func(t *testing.T) {
@@ -312,8 +322,8 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 			t.Fatalf("C's activation: %v", err)
 		}
 		w.requireOwner(t, p, 2, holderC, listenerwire.FanoutPhaseActive, owner)
-		w.requireVersions(t, copyStream, copySubject(p), 2)
-		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 1, 2)
 	})
 
 	t.Run("B active with A's stale fence version; B repairs only after its owner revision holds", func(t *testing.T) {
@@ -360,6 +370,48 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		if mailboxAfter := w.versions(t, mailboxStream, mailboxSubject(p)); len(mailboxAfter) != len(mailboxBefore) || mailboxAfter[0].seq != mailboxBefore[0].seq {
 			t.Fatalf("B's refused repair changed the mailbox fence from %+v to %+v", mailboxBefore, mailboxAfter)
 		}
+	})
+
+	t.Run("partition 0: A crashes before its control fence and B after it; neither activates; C's control fence refuses their writes", func(t *testing.T) {
+		const p = 0
+		controlStream, controlSubject := topology.ControlStream, store.ControlFenceSubject
+		a, aJS, _ := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		if err := a.InstallCopyFence(testnats.Context(t)); err != nil {
+			t.Fatalf("A's copy fence: %v", err)
+		}
+		if err := a.InstallMailboxFence(testnats.Context(t)); err != nil {
+			t.Fatalf("A's mailbox fence: %v", err)
+		}
+		// Partition 0 activates only once its control fence is installed too, and ENVOY_CONTROL
+		// holds nothing before it.
+		_, err := a.Activate(testnats.Context(t))
+		requireStop(t, "A's activation with no control fence", err, store.ErrActivationRefused)
+		w.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseAcquiring, nil)
+		if last := lastSeqOf(t, w, controlStream); last != 0 {
+			t.Fatalf("%s holds messages through %d before any control fence, want none", controlStream, last)
+		}
+
+		b, bJS, _ := w.contender(t, 1, config(p, holderB))
+		takeKey(t, b)
+		installBoth(t, b)
+		bVersion := w.requireVersions(t, controlStream, controlSubject, 2)
+		if err := a.InstallControlFence(testnats.Context(t)); !errors.Is(err, store.ErrSuperseded) {
+			t.Fatalf("A's late control-fence install: %v, want it refused as superseded", err)
+		}
+		_, err = passCopyUnder(t, aJS, store.Fence{Stream: controlStream, Subject: controlSubject})
+		requireRefusedByFence(t, "A's pass copy under the control fence it never installed", err)
+
+		c, _, _ := w.acquire(t, 2, config(p, holderC))
+		_, err = b.Activate(testnats.Context(t))
+		requireStop(t, "B's activation after C acquired", err, store.ErrActivationRefused)
+		w.requireOwner(t, p, 3, holderC, listenerwire.FanoutPhaseActive, c)
+		versions := w.requireVersions(t, controlStream, controlSubject, 2, 3)
+		if owner, _ := w.ownerKey(t, p); owner.ControlFenceSeq == nil || *owner.ControlFenceSeq != versions[1].seq || c.ControlFence().Seq != versions[1].seq {
+			t.Fatalf("partition 0's active owner key names the control fence at %v and C writes under %d, want C's version at %d", owner.ControlFenceSeq, c.ControlFence().Seq, versions[1].seq)
+		}
+		_, err = passCopyUnder(t, bJS, store.Fence{Stream: controlStream, Subject: controlSubject, Seq: bVersion[0].seq})
+		requireRefusedByFence(t, "B's pass copy under its control fence after C's install", err)
 	})
 }
 
@@ -429,5 +481,222 @@ func (w *world) awaitLiveness(t *testing.T, partition uint32, after uint64) uint
 	return testwait.Until(t, "the owner's liveness renewal", func() (uint64, bool) {
 		record, revision, ok := w.liveness(t, partition)
 		return revision, ok && revision > after && record.Holder == holderA && record.Term == 1
+	})
+}
+
+// A contender that finds the partition's liveness key gone reads it again, and where that read
+// answers not found too, through the guard's reads at the stream's leader. The drained owner's
+// liveness key, its delete marker, is listed at the guard's index read; the rig's proxy holds the
+// guard's get of the key until the marker has left the bucket by its age, so the get finds no
+// message, and the guard reads the index again, finds the key gone, and answers it absent: the
+// contender takes the owner key, with no unavailable answer and no alert. A reader that took that
+// get's "no message" for a record its leader cannot read would refuse the step unavailable.
+func TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	const p = 0
+	w.acquire(t, 0, config(p, holderA))
+	key := store.LivenessKey(p)
+	subject := fanouttest.LivenessSubject(key)
+	bucket, err := w.ops.JetStream(fanouttest.LivenessStream).KeyValue(ctx, topology.FanoutLivenessBucket)
+	if err != nil {
+		t.Fatalf("open the liveness bucket: %v", err)
+	}
+	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: holderA, Term: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Put(ctx, key, value); err != nil {
+		t.Fatalf("renew A's liveness: %v", err)
+	}
+	if err := bucket.Delete(ctx, key); err != nil {
+		t.Fatalf("delete A's liveness key as its drain does: %v", err)
+	}
+	logs := &logtest.Recorder{}
+	cfg := config(p, holderB)
+	cfg.Logger = slog.New(logs)
+	b, _, proxy := w.contender(t, 1, cfg)
+	defer b.Close()
+	held := proxy.Withhold(fanouttest.MessageGet(fanouttest.LivenessStream), fanouttest.LastRead(subject))
+	done := make(chan error, 1)
+	go func() { done <- b.TakeOwnerKeyIfFree(ctx) }()
+	testwait.Receive(t, "the guard's get of the liveness key", held.Held())
+	testwait.Until(t, "the drained owner's liveness marker to leave the bucket by its age", func() (uint64, bool) {
+		status, err := w.ops.Leader(fanouttest.LivenessStream).StreamStatus(ctx, fanouttest.LivenessStream, subject)
+		if err != nil {
+			t.Fatalf("read the liveness bucket's index of %s: %v", key, err)
+		}
+		return status.Subjects[subject], status.Subjects[subject] == 0
+	})
+	held.Release()
+	if err := testwait.Receive(t, "B's step 1", done); err != nil {
+		t.Fatalf("B's step 1 over a liveness key that aged out between its reads: %v", err)
+	}
+	if fanouttest.UnavailableKeyAlert(logs.Records(), fanouttest.LivenessStream, key) {
+		t.Fatal("B alerted that the liveness key that aged out between its reads is unavailable")
+	}
+	w.requireOwner(t, p, b.Term(), holderB, listenerwire.FanoutPhaseAcquiring, nil)
+}
+
+// A nonce key whose purge marker lands between the guard's reads is absent: another activation's
+// key for a copy is listed at the guard's index read, the rig's proxy holds the guard's get of it
+// while the operator purges the key, and the get finds the purge marker. The owner creates its own
+// key over that marker and stores the copy under its own nonce.
+func TestANonceKeyWhosePurgeMarkerLandsBetweenTheReadsIsAbsent(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	const p = 0
+	owner, _, proxy := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, owner, 0)
+	src := w.storedSource(t, w.source(t, p))
+	write := copyTo(src, sid(p), ctxN(1))
+	copyID := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject), write.Mailbox)
+	w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
+	key := store.NonceKey(p, copyID)
+	other := id.New()
+	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: other, SettleSeq: src.Seq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ops.Leader(stateStream).PublishIfLastSubjectSequence(ctx, stateStream, bus.SubjectWrite{Subject: stateSubject(key), Data: value}, "", 0); err != nil {
+		t.Fatalf("store another activation's nonce key: %v", err)
+	}
+	held := proxy.Withhold(fanouttest.MessageGet(stateStream), fanouttest.LastRead(stateSubject(key)))
+	done := make(chan error, 1)
+	go func() {
+		_, err := cw.Store(ctx, write, src)
+		done <- err
+	}()
+	testwait.Receive(t, "the guard's get of the nonce key", held.Held())
+	bucket, err := w.ops.JetStream(stateStream).KeyValue(ctx, topology.FanoutStateBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
+	}
+	if err := bucket.Purge(ctx, key); err != nil {
+		t.Fatalf("purge the other activation's nonce key: %v", err)
+	}
+	held.Release()
+	if err := testwait.Receive(t, "the copy's store", done); err != nil {
+		t.Fatalf("the copy's store over a nonce key purged between the guard's reads: %v", err)
+	}
+	if got, ok := w.nonceKeys(t, p)[copyID]; !ok || got.Nonce == other {
+		t.Fatalf("the copy's nonce key holds %+v (present %t), want the owner's own nonce, not the purged %s", got, ok, other)
+	}
+}
+
+// removeOwnerKey deletes partition's owner key as the operator, or purges it where operation is
+// PURGE, and returns the marker that is then the key's last message.
+func (w *world) removeOwnerKey(t *testing.T, partition uint32, operation string) bus.SubjectMessage {
+	t.Helper()
+	ctx := testnats.Context(t)
+	bucket, err := w.ops.JetStream(stateStream).KeyValue(ctx, topology.FanoutStateBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
+	}
+	key := store.OwnerKey(partition)
+	switch operation {
+	case "DEL":
+		err = bucket.Delete(ctx, key)
+	case "PURGE":
+		err = bucket.Purge(ctx, key)
+	default:
+		t.Fatalf("no KV operation %q removes a key", operation)
+	}
+	if err != nil {
+		t.Fatalf("%s partition %d's owner key: %v", operation, partition, err)
+	}
+	marker := fanouttest.LastOn(t, w.ops.Leader(stateStream), stateStream, stateSubject(key))
+	if got := natsgo.Header(marker.Header).Get("KV-Operation"); got != operation {
+		t.Fatalf("partition %d's owner key holds operation %q at %d, want %s", partition, got, marker.Sequence, operation)
+	}
+	return marker
+}
+
+// A contender reads its partition's owner key at envoy_fanout's leader, so no other copy of the
+// bucket decides its write. Replica A owns the partition and replica C acquires it over A's
+// revision; the rig's proxy then answers replica B's next bucket read of the key with the answer
+// such a read drew before C's writes, as a follower behind them answers a direct get. B writes the
+// key once, at one term above C's, and the stream takes that write: no attempt goes to a revision
+// the key has left. C takes every step before B starts, since a contender's step 1 leaves its
+// checkpoint rewrite running, a batch conditioned on the owner key, and while one is in process the
+// stream's leader refuses every other write conditioned on the key (10164).
+func TestATakeoverReadsTheOwnerKeyAtTheLeader(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	const p = 0
+	w.acquire(t, 0, config(p, holderA))
+	_, revision, _ := w.stateAt(t, store.OwnerKey(p))
+	owner := stateSubject(store.OwnerKey(p))
+	read := fanouttest.DirectLastGet(stateStream, owner)
+	b, bJS, proxy := w.contender(t, 1, config(p, holderB))
+	defer b.Close()
+	recorded := proxy.RecordAnswers(read, "")
+	var behind testnats.Answer
+	testwait.Until(t, "a bucket read of the owner key that answers A's revision", func() (string, bool) {
+		answer, err := bJS.Conn().RequestWithContext(ctx, read, nil)
+		if err != nil {
+			t.Fatalf("read the owner key through the bucket: %v", err)
+		}
+		answers := recorded.Answers()
+		behind = answers[len(answers)-1]
+		seq := answer.Header.Get(jetstream.SequenceHeader)
+		return seq, seq == strconv.FormatUint(revision, 10)
+	})
+	w.acquire(t, 2, config(p, holderC))
+
+	proxy.StaleAnswers(read, "", 1, behind)
+	writes := proxy.RecordAnswers(owner, "")
+	takeKey(t, b)
+	answers := writes.Answers()
+	got := make([]string, len(answers))
+	for i, answer := range answers {
+		got[i] = string(answer.Data)
+	}
+	if len(got) != 1 || strings.Contains(got[0], `"error"`) {
+		t.Fatalf("B's writes of the owner key were answered %q, want one write the stream takes: a read that a follower behind C's writes answered spent an attempt", got)
+	}
+	w.requireOwner(t, p, 3, holderB, listenerwire.FanoutPhaseAcquiring, nil)
+}
+
+// A contender acts on what envoy_fanout's leader holds on the owner key. Replica A owns each row's
+// partition, the row changes the key, and replica B then takes it. Where the operator deleted or
+// purged the key, B reads the marker as no key and creates the key over it, expecting the marker's
+// sequence, at one term above the fences A installed. Where the leader lists the key and cannot
+// read it, which the rig's proxy stands in for by answering "no message" to every leader get of
+// the key, B writes nothing, counts the key once under writer fanout and answers unavailable; once
+// the key reads again, the same contender takes it.
+func TestATakeoverActsOnWhatTheLeaderHoldsOnTheOwnerKey(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+
+	for i, operation := range []string{"DEL", "PURGE"} {
+		t.Run("the key's last message a "+operation+" marker", func(t *testing.T) {
+			p := uint32(i)
+			w.acquire(t, 0, config(p, holderA))
+			marker := w.removeOwnerKey(t, p, operation)
+			b, _, _ := w.contender(t, 1, config(p, holderB))
+			defer b.Close()
+			takeKey(t, b)
+			w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseAcquiring, nil)
+			created := fanouttest.LastOn(t, w.ops.Leader(stateStream), stateStream, stateSubject(store.OwnerKey(p)))
+			if got, want := natsgo.Header(created.Header).Get(jetstream.ExpectedLastSubjSeqHeader), strconv.FormatUint(marker.Sequence, 10); got != want {
+				t.Fatalf("B's owner key at %d was written expecting the key's last sequence at %q, want the %s marker's %s", created.Sequence, got, operation, want)
+			}
+		})
+	}
+
+	t.Run("a key its leader lists and cannot read", func(t *testing.T) {
+		const p = 2
+		w.acquire(t, 0, config(p, holderA))
+		cfg, registry := guarded(p, holderB)
+		b, _, proxy := w.contender(t, 1, cfg)
+		defer b.Close()
+		owner := stateSubject(store.OwnerKey(p))
+		unreadable := proxy.NoMessageAnswers(t, fanouttest.MessageGet(stateStream), lastBySubject(owner), testnats.UntilReleased)
+		proxy.TakeSubjects(t)
+		requireUnavailable(t, "the takeover's read of the owner key", b.TakeOwnerKey(ctx), registry, stateStream, 1, proxy, owner, stateSubject(store.CheckpointKey(p)))
+		unreadable.Release()
+		takeKey(t, b)
+		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseAcquiring, nil)
 	})
 }

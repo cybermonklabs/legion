@@ -1,8 +1,8 @@
 Control unbounded-lost-answers of fanout-v-engine: a fence delete no answer came back for is sent
-again however many went unanswered, so a takeover that loses a third answer installs the mailbox
-fence late and never reports NATS unavailable.
-It must fail the "reads each second, three answers lost" row in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_three_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+again however many went unanswered, so a takeover whose delete of a leftover loses two answers
+stores and copies late and never reports NATS unavailable.
+It must fail the "reads each second, a leftover, two answers lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go

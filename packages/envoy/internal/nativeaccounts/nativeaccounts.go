@@ -58,11 +58,13 @@ var placement = map[string]string{
 	// envoy_context_records sits beside ENVOY_NOTIFICATIONS, whose source stores its heads, until a
 	// case moves it to StoreAccount (Placement).
 	"KV_" + native.ContextRecordsBucket: NotificationsAccount,
+	// ENVOY_CONTROL sits beside ENVOY_NOTIFICATIONS until CopiedLayout names its account.
+	topology.ControlStream: NotificationsAccount,
 }
 
 // AccountOf is the store account that holds stream: ENVOY_MAILBOXES in MailboxesAccount,
-// ENVOY_NOTIFICATIONS and envoy_context_records in NotificationsAccount, envoy_presence in
-// PresenceAccount, and every other store in StoreAccount.
+// ENVOY_NOTIFICATIONS, ENVOY_CONTROL and envoy_context_records in NotificationsAccount,
+// envoy_presence in PresenceAccount, and every other store in StoreAccount.
 func AccountOf(stream string) string {
 	if account, ok := placement[stream]; ok {
 		return account
@@ -112,6 +114,7 @@ func NotificationsSubjects() []string {
 		native.RetirePrefix+">",
 		native.AuthorityRecordPrefix+">",
 		native.AuthorityPassSubject,
+		native.AuthorityIndexSubject,
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
 		PrivateWakeLane,
@@ -167,7 +170,9 @@ type Crossing struct {
 	// Addition marks a crossing CopiedLayout does not declare, which the next version of that
 	// declaration commits to.
 	Addition bool
-	// Ungranted marks an import no user of Into may publish: jetStreamInfo.
+	// Ungranted marks an import no user of Into may publish as its subject stands: jetStreamInfo,
+	// and the lane-wide import of fan-out's part of ENVOY_CONTROL, whose subjects FanoutGrant names
+	// one by one.
 	Ungranted bool
 	// Case marks a crossing between two store accounts that a case's Placement adds: the source of
 	// envoy_context_records into ENVOY_NOTIFICATIONS across accounts (contextSource).
@@ -259,14 +264,19 @@ func contextSource(placement Placement) []Crossing {
 //     registration's confirmation alone;
 //   - its reads of envoy_presence and envoy_session_positions (readerCrossings);
 //   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
-//     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
-//     information, and the direct gets and information of envoy_private_projects;
-//   - and, each an Addition: deletes of single messages of both streams, by sequence, for the fence
-//     versions it replaces; and a project's wake on its public lane, PublicWakeLane, and on its
-//     private one, PrivateWakeLane. No crossing carries its publish to the shared wake lane,
-//     bus.LegionWakeTopic.
+//     the stored-message reads its leader answers; the liveness bucket's writes, direct gets,
+//     information and leader-answered stored-message reads; and the direct gets and information of
+//     envoy_private_projects;
+//   - and, each an Addition: deletes of single messages of ENVOY_MAILBOXES, by sequence, for the
+//     mailbox-fence versions it replaces, and none of ENVOY_NOTIFICATIONS, whose copy-fence versions
+//     leave by age; a project's wake on its public lane, PublicWakeLane, and on its private one,
+//     PrivateWakeLane; and fan-out's part of ENVOY_CONTROL, topology.ControlFanoutPrefix, lane-wide
+//     as the lane's row declares and granted to no user as it stands (FanoutGrant names partition
+//     0's control fence and pass subject there), with the stream's information and the
+//     stored-message reads its leader answers, and none of catch-up's subjects there. No crossing
+//     carries its publish to the shared wake lane, bus.LegionWakeTopic.
 func fanoutCrossings(into string, durables []string, partitions uint32, placement Placement) []Crossing {
-	notifications, mailboxes := bus.Stream, native.MailboxStream
+	notifications, mailboxes, control := bus.Stream, native.MailboxStream, topology.ControlStream
 	contextRecords := "KV_" + native.ContextRecordsBucket
 	state := "KV_" + topology.FanoutStateBucket
 	liveness := "KV_" + topology.FanoutLivenessBucket
@@ -296,14 +306,19 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 			native.RetirePrefix+">",
 			native.AuthorityRecordPrefix+">",
 			native.AuthorityPassSubject,
+			native.AuthorityIndexSubject,
 			jetStreamAPI+"STREAM.INFO."+notifications,
 			jetStreamAPI+"STREAM.MSG.GET."+notifications,
 		),
 		added(from(mailboxes, OneAnswer, jetStreamAPI+"STREAM.MSG.DELETE."+mailboxes)),
 		added(from(notifications, OneAnswer,
-			jetStreamAPI+"STREAM.MSG.DELETE."+notifications,
 			PublicWakeLane,
 			PrivateWakeLane,
+		)),
+		added([]Crossing{{Into: into, From: placement.Of(control), Subject: topology.ControlFanoutPrefix + ">", Answers: OneAnswer, Ungranted: true}}),
+		added(from(control, OneAnswer,
+			jetStreamAPI+"STREAM.INFO."+control,
+			jetStreamAPI+"STREAM.MSG.GET."+control,
 		)),
 		from(contextRecords, OneAnswer,
 			jetStreamAPI+"STREAM.MSG.GET."+contextRecords,
@@ -327,17 +342,18 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 	return slices.Concat(crossings,
 		from(state, OneAnswer,
 			"$KV."+topology.FanoutStateBucket+".>",
-			jetStreamAPI+"DIRECT.GET."+state,
 			jetStreamAPI+"DIRECT.GET."+state+".>",
 			jetStreamAPI+"STREAM.INFO."+state,
 			jetStreamAPI+"STREAM.MSG.GET."+state,
 		),
+		from(state, Streamed, jetStreamAPI+"DIRECT.GET."+state),
 		from(liveness, OneAnswer,
 			"$KV."+topology.FanoutLivenessBucket+".>",
 			jetStreamAPI+"DIRECT.GET."+liveness,
 			jetStreamAPI+"DIRECT.GET."+liveness+".>",
 			jetStreamAPI+"STREAM.INFO."+liveness,
 		),
+		added(from(liveness, OneAnswer, jetStreamAPI+"STREAM.MSG.GET."+liveness)),
 		from(privateProjects, OneAnswer,
 			jetStreamAPI+"DIRECT.GET."+privateProjects,
 			jetStreamAPI+"DIRECT.GET."+privateProjects+".>",
@@ -383,11 +399,13 @@ func subjects(crossings []Crossing, account string) []string {
 
 // FanoutGrant is the grant of each of fan-out's users, reading through durables of
 // ENVOY_NOTIFICATIONS and the reader durables of partitions partitions: it publishes each subject of
-// its crossings (fanoutCrossings) and the router arm's route requests and their answers, under
-// FanoutInboxPrefix, which stay inside its account, and subscribes to its own inbox prefix and to
-// the route requests.
+// its crossings (fanoutCrossings), partition 0's control fence and pass subject in ENVOY_CONTROL,
+// each by its literal subject under the lane-wide import of fan-out's part of that stream, and the
+// router arm's route requests and their answers, under FanoutInboxPrefix, which stay inside its
+// account, and subscribes to its own inbox prefix and to the route requests.
 func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
-	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount), fanoutRoutes, FanoutInboxPrefix+".>")
+	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),
+		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>")
 	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes}
 }
 

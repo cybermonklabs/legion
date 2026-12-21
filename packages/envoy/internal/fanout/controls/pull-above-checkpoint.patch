@@ -1,0 +1,22 @@
+Control pull-above-checkpoint of fanout-v-soft-limit: an owner counts only its unsettled sources
+against Batch, so in either arm it takes sources on while Batch settled ones sit above its committed
+checkpoint, each still holding any nonce key its copies created, and commits none of them before its
+checkpoint interval.
+It must fail TestADrainingPartitionCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint and
+TestADrainingOwnerCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADrainingPartitionCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADrainingOwnerCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1066,7 +1066,9 @@ func (p *Partition) unsettled() int {
+ func (p *Partition) batch() int { return cmp.Or(p.cfg.Batch, DefaultBatch) }
+ 
+ // uncommitted is how many sources the owner holds above its committed checkpoint (window).
+-func (p *Partition) uncommitted() int { return len(p.window) }
++// Control pull-above-checkpoint: only unsettled sources count against Batch, so the owner takes
++// sources on while Batch settled ones sit above its committed checkpoint.
++func (p *Partition) uncommitted() int { return p.unsettled() }
+ 
+ // room is how many more sources the owner may take: Config.Batch less the sources it holds above
+ // its committed checkpoint and those it has taken and not decided yet.

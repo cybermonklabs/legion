@@ -1,7 +1,6 @@
 package realhub_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -102,6 +101,16 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		invalid.want(t, 2)
 		require.Contains(t, invalid.stderr, "ENVOY_CONSUMER_NAMES")
 		require.Contains(t, invalid.stderr, `"Fresh"`)
+	})
+	// The apply's three-copy creates come right after n2's route pools register again on its
+	// peers, while each holds n2's record with no statistics (internal/topology's IsPeerOffline).
+	// Each peer holds the larger of the two pool sizes (effectivePoolSize, server/route.go:2196 of
+	// v2.15.4), so 4, against nats-server's default of 3 (DEFAULT_ROUTE_POOL_SIZE).
+	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
+		const n2, poolSize = 1, 4
+		h := newHub(t, bin, false)
+		h.reloadPoolSize(t, n2, poolSize)
+		h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
 	})
 
 	for _, control := range []struct {
@@ -264,17 +273,17 @@ func stepRevisions(t *testing.T, h *hub) {
 	seen := make(chan *nats.Msg, 64)
 	_, err := listener.conn.ChanSubscribe("_INBOX.>", seen)
 	require.NoError(t, err)
-	require.NoError(t, listener.conn.Flush())
+	require.NoError(t, listener.conn.FlushWithContext(testnats.Context(t)))
 	admin := h.open(t, user("admin"))
 	admin.publish(t, "_INBOX.realhub-ready", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
+	require.NoError(t, admin.conn.FlushWithContext(testnats.Context(t)))
 	require.Equal(t, "_INBOX.realhub-ready", testwait.Receive(t, "listener's opening marker", seen).Subject)
 
 	inbox := revisionsInbox + ".pull"
 	sub, err := writer.conn.SubscribeSync(inbox)
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	require.NoError(t, writer.conn.Flush())
+	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	writer.publish(t, pullSubject, body(t, map[string]any{"batch": 10, "expires": int64(time.Minute)}), inbox)
 	for range 10 {
 		msg, err := sub.NextMsgWithContext(testwait.Context(t))
@@ -288,14 +297,14 @@ func stepRevisions(t *testing.T, h *hub) {
 		writer.publish(t, msg.Reply, nil, "")
 	}
 	require.Empty(t, subjects)
-	require.NoError(t, writer.conn.Flush())
+	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	h.awaitCount(t, 0)
 	pending, _, err := sub.Pending()
 	require.NoError(t, err)
 	require.Zero(t, pending, "exactly ten revisions must be delivered")
 
 	admin.publish(t, "_INBOX.realhub-done", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
+	require.NoError(t, admin.conn.FlushWithContext(testnats.Context(t)))
 	require.Equal(t, "_INBOX.realhub-done", testwait.Receive(t, "listener's closing marker", seen).Subject,
 		"the listener must receive no reply or revision between the markers")
 	require.Empty(t, seen)
@@ -415,12 +424,11 @@ func controlDirectGet(t *testing.T, bin binaries) {
 	admin := h.open(t, user("admin"))
 	seq := admin.publishRevision(t, revisionSubject("direct"), payload)
 	// A copy subscribes the direct-get subject only once it has applied the update.
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "admin direct get returns the known payload", func() (string, bool) {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-		defer cancel()
 		data := body(t, map[string]any{"seq": seq})
 		t.Logf("$ NATS request as admin: %s %s", directSubject, data)
-		msg, err := admin.conn.RequestWithContext(ctx, directSubject, data)
+		msg, err := h.request(reads, admin.conn, directSubject, data)
 		if err != nil {
 			t.Logf("direct get error: %v", err)
 			return err.Error(), false

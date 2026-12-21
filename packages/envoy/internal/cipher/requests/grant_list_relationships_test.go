@@ -22,7 +22,7 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"),
 		policytest.Secret("BOTH_GROUP_KEY", record.GroupPrefix+"both@example.com", policy.TierHuman, "both-v1"))
 	withSharedToken(t, m)
-	directory := withGroupApprovers(t, m, fixtureOperator)
+	directory := withGroupApprovers(t, m, "", fixtureOperator)
 	directory.Set("both@example.com", fixtureOperator, otherPerson)
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"INFRA": publicTeam,
@@ -81,12 +81,12 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		t.Fatalf("the holder of automatic service grant %s releases %+v, %v; want its service secret", automaticService, release, err)
 	}
 
-	m.PodOperators = map[string]string{samisPod.account: samisPod.person}
+	m.Persons.PodOperators = map[string]string{samisPod.account: samisPod.person}
 	formerPod, formerKey := samisPod.enroll(t, m.Store, "formerly-mapped-"+t.Name())
 	_, formerAuto := grantOf(t, m, formerPod, formerKey, "shared work before the mapping is removed", sharedToken)
 	_, formerApproved := approvedGrant(t, m, testAudience, formerPod, formerKey, fixtureOperator, "A_KEY")
 	_, formerGroup := approvedGrant(t, m, testAudience, formerPod, formerKey, fixtureOperator, "GROUP_KEY")
-	delete(m.PodOperators, samisPod.account)
+	delete(m.Persons.PodOperators, samisPod.account)
 	remember(formerAuto, "automatic on A's formerly mapped person pod", false, false)
 	remember(formerApproved, "approved by A on A's formerly mapped person pod", true, false)
 	remember(formerGroup, "approved by A's group on A's formerly mapped person pod", true, false)

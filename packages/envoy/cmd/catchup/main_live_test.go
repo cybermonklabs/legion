@@ -116,6 +116,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		row{catchup.ContextCapSetting + " unset", func(environ map[string]string) { delete(environ, catchup.ContextCapSetting) }, []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=0", set(catchup.ContextCapSetting, "0"), []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=1", set(catchup.ContextCapSetting, "1"), []string{catchup.ContextCapSetting}},
+		row{catchup.ContextCapSetting + " above the header bound", set(catchup.ContextCapSetting, strconv.Itoa(native.SessionContextsMaxIDs+1)), []string{catchup.ContextCapSetting}},
 		row{bus.SenderMessagesPerMinuteEnvVar + "=60001", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(bus.MaxSenderMessagesPerMinute+1)), []string{bus.SenderMessagesPerMinuteEnvVar}},
 		// Q + 2S + D + 1 minute is 2m + 6m + 4m + 1m, 13m: R there is refused, naming all four.
 		row{"R at Q + 2S + D + 1 minute", func(environ map[string]string) {

@@ -1,0 +1,43 @@
+Control validation-claim-taken-as-true of fanout-v-eligibility: every walk takes a validation
+record's claim as true and goes on at the message it expects, and the writer takes its own
+validation record as its tip, so a validation record that expects 0 stored over the current
+owner's record, as a deposed owner's lands under the server's fault, restarts the chain and hides
+that record from the next term's proof and from a backfill below it.
+It must fail TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite and
+TestABackfillBelowARaceWrittenValidationRecordReadsTheRealChain:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestAValidationRecordWhoseExpectedPredecessorIsNotTheMessageBeforeItIsARaceWrite|TestABackfillBelowARaceWrittenValidationRecordReadsTheRealChain)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -290,14 +290,9 @@
+ // acknowledgement; and for a validation record, the message it expects where its claim holds, and
+ // otherwise, a race write, its subject's last real message before it (ValidationClaims).
+ func (c *chainReader) past(ctx context.Context, src protocol.Source, validation bool, names uint64) (uint64, error) {
+-	if !validation {
+-		return names, nil
+-	}
+-	next, err := c.owner.cfg.ValidationClaims.next(ctx, c.client, c.owner.h.api.Unreadable, c.identity, src.Subject, src.Seq, names)
+-	if err == nil && next != names {
+-		c.raceWrites[src.Seq] = next
+-	}
+-	return next, err
++	// Control validation-claim-taken-as-true: a validation record names the message the walk reads
++	// next, whatever it expects.
++	return names, nil
+ }
+ 
+ // at is the message at seq, on subject, which a message stored at namer names; false where the
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -792,8 +792,9 @@
+ // its claim (ValidationClaims): one that expects a message where the stream denies deletes and
+ // per-message TTLs, and one that expects 0 where its subject holds no message before it.
+ func (a *AuthorityWriter) proves(ctx context.Context, subject string, seq, expected uint64) (bool, error) {
+-	next, err := a.owner.cfg.ValidationClaims.next(ctx, a.owner.h.client, a.owner.h.api.Unreadable, "", subject, seq, expected)
+-	return next == expected, err
++	// Control validation-claim-taken-as-true: the writer's validation record is its tip, whatever it
++	// expects.
++	return true, nil
+ }
+ 
+ // validates reports whether msg is a validation record (Owner.storeValidation) expecting expected.

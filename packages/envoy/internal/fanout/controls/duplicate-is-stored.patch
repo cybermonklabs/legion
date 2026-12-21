@@ -1,18 +1,19 @@
-Control duplicate-is-stored of fanout-v-ids: a duplicate answer counts as stored, with no read of the
-answered sequence, so a copy answered by a foreign message under its id is never stored.
+Control duplicate-is-stored of fanout-v-ids: a duplicate answer counts as this copy's store
+whatever message the read of the answered sequence finds, so a copy answered by a foreign message
+under its id is never stored.
 It must fail TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce (case 1):
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -390,7 +390,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
- 		admitted.NotStored()
- 		return 0, fmt.Errorf("store: %s on %s was stored in %s, not %s", mw.id, mw.mailbox, ack.Stream, native.MailboxStream)
- 	}
--	if !ack.Duplicate {
-+	// Control duplicate-is-stored: a duplicate answer counts as stored, with no read of the
-+	// answered sequence.
-+	if !ack.Duplicate || ack.Duplicate {
- 		admitted.Stored()
- 		return ack.Sequence, nil
- 	}
+@@ -439,7 +439,9 @@
+ 		w.owner.log.Warn("a duplicate answer could not be identified; the source stays unsettled until its persisted-nonce republish is confirmed",
+ 			"mailbox", mw.mailbox, "copy_id", mw.id, "seq", ack.Sequence, "error", err)
+ 		return 0, fmt.Errorf("store: read duplicate %s on %s at %d: %w: %w", mw.id, mw.mailbox, ack.Sequence, errDuplicateUnconfirmed, err)
+-	case msg.Subject == mw.mailbox && mw.ours(msg):
++	default:
++		// Control duplicate-is-stored: a duplicate answer is this copy's store, whatever message
++		// the read of the answered sequence finds.
+ 		// A copy a former owner stored, which this owner stores again, is a duplicate below the
+ 		// term marker, which stays the newest message.
+ 		if ack.Sequence >= tip.seq {

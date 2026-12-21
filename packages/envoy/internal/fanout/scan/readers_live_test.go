@@ -42,11 +42,12 @@ func (w *world) fullCheckpoint(t *testing.T, partition uint32) listenerwire.Fano
 	return checkpoint
 }
 
-// contextState is the committed state of sid's context named n, the zero one for none, read at
-// envoy_fanout's leader.
+// contextState is the committed state of sid's context named n, a context of partition 0, the zero
+// one for none, read at envoy_fanout's leader under the partition's context key
+// (store.ContextPrefix).
 func (w *world) contextState(t *testing.T, sid, n string) listenerwire.FanoutContextState {
 	t.Helper()
-	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+".context."+sid+"."+contextOf(t, sid, n)
+	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.ContextPrefix(0)+sid+"."+contextOf(t, sid, n)
 	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutContextState{}
@@ -144,7 +145,7 @@ func TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition(t *testing.T) 
 	positions.Write(t, func(p *native.NativePosition) {
 		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 5, 5, w.notifications, 5
 	})
-	p := w.startPartition(t, 0, w.config("replica-a", unbounded), 0)
+	p := w.startPartition(t, 0, w.config("replica-a"), 0)
 
 	positions.Write(t, func(p *native.NativePosition) { p.Outcome, p.Repeats = native.OutcomeRepeat, p.Repeats+1 })
 	positions.Write(t, func(p *native.NativePosition) {
@@ -180,7 +181,7 @@ func TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites(t *testing
 	sid := w.sessionIn(t, "ses_successor", 0)
 	w.register(t, sid, ctxN(1), alpha)
 	positions := w.positionWriter(t, sid, ctxN(1))
-	a := w.activate(t, 0, w.config("replica-a", unbounded), 0)
+	a := w.activate(t, 0, w.config("replica-a"), 0)
 	w.awaitMarker(t, sid, ctxN(1))
 	before := w.fullCheckpoint(t, 0)
 	held := a.proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(0), "")
@@ -202,7 +203,7 @@ func TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites(t *testing
 		t.Fatalf("the checkpoint before the writes names the positions reader at %v, want below %d", before.PositionsSeq, position)
 	}
 
-	b := w.startPartition(t, 1, w.config("replica-b", unbounded), 0)
+	b := w.startPartition(t, 1, w.config("replica-b"), 0)
 	testwait.Until(t, "the successor to count the handled write's receipt and hold the presence", func() (uint64, bool) {
 		receipts := b.Counts().Receipts
 		return receipts, receipts == 1 && !w.presenceAt(t, sid, ctxN(1)).IsZero()
@@ -225,7 +226,7 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 	for _, sid := range []string{first, second, passed, after} {
 		w.register(t, sid, ctxN(1), alpha)
 	}
-	a := w.activate(t, 0, w.config("replica-a", unbounded), 0)
+	a := w.activate(t, 0, w.config("replica-a"), 0)
 	for _, sid := range []string{first, second, passed, after} {
 		w.awaitMarker(t, sid, ctxN(1))
 	}
@@ -236,7 +237,7 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 	paused, _ := w.rig.ConnectFanout(t, 0)
 	pulled := fanouttest.PausedPull(t, paused, native.PresenceBucket, 0)
 
-	w.startPartition(t, 1, w.config("replica-b", unbounded), 0)
+	w.startPartition(t, 1, w.config("replica-b"), 0)
 	fanouttest.PutPresence(t, w.ops, first, "instance-a")
 	took, err := pulled.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
@@ -301,7 +302,7 @@ func TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks(t *testin
 
 	near := protocol.AbsenceLimit - 10*time.Minute
 	former := clocktest.New(time.Now())
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.Clock, cfg.CheckpointEvery = former, 100*time.Millisecond
 	a := w.activate(t, 0, cfg, 0)
 	w.awaitMarker(t, sid, ctxN(1))
@@ -318,7 +319,7 @@ func TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks(t *testin
 	a.crash()
 
 	clk := clocktest.New(time.Now())
-	cfg = w.config("replica-b", unbounded)
+	cfg = w.config("replica-b")
 	cfg.Clock, cfg.CheckpointEvery = clk, 100*time.Millisecond
 	p := w.startPartition(t, 1, cfg, 0)
 	before := w.fullCheckpoint(t, 0)

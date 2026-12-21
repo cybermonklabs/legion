@@ -31,6 +31,8 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
 
+- [Merge-state reads](../../../../docs/site/src/content/docs/dispatch/server/merge-state-reads.md)
+
 ## Sections that moved
 
 Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
@@ -92,6 +94,8 @@ The runner's rules are `pgmigrate`'s documentation, and each migration's note is
 Dispatch has no pre-deploy migration census; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration.
 
 ### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
+
+### [Retired indexes](../../internal/dispatch/store/README.md#retired-indexes)
 
 ### [The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
 

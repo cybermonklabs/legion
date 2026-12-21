@@ -1,0 +1,18 @@
+Control skew-no-midpoint of fanout-v-engine: the replica takes its clock's skew against the
+moment it sent the STREAM.INFO, with no correction for the round trip, so a slow route reads as
+skew by half the round trip.
+It must fail TestTheScanReplicasSkewIsTheLeadersTimeLessTheRequestsMidpoint and TestTheRouterReplicasSkewIsTheLeadersTimeLessTheRequestsMidpoint:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanReplicasSkewIsTheLeadersTimeLessTheRequestsMidpoint|TestTheRouterReplicasSkewIsTheLeadersTimeLessTheRequestsMidpoint)$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/skew.go
++++ b/packages/envoy/internal/fanout/store/skew.go
+@@ -68,7 +68,8 @@
+ 		return status, err
+ 	}
+ 	roundTrip := time.Since(sent)
+-	s.take(SkewReading{Stream: stream, Skew: status.ServerTime.Sub(sent.Add(roundTrip / 2)), RoundTrip: roundTrip})
++	// Control skew-no-midpoint: the skew is taken against the send, with no correction for the round trip.
++	s.take(SkewReading{Stream: stream, Skew: status.ServerTime.Sub(sent), RoundTrip: roundTrip})
+ 	return status, nil
+ }
+ 

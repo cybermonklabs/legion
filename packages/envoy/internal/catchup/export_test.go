@@ -53,16 +53,18 @@ type Hooks struct {
 	// LandingReading is called in a landing wait before each read of the head subject's newest
 	// record, with the subject and the revision the wait is for.
 	LandingReading func(ctx context.Context, subject string, revision uint64)
+	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// PassTimer makes each timer of the collection's run, the hour mark of a pass and the wait
+	// before the next one: it answers the channel the timer fires on, and ctx ends once run no
+	// longer waits for it.
+	PassTimer func(ctx context.Context, d time.Duration) <-chan time.Time
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
 	// record may have been stored for the visibility it names to decide a scope, zero for 60
 	// seconds.
 	VisibilityFreshness time.Duration
-	// UnansweredGrace is how long after its attempt ended an unanswered ordinary write that no
-	// read-back finds may still be stored, zero for 30 seconds.
-	UnansweredGrace time.Duration
-	PinnedURLs      []string
+	PinnedURLs          []string
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
@@ -82,9 +84,10 @@ func SetHooks(cfg *Config, h Hooks) {
 		noticePublishing:    h.NoticePublishing,
 		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,
+		evidenceStatus:      h.EvidenceStatus,
+		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
-		unansweredGrace:     h.UnansweredGrace,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
 	}
 }
@@ -123,6 +126,38 @@ func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
 	return records.admission.Unreflected(), nil
 }
 
+// CountedForTest is the bytes of s's ordinary writes that no reading reflects, and how many of them
+// wait for their source or a read-back, with no reading taken.
+func CountedForTest(s *Service) (uint64, int, error) {
+	records, err := s.records()
+	if err != nil {
+		return 0, 0, err
+	}
+	records.awaitingMu.Lock()
+	defer records.awaitingMu.Unlock()
+	return records.admission.Unreflected(), len(records.awaiting), nil
+}
+
+// AnswerStoreReadsForTest makes answer answer each stream message get s makes on its storage
+// connection (bus.Client.AnswerStreamReadsForTest), until the function it returns puts back the
+// answer it found.
+func AnswerStoreReadsForTest(s *Service, answer bus.StreamReadAnswer) (restore func()) {
+	s.mu.Lock()
+	store := s.store
+	s.mu.Unlock()
+	return store.AnswerStreamReadsForTest(answer)
+}
+
+// AnswerReaderReadsForTest makes answer answer each pull of a reader s opens on its storage
+// connection (bus.Client.AnswerReaderReadsForTest), until the function it returns puts back the
+// answer it found.
+func AnswerReaderReadsForTest(s *Service, answer bus.ReaderReadAnswer) (restore func()) {
+	s.mu.Lock()
+	store := s.store
+	s.mu.Unlock()
+	return store.AnswerReaderReadsForTest(answer)
+}
+
 // ScopePermits is the scope decision the service makes of a copy or a stored subject of
 // originProject on originSubject, whose project's visibility is originVisibility, for a context
 // whose scope is scope, readOnly, approveOnly and projects: the one call the merged view, the stored
@@ -134,6 +169,10 @@ func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, o
 // ReadSettle is how long a waiting read waits, after a read that followed its setup or a
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
+
+// ReplyFamily is the reply family of the caller kind that subject names, and whether the service
+// serves that kind (replyFamily).
+func ReplyFamily(subject string) (string, bool) { return replyFamily(subject) }
 
 // LastBySubject and NextBySubject are the leader reads the service makes of a stream
 // (bus.Client.LastBySubject, NextBySubject), made on the connection of js, for a test that reads a

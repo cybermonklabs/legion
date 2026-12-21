@@ -1,0 +1,26 @@
+Control control-refresh-repairs-restored-fence of fanout-v-engine: a control-fence refresh installs its version
+over a control fence that a restore of ENVOY_CONTROL took from the owner, as it repairs a copy or mailbox fence,
+so the owner goes on instead of stopping restored.
+It must fail the ENVOY_CONTROL restore row's refresh schedule, TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -562,15 +562,8 @@
+ 	if err := o.writeRecordLocked(ctx, o.record); err != nil {
+ 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
+ 	}
+-	if f := o.controlFenceLocked(); f.Subject != "" {
+-		current, err := currentVersion(ctx, o.h.client, f)
+-		if err != nil {
+-			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("read %s before its refresh: %w", f.Subject, err))
+-		}
+-		if current == nil || current.seq != f.Seq || current.fence.Term != o.term || current.fence.Holder != o.cfg.Holder {
+-			return o.stopLocked(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
+-		}
+-	}
++	// Control control-refresh-repairs-restored-fence: the refresh installs its version over a control
++	// fence a restore took from the owner, as it repairs a copy or mailbox fence.
+ 	record := o.record
+ 	var deletes deleteBudget
+ 	var owed *owedDelete

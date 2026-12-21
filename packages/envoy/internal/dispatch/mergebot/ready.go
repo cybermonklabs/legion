@@ -77,14 +77,14 @@ type Readiness struct {
 //   - The window's own approval rule holds at the head (mergewindow.ApprovalReadiness), in the
 //     window's order: the state was read at the head (LeftOutFactState), GitHub does not answer
 //     it CONFLICTING (LeftOutNotMergeable), the base's pull_request rules turn on no parameter
-//     the rule does not enforce (LeftOutFactNotRead, the parameter in Fact), the reviews and the
-//     approval carry were read (LeftOutFactReviews, LeftOutFactApprovalCarry), as many approvals
-//     as those rules require and one by an owner of each owned file it changes stand at the head
-//     (LeftOutNotApproved; LeftOutFactCodeOwners where its owners were not read), or the trusted
-//     approval check passed at the head in check mode. An unread approval check is
-//     LeftOutFactApprovalCheck. The checks were read (LeftOutFactChecks), and no required check
-//     failed there (LeftOutCIOKNotPassed for ci-ok, LeftOutCheckNotPassed with its name for any
-//     other). The queued basis of mergewindow.Ready is no part of it.
+//     the rule does not enforce (LeftOutFactNotRead, the parameter in Fact), the reviews were
+//     read (LeftOutFactReviews), as many approvals as those rules require and one by an owner of
+//     each file it changes at the head that has owners stand, each approving the head or an
+//     earlier head of it (LeftOutNotApproved; LeftOutFactCodeOwners where its owners were not
+//     read), or the trusted approval check passed at the head in check mode. An unread approval
+//     check is LeftOutFactApprovalCheck. The checks were read (LeftOutFactChecks), and no
+//     required check failed there (LeftOutCIOKNotPassed for ci-ok, LeftOutCheckNotPassed with its
+//     name for any other). The queued basis of mergewindow.Ready is no part of it.
 //   - GitHub answers that its merge adds no conflict (mergewindow.MergeableYes): an UNKNOWN
 //     answer, and a head GitHub has not answered, are not that answer (LeftOutNotMergeable).
 //   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each

@@ -41,13 +41,30 @@ type Options struct {
 	// Partitions is the partition count whose reader durables of envoy_presence and
 	// envoy_session_positions Stores makes (ProvisionReaders); 0 makes none.
 	Partitions uint32
+	// NotificationsAllowDeletes makes ENVOY_NOTIFICATIONS without deny_delete and deny_purge, for a
+	// case that deletes from its middle to stand for damage: a server that repairs a damaged block
+	// loses the messages past the damage, and the stream's deleted list names them though it refuses
+	// every delete.
+	NotificationsAllowDeletes bool
+	// NotificationsAllowMsgTTL makes ENVOY_NOTIFICATIONS allow a per-message TTL (Nats-TTL), for a
+	// case of a reader that must refuse a stream whose messages can leave other than by age.
+	NotificationsAllowMsgTTL bool
+	// ControlMaxBytes is ENVOY_CONTROL's byte limit, which a test of a full control store sets
+	// small; 0 for none, as its fixed settings declare none (LiftControlByteLimit).
+	ControlMaxBytes int64
+	// ControlAge is ENVOY_CONTROL's age, which a test of a pass copy that ages out sets short; 0 for
+	// its fixed settings' own.
+	ControlAge time.Duration
 }
 
 // declared are the stores Stores makes, in the order it makes them, with options applied:
 //
 //   - ENVOY_NOTIFICATIONS: its subjects as the provisioning table's row declares them
-//     (nativeaccounts.NotificationsSubjects), its 72-hour age and duplicate window, discard new and
-//     three file copies, and a stream identity of its own.
+//     (nativeaccounts.NotificationsSubjects), its 72-hour age and duplicate window, discard new,
+//     three file copies and a stream identity of its own; it refuses deletes and purges, so only age
+//     takes a message from it, and per-message TTLs, so no writer's Nats-TTL is stored there.
+//   - ENVOY_CONTROL, as topology.ControlFixedSettings declares it, with a stream identity, and a
+//     duplicate window no longer than an age the options shorten.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
 //     topology.FanoutLivenessFixedSettings declare them.
@@ -60,23 +77,35 @@ func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
 	notifications := topology.Store{
 		Stream: &natsgo.StreamConfig{
-			Name:       bus.Stream,
-			Subjects:   nativeaccounts.NotificationsSubjects(),
-			Retention:  natsgo.LimitsPolicy,
-			MaxAge:     age,
-			Duplicates: age,
-			MaxBytes:   options.NotificationsMaxBytes,
-			Discard:    natsgo.DiscardNew,
-			Storage:    natsgo.FileStorage,
-			Replicas:   3,
-			Metadata:   map[string]string{bus.StreamIDMetadataKey: id.New()},
+			Name:        bus.Stream,
+			Subjects:    nativeaccounts.NotificationsSubjects(),
+			Retention:   natsgo.LimitsPolicy,
+			MaxAge:      age,
+			Duplicates:  age,
+			MaxBytes:    options.NotificationsMaxBytes,
+			Discard:     natsgo.DiscardNew,
+			DenyDelete:  !options.NotificationsAllowDeletes,
+			DenyPurge:   !options.NotificationsAllowDeletes,
+			AllowMsgTTL: options.NotificationsAllowMsgTTL,
+			Storage:     natsgo.FileStorage,
+			Replicas:    3,
+			Metadata:    map[string]string{bus.StreamIDMetadataKey: id.New()},
 		},
 		Owner:  "test fixture",
 		Source: "internal/bus's stream with the native control families and the private wake lane the provisioning table's row of ENVOY_NOTIFICATIONS adds",
 	}
+	control := topology.ControlFixedSettings()
+	control.Stream.MaxBytes = options.ControlMaxBytes
+	control.Stream.MaxAge = cmp.Or(options.ControlAge, control.Stream.MaxAge)
+	control.Stream.Duplicates = min(control.Stream.Duplicates, control.Stream.MaxAge)
+	control.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.MaxBytes = options.MailboxesMaxBytes
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	state := topology.FanoutStateFixedSettings()
+	stateConfig := state.Config()
+	stateConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	state.Stream, state.Bucket = &stateConfig, nil
 	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
 	for _, row := range []*topology.Store{&presence, &positions} {
 		config := row.Config()
@@ -85,8 +114,9 @@ func declared(options Options) []topology.Store {
 	}
 	return []topology.Store{
 		notifications,
+		control,
 		mailboxes,
-		topology.FanoutStateFixedSettings(),
+		state,
 		topology.FanoutLivenessFixedSettings(),
 		presence,
 		positions,

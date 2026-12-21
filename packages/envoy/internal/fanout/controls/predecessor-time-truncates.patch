@@ -1,0 +1,12 @@
+Control predecessor-time-truncates of fanout-v-engine, case (dl17): a predecessor time drops its
+partial millisecond instead of rounding it up.
+It must fail TestALateAcknowledgementAndADuplicateNameTheStoredPredecessorTime:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALateAcknowledgementAndADuplicateNameTheStoredPredecessorTime$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -510,3 +510,3 @@
+ 	if at.Nanosecond()%int(time.Millisecond) != 0 {
+-		ms++
++		ms += 0
+ 	}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  NATS snapshot restores retry an upload chunk only when the server reports no responders,
+  so a restore can start before its upload subscription's interest reaches the client.
+  A refused or unanswered consumed chunk ends the upload without retransmission.
+time: 2026-12-20T14:31:00Z
+custom:
+    Issue: INFRA-8633

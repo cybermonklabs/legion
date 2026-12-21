@@ -1,16 +1,23 @@
 Control no-ttl of fanout-v-engine: every session copy and marker is stored with no Nats-TTL, so it
 stays in ENVOY_MAILBOXES, which has no age limit, for ever.
 It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -376,6 +376,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
- 	if w.ttl != "" {
- 		h.Set(native.HeaderNatsTTL, w.ttl)
+@@ -419,6 +419,7 @@
+ 	if err := namePredecessor(h, tip); err != nil {
+ 		return 0, err
  	}
-+	// Control no-ttl: a session copy or marker is stored with no Nats-TTL.
 +	h.Del(native.HeaderNatsTTL)
  	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
- 	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
- 	if err != nil {
+ 	published := w.owner.clock.Now()
+ 	ack, err := w.js.PublishMsg(ctx, pub)
+@@ -605,6 +606,7 @@
+ 	if err := namePredecessor(h, expected); err != nil {
+ 		return mailboxTip{}, err
+ 	}
++	h.Del(native.HeaderNatsTTL)
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
+ 	published := w.owner.clock.Now()
+ 	ack, err := w.js.PublishMsg(ctx, pub)

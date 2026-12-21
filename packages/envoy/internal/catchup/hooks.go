@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -73,6 +75,14 @@ type hooks struct {
 	// subject's newest record, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
+	// evidenceStatus replaces the filtered stream-status answer used to close an evidence scan.
+	// Tests supply stale index answers independently of the message-get answers.
+	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
+	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,
+	// and ctx ends once run no longer waits for it. A test fires each timer when it chooses, so
+	// only the test moves a pass's hour.
+	passTimer func(ctx context.Context, d time.Duration) <-chan time.Time
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -80,10 +90,7 @@ type hooks struct {
 	// a test sets the window to the stored times of the pass records and the newest message it
 	// writes, which only waiting moves; zero keeps the 60 seconds.
 	visibilityFreshness time.Duration
-	// unansweredGrace takes the place of unansweredWriteGrace in the resolution of an unanswered
-	// ordinary write, so a test need not wait 30 seconds for a write it held back; zero keeps it.
-	unansweredGrace time.Duration
-	pinnedURLs      []string
+	pinnedURLs          []string
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -166,4 +173,15 @@ func (h hooks) landingReads(ctx context.Context, subject string, revision uint64
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
 	}
+}
+
+// timer is a timer of d for the collection's run, from passTimer when it is set, and the function
+// that stops it.
+func (h hooks) timer(ctx context.Context, d time.Duration) (<-chan time.Time, func()) {
+	if h.passTimer != nil {
+		ctx, cancel := context.WithCancel(ctx)
+		return h.passTimer(ctx, d), cancel
+	}
+	t := time.NewTimer(d)
+	return t.C, func() { t.Stop() }
 }

@@ -675,7 +675,7 @@ func TestTailReportsOnlyTheCurrentMailboxRestoresBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocked := a.proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+native.PositionsBucket, floorSubject)
+	blocked := a.pinned.Withhold("$JS.API.STREAM.MSG.GET.KV_"+native.PositionsBucket, floorSubject)
 	defer blocked.Release()
 	got := make(chan listenerwire.CatchupTailAnswer, 1)
 	go func() { got <- c.tailProgress(nil) }()
@@ -745,4 +745,76 @@ func TestInheritedAgentInputsReachOnlyTheSuccessorsPermanentRefusalIntake(t *tes
 		}
 	}
 	requirePredecessorMail(t, c.tailProgress(native.ProgressReport{{Session: pred, LastSeq: want[len(want)-1]}}), false)
+}
+
+// A public scope inherits only the predecessor copies its visibility permits (the sixth run): N's
+// context has a public scope that lists A, and the gone predecessor P1's mailbox holds direct copies
+// of A, of public project C, of private project D and of project E. The fresh newest pass record
+// names C public, D private and no visibility for E. N's inherited read sends the A and C copies,
+// and neither the D copy nor the E copy.
+func TestAPublicScopeInheritsOnlyThePredecessorCopiesItsVisibilityPermits(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	chains := catchuptest.NewChains()
+	const p1 = "ses_predecessor_one"
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), p1)...)
+	r.start("a", 0, replicaConfig{chain: chains})
+	n := r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed).ctx
+	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+		SessionID:       rigSession,
+		ContextID:       n,
+		Kind:            listenerwire.CatchupContextRegistration,
+		Change:          newChangeID(),
+		Scope:           native.ProjectScopePublic,
+		Projects:        []string{visibilityListed},
+		Topics:          []string{},
+		MailboxStreamID: r.writer.MailboxIdentity(),
+		TailSeq:         r.writer.MailboxTail(),
+		TailAt:          time.Now(),
+	})
+	pcid := newContext()
+	direct := func(project string) uint64 {
+		return r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: p1, ContextID: pcid, OriginSubject: contracts.AgentSubject(project, p1)})
+	}
+	listed := direct(visibilityListed)
+	public := direct(visibilityFresh)
+	direct(visibilityPrivate)
+	direct(visibilityUnread)
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		{Project: visibilityFresh, Outcome: listenerwire.CatchupPassSucceeded, Visibility: native.ProjectVisibilityPublic},
+		{Project: visibilityPrivate, Outcome: listenerwire.CatchupPassSucceeded, Visibility: native.ProjectVisibilityPrivate},
+		{Project: visibilityUnread, Outcome: listenerwire.CatchupPassSucceeded},
+	}})
+	c := r.client(1, n)
+	answer, frames := c.inherit("", nil)
+	requireInherited(t, answer, frames, listed, public)
+}
+
+// Another context's refusal of an inherited copy is refused (the seventh run): N's first context
+// takes a direct copy of the gone predecessor P1 through its inherited read, and another registered
+// context N2 of N's session, which has run no inherited read, refuses that copy. The refusal is
+// refused as a copy catch-up never sent N2, and nothing is recorded under N2.
+func TestAnotherContextsRefusalOfAnInheritedCopyIsRefused(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	chains := catchuptest.NewChains()
+	const p1 = "ses_predecessor_one"
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), p1)...)
+	r.start("a", 0, replicaConfig{chain: chains})
+	n, _ := r.registerContext(rigSession)
+	second := r.contextOf(1, rigSession, 1)
+	second.registered()
+	sent := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: p1, ContextID: newContext()})
+	c := r.client(1, n)
+	answer, frames := c.inherit("", nil)
+	requireInherited(t, answer, frames, sent)
+	r.idle(n)
+	if got := r.client(1, second.ctx).refuseCopy(sent); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+		t.Errorf("N2's refusal of the copy %d sent to N's first context was answered %+v, want copy_not_found", sent, got)
+	}
+	subject, err := native.DeadLetterSubject(rigSession, second.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if letters := r.messagesOn(subject); len(letters) != 0 {
+		t.Errorf("N2's refusal recorded %d dead letters under N2, want none", len(letters))
+	}
 }

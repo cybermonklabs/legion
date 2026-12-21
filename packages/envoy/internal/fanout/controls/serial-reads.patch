@@ -5,10 +5,10 @@ It must fail TestAtMostEightReadsRunAtOnceEachBoundedByFiveSeconds:
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -527,16 +527,10 @@
- func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error) {
+@@ -1030,19 +1030,11 @@
  	answers := make([][]string, len(a.projects))
  	errs := make([]error, len(a.projects))
+ 	visibilities := make([]protocol.ProjectVisibility, len(a.projects))
 -	slots := make(chan struct{}, authorityReadsAtOnce)
 -	var reads sync.WaitGroup
 +	// Control serial-reads: each project is read once the read before it has ended.
@@ -16,15 +16,19 @@ It must fail TestAtMostEightReadsRunAtOnceEachBoundedByFiveSeconds:
 -		reads.Go(func() {
 -			slots <- struct{}{}
 -			defer func() { <-slots }()
+-			var visibility sync.WaitGroup
+-			visibility.Go(func() { visibilities[i] = a.readVisibility(ctx, project) })
 -			answers[i], errs[i] = a.read(ctx, project)
+-			visibility.Wait()
 -		})
++		visibilities[i] = a.readVisibility(ctx, project)
 +		answers[i], errs[i] = a.read(ctx, project)
  	}
 -	reads.Wait()
- 	return answers, errs
+ 	return answers, errs, visibilities
  }
  
-@@ -549,8 +543,7 @@
+@@ -1071,8 +1063,7 @@
  	if err != nil {
  		return nil, fmt.Errorf("read fan-out's own account: %w", err)
  	}

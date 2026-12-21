@@ -54,8 +54,5 @@ func TestTheServiceCommitsEquivalentOwnerRetirementRequestsOnce(t *testing.T) {
 	if commits != 1 {
 		t.Errorf("equivalent owner requests made %d retired head records, want one", commits)
 	}
-	answer := c.tailCheck()
-	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalRetired || answer.Refusal.RetirementSeq == nil || *answer.Refusal.RetirementSeq != cut {
-		t.Errorf("tail after owner retirement answered %+v, want retired at %d", answer, cut)
-	}
+	retiredTail(t, r, c, "the tail check after the owner's retirement", cut)
 }

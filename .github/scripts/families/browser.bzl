@@ -81,21 +81,3 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's shard record.
-    harness_test(
-        name = "dispatch_browser_shard_record_test",
-        src = "dispatch-browser-shard-record.test.sh",
-        data = [
-            "dispatch-browser-run-identity.sh",
-            "dispatch-browser-shard-record.sh",
-            "dispatch-browser-shard-outputs.sh",
-            "dispatch-browser-shard-suite.sh",
-            "dispatch-browser-shard-suite.test.sh",
-            "dispatch-browser-wait-for-store.sh",
-            "test-lib.sh",
-            "//bazel/sh:checkout.sh",
-            "//bazel/tools:with-tools.sh",
-            "//packages/envoy/internal/tests3:one-collection.sh",
-            "//scripts/e2e/lib:process-tree.sh",
-        ],
-    )

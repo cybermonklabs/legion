@@ -597,17 +597,24 @@ func requireQuickCalloutTimeout(t *testing.T, server *testnats.Server) {
 const controlHubTimeout = 500 * time.Millisecond
 
 // quickCalloutConfig is testnats.CalloutConfig with the server's authorization timeout at
-// controlHubTimeout: its one line "timeout: 2" (testnats.CalloutAuthTimeout) put as "timeout: 0.5".
-// It fails the test if that line does not appear exactly once, since then the hub would not use
-// the shorter timeout.
+// controlHubTimeout, "timeout: 0.5" (calloutConfigWithTimeout).
 func quickCalloutConfig(t *testing.T, keys testnats.CalloutKeys) string {
+	t.Helper()
+	return calloutConfigWithTimeout(t, keys, controlHubTimeout)
+}
+
+// calloutConfigWithTimeout is testnats.CalloutConfig with the server's authorization timeout at
+// timeout: its one line "timeout: 2" (testnats.CalloutAuthTimeout) put as that many seconds. It
+// fails the test if that line does not appear exactly once, since then the hub would not use
+// timeout.
+func calloutConfigWithTimeout(t *testing.T, keys testnats.CalloutKeys, timeout time.Duration) string {
 	t.Helper()
 	config := testnats.CalloutConfig(keys)
 	line := fmt.Sprintf("\n  timeout: %d\n", testnats.CalloutAuthTimeout)
 	if count := strings.Count(config, line); count != 1 {
 		t.Fatalf("testnats.CalloutConfig holds the line %q %d times, want once:\n%s", strings.TrimSpace(line), count, config)
 	}
-	return strings.Replace(config, line, fmt.Sprintf("\n  timeout: %g\n", controlHubTimeout.Seconds()), 1)
+	return strings.Replace(config, line, "\n  timeout: "+strconv.FormatFloat(timeout.Seconds(), 'f', -1, 64)+"\n", 1)
 }
 
 // hubVarz is what the tests here read of the hub's /varz: total_connections (hubConnects) and

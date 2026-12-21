@@ -1,0 +1,37 @@
+Control inherited-repo of fanout-v-eligibility: a GitHub event's payload.repo is read with an
+inherited-property lookup, so a payload with no repo of its own takes the one under its "__proto__"
+key, and the __proto__ event, which names acme/site_io only there, reaches A's contexts.
+It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames|TestAKeysRecordNamesItsRepositoryAndEachEventIsDecidedByItsOwn)$' ./internal/fanout/protocol/ ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"cmp"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"maps"
+@@ -104,6 +105,20 @@ func passRead(rec listenerwire.CatchupPassRecord) map[string]bool {
+ // names its payload or repo under keys its readers disagree on.
+ func eventRepository(src Source, cls Classification) (string, WithheldReason) {
+ 	owner, name, named, err := githubevent.Repository(src.Data)
++	// Control inherited-repo: payload.repo is read with an inherited-property lookup, as the
++	// plugin's assignment-copied envelope reads it: a payload with no repo of its own takes the one
++	// its "__proto__" key's object holds.
++	if errors.Is(err, githubevent.ErrPrototypeKey) {
++		payload, _, _ := githubevent.ExactField(src.Data, "payload")
++		var doc struct {
++			Proto struct {
++				Repo string `json:"repo"`
++			} `json:"__proto__"`
++		}
++		_ = json.Unmarshal([]byte(payload), &doc)
++		owner, name, named = strings.Cut(doc.Proto.Repo, "/")
++		err = nil
++	}
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		return "", WithheldPrototypeKey

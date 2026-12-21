@@ -168,6 +168,8 @@ type knownSessionsOpts struct {
 	// bucketWrap wraps the bucket's handle (WithKnownSessionBucketWrap), nil unless a test sets
 	// it.
 	bucketWrap func(bus.KeyValue) bus.KeyValue
+	// censusView keeps the census's rows (WithKnownSessionCensusView).
+	censusView bool
 	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
 	// deployment sets it.
 	repairs func(error)
@@ -252,6 +254,14 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 // listener passes none.
 func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
+}
+
+// WithKnownSessionCensusView keeps the absence census's rows (CensusKeyPrefix) in a view of their
+// own, for a listener whose census is enabled. Without it the watcher drops every census key at
+// its prefix and holds nothing of it: Dispatch, a host listener and a listener with the census
+// off pay no memory for the census.
+func WithKnownSessionCensusView(enabled bool) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.censusView = enabled }
 }
 
 // WithKnownSessionRepairs has report called at the end of each attempt of the store's background
@@ -378,6 +388,12 @@ type KnownSessions struct {
 	// TestKnownSessionsMemoryForAHundredThousandRecords holds. A value is never modified once
 	// decoded, so a write may carry it as it stands.
 	unknown map[string]map[string]json.RawMessage
+	// census is the copy of the absence census's rows (CensusKeyPrefix), which the watcher's
+	// decode sends here instead of to records, so no known-session read and no sweep sees them.
+	census kvwatch.Copy[CensusRow]
+	// censusView says census keys go to census; without it they are dropped
+	// (WithKnownSessionCensusView).
+	censusView bool
 	// markerPurgeFailed is set once a marker pass that failed has been logged, so a NATS user
 	// without STREAM.PURGE on the bucket says so once per process rather than every pass, and
 	// cleared by a pass that purged.
@@ -429,6 +445,23 @@ type KnownSessions struct {
 	// whichever of StopWatch and EndWatch comes first.
 	stopped  chan struct{}
 	stopOnce sync.Once
+	// registrationWriteFault, when set, runs before each registration's compare-and-swap write of
+	// its record is sent (writeWithin), with the context that write is sent under, and an error it
+	// returns fails that write unsent. It is unset outside tests (SetRegistrationWriteFault).
+	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string) error]
+}
+
+// SetRegistrationWriteFault makes each registration's write of its record
+// (RecordRegistrationWithin, RecordRegistrationAgainWithin) call fault first, with the context the
+// write is sent under and the session's id, and fail, unsent, with the error it returns; nil
+// removes it. It is a seam for tests, which stall a write past its bound or fail it as the bucket
+// would; nothing else sets it.
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string) error) {
+	if fault == nil {
+		s.registrationWriteFault.Store(nil)
+		return
+	}
+	s.registrationWriteFault.Store(&fault)
 }
 
 // newKnownSessions is a store with no bucket open yet: no watcher, an empty copy and index, and
@@ -447,6 +480,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		censusView:   opts.censusView,
 		repairs:      opts.repairs,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
@@ -462,6 +496,11 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)
+		},
+	})
+	s.census = kvwatch.NewCopy(kvwatch.Rows[CensusRow]{
+		Decode: func(entry kvwatch.Entry) (CensusRow, bool, error) {
+			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
 	return s
@@ -1031,6 +1070,11 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	kv, epoch := watcher.Handle()
 	if admission != nil {
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, value []byte) (uint64, error) {
+			if fault := s.registrationWriteFault.Load(); fault != nil {
+				if err := (*fault)(ctx, record.SessionID); err != nil {
+					return 0, err
+				}
+			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
 		}, nil)
 		if err != nil {
@@ -1366,11 +1410,11 @@ func (s *KnownSessions) pass(ctx context.Context) {
 
 // sweep drops every record that has aged out of KnownSessionRetention, giving back the strings and
 // topic lists it held, the keys of it this build does not name, and the index nodes its topics
-// alone kept. The bucket's TTL removes such a record with no record of the removal a watcher
-// delivers, so nothing else would ever drop it. The copy keeps the key's revision in its fence
-// (kvwatch.Copy.Remove) until a completed read finds the bucket no longer holds the key. It writes
-// nothing to the bucket: the touches that follow it in the pass are the sweep's only record writes
-// (touchDue).
+// alone kept, and every census row as old. The bucket's TTL removes such a record or row with no
+// record of the removal a watcher delivers, so nothing else would ever drop it. The copy keeps the
+// key's revision in its fence (kvwatch.Copy.Remove) until a completed read finds the bucket no
+// longer holds the key. It writes nothing to the bucket: the touches that follow it in the pass are
+// the sweep's only record writes (touchDue).
 func (s *KnownSessions) sweep() {
 	cutoff := s.cutoff()
 	s.mu.Lock()
@@ -1380,6 +1424,11 @@ func (s *KnownSessions) sweep() {
 			s.records.Remove(key)
 			s.topics.Remove(key)
 			delete(s.unknown, key)
+		}
+	}
+	for key, row := range s.census.All() {
+		if row.Written.UnixMilli() < cutoff {
+			s.census.Remove(key)
 		}
 	}
 }

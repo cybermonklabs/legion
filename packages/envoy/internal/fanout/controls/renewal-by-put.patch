@@ -1,0 +1,22 @@
+Control renewal-by-put of fanout-v-engine: an owner renews its liveness key by a plain put, not a
+compare-and-set on the revision its last renewal stored, so a renewal that arrives late, after
+another replica took the partition over, is stored over that replica's.
+It must fail TestAnOwnerSilencedPastItsKeysAgeLandsNoRenewalAfterTheTakeover in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnOwnerSilencedPastItsKeysAgeLandsNoRenewalAfterTheTakeover$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -820,11 +820,9 @@ func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, err
+ 	if err != nil {
+ 		return revision, err
+ 	}
+-	if revision == 0 {
+-		return o.takeLiveness(ctx, value)
+-	}
+ 	key := LivenessKey(o.cfg.Partition)
+-	stored, err := o.h.liveness.Update(ctx, key, value, revision)
++	// Control renewal-by-put: each renewal writes the key whatever it holds, a late one too.
++	stored, err := o.h.liveness.Put(ctx, key, value)
+ 	switch {
+ 	case err == nil:
+ 		return stored, nil

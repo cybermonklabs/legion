@@ -30,11 +30,13 @@ const (
 	ClassRegistered
 )
 
-// ClassInput is what one classification read: Failed marks a read that failed or was partial.
+// ClassInput is what one classification read: Failed marks a read that failed or was partial, and
+// Records reads the head subject for the rows the classification reaches.
 type ClassInput struct {
 	Failed   bool
 	Creation *listenerwire.CatchupContextCreation
 	Evidence contextstate.Evidence
+	Records  contextstate.Records
 }
 
 // Class is a classification and the row that decided it. Pair is the resolved pair of a registered
@@ -55,11 +57,11 @@ func (c Class) Confirms() bool {
 }
 
 // Classify decides the eight rows of R7 in order. A lost head and a head with no value decide
-// before the resolver, since neither may be confirmed.
+// before the resolver, since neither may be confirmed, and read no record.
 func Classify(in ClassInput) Class {
 	ev := in.Evidence
 	unavailable := Class{Kind: ClassUnavailable, Row: 1}
-	if in.Failed || !ev.HistoryRead || !ev.RecordsRead || !ev.Landed ||
+	if in.Failed || !ev.HistoryRead || !ev.Landed ||
 		ev.Again.HeadRevision != ev.HeadRevision || ev.Again.Notifications != ev.History.Identity || ev.Again.Generation != ev.Generation {
 		return unavailable
 	}
@@ -70,7 +72,7 @@ func Classify(in ClassInput) Class {
 	if h == nil {
 		return Class{Kind: ClassUnknown, Row: 3}
 	}
-	resolution := contextstate.ResolveRegistration(h.Registration, h.Registration.Identity, ev)
+	resolution := contextstate.ResolveRegistrationFrom(h.Registration, h.Registration.Identity, ev, in.Records)
 	switch resolution.Outcome {
 	case listenerwire.CatchupResolutionUnavailable:
 		unavailable.Resolution = resolution
@@ -84,7 +86,7 @@ func Classify(in ClassInput) Class {
 	if resolution.Fallback() {
 		return Class{Kind: ClassUnknown, Row: 5, Resolution: resolution}
 	}
-	pair, retained, err := contextstate.ChangePair(ev)
+	pair, retained, err := contextstate.ChangePair(ev, in.Records)
 	switch {
 	case err != nil:
 		unavailable.Resolution = resolution
@@ -104,15 +106,18 @@ type classification struct {
 	generation string
 	history    listenerwire.RecoveryChain
 	landed     landing
+	epoch      headEpoch
 	seen       time.Time
 	at         time.Time
 	class      Class
 	failure    error
 }
 
-// classify reads a context's classification evidence on conn. A failed read is a class, not an
-// error, so its caller answers unavailable; only an ended ctx or an invalid id is an error.
-func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
+// classify reads a context's classification evidence on conn, its landing wait counted under path;
+// with path "" it makes no landing wait and proves the landing by reads alone, as the merged view
+// and the stored read do (inForce). A failed read is a class, not an error, so its caller answers
+// unavailable; only an ended ctx or an invalid id is an error.
+func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid string, path landingPath) (classification, error) {
 	_, subject, err := headSubjects(sid, cid)
 	if err != nil {
 		return classification{}, err
@@ -126,7 +131,9 @@ func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid strin
 			}
 			return classification{at: at, class: Classify(ClassInput{Failed: true}), failure: err}, nil
 		}
-		read := s.resolutionEvidence(ctx, conn, h, subject, true)
+		read := s.resolutionEvidence(ctx, conn, h, subject, path, func(ev contextstate.Evidence, records contextstate.Records) {
+			Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
+		})
 		if ctx.Err() != nil {
 			return classification{}, ctx.Err()
 		}
@@ -135,8 +142,8 @@ func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid strin
 		}
 		return classification{
 			head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
-			class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev}),
-			failure: read.failure,
+			class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
+			failure: read.failure, epoch: read.epoch,
 		}, nil
 	}
 }
@@ -200,38 +207,55 @@ func (c classification) accepts(acknowledges *native.ContextBinding) (bool, erro
 }
 
 // resolve reads the evidence that classify reads, with no landing wait and no sync, for a reader
-// that resolves without classifying.
+// that resolves without classifying. A read that failed is an incomplete read, which gives
+// unavailable before the rows.
 func (s *Service) resolve(ctx context.Context, conn *bus.Client, h head, reg listenerwire.CatchupHeadRegistration, identity listenerwire.CatchupHeadIdentity) (contextstate.Resolution, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return contextstate.Resolution{}, err
 	}
-	read := s.resolutionEvidence(ctx, conn, h, subject, false)
+	read := s.resolutionEvidence(ctx, conn, h, subject, "", func(ev contextstate.Evidence, records contextstate.Records) {
+		contextstate.ResolveRegistrationFrom(reg, identity, ev, records)
+	})
 	if ctx.Err() != nil {
 		return contextstate.Resolution{}, ctx.Err()
 	}
-	return contextstate.ResolveRegistration(reg, identity, read.ev), nil
+	if read.failure != nil {
+		unavailable := listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionUnavailable}
+		return contextstate.Resolution{CatchupResolutionResult: unavailable, Cause: "an incomplete evidence read: " + read.failure.Error()}, nil
+	}
+	return contextstate.ResolveRegistrationFrom(reg, identity, read.ev, read.records), nil
 }
 
-// evidenceRead is what resolutionEvidence read: the resolver's evidence, the selected history, the
-// landing of the head's value where it waited for it, and the generation key's stored time where
-// it classifies. stale is a value a later one replaced during the landing wait; failure is a read
-// that failed.
+// evidenceRead is what resolutionEvidence read: the resolver's evidence and the head subject's
+// records the decision read, the selected history, the landing of the head's value where it waited
+// for it, the generation key's stored time where it classifies, and the API prefix of the epoch its
+// record reads ran under, which a collection pass's later reads of the head subject take. stale is a
+// value a later one replaced during the landing wait; failure is a read that failed.
 type evidenceRead struct {
 	ev      contextstate.Evidence
+	records contextstate.Records
 	history listenerwire.RecoveryChain
 	landed  landing
+	epoch   headEpoch
 	seen    time.Time
+	prefix  string
 	stale   bool
 	failure error
 }
 
 // resolutionEvidence reads h's evidence, then the head key and both streams' identities again,
-// so a restore or write between the reads makes the evidence inconsistent. A classification (wait)
-// waits for the value's landing and reads the generation key of the generation those reads name
-// before the reads again; a resolve proves landing by reads alone.
-func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, subject string, wait bool) (read evidenceRead) {
+// so a restore or write between the reads makes the evidence inconsistent. Both streams' state is
+// read once, and the landing and every record read take the source's epoch and API prefix from it.
+// reach is the caller's decision, run on the evidence as the reads again will find it unchanged: the
+// head subject's records it reads are those the caller's decision from read.records, after the
+// reads again, reaches, so they are read before the reads again and only once. A classification
+// waits for the value's landing, counted under wait, and reads the generation key of the generation
+// those reads name before the reads again; a resolve, whose wait is "", proves landing by reads
+// alone.
+func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, subject string, wait landingPath, reach func(contextstate.Evidence, contextstate.Records)) (read evidenceRead) {
 	read.ev = contextstate.Evidence{Head: h.value, HeadRevision: h.revision}
+	read.records = contextstate.RecordsOf(contextstate.Evidence{})
 	failed := func(err error) evidenceRead {
 		read.failure = err
 		return read
@@ -250,40 +274,42 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 		return read
 	}
 	read.ev.History, read.ev.HistoryRead = resolutionHistory(read.history), true
-	if wait {
-		read.landed, err = s.awaitLanding(ctx, conn, h)
-		if read.landed.stale {
-			read.stale = true
-			return read
+	epoch, epochErr := headEpochOf(bucket, notifications)
+	read.epoch = epoch
+	if h.revision == 0 || h.marker {
+		// A key with no value has nothing to land, so it needs the epoch only for a record that a
+		// decision reads: after a restore of the bucket the epoch is unreadable until the source
+		// attaches the restore's, and a missing head classifies meanwhile.
+		read.ev.Landed = true
+	} else {
+		if epochErr != nil {
+			return failed(epochErr)
 		}
-		if err != nil && !errors.Is(err, errLandingWait) {
+		if wait != "" {
+			read.landed, err = s.awaitLandingIn(ctx, conn, h, epoch, wait)
+			if read.landed.stale {
+				read.stale = true
+				return read
+			}
+			if err != nil && !errors.Is(err, errLandingWait) {
+				return failed(err)
+			}
+			read.ev.Landed = err == nil
+		} else if read.ev.Landed, read.landed, err = s.headLanded(ctx, conn, h, subject, epoch); err != nil {
 			return failed(err)
 		}
-		read.ev.Landed = err == nil
-	} else if read.ev.Landed, err = s.headLanded(ctx, conn, h, subject, bucket, notifications); err != nil {
-		return failed(err)
 	}
-	prefix := sourcePrefix(notifications.Sources)
-	for from := max(1, read.ev.FirstSeq); ; {
-		r, found, err := s.nextRecord(ctx, conn, subject, from, prefix)
-		var corrupt corruptHeadRecord
-		if errors.As(err, &corrupt) {
-			read.ev.Records = append(read.ev.Records, listenerwire.CatchupResolutionRecord{Seq: corrupt.seq, Revision: corrupt.revision, Corrupt: true})
-			from = corrupt.seq + 1
-			continue
-		}
-		if err != nil {
-			return failed(err)
-		}
-		if !found {
-			break
-		}
-		if !r.marker {
-			read.ev.Records = append(read.ev.Records, listenerwire.CatchupResolutionRecord{Seq: r.seq, Revision: r.revision, Head: r.value})
-		}
-		from = r.seq + 1
+	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, last: read.landed.last, anchor: read.landed.anchor, bounded: h.revision != 0 && !h.marker, read: map[uint64]recordRead{}}
+	read.records, read.prefix = records, epoch.apiPrefix
+	unchanged := read.ev
+	unchanged.FirstSeqAgain = read.ev.FirstSeq
+	unchanged.Again = listenerwire.CatchupResolutionAgain{HeadRevision: read.ev.HeadRevision, Notifications: read.ev.History.Identity, Generation: read.ev.Generation}
+	reach(unchanged, records)
+	records.ended = true
+	if records.failure != nil {
+		return failed(records.failure)
 	}
-	if wait {
+	if wait != "" {
 		if read.seen, err = s.generationSeen(ctx, conn, read.ev.Generation); err != nil {
 			return failed(err)
 		}
@@ -300,8 +326,133 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 	if bucket, err = conn.StreamStatus(ctx, contextRecordsStream, ""); err != nil {
 		return failed(err)
 	}
-	read.ev.Again.Generation, read.ev.RecordsRead = bucket.ID, true
+	read.ev.Again.Generation = bucket.ID
+	if epochErr == nil {
+		after, err := headEpochOf(bucket, notifications)
+		if err != nil {
+			return failed(err)
+		}
+		if !epoch.same(after) {
+			return failed(errEpochChanged)
+		}
+	}
 	return read
+}
+
+// headRecords is the head subject of one evidence read, read at the leader of ENVOY_NOTIFICATIONS
+// under the epoch the read began with; epochErr, where that epoch did not read, fails each record
+// read. The caller's decision runs twice, once to read the records and once after the reads again,
+// so each read is kept; once the reads have ended, a record the first run did not read fails, since
+// reading it then would follow the consistency check. The landing's last record bounds misses
+// without forcing the resolver to scan beyond its own decision point.
+type headRecords struct {
+	s        *Service
+	ctx      context.Context
+	conn     *bus.Client
+	subject  string
+	epoch    headEpoch
+	epochErr error
+	last     uint64
+	anchor   landingAnchor
+	bounded  bool
+	read     map[uint64]recordRead
+	ended    bool
+	failure  error
+}
+
+type recordRead struct {
+	record contextstate.Record
+	found  bool
+	err    error
+}
+
+var errUnreadRecord = errors.New("a record the evidence read did not read")
+
+func (r *headRecords) Next(from uint64) (contextstate.Record, bool, error) {
+	if got, ok := r.read[from]; ok {
+		return got.record, got.found, got.err
+	}
+	if r.ended {
+		return contextstate.Record{}, false, errUnreadRecord
+	}
+	got := r.next(from)
+	r.read[from] = got
+	if got.err != nil && r.failure == nil {
+		r.failure = got.err
+	}
+	return got.record, got.found, got.err
+}
+
+// next is the first record at or after from that a source of the bucket stored, current when an
+// epoch the landing counts stored it. A delete or purge marker is passed over: it holds no
+// registration, and the evidence holds none.
+func (r *headRecords) next(from uint64) recordRead {
+	if r.epochErr != nil {
+		return recordRead{err: r.epochErr}
+	}
+	if !r.bounded {
+		last, err := r.conn.LastBySubject(r.ctx, bus.Stream, r.subject)
+		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+			return recordRead{err: err}
+		}
+		r.last, r.bounded = last.Sequence, true
+	}
+	for {
+		msg, err := r.conn.NextBySubject(r.ctx, bus.Stream, r.subject, from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			if from <= r.last {
+				return recordRead{err: fmt.Errorf("the evidence scan of %s read no message from %d below its known last record %d: %w", r.subject, from, r.last, err)}
+			}
+			return recordRead{err: r.proveEnd()}
+		}
+		if err != nil {
+			return recordRead{err: err}
+		}
+		h, sourced, err := headRecordOf(msg, r.epoch.apiPrefix)
+		var corrupt corruptHeadRecord
+		if errors.As(err, &corrupt) {
+			record := listenerwire.CatchupResolutionRecord{Seq: corrupt.seq, Revision: corrupt.revision, Corrupt: true}
+			return recordRead{record: contextstate.Record{CatchupResolutionRecord: record, Current: r.epoch.current(headRecord{epoch: corrupt.epoch})}, found: true}
+		}
+		if err != nil {
+			return recordRead{err: err}
+		}
+		if sourced && !h.marker {
+			record := listenerwire.CatchupResolutionRecord{Seq: h.seq, Revision: h.revision, Head: h.value}
+			return recordRead{record: contextstate.Record{CatchupResolutionRecord: record, Current: r.epoch.current(h)}, found: true}
+		}
+		from = msg.Sequence + 1
+	}
+}
+
+// proveEnd checks the stream's subject index at source progress already observed by this read.
+func (r *headRecords) proveEnd() error {
+	if r.anchor.seq == 0 {
+		return fmt.Errorf("the evidence scan of %s ended without a source-progress anchor", r.subject)
+	}
+	status, err := r.conn.StreamStatus(r.ctx, bus.Stream, r.subject)
+	if err != nil {
+		return err
+	}
+	if answer := r.s.hooks.evidenceStatus; answer != nil {
+		if status, err = answer(r.ctx, r.subject, status); err != nil {
+			return err
+		}
+	}
+	if status.ID != r.anchor.identity || status.LastSequence < r.anchor.seq {
+		return fmt.Errorf("the subject index for %s at %s/%d does not cover its landing anchor %s/%d", r.subject, status.ID, status.LastSequence, r.anchor.identity, r.anchor.seq)
+	}
+	epoch, named, err := contextstate.SourceEpoch(headSources(status.Sources))
+	if err != nil {
+		return err
+	}
+	if epoch != r.epoch.source || named != r.epoch.sourceNamed {
+		return fmt.Errorf("the subject index for %s names another source epoch %d", r.subject, epoch)
+	}
+	if _, listed := status.Subjects[r.subject]; listed {
+		return fmt.Errorf("the evidence scan missed %s while its filtered index still lists it", r.subject)
+	}
+	return nil
 }
 
 // generationSeen is the stored time of generation's key (listenerwire.CatchupGenerationKey), the
@@ -325,25 +476,29 @@ func (s *Service) generationSeen(ctx context.Context, conn *bus.Client, generati
 	return msg.Time, nil
 }
 
-// headLanded is awaitLanding's proof by reads alone: the head subject's record of h, a restored
-// value, or a last sourced revision at or above h's.
-func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subject string, bucket, notifications bus.StreamStatus) (bool, error) {
+// headLanded retains separate subject and source-progress evidence for later lazy scans.
+func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subject string, epoch headEpoch) (bool, landing, error) {
 	if h.revision == 0 || h.marker {
-		return true, nil
-	}
-	epoch, err := headEpochOf(bucket, notifications)
-	if err != nil {
-		return false, err
+		return true, landing{}, nil
 	}
 	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
 	if err != nil {
-		return false, err
+		return false, landing{}, err
 	}
-	if held && epoch.current(last) && !last.marker && last.revision == h.revision || epoch.restoredValue(h, last, held) {
-		return true, nil
+	proof := landing{last: last.seq, origin: epoch.origin}
+	if held && epoch.current(last) && !last.marker && last.revision == h.revision {
+		proof.seq, proof.anchor = last.seq, landingAnchor{identity: epoch.notifications, seq: last.seq}
+		return true, proof, nil
 	}
-	through, sourced, err := epoch.lastSourced(ctx, conn)
-	return sourced && through >= h.revision, err
+	if epoch.restoredValue(h, last, held) {
+		return true, proof, nil
+	}
+	through, anchor, err := epoch.lastSourced(ctx, conn)
+	if err != nil || through < h.revision || anchor.seq == 0 {
+		return false, proof, err
+	}
+	proof.anchor = anchor
+	return true, proof, nil
 }
 
 // resolutionHistory is chain in the walk's order, newest restore first; records the walk does not

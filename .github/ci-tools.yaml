@@ -16,6 +16,9 @@
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
+# `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL` for the two watchman rows, the
+# watchman row's `primary_digest` being `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_SHA256`, because the
+# image's tools stage installs watchman from those two,
 # `packages/daemon/docker/worker.Dockerfile#ARG BAZELISK_VERSION` for the two bazelisk rows,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
@@ -65,7 +68,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum and jj publish the exact bytes nowhere but GitHub release
+# crane, changie, gotestsum, jj and watchman publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -116,16 +119,22 @@
 # the scripts and tests that run them outside .github/actions fetch them with.
 # PyYAML takes a copy too, and its primary is PyPI, the one publisher of its source distribution:
 # its reader is ci_tools_archive alone, for the tree checks that import it as a declared input.
+# watchman takes a copy, as jj does, and its reader is ci_tools_archive alone, for the tests that
+# run watchman as a declared input (bazel/tools/defs.bzl's watchman tool): as for a jj row, it
+# holds the zip the primary serves to the row's `primary_digest` and the member to the row's
+# digest.
 #
-# WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
+# WHY THE BUN, jj AND watchman ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # Each of those rows has two sources that serve different archives of the same program: a GitHub
-# zip and an npm tarball for Bun, and a GitHub tarball and a copy of the binary alone for jj.
+# zip and an npm tarball for Bun, a GitHub tarball and a copy of the binary alone for jj, and a
+# GitHub zip and a copy of the binary alone for watchman.
 # The only literal both can be held to is the digest of the binary that ends up installed, so that
 # is what those rows pin, and the check runs on the primary path too.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all, so
 # that action holds the Bun the third party installed to the same digest as one the second source
-# served. The jj tarball the primary serves carries a digest of its own in `primary_digest`, as
-# uv's does, and .github/scripts/ci-tools.sh holds it to that before it takes the member out.
+# served. The jj tarball and the watchman zip the primaries serve each carry a digest of their own
+# in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
+# bazel/ci_tools.bzl hold each to it before they take the member out.
 
 # WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
 # Some bytes CI installs are published in one place and nowhere else, and the manifest must be
@@ -191,8 +200,9 @@ tools:
     # ghcr-mirror rows only. The URL .github/scripts/mirror-ci-tools.sh fetches the bytes from to
     # fill the copy. It is the row's `primary` wherever the primary is the asset itself.
     mirror_from: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
-    # ghcr-mirror rows only. The tar member to take out of `mirror_from`'s archive before the
-    # digest is checked and the bytes are pushed, or "" to push the archive whole.
+    # ghcr-mirror rows only. The member to take out of `mirror_from`'s archive before the digest
+    # is checked and the bytes are pushed, or "" to push the archive whole. A `.whl` or a `.zip`
+    # is read with python3's zipfile and anything else with `tar -xzO`.
     mirror_member: ""
 
   # crane for an arm64 runner: the release of the row above, built for aarch64. The digest is the
@@ -313,6 +323,48 @@ tools:
     max_time: 60
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
+
+  # watchman, which the worker image ships as jj's filesystem monitor, pinned by
+  # `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL`. The version is the part of it after the `@`, and the
+  # release tag carries a leading `v` that pin does not.
+  # bazel/ci_tools.bzl's ci_tools_archive fetches `primary` for the tests that run watchman as a
+  # declared input, as the worker image's tools stage fetches the same zip. The image holds it to
+  # its own `ARG WATCHMAN_SHA256`, which is this row's `primary_digest`: the digest of the zip the
+  # primary serves, which ci_tools_archive checks before it takes `primary_member` out.
+  # The digest is of that member, the binary itself, so the primary and the second source are held
+  # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
+  # which is what the copy holds. `primary_digest` is the `digest` GitHub's API gives the release
+  # asset, read on 2026-12-19 and equal to the sha256 of the downloaded zip.
+  - name: watchman
+    version: 2026.12.14.00
+    digest: 4eba7ab733debff9806754ce5de29c6e8119b82c143d4fd97a325fc935a899de
+    digest_of: the watchman binary itself, the 19992528-byte `watchman-v2026.12.14.00-linux/bin/watchman` member of the release zip
+    primary_source: github-release
+    primary: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux.zip
+    primary_digest: 89b75c77e8c4a9b1158644bd9c74ab4c2d2cdeb1c279bf02959b59c219542e16
+    primary_digest_of: the release zip watchman-v2026.12.14.00-linux.zip, whole
+    primary_member: watchman-v2026.12.14.00-linux/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux.zip
+    mirror_member: watchman-v2026.12.14.00-linux/bin/watchman
+
+  # watchman for an arm64 machine: the same release, its linux-arm64 zip. As on the row above, the
+  # digest is of the binary member of the zip `primary` names; `primary_digest` is the release's
+  # own asset digest for that zip, which this one was read out of.
+  - name: watchman-aarch64
+    version: 2026.12.14.00
+    digest: 05c25fcfbd9d169bd141d9e502d691f08934a32c4a6f559c7f02a01089e64250
+    digest_of: the watchman binary itself, the 18384232-byte `watchman-v2026.12.14.00-linux-arm64/bin/watchman` member of the release zip
+    primary_source: github-release
+    primary: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux-arm64.zip
+    primary_digest: 99829dbb1c0d4d99880e2ca711f7c6aee653ec871c29b43f52f4fe4f11642ffd
+    primary_digest_of: the release zip watchman-v2026.12.14.00-linux-arm64.zip, whole
+    primary_member: watchman-v2026.12.14.00-linux-arm64/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux-arm64.zip
+    mirror_member: watchman-v2026.12.14.00-linux-arm64/bin/watchman
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
   # `oven-sh/setup-bun` fetches the GitHub zip itself, and .github/actions/setup-bun is the one
@@ -1250,7 +1302,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 95c1dacd763c7ed1746c96ec668f45e4354b0f912189f63974eb0b740476adc2
+    digest: 15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

@@ -8,6 +8,7 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -103,8 +105,8 @@ func envelope(sender string) []byte {
 }
 
 // storedSource is the source at seq of ENVOY_NOTIFICATIONS as an owner's arm hands it to the core
-// and to the copy writer: its stream's identity, sequence, subject, stored time, header and body,
-// read at the stream's leader.
+// and to the copy writer: its stream's identity, ENVOY_CONTROL's, sequence, subject, stored time,
+// header and body, read at the streams' leaders.
 func (w *world) storedSource(t *testing.T, seq uint64) protocol.Source {
 	t.Helper()
 	msg := w.messageAt(t, bus.Stream, seq)
@@ -112,12 +114,13 @@ func (w *world) storedSource(t *testing.T, seq uint64) protocol.Source {
 		t.Fatalf("ENVOY_NOTIFICATIONS holds no source at %d", seq)
 	}
 	return protocol.Source{
-		StreamID: w.streamID(t, bus.Stream),
-		Seq:      msg.Sequence,
-		Subject:  msg.Subject,
-		StoredAt: msg.Time,
-		Header:   msg.Header,
-		Data:     msg.Data,
+		StreamID:        w.streamID(t, bus.Stream),
+		ControlStreamID: w.streamID(t, topology.ControlStream),
+		Seq:             msg.Sequence,
+		Subject:         msg.Subject,
+		StoredAt:        msg.Time,
+		Header:          msg.Header,
+		Data:            msg.Data,
 	}
 }
 
@@ -237,8 +240,8 @@ func retirementOf(rec protocol.ContextRecord) protocol.ContextRecord {
 // privateProjects is the project visibility reader the tests' cores take: every project private.
 type privateProjects struct{}
 
-func (privateProjects) Visibility(string) native.ProjectVisibility {
-	return native.ProjectVisibilityPrivate
+func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
 }
 
 // coreOf is a protocol core of one partition, which every session belongs to, with the contracts'
@@ -372,19 +375,25 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	}
 }
 
-// requireOneMessage fails the test unless mailbox holds exactly one message, at seq, and returns
-// it.
+// requireOneMessage fails the test unless mailbox holds exactly one copy or application marker,
+// at seq, beside its content-free term markers, and returns that message.
 func (w *world) requireOneMessage(t *testing.T, mailbox string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	got := w.messagesOn(t, native.MailboxStream, mailbox)
+	got := w.mailboxItems(t, mailbox)
 	var seqs []uint64
 	for _, msg := range got {
 		seqs = append(seqs, msg.Sequence)
 	}
 	if !slices.Equal(seqs, []uint64{seq}) {
-		t.Fatalf("%s holds messages at %v, want one at %d", mailbox, seqs, seq)
+		t.Fatalf("%s holds mailbox items at %v, want one at %d", mailbox, seqs, seq)
 	}
 	return &got[0]
+}
+
+// mailboxItems reads the mailbox's application view, checking its content-free term markers.
+func (w *world) mailboxItems(t *testing.T, mailbox string) []bus.SubjectMessage {
+	t.Helper()
+	return fanouttest.ApplicationMailboxItems(t, w.messagesOn(t, native.MailboxStream, mailbox))
 }
 
 // advanceTo has owner advance to a checkpoint of the partition's last source seq and commit it,
@@ -501,12 +510,11 @@ func (w *world) restoreWithIdentity(t *testing.T, stream, identity string) {
 }
 
 // acquireReconnecting is cfg's owner, acquired in all its steps through member on a connection of
-// its own that reconnects after a drop (reconnecting), with the admission admitted gives it, and
-// that connection and its proxy.
+// its own that reconnects after a drop (reconnecting), and that connection and its proxy.
 func (w *world) acquireReconnecting(t *testing.T, member int, cfg store.Config) (*store.Owner, *natsgo.Conn, *testnats.Proxy) {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member, reconnecting()...)
-	owner, err := store.Acquire(testnats.Context(t), conn, admitted(t, jetStream(t, conn), cfg))
+	owner, err := store.Acquire(testnats.Context(t), conn, cfg)
 	if err != nil {
 		t.Fatalf("acquire partition %d as %s: %v", cfg.Partition, cfg.Holder, err)
 	}

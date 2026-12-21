@@ -1,0 +1,26 @@
+Control router-term-no-message-is-zero of fanout-v-engine: a read-once owner's read of the router's
+term takes the leader's "no message" answer to its get of the router's owner key as a router that
+never had an owner, term 0, with no read of the key in envoy_fanout's leader's index, so over a key
+the leader lists and does not hand over it leaves each route unanswered as of a term the key does
+not hold yet, with no alert and nothing counted.
+It must fail TestARouterTermReadOverAListedUnreadableOwnerKeyAnswersUnavailable, at its check that
+the owner alerted on the router's owner key:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARouterTermReadOverAListedUnreadableOwnerKeyAnswersUnavailable$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/owner.go
++++ b/packages/envoy/internal/fanout/router/owner.go
+@@ -301,7 +301,13 @@
+ // delete or purge marker. A key the leader lists and cannot read is store.ErrKeyUnavailable.
+ func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
+ 	key := store.OwnerKey(store.RouterSlot)
+-	msg, found, err := store.ReadLast(ctx, o.client, o.log, o.cfg.Unreadable, stateStream, stateSubject(key), key)
++	// Control router-term-no-message-is-zero: a "no message" answer is a router that never had an
++	// owner, with no read of the key in its stream leader's index.
++	msg, err := o.client.LastBySubject(ctx, stateStream, stateSubject(key))
++	found := err == nil
++	if errors.Is(err, bus.ErrNoMessage) {
++		err = nil
++	}
+ 	switch {
+ 	case err != nil:
+ 		return 0, err

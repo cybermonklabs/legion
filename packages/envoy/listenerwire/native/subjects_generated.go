@@ -7,8 +7,9 @@ import "regexp"
 
 // The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
 // sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
-// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
+// AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET
+// in packages/contracts.
 const (
 	SessionMailboxPrefix  = "notifications.envoy.mailbox.session."
 	RoleMailboxPrefix     = "notifications.envoy.mailbox.role."
@@ -16,6 +17,7 @@ const (
 	SessionLivePrefix     = "envoy.live.session."
 	AuthorityRecordPrefix = "notifications.envoy.authority.repository."
 	AuthorityPassSubject  = "notifications.envoy.authority.pass"
+	AuthorityIndexSubject = "notifications.envoy.authority.index"
 	ContextPrefix         = "notifications.envoy.context."
 	ContextSyncToken      = "sync"
 	ContextSyncSubject    = "notifications.envoy.context.sync"

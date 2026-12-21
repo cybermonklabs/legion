@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -35,8 +36,9 @@ const readerLimit = 32
 const rigSession = "ses_catchup_rig"
 
 // queuedReplies is the operator's reply prefix of the requests a test writes into the queue itself
-// (rig.queue), under its _INBOX_envoy. prefix, which the answering identity publishes on.
-const queuedReplies = operatorInbox + ".queued"
+// (rig.queue), under its _INBOX_envoy. prefix, which the answering identity publishes on: the queue's
+// runs answer it, and no endpoint's reply check sees it.
+const queuedReplies = "_INBOX_envoy.operator.catchup-test.queued"
 
 // newContext is a fresh context id: 64 lowercase hexadecimal characters, the form of a SHA-256.
 func newContext() string { return id.New() + id.New() }
@@ -85,6 +87,9 @@ type rigConfig struct {
 	responseThreshold time.Duration
 	// daemonTokens are the Legion project tokens each given a daemon user in the store account.
 	daemonTokens []string
+	// dispatchIdentities are Dispatch's identities, each a machine id in the listener's spelling
+	// (bus.ListenerSpelling), each given a Dispatch user in the store account.
+	dispatchIdentities []string
 	// sessions are the sessions given a session user in the session account beside rigSession.
 	sessions []string
 	// store, when not nil, changes each store's declaration before it is made.
@@ -102,9 +107,10 @@ type queuedAnswer struct {
 func newRig(t *testing.T, config rigConfig) *rig {
 	t.Helper()
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
-		ResponseThreshold: cmp.Or(config.responseThreshold, responseThreshold),
-		DaemonTokens:      config.daemonTokens,
-		SessionIDs:        append([]string{rigSession}, config.sessions...),
+		ResponseThreshold:  cmp.Or(config.responseThreshold, responseThreshold),
+		DaemonTokens:       config.daemonTokens,
+		DispatchIdentities: config.dispatchIdentities,
+		SessionIDs:         append([]string{rigSession}, config.sessions...),
 	})
 	for _, store := range catchuptest.Stores() {
 		if config.store != nil {
@@ -112,7 +118,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		}
 		catchuptest.Create(t, cluster, store)
 	}
-	operator := cluster.Connect(t, 0, cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+	operator := cluster.Connect(t, 0, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	js, err := jetstream.New(operator, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)

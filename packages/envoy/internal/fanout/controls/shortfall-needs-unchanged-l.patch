@@ -1,0 +1,45 @@
+Control shortfall-needs-unchanged-l of fanout-v-eligibility: a validation record's check answers
+unavailable only after two shortfalls in a row under the same last sequence of the stream, which a
+busy stream never repeats, so under a lasting fault it scans again until its attempts run out and
+never answers unavailable or counts the unreadable subject.
+It must fail TestALastingFaultAnswersUnavailableAfterThreeShortfallsWhileLMoves:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALastingFaultAnswersUnavailableAfterThreeShortfallsWhileLMoves$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -109,7 +109,11 @@
+ // subject.
+ func checkZeroClaim(ctx context.Context, reads claimReads, unreadable *metrics.Counter, subject string, x uint64) (uint64, string, error) {
+ 	var count, held, last uint64
+-	for range claimShortfalls {
++	// Control shortfall-needs-unchanged-l: only two shortfalls in a row under the same last sequence
++	// of the stream answer unavailable; any other scan is made again, maxAttempts in all.
++	var short bool
++	var shortLast uint64
++	for range maxAttempts {
+ 		scanned, err := scanOn(ctx, reads, subject, nil, 0, 0)
+ 		if err != nil {
+ 			return 0, "", fmt.Errorf("store: scan %s for the validation record at %d: %w", subject, x, err)
+@@ -131,6 +135,11 @@
+ 		}
+ 		count, held = status.Subjects[subject], uint64(len(scanned)-front)
+ 		if count != held {
++			if count > held && short && last == shortLast {
++				unreadable.Inc([2]string{"stream", bus.Stream}, [2]string{"writer", guardWriter})
++				return 0, "", fmt.Errorf("store: %w: two shortfalls of %s under %d", ErrClaimUnavailable, subject, last)
++			}
++			short, shortLast = count > held, last
+ 			continue
+ 		}
+ 		at, found := slices.BinarySearch(scanned, x)
+@@ -142,9 +151,7 @@
+ 		}
+ 		return scanned[at-1], status.ID, nil
+ 	}
+-	unreadable.Inc([2]string{"stream", bus.Stream}, [2]string{"writer", guardWriter})
+-	return 0, "", fmt.Errorf("store: %w: %d scans of %s in a row were not complete, the last reading %d messages from its front through %d while the leader counts %d",
+-		ErrClaimUnavailable, claimShortfalls, subject, held, last, count)
++	return 0, "", fmt.Errorf("store: %w: %s changed under each of %d scans", ErrUndecided, subject, maxAttempts)
+ }
+ 
+ // claimShortfalls is how many scans of a validation record's subject in a row that are not

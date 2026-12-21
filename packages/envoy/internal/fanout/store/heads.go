@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -42,7 +45,7 @@ import (
 // head's Nats-Stream-Source names the consumer by the server's hash of its name
 // (contextstate.SourceHash), the first epoch is 1, and each restore of either stream starts the
 // next.
-const ContextHeadsConsumerPrefix = "envoy_context_heads_"
+const ContextHeadsConsumerPrefix = contextstate.HeadSourceConsumerPrefix
 
 // ContextRecordsStream is envoy_context_records' stream, which a sourced head's Nats-Stream-Source
 // names.
@@ -56,29 +59,69 @@ const streamSourceHeader = "Nats-Stream-Source"
 // the core applies nothing of it, and a later read of the same bytes refuses it again.
 var ErrHeadRefused = errors.New("store: a sourced head the head codec refuses")
 
+// ErrKeyUnavailable is wrapped by the error of a read of a key whose stream's per-subject index
+// (STREAM.INFO with the key's subject as its filter) counts a message, while the key's read at the
+// stream's leader and one read again both answer no message: the stream holds the key and does not
+// hand it over. The step that needs the key stops and is taken again later; nothing is decided on
+// the key being absent.
+var ErrKeyUnavailable = errors.New("store: a key the stream's index lists reads as no message")
+
 // ContextBucket reads the values of envoy_context_records, and the prefix its heads are read under.
 type ContextBucket interface {
-	// Value is key's value and true, or false where the bucket holds none: no message, or a delete
-	// or purge marker. An error decides nothing about the key.
-	Value(ctx context.Context, key string) ([]byte, bool, error)
+	// Value is key's value and true, or false where the bucket holds none at revision, the
+	// revision of the head the read is for: a delete or purge marker, or no message that the
+	// bucket's stream shows is absent there. An error decides nothing about the key.
+	Value(ctx context.Context, key string, revision uint64) ([]byte, bool, error)
 	// SourcePrefix is the external API prefix of ENVOY_NOTIFICATIONS' source of the bucket's
 	// stream, "" for a source in the bucket's own account. An error decides nothing about it.
 	SourcePrefix(ctx context.Context) (string, error)
 }
 
 // LeaderBucket is the ContextBucket that reads each value at the bucket stream's leader, by a
-// stream message get of the key's subject (bus.Client.LastBySubject), and the source's prefix from
+// stream message get of the key's subject (bus.Client.LastBySubject) and, after a "no message"
+// answer, the expect-empty guard's reads (bus.ReadSubjectMessage), and the source's prefix from
 // ENVOY_NOTIFICATIONS' information at its leader (bus.Client.StreamStatus).
 type LeaderBucket struct {
 	Client *bus.Client
+	// Log takes the alert of a key the bucket's stream lists and does not hand over
+	// (ErrKeyUnavailable); nil is slog.Default.
+	Log *slog.Logger
+	// Unreadable counts each such key, as store.Config.Unreadable does; nil counts nothing.
+	Unreadable *metrics.Counter
 }
 
-// Value reads key's newest message at ContextRecordsStream's leader.
-func (b LeaderBucket) Value(ctx context.Context, key string) ([]byte, bool, error) {
-	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
+// Value reads key's newest message at ContextRecordsStream's leader: a delete or purge marker
+// (KV-Operation DEL or PURGE) is the key absent. A "no message" answer is no proof of absence: a
+// deposed leader's older store or a failed load gives it too. So after one, the guard's reads
+// decide (bus.ReadSubjectMessage): the stream's information with the key's subject as its filter,
+// and where it counts a message of the key the subject's newest message, each read again where
+// that message is not found. A marker there is the key absent, with no alert, and a record the
+// leader lists and cannot read is ErrKeyUnavailable, logged as an error. Where the information
+// that decided counts no message of the key, the key is absent only where its last sequence, which
+// a stale server gives only older, reaches revision; otherwise the read is an error, and the head
+// waits for a read that decides it.
+func (b LeaderBucket) Value(ctx context.Context, key string, revision uint64) ([]byte, bool, error) {
+	subject := "$KV." + native.ContextRecordsBucket + "." + key
+	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		api := bus.JetStreamAPI{Requests: b.Client.Connection(), Unreadable: b.Unreadable}
+		read, readErr := bus.ReadSubjectMessage(ctx, api, ContextRecordsStream, subject, guardWriter)
+		switch {
+		case errors.Is(readErr, bus.ErrUnreadableSubject):
+			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message: %w", ErrKeyUnavailable, ContextRecordsStream, key, revision, readErr)
+			cmp.Or(b.Log, slog.Default()).Error("a key of envoy_context_records that its stream lists answered no message twice; the head that needs it waits for a read that answers it",
+				"stream", ContextRecordsStream, "key", key, "revision", revision, "error", err)
+			return nil, false, err
+		case readErr != nil:
+			return nil, false, readErr
+		case !read.Read.Listed && read.LastSeq >= revision:
+			return nil, false, nil
+		case !read.Read.Listed:
+			return nil, false, fmt.Errorf("store: %s answered no message for %s, and its information, at %d below the head's revision %d, does not show the key absent", ContextRecordsStream, key, read.LastSeq, revision)
+		}
+		msg, err = read.Message, nil
+	}
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return nil, false, nil
 	case err != nil:
 		return nil, false, err
 	case nats.Header(msg.Header).Get(kvOperationHeader) != "":
@@ -131,6 +174,40 @@ func NewHeadRecords(bucket ContextBucket, epoch uint64) *HeadRecords {
 
 // Epoch is the current epoch of the bucket's source the adapter knows.
 func (h *HeadRecords) Epoch() uint64 { return h.epoch }
+
+// ReadContextEpoch is the epoch of the bucket's source an owner reads heads under: the newest whose
+// consumer ENVOY_NOTIFICATIONS's source of the bucket names, by catch-up's rule
+// (contextstate.HeadEpochOf), from the bucket's recovery records and ENVOY_NOTIFICATIONS' sources,
+// each read at its stream's leader, both reads sent together. An owner reads it at its activation
+// and at each recovery in place, since the restore it recovers from may have attached the next
+// epoch's consumer.
+func ReadContextEpoch(ctx context.Context, client *bus.Client) (uint64, error) {
+	var bucket, notifications bus.StreamStatus
+	var bucketErr, notificationsErr error
+	var reads sync.WaitGroup
+	reads.Go(func() { bucket, bucketErr = client.StreamStatus(ctx, ContextRecordsStream, "") })
+	reads.Go(func() { notifications, notificationsErr = client.StreamStatus(ctx, bus.Stream, "") })
+	reads.Wait()
+	if bucketErr != nil {
+		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
+	}
+	if notificationsErr != nil {
+		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
+	if err != nil {
+		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+	}
+	sources := make([]contextstate.HeadSource, 0, len(notifications.Sources))
+	for _, source := range notifications.Sources {
+		sources = append(sources, contextstate.HeadSource{Stream: source.Name, Consumer: source.Consumer})
+	}
+	epochs, err := contextstate.HeadEpochOf(chain, sources)
+	if err != nil {
+		return 0, fmt.Errorf("store: %w", err)
+	}
+	return epochs.Last, nil
+}
 
 // ContextHeadsConsumer is the name of epoch's durable consumer of the bucket's stream.
 func ContextHeadsConsumer(epoch uint64) string {
@@ -200,8 +277,9 @@ func (h *HeadRecords) sourced(ctx context.Context, header map[string][]string) (
 // Record is the record src, a message on a context's head subject, holds, for the core; nil where
 // the message is no record. known is the core's state of the context, whose scope and topic texts
 // need not be read again, nil for a context no head has spoken for. An error wrapping
-// ErrHeadRefused is a head the codec refuses, which the core takes as no record; any other error
-// is a read the bucket did not answer, for which the caller holds src and reads again.
+// ErrHeadRefused is a head the codec refuses, which the core takes as no record; any other error,
+// one wrapping ErrKeyUnavailable among them, is a read the bucket did not answer, for which the
+// caller holds src and reads again.
 func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *protocol.ContextState) (*protocol.ContextRecord, error) {
 	cls := protocol.Classify(src.Subject)
 	if cls.Class != protocol.ClassContextRecord {
@@ -234,7 +312,7 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 		}
 	}
 	if scope == nil {
-		if scope, err = h.scope(ctx, sid, cid, head.Parts, needed); err != nil {
+		if scope, err = h.scope(ctx, sid, cid, head.Parts, needed, at.Revision); err != nil {
 			return nil, err
 		}
 	}
@@ -255,15 +333,17 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 		digests = append(digests, touch.T)
 	}
 	rec.Texts = make(map[string]string, len(digests))
+	tried := make(map[string]bool, len(digests))
 	for _, digest := range digests {
-		if _, done := rec.Texts[digest]; done {
+		if tried[digest] {
 			continue
 		}
+		tried[digest] = true
 		if text, ok := texts[digest]; ok {
 			rec.Texts[digest] = text
 			continue
 		}
-		text, ok, err := h.topic(ctx, sid, cid, digest)
+		text, ok, err := h.topic(ctx, sid, cid, digest, at.Revision)
 		switch {
 		case err != nil:
 			return nil, err
@@ -276,16 +356,17 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 	return rec, nil
 }
 
-// scope is the scope sid's context cid's parts authority parts hold, read in order; nil where the
-// bucket does not hold every part, which is an error where the head needs it.
-func (h *HeadRecords) scope(ctx context.Context, sid, cid string, parts uint64, needed bool) (*protocol.Scope, error) {
+// scope is the scope sid's context cid's parts authority parts hold, read in order for the head at
+// revision; nil where the bucket does not hold every part, which is an error where the head needs
+// it.
+func (h *HeadRecords) scope(ctx context.Context, sid, cid string, parts uint64, needed bool, revision uint64) (*protocol.Scope, error) {
 	values := make([][]byte, 0, parts)
 	for n := range parts {
 		key, err := native.ContextAuthorityKey(sid, cid, n)
 		if err != nil {
 			return nil, err
 		}
-		value, ok, err := h.bucket.Value(ctx, key)
+		value, ok, err := h.bucket.Value(ctx, key, revision)
 		if err != nil {
 			return nil, fmt.Errorf("store: read the authority part %s: %w", key, err)
 		}
@@ -311,14 +392,14 @@ func (h *HeadRecords) scope(ctx context.Context, sid, cid string, parts uint64, 
 	return &protocol.Scope{Scope: scope, ReadOnly: readOnly, ApproveOnly: false, Projects: projects}, nil
 }
 
-// topic is the text of sid's context cid's topic of digest, and false where the bucket holds none,
-// or holds text that is not the digest's.
-func (h *HeadRecords) topic(ctx context.Context, sid, cid, digest string) (string, bool, error) {
+// topic is the text of sid's context cid's topic of digest for the head at revision, and false where
+// the bucket holds none, or holds text that is not the digest's.
+func (h *HeadRecords) topic(ctx context.Context, sid, cid, digest string, revision uint64) (string, bool, error) {
 	key, err := native.ContextTopicKey(sid, cid, digest)
 	if err != nil {
 		return "", false, err
 	}
-	value, ok, err := h.bucket.Value(ctx, key)
+	value, ok, err := h.bucket.Value(ctx, key, revision)
 	if err != nil {
 		return "", false, fmt.Errorf("store: read the topic text %s: %w", key, err)
 	}
@@ -355,7 +436,7 @@ func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listene
 		st.RetiredSeq = *value.RetiredSeq
 	}
 	needed := value.Status == listenerwire.FanoutContextStatusRegistered
-	scope, err := h.scope(ctx, sid, cid, value.Parts, needed)
+	scope, err := h.scope(ctx, sid, cid, value.Parts, needed, value.Revision)
 	if err != nil {
 		return protocol.ContextState{}, err
 	}
@@ -363,7 +444,7 @@ func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listene
 		st.Scope = *scope
 	}
 	for _, digest := range st.Follows {
-		text, ok, err := h.topic(ctx, sid, cid, digest)
+		text, ok, err := h.topic(ctx, sid, cid, digest, value.Revision)
 		switch {
 		case err != nil:
 			return protocol.ContextState{}, err

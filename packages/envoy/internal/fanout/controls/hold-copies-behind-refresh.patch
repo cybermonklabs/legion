@@ -1,0 +1,21 @@
+Control hold-copies-behind-refresh of fanout-v-soft-limit: an owner's fence refresh keeps the
+owner's lock while ENVOY_NOTIFICATIONS refuses its store for room and it waits to store again, so
+each copy, which reads the mailbox fence under that lock, waits for the refresh to end.
+It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying, its check that the backlog is
+copied while the refresh waits:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -623,9 +623,9 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
+ 		if since.IsZero() {
+ 			since = now
+ 		}
+-		o.mu.Unlock()
++		// Control hold-copies-behind-refresh: the refresh keeps the owner's lock while it waits for
++		// room, so each copy, which reads the mailbox fence under that lock, waits for the refresh.
+ 		slept := o.clock.Sleep(ctx, retryEvery)
+-		o.mu.Lock()
+ 		if stop := o.stopped.Load(); stop != nil {
+ 			return 0, 0, stop
+ 		}

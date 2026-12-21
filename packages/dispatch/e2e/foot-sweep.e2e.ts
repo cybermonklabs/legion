@@ -36,9 +36,9 @@
  *  Each reading prints one `FOOT-CELL <page> <WxH> <floats> <clean|problems…>` line, so a run's
  *  output is the table of every cell; the two controls of the row that writes its own page are
  *  readings that must find a problem, and print none. Every title carries `@foot`, which the
- *  check c-foot-clear reads from the full lane; none carries `@pr`, so the pull-request lane runs
- *  none of them. None carries `@phone` either: each row sets every size it reads itself, the
- *  phone sizes included, so the `iphone` project would read the same sizes again.
+ *  check c-foot-clear reads from the full lane. None carries `@phone`: each row sets every size
+ *  it reads itself, the phone sizes included, so the `iphone` project would read the same sizes
+ *  again.
  *
  *  @stack real the floats are a write Dispatch refuses and the builds every live process serves,
  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a

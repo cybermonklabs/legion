@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freeTitle is the title of a pass of pull request n.
@@ -144,15 +145,16 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Pass()
 	w.require(t, "1. Q's approval at its head", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 
+	// Q's approval of its earlier head counts at the head a push gives it, so Q still holds P.
 	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 	h.Push(2, q2)
 	h.Settle(2, q2)
 	h.Pass()
-	w.require(t, "2. a push to Q", create(x.p, "success", freeTitle(1)), create(q2, "success", freeTitle(2)))
+	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)))
 
 	h.Approve(2, q2)
 	h.Pass()
-	w.require(t, "3. Q approved again", create(x.p, "failure", "Held by #2"), patch(q2))
+	w.require(t, "3. Q approved again", patch(x.p), patch(q2))
 
 	// P stays held: its run's summary names Q's place in the queue, so only that patch is written.
 	// Q still passes, so its run takes the queued title as a patch. The queue read that answers
@@ -1749,29 +1751,15 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
+// A conflict answer survives a wake that changes nothing it was asked about, and an approval of an
+// earlier head asks the worker nothing.
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	carryCalls, conflictCalls := 0, 0
-	refuse, changed := true, false
+	conflictCalls, changed := 0, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "forward-merges") {
-			var req conflicts.ForwardMergeRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
-			}
-			if req.FetchToken != "fake merge-window contents token" {
-				t.Errorf("worker received posting token %q", req.FetchToken)
-			}
-			carryCalls++
-			if refuse {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			out := conflicts.ForwardMergeResponse{}
-			for _, pair := range req.Pairs {
-				out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}})
-			}
-			_ = json.NewEncoder(w).Encode(out)
+		if r.URL.Path != "/v1/conflicts" {
+			t.Errorf("the window asked the worker %s, want its conflict questions alone", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		var req conflicts.Request
@@ -1791,32 +1779,21 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), approvedEarlier), pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
+		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }),
+			pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
 		if changed {
 			s.MergeGroups = []string{fmt.Sprintf("%040x", 99)}
 		}
 		return s, nil
 	}
 	h.Pass()
-	var text string
-	for _, run := range h.Posted() {
-		text += run.Summary
+	if conflictCalls != 1 {
+		t.Fatalf("the first pass asked the worker %d times, want once", conflictCalls)
 	}
-	if !strings.Contains(text, "the approval carry of #1") || strings.Contains(text, "the reviews of #1 not read") {
-		t.Fatalf("refused carry reported the wrong fact: %s", text)
-	}
-	h.Pass()
-	if carryCalls != 1 {
-		t.Fatalf("an immediate wake retried %d carries", carryCalls)
-	}
-	refuse = false
-	h.Clock.Advance(time.Minute)
-	h.Pass()
-	beforeCarry, beforeConflict := carryCalls, conflictCalls
 	changed = true
 	h.Pass()
-	if carryCalls != beforeCarry || conflictCalls != beforeConflict {
-		t.Fatalf("unrelated wake repeated answered work: carries %d -> %d, conflicts %d -> %d", beforeCarry, carryCalls, beforeConflict, conflictCalls)
+	if conflictCalls != 1 {
+		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d", conflictCalls)
 	}
 }
 
@@ -1824,18 +1801,6 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	entered := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "forward-merges") {
-			var req conflicts.ForwardMergeRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
-			}
-			out := conflicts.ForwardMergeResponse{}
-			for _, pair := range req.Pairs {
-				out.Answers = append(out.Answers, conflicts.ForwardMergeAnswer{Pair: pair, ConflictMerges: []string{}})
-			}
-			_ = json.NewEncoder(w).Encode(out)
-			return
-		}
 		var req conflicts.Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
@@ -1850,17 +1815,9 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); h.Pass() }()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("worker request did not start")
-	}
+	testwait.Receive(t, "the worker request to start", entered)
 	h.Clock.Advance(5 * time.Minute)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("pass did not end at the worker deadline")
-	}
+	testwait.Receive(t, "the pass to end at the worker deadline", done)
 	if !slices.ContainsFunc(h.Posted(), func(p mergewindowtest.PostedCheckRun) bool {
 		return p.Conclusion == "failure" && strings.HasPrefix(p.Title, "Not judged:")
 	}) {
@@ -1868,7 +1825,7 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	}
 }
 
-func TestAKnownBaseConflictNeedsNoApprovalProof(t *testing.T) {
+func TestAKnownBaseConflictAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
@@ -1877,7 +1834,7 @@ func TestAKnownBaseConflictNeedsNoApprovalProof(t *testing.T) {
 		return window(p), nil
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("a known conflicting pull request asked for proof: %s", r.URL.Path)
+		t.Errorf("a known conflicting pull request asked the worker %s", r.URL.Path)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(server.Close)

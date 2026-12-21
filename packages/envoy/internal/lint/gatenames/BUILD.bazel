@@ -14,8 +14,14 @@ go_library(
 
 go_analysis_test(
     name = "gatenames_test",
-    srcs = ["gatenames_test.go"],
-    data = glob(["testdata/**"]),
+    srcs = [
+        "gatenames_test.go",
+        "packages_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # A census test stats each module file or package directory the analyzer's data names.
+        "//packages/envoy:go_tree",  # keep
+    ],
     embed = [":gatenames"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_test")
 
+# gazelle:build_tags natslive
+
 go_test(
     name = "fenceproof_test",
     srcs = [
@@ -25,7 +27,6 @@ go_test(
         "//packages/envoy/internal/fanout/router",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
-        "//packages/envoy/internal/softlimit",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

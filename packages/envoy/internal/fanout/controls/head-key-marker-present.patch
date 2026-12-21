@@ -1,0 +1,23 @@
+Control head-key-marker-present of fanout-v-engine: the head-record adapter takes a delete or purge
+marker that the stream's information lists, read as the subject's newest message after a "no
+message" answer, as the key present and unread, so it answers the key unavailable with an alert
+where the marker shows it absent.
+It must fail TestAHeadKeyWhoseStreamListsItsDeleteOrPurgeMarkerIsAbsentWithNoAlert:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAHeadKeyWhoseStreamListsItsDeleteOrPurgeMarkerIsAbsentWithNoAlert$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -119,6 +119,13 @@
+ 		case !read.Read.Listed:
+ 			return nil, false, fmt.Errorf("store: %s answered no message for %s, and its information, at %d below the head's revision %d, does not show the key absent", ContextRecordsStream, key, read.LastSeq, revision)
+ 		}
++		if read.Read.Marker {
++			// Control head-key-marker-present: a marker the index lists is the key present and unread.
++			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message", ErrKeyUnavailable, ContextRecordsStream, key, revision)
++			cmp.Or(b.Log, slog.Default()).Error("a key of envoy_context_records that its stream lists answered no message twice; the head that needs it waits for a read that answers it",
++				"stream", ContextRecordsStream, "key", key, "revision", revision, "error", err)
++			return nil, false, err
++		}
+ 		msg, err = read.Message, nil
+ 	}
+ 	switch {

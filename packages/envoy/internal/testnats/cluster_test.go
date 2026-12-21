@@ -5,11 +5,15 @@ package testnats
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // StartClusterConfig gives every member the configuration it is passed: each admits a user its
@@ -30,6 +34,101 @@ func TestEveryClusterMemberTakesTheConfigItIsGiven(t *testing.T) {
 			t.Fatalf("member %s answered a user its authorization does not hold with %v, want an authorization violation", cluster.Name(i), err)
 		}
 	}
+}
+
+func TestServerOptionsOrdersRoutesByURLBeforeTheServerOwnsThem(t *testing.T) {
+	t.Parallel()
+	want := []string{
+		"nats-route://a@127.0.0.3:6222",
+		"nats-route://m@127.0.0.2:6222",
+		"nats-route://z@127.0.0.1:6222",
+	}
+	for _, routes := range []string{
+		`"nats-route://z@127.0.0.1:6222", "nats-route://a@127.0.0.3:6222", "nats-route://m@127.0.0.2:6222"`,
+		`"nats-route://m@127.0.0.2:6222", "nats-route://z@127.0.0.1:6222", "nats-route://a@127.0.0.3:6222"`,
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "nats.conf")
+		if err := os.WriteFile(path, []byte("cluster { routes: [ "+routes+" ] }\n"), 0o600); err != nil {
+			t.Fatalf("write the route configuration: %v", err)
+		}
+		opts, err := serverOptions(path, nil, filepath.Join(dir, "store"), "127.0.0.1", nil)
+		if err != nil {
+			t.Fatalf("parse the route configuration: %v", err)
+		}
+		if len(opts.Routes) != len(want) {
+			t.Fatalf("parsed %d routes, want %d", len(opts.Routes), len(want))
+		}
+		for i, route := range opts.Routes {
+			if got := route.String(); got != want[i] {
+				t.Fatalf("route %d = %q, want %q before start or reload", i, got, want[i])
+			}
+		}
+	}
+}
+
+func TestAMemberReloadKeepsCommunicationWhenTheRouteOrderChanges(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	conns := make([]*natsgo.Conn, len(cluster.Servers))
+	subs := make([]*natsgo.Subscription, len(conns))
+	subjects := make([]string, len(conns))
+	for i, server := range cluster.Servers {
+		conns[i] = Connect(t, server.URL())
+		subjects[i] = fmt.Sprintf("reload.routes.%d", i)
+		sub, err := conns[i].SubscribeSync(subjects[i])
+		if err != nil {
+			t.Fatalf("subscribe on member %s: %v", cluster.Name(i), err)
+		}
+		subs[i] = sub
+		if err := conns[i].FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush member %s's subscription: %v", cluster.Name(i), err)
+		}
+	}
+	for _, subject := range subjects {
+		cluster.AwaitInterest(t, subject)
+	}
+	communicate := func(stage string) {
+		t.Helper()
+		for i, conn := range conns {
+			next := (i + 1) % len(conns)
+			want := fmt.Sprintf("%s from %s", stage, cluster.Name(i))
+			if err := conn.Publish(subjects[next], []byte(want)); err != nil {
+				t.Fatalf("%s: publish through member %s: %v", stage, cluster.Name(i), err)
+			}
+			msg, err := subs[next].NextMsgWithContext(Context(t))
+			if err != nil {
+				t.Fatalf("%s: receive on member %s: %v", stage, cluster.Name(next), err)
+			}
+			if got := string(msg.Data); got != want {
+				t.Fatalf("%s: member %s received %q, want %q", stage, cluster.Name(next), got, want)
+			}
+		}
+	}
+	communicate("before reload")
+
+	member := cluster.Servers[0]
+	config, err := os.ReadFile(member.configPath)
+	if err != nil {
+		t.Fatalf("read member n1's configuration: %v", err)
+	}
+	routes := make([]string, len(cluster.routes))
+	for i, route := range cluster.routes {
+		routes[i] = fmt.Sprintf("%q", "nats-route://"+route.listener.Addr().String())
+	}
+	reordered := strings.Join([]string{routes[2], routes[0], routes[1]}, ", ")
+	reloadConfig := strings.Replace(string(config), strings.Join(routes, ", "), reordered, 1)
+	if reloadConfig == string(config) {
+		t.Fatal("the reload configuration did not change the route order")
+	}
+	if err := member.Reload(t, reloadConfig); err != nil {
+		t.Fatalf("reload member n1 with reordered routes: %v", err)
+	}
+	communicate("after reordering routes")
+	if err := cluster.ReloadMember(t, 0, ""); err != nil {
+		t.Fatalf("reload member n1 with routes in member order: %v", err)
+	}
+	communicate("after restoring member order")
 }
 
 // largeStreamBytes is the byte limit of the stream that test creates: 64 GiB on each of three
@@ -254,50 +353,92 @@ func TestALameDuckMemberSendsItsClientsToAnotherMember(t *testing.T) {
 	cluster.AwaitReady(t)
 }
 
-// deadlineTB is a fatalRecorder whose test deadline is at, so a wait bounded by the test's deadline
-// (testDeadline) reads that one.
-type deadlineTB struct {
-	*fatalRecorder
-	at time.Time
-}
-
-func (d deadlineTB) Deadline() (time.Time, bool) { return d.at, true }
-
 // AwaitReady waits on the cluster's state, bounded by the test's own deadline (testDeadline), not
-// by a fixed time: a ready cluster passes at once under a deadline only seconds away, and a cluster
-// that cannot become ready (one member started again alone, which can win no election) fails the
-// wait before that deadline, naming the deadline and the state it waited for. That failure is the
-// control that the state is checked and the bound is the test's.
+// by a fixed time: under a deadline only seconds away, a ready cluster passes, and a cluster that
+// cannot become ready (one member started again alone, which can win no election) fails the wait,
+// naming the end it read from that deadline and the state it waited for. That failure is the
+// control that the state is checked and the bound is the test's; the passing call is the control
+// that the short deadline alone does not fail the wait.
+//
+// No verdict reads how long a call took. A ready cluster can lose its meta leader on a loaded
+// machine and need the passing call asked again, which the body explains beside the until call.
+// The failing call's bound is read from the end its failure names: that end must come no later than
+// the deadline the call was given (testDeadline names that deadline itself where a stall before the
+// wait began has already passed it), and no earlier than short/2 before it, the earliest the test's
+// deadline gives (testDeadline is halfway to the deadline when little is left).
 func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
-	const left = 6 * time.Second
+	t.Parallel()
+	const short = 6 * time.Second
 	cluster := StartCluster(t, 3)
-	await := func(at time.Time) (string, time.Duration) {
-		recorder := deadlineTB{&fatalRecorder{TB: t}, at}
-		start := time.Now()
+	await := func(at time.Time) string {
+		recorder := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: at}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			cluster.AwaitReady(recorder)
 		}()
-		<-done
-		return recorder.message, time.Since(start)
+		receive(t, boundOf(t), "the control's AwaitReady goroutine to return", done)
+		return recorder.message
 	}
-	if message, took := await(time.Now().Add(left)); message != "" {
-		t.Fatalf("a ready cluster failed the wait after %s: %s", took, message)
-	}
+	// Ask the passing call again whenever it fails, as one whose meta leader was lost can, each time
+	// once AwaitReady under the test's own deadline has seen the cluster ready again, until one passes
+	// within the test's give-up (until, bounded by boundOf). An AwaitReady that a deadline only
+	// seconds away fails by itself never passes, so the row fails at that give-up; being parallel,
+	// it fails there alone.
+	until(t, boundOf(t), "a call on a ready cluster to pass under a deadline a few seconds away", func() (string, bool) {
+		message := await(time.Now().Add(short))
+		if message != "" {
+			cluster.AwaitReady(t)
+		}
+		return message, message == ""
+	})
 	// One member started again on its own, with the other two stopped, can win no election: two of
 	// three are its quorum, so no running member ever leads the meta group.
 	for _, server := range cluster.Servers {
 		server.Stop(t)
 	}
 	cluster.Servers[0].Start(t)
-	message, took := await(time.Now().Add(left))
+	at := time.Now().Add(short)
+	message := await(at)
 	if !strings.Contains(message, "short of the test binary's deadline") || !strings.Contains(message, "meta group") {
-		t.Fatalf("control: a cluster with no meta leader answered %q after %s; want the wait to fail short of the test binary's deadline, naming the meta group's state", message, took)
+		t.Fatalf("control: a cluster with no meta leader answered %q; want the wait to fail short of the test binary's deadline, naming the meta group's state", message)
 	}
-	if took > left {
-		t.Fatalf("control: the wait failed only after %s, past the test's deadline %s away", took, left)
+	named, err := namedEnd(message)
+	if err != nil {
+		t.Fatalf("control: %v", err)
 	}
+	if named.After(at) {
+		t.Fatalf("control: the failing wait named its end %s, want one no later than the deadline it was given, %s", named.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	// Nor an end read from a fixed span shorter than the test's deadline gives: testDeadline is
+	// halfway to the deadline here (little is left), so the end is no earlier than short/2 before
+	// at. A fixed span F, read as the wait begins, is named at at-short+F, so this fires while
+	// F is shorter than short/2; a stall of s between the line that sets at and the wait's start
+	// names it s later, so a stall shrinks the spans still caught (F+s < short/2). The check can
+	// miss such a mistake under load, and fails no sound bound. A span in [short/2, short) passes,
+	// as it did before, so this bounds only the fixed-span mistake.
+	if earliest := at.Add(-short / 2); named.Before(earliest) {
+		t.Fatalf("control: the failing wait named its end %s, want one no earlier than %s, which the test's deadline gives", named.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano))
+	}
+}
+
+// namedEnd is the end a wait's failure (waitEnd.gaveUp) names: the RFC3339Nano moment
+// (waitEnd.String) between the last " at " and ", short of the test binary's deadline".
+func namedEnd(message string) (time.Time, error) {
+	before, _, found := strings.Cut(message, ", short of the test binary's deadline")
+	if !found {
+		return time.Time{}, fmt.Errorf("the failure %q names no end before its deadline", message)
+	}
+	index := strings.LastIndex(before, " at ")
+	if index < 0 {
+		return time.Time{}, fmt.Errorf("the failure %q names no end", message)
+	}
+	text := before[index+len(" at "):]
+	end, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("the failure %q names an end %q that is not an RFC3339Nano time (waitEnd.String): %w", message, text, err)
+	}
+	return end, nil
 }
 
 // The cluster is not ready while a member has made no reply wildcard, nor while another member's
@@ -307,7 +448,7 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 // wildcard, so the other members cannot have heard it.
 func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T) {
 	t.Parallel()
-	cluster := noFileStoreLimit.startCluster(t, 3, "")
+	cluster := noFileStoreLimit.startCluster(t, "", 3, "")
 	cluster.awaitMeta(t)
 	if err := cluster.replyRoutesReady(); err == nil || !strings.Contains(err.Error(), "member n1 has no reply wildcard") {
 		t.Fatalf("before any request entered a member, replyRoutesReady = %v, want member n1 to have no reply wildcard", err)
@@ -337,5 +478,91 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 	cluster.AwaitReady(t)
 	if err := cluster.replyRoutesReady(); err != nil {
 		t.Fatalf("after AwaitReady, replyRoutesReady = %v, want nil", err)
+	}
+}
+
+// A message of a three-copy stream counts as expired only once its leader holds it no more and
+// every member's own store holds the same messages through it: a kept message is not expired, and
+// neither is a sequence the stream never stored; a message whose TTL ran out between two kept
+// ones is, and then each member's store holds the two kept ones alone.
+func TestAMessageExpiresOnceEveryMembersStoreHoldsTheSameMessages(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	conn := connectCluster(t, cluster)
+	legacy, err := conn.JetStream(MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	js, err := jetstream.New(conn, RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	const stream = "EXPIRING"
+	cluster.CreateStream(t, natsgo.StreamConfig{Name: stream, Subjects: []string{"expiring.>"}, Replicas: 3, Storage: natsgo.FileStorage, AllowMsgTTL: true})
+	AwaitStreamLeader(t, legacy, stream, "")
+	cluster.AwaitStream(t, stream, "expiring.kept")
+	publish := func(subject string, opts ...natsgo.PubOpt) uint64 {
+		t.Helper()
+		ack, err := legacy.Publish(subject, []byte(subject), opts...)
+		if err != nil {
+			t.Fatalf("publish on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	kept := publish("expiring.kept")
+	expiring := publish("expiring.ttl", natsgo.MsgTTL(time.Second))
+	last := publish("expiring.kept")
+	ctx := Context(t)
+	account := natsserver.DEFAULT_GLOBAL_ACCOUNT
+
+	if err := cluster.MessageExpired(ctx, js, account, stream, kept); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the leader of %s holds sequence %d", stream, kept)) {
+		t.Errorf("MessageExpired of the kept message = %v, want its leader to hold it", err)
+	}
+	until(t, boundOf(t), "the message with a TTL to expire on every member", func() (error, bool) {
+		err := cluster.MessageExpired(ctx, js, account, stream, expiring)
+		return err, err == nil
+	})
+	for i, server := range cluster.Servers {
+		state, hosted, err := storedState(server.natsServer(), account, stream)
+		if err != nil || !hosted || state.Msgs != 2 || state.FirstSeq != kept || state.LastSeq != last {
+			t.Errorf("member %s's store = %+v (hosted %t, %v), want the kept %d and %d alone", cluster.Name(i), state, hosted, err, kept, last)
+		}
+	}
+	if err := cluster.MessageExpired(ctx, js, account, stream, last+1); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("end before sequence %d", last+1)) {
+		t.Errorf("MessageExpired of a sequence never stored = %v, want the stores to end before it", err)
+	}
+}
+
+// Members' stores of one stream hold the same messages through a sequence only when each holds
+// as many from the same first sequence to the same last one, at or above it.
+func TestStoresHoldTheSameMessagesOnlyWithTheSameCountAndSequences(t *testing.T) {
+	t.Parallel()
+	store := func(member string, msgs, first, last uint64) memberStore {
+		return memberStore{member: member, state: natsserver.StreamState{Msgs: msgs, FirstSeq: first, LastSeq: last}}
+	}
+	for _, row := range []struct {
+		name   string
+		stores []memberStore
+		seq    uint64
+		want   string
+	}{
+		{"alike", []memberStore{store("n1", 2, 1, 3), store("n2", 2, 1, 3), store("n3", 2, 1, 3)}, 2, ""},
+		{"a member that has not expired a message yet", []memberStore{store("n1", 2, 1, 3), store("n2", 3, 1, 3), store("n3", 2, 1, 3)}, 2,
+			"the members' stores differ: n1 holds 2 of 1-3; n2 holds 3 of 1-3; n3 holds 2 of 1-3"},
+		{"a member that has not stored the last message yet", []memberStore{store("n1", 2, 1, 3), store("n2", 2, 1, 3), store("n3", 1, 1, 2)}, 2,
+			"the members' stores differ: n1 holds 2 of 1-3; n2 holds 2 of 1-3; n3 holds 1 of 1-2"},
+		{"a sequence past every store's last", []memberStore{store("n1", 2, 1, 3), store("n2", 2, 1, 3)}, 4,
+			"the members' stores end before sequence 4: n1 holds 2 of 1-3; n2 holds 2 of 1-3"},
+		{"no member hosts the stream", nil, 2, "no running member hosts the stream"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := ""
+			if err := heldAlike(row.stores, row.seq); err != nil {
+				got = err.Error()
+			}
+			if got != row.want {
+				t.Errorf("heldAlike = %q, want %q", got, row.want)
+			}
+		})
 	}
 }

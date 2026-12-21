@@ -34,7 +34,7 @@ func TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit(t *testing.T) 
 	ctx := contextOf(t, sid, ctxN(1))
 	w.register(t, sid, ctxN(1), alpha)
 	fake := clocktest.New(time.Now())
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.Clock = fake
 	// The owner checks absence once each checkpoint interval of the fake clock, and a pull waits at
 	// most that interval on the wall clock, so the owner checks soon after each move of the clock.
@@ -87,17 +87,17 @@ func TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit(t *testing.T) 
 	if err := p.Err(); err != nil {
 		t.Fatalf("the owner stopped: %v", err)
 	}
-	t.Run("a refused request stays owed until capacity returns", refusedRetirementRequest)
+	t.Run("a refused request stays owed until the stream accepts again", refusedRetirementRequest)
 }
 
-// Past ENVOY_NOTIFICATIONS' soft limit the admission refuses the owner's retirement request, an
-// ordinary write, and the core owes a request once for each revision of the context's head, so only
-// the request the owner kept can reach the stream. Once capacity returns, the owner's next check
-// stores it, once, naming the revision of the head it applied.
+// A full ENVOY_NOTIFICATIONS refuses the owner's retirement request, and the core owes a request
+// once for each revision of the context's head, so only the request the owner kept can reach the
+// stream. Once the operator lifts the stream's byte limit, since it refuses every delete of the
+// filler, the owner's next check stores it, once, naming the revision of the head it applied.
 func refusedRetirementRequest(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	logs := &logtest.Buffer{}
-	w, p := startHeld(t, hardLimit, func(_ *world, cfg *scan.Config) {
+	w, p := startFull(t, func(_ *world, cfg *scan.Config) {
 		cfg.Clock = fake
 		cfg.CheckpointEvery = 100 * time.Millisecond
 		cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
@@ -107,17 +107,16 @@ func refusedRetirementRequest(t *testing.T) {
 	w.register(t, sid, ctxN(1), alpha)
 	w.awaitMarker(t, sid, ctxN(1))
 
-	w.fill(t, bus.Stream, 96<<10)
-	awaitAlert(t, bus.Stream, notificationsFill(p))
+	w.fillUp(t, bus.Stream)
 	fake.Advance(protocol.AbsenceLimit + time.Hour)
 	logtest.AwaitLogged(t, logs, "the owner's refused retirement request", "could not store a retirement request", sid)
 	subject := native.RetirementRequestSubject(0)
 	if msgs := w.messagesOn(t, bus.Stream, subject); len(msgs) != 0 {
-		t.Fatalf("%d retirement requests are stored past the soft limit, want none", len(msgs))
+		t.Fatalf("%d retirement requests are stored in the full stream, want none", len(msgs))
 	}
 
-	w.purgeFiller(t, bus.Stream)
-	testwait.Until(t, "the kept retirement request to be stored once capacity returned", func() (int, bool) {
+	fanouttest.LiftNotificationsByteLimit(t, w.ops)
+	testwait.Until(t, "the kept retirement request to be stored once the stream accepts again", func() (int, bool) {
 		fake.Advance(time.Minute)
 		n := len(w.messagesOn(t, bus.Stream, subject))
 		return n, n > 0

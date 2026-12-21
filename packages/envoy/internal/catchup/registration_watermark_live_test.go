@@ -38,14 +38,6 @@ func (row watermarkRow) copyIn(ctx, ttl string) uint64 {
 	return row.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: row.sid, ContextID: ctx, TTL: ttl})
 }
 
-// gone waits until ENVOY_MAILBOXES no longer holds seq: its TTL has expired it.
-func (row watermarkRow) gone(seq uint64) {
-	row.t.Helper()
-	testwait.Until(row.t, "the copy to expire", func() (uint64, bool) {
-		return seq, expired(testnats.Context(row.t), row.r.js, seq)
-	})
-}
-
 // mark takes a watermark for the context c as the library does from a tail check: it writes the
 // context's position with accounted_seq the answered tail and accounted_at the answered time, under
 // the answered identity, with the cursor 0.
@@ -125,7 +117,7 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 				unread = append(unread, row.copyIn(n.ctx, retentionCopyTTL))
 			}
 			for _, seq := range unread {
-				row.gone(seq)
+				row.r.gone(seq)
 			}
 			retry := admitted(row.t, "the retried registration", n.registerWith(retryOf(request)))
 			if retry.MailboxStreamID != first.MailboxStreamID || !sameCommit(retry.Commit, first.Commit) {
@@ -192,7 +184,7 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 				unread = append(unread, row.copyIn(e.ctx, retentionCopyTTL))
 			}
 			for _, seq := range unread {
-				row.gone(seq)
+				row.r.gone(seq)
 			}
 			// The session stays present through O, whose watermark is fresh and whose mailbox
 			// holds a copy it has not handled.

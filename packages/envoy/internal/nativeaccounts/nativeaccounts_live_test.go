@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // layout is a layout whose users are fresh nkeys and whose fan-out's users sit in fanout.
@@ -115,5 +118,129 @@ func TestTheFanoutUserMayWriteTheRegistrationConfirmation(t *testing.T) {
 	// nats.go keeps that refusal as the connection's last error.
 	if last := conn.LastError(); last == nil || !strings.Contains(last.Error(), "Publish to \""+topicKey+"\"") {
 		t.Fatalf("the publish on %s as fan-out's storage user: last error %v, want the server's permissions refusal", topicKey, last)
+	}
+}
+
+func TestOnlyFanoutMayReadTheLivenessMessageAtItsLeader(t *testing.T) {
+	const request = "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"
+	bucketName := "envoy_fanout_liveness"
+
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{})
+	ctx := testnats.Context(t)
+	bucket, err := ops.JetStream(fanouttest.LivenessStream).KeyValue(ctx, bucketName)
+	if err != nil {
+		t.Fatalf("open the liveness bucket: %v", err)
+	}
+	conn, proxy := rig.ConnectFanout(t, 1)
+	for _, operation := range []string{"DEL", "PURGE"} {
+		t.Run(operation, func(t *testing.T) {
+			key := "marker_" + operation
+			if _, err := bucket.Put(ctx, key, []byte("live")); err != nil {
+				t.Fatalf("store the liveness key: %v", err)
+			}
+			var err error
+			if operation == "DEL" {
+				err = bucket.Delete(ctx, key)
+			} else {
+				err = bucket.Purge(ctx, key)
+			}
+			if err != nil {
+				t.Fatalf("store the %s marker: %v", operation, err)
+			}
+			subject := fanouttest.LivenessSubject(key)
+			recorded := proxy.RecordAnswers(request, fanouttest.LastRead(subject))
+			msg, err := (&bus.Client{Conn: conn}).LastBySubject(testnats.Context(t), fanouttest.LivenessStream, subject)
+			if err != nil {
+				t.Fatalf("fan-out's leader read of the %s marker: %v", operation, err)
+			}
+			if got := natsgo.Header(msg.Header).Get("KV-Operation"); got != operation {
+				t.Fatalf("fan-out's leader read returned operation %q, want %s", got, operation)
+			}
+			if len(recorded.Answers()) != 1 {
+				t.Fatalf("the proxy recorded %d leader answers, want one", len(recorded.Answers()))
+			}
+		})
+	}
+
+	for _, row := range []struct {
+		name    string
+		user    testnats.CatchupUser
+		subject string
+	}{
+		{"wrong stream", rig.Fanout, "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"},
+		{"consumer API", rig.Fanout, "$JS.API.CONSUMER.INFO.KV_envoy_fanout_liveness.any"},
+		{"writer identity", rig.Writer, request},
+		{"role-service identity", rig.RoleService, request},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := rig.Connect(t, 1, row.user)
+			if err := conn.Publish(row.subject, []byte("{}")); err != nil {
+				t.Fatalf("send the disallowed request: %v", err)
+			}
+			if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the disallowed request: %v", err)
+			}
+			if err := conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) ||
+				!strings.Contains(err.Error(), `Publish to "`+row.subject+`"`) {
+				t.Fatalf("the request on %s answered %v, want its permissions refusal", row.subject, err)
+			}
+		})
+	}
+}
+
+// ENVOY_CONTROL sits in the Notifications account beside ENVOY_NOTIFICATIONS, not in the Store
+// account where nativeaccounts would put a stream it does not list, and fan-out's storage user
+// reaches it across its account's imports: it installs a control-fence version on
+// notifications.envoy.control.fanout.fence.0 expecting the subject empty, stores a pass copy on
+// notifications.envoy.control.fanout.pass under that version, and reads the stream's information
+// and each subject's last message at the stream's leader. Its publish of catch-up's witness,
+// notifications.envoy.control.catchup.witness, is refused.
+func TestEnvoyControlSitsWithNotificationsAndFanoutReachesItsSubjects(t *testing.T) {
+	const fence, pass, witness = "notifications.envoy.control.fanout.fence.0", "notifications.envoy.control.fanout.pass", "notifications.envoy.control.catchup.witness"
+	if got := nativeaccounts.AccountOf(topology.ControlStream); got != nativeaccounts.NotificationsAccount {
+		t.Fatalf("nativeaccounts places %s in %s, want %s beside %s", topology.ControlStream, got, nativeaccounts.NotificationsAccount, bus.Stream)
+	}
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{})
+	ctx := testnats.Context(t)
+	if _, err := (&bus.Client{Conn: ops.AccountConn(nativeaccounts.NotificationsAccount)}).StreamStatus(ctx, topology.ControlStream, ""); err != nil {
+		t.Fatalf("read %s in %s as its operator: %v", topology.ControlStream, nativeaccounts.NotificationsAccount, err)
+	}
+
+	conn, _ := rig.ConnectFanout(t, 1)
+	client := &bus.Client{Conn: conn}
+	body, err := listenerwire.EncodeFanout(listenerwire.FanoutFence{Term: 1, Holder: "replica-a", Phase: listenerwire.FanoutPhaseAcquiring})
+	if err != nil {
+		t.Fatalf("encode the control fence: %v", err)
+	}
+	fenceSeq, err := client.PublishIfLastSubjectSequence(ctx, topology.ControlStream, bus.SubjectWrite{Subject: fence, Data: body}, "", 0)
+	if err != nil {
+		t.Fatalf("install the control fence on %s as fan-out's storage user: %v", fence, err)
+	}
+	passSeq, err := client.PublishIfLastSubjectSequence(ctx, topology.ControlStream, bus.SubjectWrite{Subject: pass, Data: []byte(`{"test":"copy"}`)}, fence, fenceSeq)
+	if err != nil {
+		t.Fatalf("store a pass copy on %s under the control fence at %d as fan-out's storage user: %v", pass, fenceSeq, err)
+	}
+	status, err := client.StreamStatus(ctx, topology.ControlStream, "")
+	if err != nil || status.ID == "" || status.LastSequence != passSeq {
+		t.Fatalf("read %s's information as fan-out's storage user: %+v, %v; want an identity and the pass copy's sequence %d last", topology.ControlStream, status, err, passSeq)
+	}
+	for subject, seq := range map[string]uint64{fence: fenceSeq, pass: passSeq} {
+		if msg, err := client.LastBySubject(ctx, topology.ControlStream, subject); err != nil || msg.Sequence != seq {
+			t.Fatalf("read %s's last message at %s's leader as fan-out's storage user: %d, %v; want %d", subject, topology.ControlStream, msg.Sequence, err, seq)
+		}
+	}
+
+	if err := conn.Publish(witness, []byte("{}")); err != nil {
+		t.Fatalf("send the publish on %s: %v", witness, err)
+	}
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush after the publish on %s: %v", witness, err)
+	}
+	if err := conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), `Publish to "`+witness+`"`) {
+		t.Fatalf("the publish on %s as fan-out's storage user answered %v, want its permissions refusal", witness, err)
 	}
 }

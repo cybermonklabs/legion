@@ -1,0 +1,69 @@
+Control round-waits-for-takeovers of fanout-v-engine: an arm's round ends only once each acquisition
+it started has ended, in both arms, so a slot whose liveness key a round finds held and the next
+read would find gone waits for every takeover that round started, delete waits included, and for
+a read interval after it, before its own takeover starts.
+It must fail TestASlotFoundFreeAtTheNextReadIsTakenWhileAnEarlierTakeoverRuns in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestASlotFoundFreeAtTheNextReadIsTakenWhileAnEarlierTakeoverRuns$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -454,6 +454,9 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+ 	if !ok {
+ 		return
+ 	}
++	// Control round-waits-for-takeovers: the round ends only once each acquisition it started has
++	// ended, so its next reads wait for those takeovers.
++	var attempts sync.WaitGroup
+ 	for _, partition := range a.order() {
+ 		if ctx.Err() != nil {
+ 			break
+@@ -461,8 +464,13 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+ 		if !a.free(live, partition) {
+ 			continue
+ 		}
+-		a.acquire(ctx, partition)
++		attempts.Add(1)
++		go func() {
++			defer attempts.Done()
++			a.startPartition(ctx, partition)
++		}()
+ 	}
++	attempts.Wait()
+ }
+ 
+ // acquire runs partition's acquisition (startPartition) on a goroutine Run's cancellation waits
+--- a/packages/envoy/internal/fanout/router/arm.go
++++ b/packages/envoy/internal/fanout/router/arm.go
+@@ -131,8 +131,18 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+ 	if !ok {
+ 		return
+ 	}
++	// Control round-waits-for-takeovers: the round ends only once each acquisition it started has
++	// ended, so its next reads wait for those takeovers.
++	var attempts sync.WaitGroup
++	attempt := func(start func()) {
++		attempts.Add(1)
++		go func() {
++			defer attempts.Done()
++			start()
++		}()
++	}
+ 	if !routed && a.mayRoute() {
+-		a.acquire(ctx, store.RouterSlot, a.startRouter)
++		attempt(func() { a.startRouter(ctx) })
+ 	}
+ 	if len(a.Owned()) < int(a.cfg.Partitions) {
+ 		for _, partition := range a.order() {
+@@ -140,10 +150,11 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+ 				break
+ 			}
+ 			if a.free(live, partition) {
+-				a.acquire(ctx, partition, func(ctx context.Context) { a.startOwner(ctx, partition) })
++				attempt(func() { a.startOwner(ctx, partition) })
+ 			}
+ 		}
+ 	}
++	attempts.Wait()
+ }
+ 
+ // acquire runs start, slot's acquisition, on a goroutine Run's cancellation waits for, unless one

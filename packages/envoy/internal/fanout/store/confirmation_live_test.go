@@ -35,7 +35,6 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	conn, proxy := w.rig.ConnectFanout(t, 0)
 	owner, err := scan.Activate(testnats.Context(t), conn, scan.Config{
 		Partitions: partitions, Holder: holderA,
-		Mailboxes: unboundedAdmission, Notifications: unboundedAdmission,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
 	}, partition)
 	if err != nil {
@@ -132,7 +131,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	if !ok || checkpoint.SourceSeq != activation.Seq {
 		t.Fatalf("the owner's checkpoint is %+v, present=%t; want the registration at %d", checkpoint, ok, activation.Seq)
 	}
-	messages := w.messagesOn(t, native.MailboxStream, mailbox)
+	messages := w.mailboxItems(t, mailbox)
 	if len(messages) != 1 {
 		t.Fatalf("the mailbox holds %d records, want the registration marker alone", len(messages))
 	}
@@ -215,4 +214,64 @@ func commitUnconfirmedRegistration(t *testing.T, w *world, c *fanouttest.HeadCon
 	}
 	seq := landed("the unconfirmed registration", value)
 	return w.storedSource(t, seq), revision
+}
+
+// A settle whose read of the head key answers no message confirms that absence through the guard's
+// reads before it acts: a catch-up reader's confirmation of the registration lands first, the
+// owner's own confirmation is refused, and the rig's proxy answers "no message" to the settle's
+// first read of the head key. The guard's filtered STREAM.INFO lists the key and its get answers
+// the reader's confirmation, so the owner applies the registration once at its stored position, as
+// that head names it, and not as a head key the registration's normal end removed.
+func TestASettleThatReadsNoMessageConfirmsAbsenceThroughTheGuard(t *testing.T) {
+	r := newConfirmingOwner(t)
+	w := r.w
+	src, revision := commitUnconfirmedRegistration(t, w, r.c, backfillTopic)
+	stream, err := native.RegistrationStream(src.StreamID)
+	if err != nil {
+		t.Fatalf("build the registration's stream: %v", err)
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
+	if err != nil {
+		t.Fatalf("decode the unconfirmed registration: %v", err)
+	}
+	head.Registration.Seq, head.Registration.Stream = &src.Seq, stream
+	confirmed, err := listenerwire.EncodeCatchup(head)
+	if err != nil {
+		t.Fatalf("encode the catch-up reader's confirmation: %v", err)
+	}
+
+	held := r.proxy.Withhold(r.subject, "")
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	finished := make(chan struct{})
+	var processErr error
+	go func() {
+		processErr = r.owner.Process(ctx, src)
+		close(finished)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		held.Release()
+		testwait.Receive(t, "the owner's registration processing to end", finished)
+	})
+	testwait.Receive(t, "the owner's confirmation to reach the hold on its write path", held.Held())
+	if _, err := w.bucket(t, native.ContextRecordsBucket).Update(testnats.Context(t), r.key, confirmed, revision); err != nil {
+		t.Fatalf("the catch-up reader's confirmation on the registration's revision %d: %v", revision, err)
+	}
+	missing := r.proxy.NoMessageAnswers(t, fanouttest.MessageGet(store.ContextRecordsStream), fanouttest.LastRead(r.subject), 1)
+	index := r.proxy.RecordAnswers(fanouttest.StreamInfo(store.ContextRecordsStream), filterOf(r.subject))
+	held.Release()
+	testwait.Receive(t, "the owner to apply the registration after its refused confirmation", finished)
+	if processErr != nil {
+		t.Fatalf("the owner's settle after a read that answered no message: %v", processErr)
+	}
+	fanouttest.RequireReplaced(t, "the settle's first read of the head key", missing)
+	if n := len(index.Answers()); n == 0 {
+		t.Fatal("the settle sent no read of the head key in its stream's index after its read answered no message")
+	}
+	if st, ok := r.state(); !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Cut != src.Seq {
+		t.Fatalf("the context is %+v, present=%t; want it registered at the stored position %d", st, ok, src.Seq)
+	}
+	if got := r.markers(t); len(got) != 1 || got[0] != native.FormatSequence(src.Seq) {
+		t.Fatalf("the mailbox holds registration markers at %v; want one, at the stored position %d", got, src.Seq)
+	}
 }

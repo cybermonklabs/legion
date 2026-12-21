@@ -1,0 +1,19 @@
+Control decision-skips-withheld: an owner hands the decision hook no source its core copies to no
+context and withholds from one.
+It must fail TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides and
+TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1352,6 +1352,9 @@
+ 	if p.cfg.OnDecided == nil {
+ 		return
+ 	}
++	if len(result.Withheld) > 0 && !slices.ContainsFunc(result.Writes, func(w protocol.Write) bool { return w.Kind == protocol.WriteCopy }) {
++		return
++	}
+ 	d := Decision{Arm: ArmScan, Partition: p.partition, Seq: src.Seq, Subject: src.Subject, Family: result.Class, Withheld: result.Withheld}
+ 	if p.routed {
+ 		d.Arm = ArmRouter

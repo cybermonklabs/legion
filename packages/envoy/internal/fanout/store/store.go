@@ -19,13 +19,18 @@
 //
 // # Fences
 //
-// Each fence is one subject whose last sequence every write it guards expects. A fence's versions
-// are written in one order: before an owner stores a new version, it deletes every version older
-// than the fence's current one, a former owner's leftover among them; then it stores; then it
-// deletes the version it replaced. So a fence holds at most two versions while a write is under
-// way, and one between writes. The owner deletes only by sequence ($JS.API.STREAM.MSG.DELETE), and
-// only once a read at the stream's leader shows that sequence holding the fence's own subject and a
-// fence version below the one it keeps or stores; it never purges, since NATS grants the delete
+// Each fence is one subject whose last sequence every write it guards expects, so a write under
+// any version but the newest is refused. An owner deletes no copy-fence version: each leaves
+// ENVOY_NOTIFICATIONS at the stream's age. ENVOY_MAILBOXES keeps every message without a TTL for
+// ever, so the mailbox fence's versions are written in one order: before an owner stores a new
+// version, it deletes every version older than the fence's current one, a former owner's leftover
+// among them; then it stores; then it deletes the version it replaced, a refresh at once and a
+// takeover's owner once the partition's first copy of its term is stored (Owner.CleanUpFence), so
+// that delete's wait never delays the copy, and in any case before its next fence store. So a
+// mailbox fence holds at most two versions at any read, and one from the end of that delete to the
+// owner's next fence store. The owner deletes only by sequence ($JS.API.STREAM.MSG.DELETE), and
+// only once a read at the stream's leader shows that sequence holding the fence's own subject and
+// a fence version below the one it keeps or stores; it never purges, since NATS grants the delete
 // for a whole stream, and the stream holds every other writer's messages beside the fence.
 //
 // # State batches and the acknowledgement bound
@@ -49,15 +54,18 @@
 // first and purges, by a marker that leaves after a second, once its checkpoint settles the source
 // that owed the write, so no count of such nonces stalls a partition.
 //
-// # Soft-limit admission
+// # Full streams
 //
-// Every write into ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS is admitted first through the owner's
-// writer of that stream (internal/softlimit; Config.Mailboxes and Config.Notifications), by its
-// stored size. Each fence creation and replacement is a settling write from the stream's reserve,
-// so at a soft limit an owner still refreshes its fences and a contender still installs both. Each
-// copy, marker and store again under a nonce is an ordinary write, which stops at the soft limit,
-// but a sender notice's copy, which settles. A refused ordinary write is not published, and its
-// store answers the *softlimit.Refusal, so the arm keeps the source unsettled under its copy id.
+// Each stream and bucket an owner writes has a byte limit of its own and discards new writes past
+// it: a full stream answers a write with an error and stores nothing. A copy or marker a full
+// stream refuses answers the refusal from its store, so the arm keeps the source unsettled under
+// its copy id and stores it again, in source order, once the stream accepts: nothing is dropped,
+// and the checkpoint stays below the first unsettled source. A fence store a full stream refuses
+// waits rather than stops: it is made again each retry interval until it lands. A refresh waits so
+// with the owner writing under the versions it holds meanwhile, so a refused copy-fence refresh
+// keeps the copies going, and alerts once it has waited a day; a copy fence whose version leaves
+// ENVOY_NOTIFICATIONS by age while it waits stops the owner. A contender whose install waits so
+// activates only once both fences hold its versions.
 //
 // # Recovery
 //
@@ -65,8 +73,9 @@
 // identity and writes its recovery record into the stream's configuration before writers resume
 // (RecoveryRecords, StreamRecords): the previous and new identities, the recovery id and
 // restored_through, the restored stream's last sequence, at and below which every message keeps its
-// sequence. The copy writer reads the chains of these records before ENVOY_MAILBOXES' identity, at
-// its owner's activation and after each writer hold. A position publication id names the identity
+// sequence. The copy writer reads the chains of these records beside ENVOY_MAILBOXES' identity, at
+// its owner's activation and after each writer hold, and takes the identity only where that
+// stream's chain names it too. A position publication id names the identity
 // of the stream that first stored its source, through ENVOY_NOTIFICATIONS' chain, so a rebuilt copy
 // has the copy id it had before; a record read after a writer hold that the activation did not read
 // stops the owner. At its activation an owner recovers (CopyWriter.Recover): it rebuilds from at or
@@ -92,17 +101,50 @@
 // its authority parts, which carry no approve-only flag, since the context id hashes none, so a
 // context's scope is never approve-only. The state the owner keeps of a context in envoy_fanout
 // (ContextStateValue) holds its topics by digest and its authority by the count of its parts,
-// and no ctx beside the one its key context.<sid>.<ctx> names; a context whose head in force
+// and no ctx beside the one its key context.<partition>.<sid>.<ctx> names; a context whose head in force
 // carries a loss mark is kept there with the status unknown, and whether the mark was kept or
 // stale stays in the head records, where the follow state at an earlier position reads it.
 //
+// # Clock skew
+//
+// A replica's contenders, owners, writers' readings and router share one ClockSkew, which takes
+// each STREAM.INFO they read at a stream's leader as a reading of the replica's clock against that
+// leader's: the leader's time in the answer less the replica's clock at the request's midpoint.
+// Past half of contracts.ClockSkewBound in magnitude the replica logs an alert. Past the bound every
+// owner of the replica holds its writes: no copy, marker, state batch with its checkpoint, fence
+// refresh, control record or registration confirmation is sent, each answers ErrClockSkewHold, no
+// owner stops, and each source that owes one stays unsettled, until a later reading is back within
+// the bound. The owners' liveness renewals go on, so the replica keeps its partitions through it.
+//
+// # Liveness
+//
+// An owner renews its partition's liveness key each LivenessEvery on a goroutine beside its writes,
+// which reads the owner's stop without the owner's lock, so no write that waits for its answer holds
+// a renewal back past the key's age. Each renewal is a compare-and-set on the revision the owner's
+// last renewal stored, so one that arrives late, held in the client while its connection was down
+// or slow on its way, is refused once another replica wrote the key, and the owner it was refused
+// for stops.
+//
 // # Stops
 //
-// A state batch the stream does not commit, a fence write the owner cannot make, a retirement
-// request refused by its copy fence, a refused activation and a restore read after a writer hold
-// each stop the owner: it makes no further write, acknowledges nothing, ends the context its pulls
-// run under, and answers a StopError from then on. A replica that is to own the partition again
-// acquires it at a new term.
+// A state batch the stream does not commit, a fence write the owner cannot make for a cause other
+// than room, a retirement request refused by its copy fence, an authority record, index, pass record
+// or validation record with no answer within its wait, a liveness renewal refused while its key
+// holds another owner's renewal or none, a refused activation and a restore read after a writer
+// hold each stop the owner: it makes no further write, acknowledges nothing, renews nothing, ends
+// the context its pulls run under, and answers a StopError from then on. A replica that is to own
+// the partition again acquires it at a new term. A state batch or a control record the stream
+// answers as a wrong last sequence stops the owner only once a read of its condition, the owner key
+// or the copy fence, at its stream's leader finds another writer's record there
+// (ErrWriteUnavailable).
+//
+// # The expect-empty guard
+//
+// Each write that expects its subject to hold nothing, the owner key's create, a nonce key's
+// create and each fence's first install, goes through bus.CreateIfAbsent, and each leader read
+// whose "no message" answer starts such a write, the term marker's and the validation record's tip
+// reads, goes on to the guard's reads (readLast): a record the stream's leader lists and cannot
+// read writes nothing, answers ErrKeyUnavailable, and is counted on Config.Unreadable.
 package store
 
 import (
@@ -110,6 +152,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The times fan-out keeps: CheckpointEvery, LivenessEvery and FenceRefreshEvery are the defaults of
@@ -136,15 +180,15 @@ const (
 )
 
 // MaxLostDeleteAnswers is how many fence deletes of one takeover attempt, or of one refresh, may
-// each cost it a DeleteTimeout beyond the deletes of the versions its installs replace: deletes
-// sent before a store, of a crashed owner's leftover, and deletes sent again because no answer
-// came, together. After an 11 s detection, the 15 s bound less 1.05 s for the takeover's 21 other
-// round trips of 0.05 s, the reads at the streams' leaders around its deletes among them, holds
-// four whole DeleteTimeouts: one for each install's delete of the version it replaced, whose answer
-// can come just under the timeout, and two more, so a takeover that meets a leftover and a lost
-// answer, or two lost answers, still resumes within it. Past it NATS is not answering
-// (ErrUnavailable): a delete before a store that gets no answer twice is past it, and the install
-// stores nothing beside the version it could not delete.
+// each cost it a DeleteTimeout: deletes sent before a store, of a crashed owner's leftover, and
+// deletes sent again because no answer came, together. The delete of the version a takeover's
+// store replaced comes after the partition's first copy, and costs the takeover nothing. After an
+// 11 s detection, the 15 s bound less 1.6 to 2.3 s for the takeover's other round trips, as
+// measured at the benchmark rig's 45 ms round trip (its reads at the streams' leaders, its
+// owner-key and fence writes, and its copy writer's and readers' openings), holds two whole
+// DeleteTimeouts, so a takeover that meets a leftover and a lost answer still resumes within it.
+// Past it NATS is not answering (ErrUnavailable): a delete before a store that gets no answer
+// twice is past it, and the install stores nothing beside the version it could not delete.
 const MaxLostDeleteAnswers = 2
 
 // Why an owner stops, each a StopError's Cause.
@@ -153,8 +197,9 @@ var (
 	// no longer at the owner's revision, or the batch failed on its way.
 	ErrStateWriteRefused = errors.New("store: a state batch was not committed")
 	// ErrFenceWriteFailed is the stop at a fence write the owner could not make: a version it could
-	// not store, an older one it could not delete before storing, or the owner revision it could not
-	// confirm before the write or record after it.
+	// not store for a cause other than room, an older one it could not delete before storing, the
+	// owner revision it could not confirm before the write or record after it, or a copy fence whose
+	// version left ENVOY_NOTIFICATIONS by age while its refresh waited for room.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
 	// ErrUnavailable is NATS not answering a takeover's or a refresh's fence deletes: more than
 	// MaxLostDeleteAnswers of them came before a store or went unanswered. The fence write it ends
@@ -170,17 +215,32 @@ var (
 	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
 	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
 	// owner's activation, where either fence no longer holds the owner's own version, or the owner
-	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace): the replica that
-	// acquires the partition next recovers from the restore at its activation.
+	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace); and at a delete of a
+	// mailbox-fence version that finds ENVOY_MAILBOXES under another identity than its owner's or
+	// contender's (install), which sends no delete: the replica that acquires the partition next
+	// recovers from the restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
 	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if
-	// it were absent.
+	// it were absent. Its alert is only a candidate for INFRA-7052's stream-damage entry, which
+	// confirms it under a writer hold before any restore: fan-out starts no restore of its own, and
+	// a replica whose owner stopped so contends for that partition again only once a read of the
+	// record each DamageRelease finds the damage ended (DamageCleared).
 	ErrDamaged = errors.New("store: a stored record cannot be loaded")
 	// ErrLeftByAge is the stop at a jump of the partition's durable past sources the partition never
 	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
 	// activation recovers from below the stream's first sequence, behind a retention marker.
 	ErrLeftByAge = errors.New("store: undecided sources left the stream by age")
+	// ErrUnanswered is the stop at an authority record, the authority index, a pass record or a
+	// validation record of partition 0's owner whose publish had no answer within its wait:
+	// partition 0 copies no source past a pass that stored nothing, so an owner whose renewal went
+	// on while those publishes went unanswered would hold a partition it copies nothing for. The
+	// replica that takes the partition over writes them again.
+	ErrUnanswered = errors.New("store: an authority write had no answer within its wait")
+	// ErrLivenessLost is the stop at a liveness renewal its key refused, or that had no answer, where
+	// a read of the key at its stream's leader finds another owner's renewal there, or none, the key
+	// having aged out: another replica may be taking the partition over.
+	ErrLivenessLost = errors.New("store: the liveness key no longer holds the owner's renewal")
 )
 
 // ErrUndecided is wrapped by the error of a read whose answer decides nothing, so the caller reads
@@ -191,15 +251,22 @@ var (
 // absent one (jsMsgGetRequest, server/jetstream_api.go; getDirectRequest, server/stream.go).
 var ErrUndecided = errors.New("store: the read decides nothing yet")
 
-// DamagedError names a record that the stream stores and no read returns: a delivery past it
-// proves it committed, a read of it by its own sequence answers no message, and the stream's
-// deleted list, read at its leader in an answer that reaches past it, does not list it.
+// DamagedError names damage the owner stopped at, by its Kind. DamageRecord is a record that the
+// stream stores and no read returns: a delivery past it proves it committed, and two reads of it by
+// its own sequence at least DamageRecheck apart answer no message while the stream's deleted list,
+// read at its leader in an answer that reaches past it, does not list it. DamageLead is a lead of
+// ENVOY_CONTROL over ENVOY_NOTIFICATIONS the write order makes impossible, at ENVOY_CONTROL's
+// newest copy, Seq.
 type DamagedError struct {
 	Stream string
 	Seq    uint64
+	Kind   DamageKind
 }
 
 func (e *DamagedError) Error() string {
+	if e.Kind == DamageLead {
+		return fmt.Sprintf("store: %s's newest pass copy at %d leads ENVOY_NOTIFICATIONS by more than one pass, or over an empty pass subject, with no restore of ENVOY_NOTIFICATIONS since its newest pass", e.Stream, e.Seq)
+	}
 	return fmt.Sprintf("store: %s stores a record at %d that no read returns and its deleted list does not list", e.Stream, e.Seq)
 }
 
@@ -212,9 +279,20 @@ var ErrRecoverInPlace = errors.New("store: a stream was restored since the copy 
 // past the revision a write named, or a fence holds a version of a higher term.
 var ErrSuperseded = errors.New("store: a higher term holds the partition")
 
+// ErrWriteUnavailable is wrapped by the error of an owner's write conditioned on the owner key's
+// revision or on its copy fence, a checkpoint's state batch, a nonce purge or a control record,
+// that the stream answered as a wrong last sequence (JetStream 10071 or 10164) while a read of the
+// condition's subject at its stream's leader found the owner's own record there, maxAttempts
+// times, or that such a read could not decide: no server version tells that answer apart from a
+// fault, so it is no proof that another writer moved the condition. Nothing more is written, the
+// owner keeps its term and liveness, acknowledges nothing past its last committed checkpoint and
+// does not stop, and the write is made again at its next cycle.
+var ErrWriteUnavailable = errors.New("store: a conditional write was refused as a wrong last sequence while its condition held, or its condition could not be read")
+
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
 // ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,
-// ErrDamaged or ErrLeftByAge, and Err what failed; errors.Is matches either.
+// ErrDamaged, ErrLeftByAge, ErrUnanswered or ErrLivenessLost, and Err what failed; errors.Is
+// matches either.
 type StopError struct {
 	Partition uint32
 	Term      uint64
@@ -275,3 +353,11 @@ type Fence struct {
 	Stream, Subject string
 	Seq             uint64
 }
+
+// ControlFenceSubject is partition 0's control fence in ENVOY_CONTROL (topology.ControlStream),
+// which guards its pass copies on ControlPassSubject, the leading copy of each pass record it
+// stores before the pass record itself in ENVOY_NOTIFICATIONS.
+const (
+	ControlFenceSubject = topology.ControlFanoutPrefix + "fence.0"
+	ControlPassSubject  = topology.ControlFanoutPrefix + "pass"
+)

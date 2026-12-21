@@ -1,0 +1,19 @@
+Control never-delete-replaced of fanout-v-engine: a takeover's owner never deletes the mailbox-fence
+version its store replaced, so once its cleanup after the first copy has ended, just before the
+owner's next refresh, the fence holds two versions, not one.
+It must fail TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -540,7 +540,9 @@ func refusedForRoom(err error) bool {
+ func (o *Owner) CleanUpFence(ctx context.Context) error {
+ 	o.cleanupMu.Lock()
+ 	defer o.cleanupMu.Unlock()
+-	return o.deleteOwed(ctx, false)
++	// Control never-delete-replaced: the owner's cleanup ends with the version the takeover replaced
++	// still stored.
++	return nil
+ }
+ 
+ // deleteOwed deletes the mailbox-fence version owed (Owner.owed) until it is gone: each attempt

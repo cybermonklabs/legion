@@ -45,9 +45,8 @@ func helpDir(t *testing.T) string {
 	return dir
 }
 
-// servedNames is the three repositories of two owners the test's bundles serve: the issue's own
-// `acme` with a second repository beside the one the role writes to, and `Sjawhar`, whose
-// repositories the role only reads.
+// servedNames is the repositories the test's rename rule recognizes. The App is also installed
+// on zephyr, an owner with no repository in this list or the agent's claim.
 var servedNames = []string{"acme/widgets", "acme/other", "Sjawhar/legion"}
 
 // servedRepositories is whether the test's bundles serve repo, as the daemon's rename rule answers
@@ -59,37 +58,23 @@ func servedRepositories(repo ghrepo.Repository) bool {
 	})
 }
 
-// servedClaims is the repositories the daemon records for the claim (appauth.ClaimRepositories),
-// each of servedNames for every claim, as for an issue whose pull requests stand in all three: a
-// bundle holds the directory of the asked repository's owner and of each recorded repository's,
-// so the agent's bundle holds both owners' directories, as its pane's does.
-func servedClaims(context.Context, string, claim.Role) ([]ghrepo.Repository, error) {
-	repos := make([]ghrepo.Repository, 0, len(servedNames))
-	for _, name := range servedNames {
-		repos = append(repos, ghrepo.MustParse(name))
-	}
-	return repos, nil
-}
-
-// fakeTokens mints a lease per App role and owner, whatever repositories the mint is narrowed to,
-// a read-only one marked as such, as appauth.Manager does, and records what it was asked. It
-// answers that each App is installed on the two owners of servedRepositories
-// (appauth.OwnerInstallations), which a bundle reads at every build.
+// fakeTokens mints an installation-wide lease per App role and owner, with a separate read-only
+// lease, and records what it was asked. Each App is installed on acme, sjawhar and zephyr.
 type fakeTokens struct {
 	mu    sync.Mutex
 	asked []string
 }
 
-func (f *fakeTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (f *fakeTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return f.lease("ghs_" + string(role) + "_" + strings.ToLower(owner))
 }
 
-func (f *fakeTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (f *fakeTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return f.lease("ghs_" + string(role) + "_" + owner + "_read")
 }
 
 func (f *fakeTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
-	return []string{"acme", "sjawhar"}, nil
+	return []string{"acme", "sjawhar", "zephyr"}, nil
 }
 
 func (f *fakeTokens) lease(token string) (appauth.Lease, error) {
@@ -152,9 +137,8 @@ func (f *fakeRecorder) row(question string, seq int) (store.AnswerToolCall, bool
 	return row, ok
 }
 
-// fixture is one answer of an implementer on acme/widgets, in a project whose owners are acme and
-// sjawhar, its gh the stand-in and its shared public leak check a stand-in of its own, which
-// passes every call until a test writes another (fixture.leakCheck).
+// fixture is one answer of an implementer on acme/widgets, whose App is installed on acme,
+// sjawhar and zephyr. Its gh and shared public leak check are stand-ins.
 type fixture struct {
 	t      *testing.T
 	stand  string // the stand-in gh's directory
@@ -274,7 +258,7 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	f.host = Host{
 		GH: filepath.Join(f.stand, "gh"), Git: filepath.Join(root, "gitbin", "git"), Legion: filepath.Join(root, "legion"),
 		StateDir: filepath.Join(root, "state"), Calls: f.calls, Log: slog.New(slog.NewJSONHandler(f.logs, nil)), Now: time.Now,
-		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 		// The guard's own seams, as the daemon fills them: the check an installed one, as a
 		// Kubernetes daemon's is once its install lands, a stand-in of this test's, since the real
 		// one is a script no clone of this repository holds, recording in the fixture's record
@@ -431,11 +415,9 @@ func (f *fixture) wantEnv(owner string) []string {
 	}))
 }
 
-// Open writes the agent's bundle as a pane's is written: the role's App (implement for an
-// implementer, review for a reviewer) with its own installation lease, at the role's own
-// permissions, in a directory for every owner the App is installed on, the issue's owner's the
-// default, under a fresh 0700 <state_dir>/answers/<question>/gh, what an earlier run left there
-// gone; Close removes it, and the question's directory, which holds nothing else.
+// Open writes one directory per installed owner, even when the agent's claim names no repository
+// there. Each directory holds its owner's lease at the agent's role permissions; the issue's
+// owner is the default. Close removes the answer directory.
 func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 	for _, tc := range []struct {
 		agent Agent
@@ -453,7 +435,7 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 		host := Host{
 			GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: stale, LeakCheck: installedAt("/opt/legion/leak-check/public-leak-check.sh"),
 			Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-			Credential: appauth.GitHubCredential(tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+			Credential: appauth.GitHubCredential(tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 		}
 		answer, err := Open(context.Background(), host, tc.agent, question)
 		if err != nil {
@@ -465,7 +447,7 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "leftover")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: what an earlier run left in %s is still there (%v)", tc.app, dir, err)
 		}
-		for owner, want := range map[string]string{"acme": "ghs_" + tc.app + "_acme", "sjawhar": "ghs_" + tc.app + "_sjawhar"} {
+		for owner, want := range map[string]string{"acme": "ghs_" + tc.app + "_acme", "sjawhar": "ghs_" + tc.app + "_sjawhar", "zephyr": "ghs_" + tc.app + "_zephyr"} {
 			hosts, err := os.ReadFile(filepath.Join(dir, "owners", owner, ghconfig.HostsFile))
 			if err != nil {
 				t.Fatal(err)
@@ -495,7 +477,7 @@ func TestOpenRefusesAHostThatNamesNoLeakCheck(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	host := Host{
 		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: state, Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 	}
 	answer, err := Open(context.Background(), host, implementer, question)
 	const want = "the gh tool's host names no shared public leak check for its guard to run before every call"
@@ -653,7 +635,7 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 // Every refused form never starts gh: a command outside the allow list, an option opening a
 // browser, gh api's --hostname, and every write form whose text the tool cannot add the footer to;
 // arguments that are no JSON array of strings. A command whose gh directory cannot be read for
-// certain, or that names an owner the role's App is not installed on, is refused once gh's help
+// certain, or that names an owner the bundle holds no directory for, is refused once gh's help
 // is read, the command itself never run: all but a read naming only such owners, which runs with
 // the bundle's default directory as a pane's `legion gh` runs it. Each refusal names what it
 // refuses, is what the model reads, and is recorded with no exit.
@@ -857,6 +839,7 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 		owner string
 	}{
 		{[]string{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}, "sjawhar"},
+		{[]string{"pr", "view", "5", "-R", "zephyr/independent", "--json", "title"}, "zephyr"},
 		{[]string{"-R", "acme/widgets", "pr", "ls"}, "acme"},
 		{[]string{"pr", "diff", "5", "-R", "acme/widgets"}, "acme"},
 		{[]string{"pr", "checks", "5", "-R", "acme/widgets"}, "acme"},
@@ -1097,7 +1080,7 @@ func TestACallNamingARenamedRepositoryRunsWithTheDirectoryOfTheOwnerHoldingIt(t 
 	host := Host{
 		GH: filepath.Join(standInGH(t, behaviour{}), "gh"), Legion: filepath.Join(root, "legion"), StateDir: filepath.Join(root, "state"),
 		LeakCheck: installedAt(filepath.Join(root, "leak-check", "public-leak-check.sh")), Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, moved, nil, nil, appauth.RoleApps{}, servedClaims, slog.New(slog.DiscardHandler)),
+		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, moved, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 	}
 	answer, err := Open(context.Background(), host, implementer, question)
 	if err != nil {

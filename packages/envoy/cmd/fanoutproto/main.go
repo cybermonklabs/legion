@@ -4,7 +4,10 @@
 // for partitions, or the read-once router arm (internal/fanout/router), which contends for the
 // router and for partitions. It reads its settings from one table (settings) and nothing else of
 // its environment, and serves no port: the benchmark reads its costs from the NATS servers, and it
-// logs its counts.
+// logs its counts, the gauge of its clock's skew against the servers'
+// (envoy_fanout_clock_skew_seconds), the count of the expect-empty guard's unreadable subjects
+// of each stream it guards (envoy_unreadable_subject_total), which it exports at 0 from its start,
+// and, while its decision trace is on, each source each of its owners decides (decisionTrace).
 package main
 
 import (
@@ -16,8 +19,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -26,11 +33,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serviceboot"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -60,7 +68,7 @@ func main() {
 // and answers its exit code: 2 when its arguments or settings are refused, before it dials
 // anything; 1 when its NATS connection cannot be made, its arm stopped on its own, or its drain did
 // not end within the table's drain limit; and 0 after a drain that ended within it. parent's end
-// begins the drain.
+// begins the drain. While it runs, SIGUSR1 turns its decision trace on and SIGUSR2 off.
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	slog.SetDefault(logger)
@@ -85,6 +93,11 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("fan-out prototype settings refused", "error", err)
 		return 2
 	}
+	// Until this registration the runtime ignores SIGUSR1 and SIGUSR2, so it comes before the dial:
+	// a switch sent while the replica starts waits here for the loop below.
+	switches := make(chan os.Signal, 2)
+	signal.Notify(switches, syscall.SIGUSR1, syscall.SIGUSR2)
+	defer signal.Stop(switches)
 	conn, err := dial(v, logger)
 	if err != nil {
 		logger.Error("fan-out prototype connection failed", "setting", credentialsFileSetting, "error", err)
@@ -96,12 +109,15 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("fan-out prototype connection failed", "error", err)
 		return 1
 	}
-	arm, err := newArm(conn, v, js, logger)
+	registry, unreadable := unreadableCounter()
+	trace := &decisionTrace{logger: logger}
+	arm, err := newArm(conn, v, js, logger, unreadable, trace)
 	if err != nil {
 		logger.Error("fan-out prototype settings refused", "error", err)
 		return 2
 	}
-	logger.Info("fan-out prototype started", "layout", v.layout, "holder", v.holder, "partitions", v.partitions)
+	logger.Info("fan-out prototype started", "layout", v.layout, "holder", v.holder, "partitions", v.partitions, unreadableSeries(registry))
+	trace.set(v.decisionTrace)
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -122,7 +138,9 @@ wait:
 			cancel()
 			break wait
 		case <-counts.C:
-			logCounts(logger, arm)
+			logCounts(logger, arm, registry)
+		case sig := <-switches:
+			trace.set(sig == syscall.SIGUSR1)
 		}
 	}
 	// The drain: the arm's loops end, then each owner commits through its last settled source and
@@ -138,7 +156,7 @@ wait:
 		logger.Error("fan-out prototype stop failed", "setting", drainLimitSetting, "drain_limit", v.drainLimit.String(), "error", err)
 		return 1
 	}
-	logCounts(logger, arm)
+	logCounts(logger, arm, registry)
 	logger.Info("fan-out prototype stopped")
 	if failed {
 		return 1
@@ -147,8 +165,8 @@ wait:
 }
 
 // newArm is the arm of v's layout on conn, configured by armConfig.
-func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logger) (layoutArm, error) {
-	cfg := armConfig(v, js, logger)
+func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) (layoutArm, error) {
+	cfg := armConfig(v, js, logger, unreadable, trace)
 	if v.layout == layoutRouter {
 		a, err := router.New(conn, router.Config{Config: cfg})
 		if err != nil {
@@ -163,21 +181,94 @@ func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logg
 	return a, nil
 }
 
-// logCounts logs what a's owners, and a router arm's routers, counted, and what it runs.
-func logCounts(logger *slog.Logger, a layoutArm) {
+// logCounts logs what a's owners, and a router arm's routers, counted, what it runs, each
+// partition's largest readings (maxima), the replica's newest reading of its clock's skew
+// (clockSkew) and registry's unreadable subjects (unreadableSeries).
+func logCounts(logger *slog.Logger, a layoutArm, registry *metrics.Registry) {
 	switch a := a.(type) {
 	case *scan.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "stored", c.Stored, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
-			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
+			maxima(c.Maxima), clockSkew(a.ClockSkew()), unreadableSeries(registry))
 	case *router.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
 			"routes", c.Routes, "router_terms", c.RouterTerms, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
-			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
+			maxima(c.Maxima), clockSkew(a.ClockSkew()), unreadableSeries(registry))
 	}
+}
+
+// maxima are the attributes of m, inline, each a JSON object from partition to the largest
+// reading of its owners, {} where the replica ran none: max_unsettled, the most decided sources
+// not settled at once; max_above_checkpoint, the most above the committed checkpoint at once,
+// which ENVOY_FANOUT_BATCH bounds; max_commit_lag_ms, the longest an owner held a full window
+// after the window's first source settled, until a commit passed it; max_commits_per_second, the
+// most checkpoint commits within one second; max_live_nonces, the most nonce keys holding a value
+// at once; and max_nonce_markers, the most purge markers of nonce keys an owner had stored within
+// their one-second TTL, one for each key it purged, which the bucket holds until that TTL removes
+// them (store.Peaks).
+func maxima(m scan.Maxima) slog.Attr {
+	return slog.Group("",
+		byPartition("max_unsettled", m.MaxUnsettled),
+		byPartition("max_above_checkpoint", m.MaxAboveCheckpoint),
+		byPartition("max_commit_lag_ms", m.MaxCommitLagMillis),
+		byPartition("max_commits_per_second", m.MaxCommitsPerSecond),
+		byPartition("max_live_nonces", m.MaxLiveNonces),
+		byPartition("max_nonce_markers", m.MaxNonceMarkers))
+}
+
+// byPartition is the attribute key of readings by partition, {} for none.
+func byPartition(key string, readings map[uint32]int) slog.Attr {
+	if readings == nil {
+		readings = map[uint32]int{}
+	}
+	return slog.Any(key, readings)
+}
+
+// clockSkew is the gauge envoy_fanout_clock_skew_seconds: skew's newest reading, server minus
+// fan-out, in seconds, and no attribute before its first reading.
+func clockSkew(skew *store.ClockSkew) slog.Attr {
+	reading, ok := skew.Reading()
+	if !ok {
+		return slog.Attr{}
+	}
+	return slog.Float64("envoy_fanout_clock_skew_seconds", reading.Skew.Seconds())
+}
+
+// unreadableTotal is the counter of the expect-empty guard's unreadable subjects
+// (bus.RegisterUnreadableSubjects).
+const unreadableTotal = "envoy_unreadable_subject_total"
+
+// unreadableCounter is the program's registry, holding unreadableTotal alone, and that counter,
+// with the series of each stream fan-out guards exported at 0 (store.RegisterUnreadableSeries)
+// before the arm contends for anything.
+func unreadableCounter() (*metrics.Registry, *metrics.Counter) {
+	registry := metrics.New()
+	unreadable := bus.RegisterUnreadableSubjects(registry)
+	store.RegisterUnreadableSeries(unreadable)
+	return registry, unreadable
+}
+
+// unreadableSeries is registry's unreadableTotal as one attribute: a JSON object from each stream
+// it exports a series of to that series' count.
+func unreadableSeries(registry *metrics.Registry) slog.Attr {
+	counts := map[string]int64{}
+	for line := range strings.SplitSeq(string(registry.Text(unreadableTotal)), "\n") {
+		labels, value, ok := strings.Cut(strings.TrimPrefix(line, unreadableTotal+"{"), "} ")
+		_, stream, labeled := strings.Cut(labels, `stream="`)
+		stream, _, _ = strings.Cut(stream, `"`)
+		count, err := strconv.ParseInt(value, 10, 64)
+		if ok && labeled && err == nil {
+			counts[stream] = count
+		}
+	}
+	return slog.Any(unreadableTotal, counts)
 }
 
 // dial is a connection to v's NATS servers as the identity whose user nkey seed v's credentials
@@ -202,22 +293,19 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 }
 
 // armConfig is the owners' configuration of v, which the router arm's router runs with too: its
-// partition count and holder, the soft limits, τ and B_w of both streams, the context cap, the
-// agent-input cut, partition 0's authority writer reading v's projects from Cipher as the
-// projected token the token file holds, and the contracts' scope predicate with the private
-// projects bucket's visibility; every interval the store's and the arm's own constant. Each owner
-// reads envoy_context_records through the store's head-record adapter, from the first epoch of
-// the bucket's source.
-func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
-	admission := func(softLimit, writerBytes uint64) softlimit.Settings {
-		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: writerBytes}
-	}
+// partition count and holder, its Batch, the context cap, the agent-input cut, partition 0's
+// authority writer reading v's projects from Cipher, and each project's visibility from Dispatch's
+// project records, as the projected token each token file holds, and the contracts' scope predicate
+// with the private projects bucket's visibility; every interval the store's and the arm's own
+// constant. Each owner reads envoy_context_records through the store's head-record adapter, from
+// the first epoch of the bucket's source, counts the guard's unreadable subjects on unreadable, logs
+// on logger, and hands each source it decides to trace.
+func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) scan.Config {
 	return scan.Config{
 		Partitions:      v.partitions,
 		Holder:          v.holder,
-		Mailboxes:       admission(v.mailboxesSoftLimit, v.mailboxesWriterBytes),
-		Notifications:   admission(v.notificationsSoftLimit, v.notificationsWriterBytes),
 		ContextCap:      v.contextCap,
+		Batch:           v.batch,
 		ScopePermits:    native.ScopePermits,
 		Visibility:      &privateProjects{js: js},
 		AgentInputAfter: v.agentInputAfter,
@@ -225,9 +313,50 @@ func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Confi
 			Projects:      v.projects,
 			CipherURL:     v.cipherURL,
 			CipherAccount: ciphertoken.NewAccountToken(cipherTokenFileSetting, v.cipherTokenFile),
+			Visibility:    store.NewDispatchVisibility(v.dispatchURL, ciphertoken.NewAccountToken(dispatchTokenFileSetting, v.dispatchTokenFile), nil),
 		},
-		Logger: logger,
+		Logger:     logger,
+		Unreadable: unreadable,
+		OnDecided:  trace.decided,
 	}
+}
+
+// decisionTrace is whether the replica logs each source its owners decide (logDecision): its
+// setting from the start, then on at each SIGUSR1 and off at each SIGUSR2 (run). The arm's hook
+// stays set and reads it at each decision, so the arm runs the same code with the trace on or off.
+type decisionTrace struct {
+	logger *slog.Logger
+	on     atomic.Bool
+}
+
+// set turns t on or off and logs which, the line a reader of the log takes t's state from.
+func (t *decisionTrace) set(on bool) {
+	t.on.Store(on)
+	t.logger.Info("fan-out decision trace", "on", on)
+}
+
+// decided logs d while t is on.
+func (t *decisionTrace) decided(d scan.Decision) {
+	if t.on.Load() {
+		logDecision(t.logger, d)
+	}
+}
+
+// logDecision logs d, a source as an owner's core decided it, as one line: its arm, partition,
+// sequence, subject and class (family), the decision and its reason, each context the core copies
+// it to, as session/context (recipients), and each it withholds it from, as
+// session/context:reason (withheld).
+func logDecision(logger *slog.Logger, d scan.Decision) {
+	recipients := make([]string, len(d.Recipients))
+	for i, key := range d.Recipients {
+		recipients[i] = key.Session + "/" + key.Context
+	}
+	withheld := make([]string, len(d.Withheld))
+	for i, w := range d.Withheld {
+		withheld[i] = w.Session + "/" + w.Context + ":" + string(w.Reason)
+	}
+	logger.Info("fan-out decided a source", "arm", d.Arm, "partition", d.Partition, "seq", d.Seq, "subject", d.Subject,
+		"family", d.Family, "decision", d.Decision, "reason", d.Reason, "recipients", recipients, "withheld", withheld)
 }
 
 // visibilityFor is how long privateProjects keeps a project's visibility before it reads it again.
@@ -235,8 +364,10 @@ const visibilityFor = 30 * time.Second
 
 // privateProjects reads each project's visibility from the private projects bucket
 // (bus.PrivateProjectsBucket), which holds a key of each private project: a project with a key is
-// private, one with none public, and one it cannot read unknown, which the scope predicate permits
-// only to a scope that names it. It keeps each answer visibilityFor.
+// private, one with none public, and a read that fails is its error, which the core takes as
+// unknown, which the scope predicate permits only to a scope that names it. The bucket holds no
+// revision of Dispatch's project record, so each answer names none. It keeps each answer, a failure
+// among them, visibilityFor.
 type privateProjects struct {
 	js jetstream.JetStream
 
@@ -245,40 +376,41 @@ type privateProjects struct {
 	read   map[string]visibility
 }
 
-// visibility is one project's visibility and when it was read.
+// visibility is one project's visibility, or the failure of its read, and when it was read.
 type visibility struct {
 	value native.ProjectVisibility
+	err   error
 	at    time.Time
 }
 
-func (p *privateProjects) Visibility(project string) native.ProjectVisibility {
+func (p *privateProjects) Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if v, ok := p.read[project]; ok && time.Since(v.at) < visibilityFor {
-		return v.value
+		return protocol.ProjectVisibility{Visibility: v.value}, v.err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	value := native.ProjectVisibilityUnknown
+	v := visibility{at: time.Now()}
 	if p.bucket == nil {
-		if bucket, err := p.js.KeyValue(ctx, bus.PrivateProjectsBucket); err == nil {
-			p.bucket = bucket
-		}
+		p.bucket, v.err = p.js.KeyValue(ctx, bus.PrivateProjectsBucket)
 	}
 	if p.bucket != nil {
 		_, err := p.bucket.Get(ctx, project)
 		switch {
 		case err == nil:
-			value = native.ProjectVisibilityPrivate
+			v.value = native.ProjectVisibilityPrivate
 		case errors.Is(err, jetstream.ErrKeyNotFound):
-			value = native.ProjectVisibilityPublic
+			v.value = native.ProjectVisibilityPublic
+		default:
+			v.err = err
 		}
 	}
 	if p.read == nil {
 		p.read = map[string]visibility{}
 	}
-	p.read[project] = visibility{value: value, at: time.Now()}
-	return value
+	p.read[project] = v
+	return protocol.ProjectVisibility{Visibility: v.value}, v.err
 }
 
 func usage(w io.Writer) {

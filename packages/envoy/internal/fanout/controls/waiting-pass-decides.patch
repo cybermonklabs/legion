@@ -1,0 +1,22 @@
+Control waiting-pass-decides of fanout-v-engine: a pass that waited at a full ENVOY_NOTIFICATIONS takes
+the stream's newest message as its covered position when it is stored again, so it decides a source that
+landed before it.
+It must fail the waiting-pass row, TestASourceBeforeAWaitingPassIsHeldForAFreshOne:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestASourceBeforeAWaitingPassIsHeldForAFreshOne$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -199,6 +199,13 @@
+ // stored and the pass not, the pass is cut (cutLocked).
+ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.CatchupPassRecord) (uint64, error) {
+ 	for waited := false; ; waited = true {
++		if waited {
++			// Control waiting-pass-decides: a pass that waited takes the newest message as its
++			// covered position when it is stored again.
++			if newest, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, ">"); err == nil {
++				rec.CoveredSeq, rec.CoveredAt = newest.Sequence, newest.Time
++			}
++		}
+ 		seq, err := a.writeChained(ctx, native.AuthorityPassSubject, func(predecessor uint64) ([]byte, error) {
+ 			rec.PredecessorSeq = predecessor
+ 			return listenerwire.EncodeCatchup(rec)

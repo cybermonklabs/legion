@@ -1,7 +1,6 @@
 package mergewindow
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,23 +30,23 @@ func queuedAndRead(pr PullRequest) bool {
 // answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
 // base (MergeableConflicting) is then not ready, whatever its approval, so it holds nothing.
 //
-// In review mode a reviews fact that was not read then answers Unread. An approval counts only
-// with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
-// whatever tree each such merge records, a conflict's resolution or another edit included. The
-// base's review rules (PullRequest.ReviewRules) decide how many such approvals, by distinct
-// reviewers, it needs, one at least, and each set of owners of its change (PullRequest.CodeOwners)
-// needs one by a member, or, for a set that names a team, GitHub's review decision APPROVED at
-// Head; no writer's request for changes may stand (reviewApproval). The pull request is ready
-// since the last of those needs came to hold, by the standing approvals that a record dates
-// (Approval.At). Review rules no complete read of this release recorded, and a parameter of the
-// base's pull_request rules that Ready does not enforce, in either mode, answer Unread
-// (unenforcedRule).
+// In review mode a reviews fact that was not read then answers Unread. Each standing approval
+// counts, at the commit it approved and at every later head, whatever commits follow it, as GitHub
+// counts an approval it has not dismissed under rules that neither dismiss an approval on a push
+// nor require an approval of the last push. The base's review rules (PullRequest.ReviewRules)
+// decide how many such approvals, by distinct reviewers, it needs, one at least, and each set of
+// owners of its change at Head (PullRequest.CodeOwners) needs one by a member, or, for a set that
+// names a team, GitHub's review decision APPROVED at Head; no writer's request for changes may
+// stand (reviewApproval). The pull request is ready since the last of those needs came to hold, by
+// the standing approvals that a record dates (Approval.At). Review rules no complete read of this
+// release recorded, and a parameter of the base's pull_request rules that Ready does not enforce,
+// in either mode, answer Unread (unenforcedRule).
 //
 // In check mode approval is only the approval check's run by its App at Head, concluded success
 // (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews
-// and their proofs supply nothing, and an unread reviews fact holds nothing, while an unread
-// approval check answers Unread. No approval carries across a merge of the base: the
-// check's writer posts the check at the resulting head.
+// supply nothing, and an unread reviews fact holds nothing, while an unread approval check answers
+// Unread. No approval check carries across a merge of the base: the check's writer posts the
+// check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
 // older head says nothing of it, and every name of required but CheckRunName, OrderCheckRunName,
@@ -126,15 +125,13 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 // reviewApproval is review mode's approval of pr under its base's review rules: no writer's
 // request for changes standing (PullRequest.ChangesRequested), at least the approvals they require
 // (ReviewRules.Approvals), and one at least, by distinct reviewers, and for each set of owners of
-// its change (PullRequest.CodeOwners) an approval by one of its members, each with a ready Proof,
-// or, for a set that names a team, GitHub's review decision APPROVED at Head. It is ready with its
-// basis and since: the basis names Head where an approval at Head stands, else the commit of the
-// first standing approval and that it carries across merges of the base (BaseRef, "the base" where
-// it is not known), so a line says why an approval of an earlier head counts; since is when the
-// last of those needs came to hold (approvalsSince). Code owners that were not read answer Unread,
-// and so does a set of owners no approval meets where an approval by a member has a proof not
-// read, where it names a team and no read at Head answered GitHub's review decision, or where an
-// owner is an email, which no read resolves to a login.
+// its change (PullRequest.CodeOwners) an approval by one of its members, or, for a set that names
+// a team, GitHub's review decision APPROVED at Head. Each standing approval counts, whatever commit
+// it approved. It is ready with its basis and since: the basis names Head where an approval at Head
+// stands, else the commit of the first standing approval; since is when the last of those needs
+// came to hold (approvalsSince). Code owners that were not read answer Unread, and so does a set of
+// owners no approval meets where it names a team and no read at Head answered GitHub's review
+// decision, or where an owner is an email, which no read resolves to a login.
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
 		return pr.unreadAs(UnreadReviews, fmt.Sprintf("the reviews of #%d", pr.Number))
@@ -143,40 +140,26 @@ func reviewApproval(pr PullRequest) Readiness {
 	if len(pr.ChangesRequested) > 0 {
 		return Readiness{Reason: fmt.Sprintf("changes requested by %s stand at %s", strings.Join(pr.ChangesRequested, ", "), short)}
 	}
-	var approved, reason, unread string
-	var proven []Approval
+	var approved string
 	for _, a := range pr.Approvals {
-		if !a.Proof.Ready {
-			if a.Proof.Unread != "" {
-				unread = a.Proof.Unread
-			}
-			if reason == "" {
-				reason = a.Proof.Reason
-			}
-			continue
-		}
-		proven = append(proven, a)
 		if approved == "" || a.Commit == pr.Head {
 			approved = a.Commit
 		}
 	}
 	need := max(1, pr.ReviewRules.Approvals)
-	stand, since := approvalsSince(proven, need, func(string) bool { return true })
+	stand, since := approvalsSince(pr.Approvals, need, func(string) bool { return true })
 	if stand < need {
-		switch {
-		case unread != "":
-			return Readiness{Unread: unread, Fact: UnreadCarry}
-		case need > 1:
-			reason = fmt.Sprintf("%d of the %d approvals its base's rules require stand at %s", stand, need, short)
+		if need > 1 {
+			return Readiness{Reason: fmt.Sprintf("%d of the %d approvals its base's rules require stand at %s", stand, need, short)}
 		}
-		return Readiness{Reason: reason}
+		return Readiness{}
 	}
 	if slices.Contains(pr.Unread, UnreadCodeOwners) {
 		return Readiness{Unread: fmt.Sprintf("the code owners of #%d", pr.Number), Fact: UnreadCodeOwners}
 	}
 	for _, set := range pr.CodeOwners {
 		member := func(reviewer string) bool { return slices.Contains(set.Members, strings.ToLower(reviewer)) }
-		if met, at := approvalsSince(proven, 1, member); met == 1 {
+		if met, at := approvalsSince(pr.Approvals, 1, member); met == 1 {
 			if at.After(since) {
 				since = at
 			}
@@ -184,9 +167,6 @@ func reviewApproval(pr PullRequest) Readiness {
 		}
 		if set.Team && pr.ReviewDecision == ReviewDecisionApproved {
 			continue
-		}
-		if i := slices.IndexFunc(pr.Approvals, func(a Approval) bool { return a.Proof.Unread != "" && member(a.Reviewer) }); i >= 0 {
-			return Readiness{Unread: pr.Approvals[i].Proof.Unread, Fact: UnreadCarry}
 		}
 		if set.Team && pr.ReviewDecision == "" {
 			return Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
@@ -200,11 +180,7 @@ func reviewApproval(pr PullRequest) Readiness {
 		}
 		return Readiness{Reason: reason}
 	}
-	basis := "approved at " + approved[:min(7, len(approved))]
-	if approved != pr.Head {
-		basis += ", carried across merges of " + cmp.Or(pr.BaseRef, "the base")
-	}
-	return Readiness{Ready: true, Basis: basis, Since: since}
+	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
 }
 
 // approvalsSince counts the distinct reviewers of approvals, each lower-cased, that counts takes,

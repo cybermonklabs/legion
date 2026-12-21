@@ -1,0 +1,27 @@
+Control backfill-retention-ignores-skew of fanout-v-eligibility: a backfilled repository's event
+with no pass in the freshness window before it takes that window as aged out once it is older than
+the stream's age by fan-out's clock, without the clock-skew bound, so an event whose window is
+inside the bound is withheld as not retained.
+It must fail TestABackfilledSourcesWindowIsGoneOnlyPastTheAgeAndTheSkewBound, its row inside the bound:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfilledSourcesWindowIsGoneOnlyPastTheAgeAndTheSkewBound$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -5,7 +5,6 @@
+ 	"slices"
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -214,7 +213,8 @@ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubD
+ 		// window, or the window's age past the stream's by fan-out's clock and the shared skew
+ 		// bound, proves its passes gone.
+ 		from := src.StoredAt.Add(-p.freshnessWindow())
+-		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + contracts.ClockSkewBound)))
++		// Control backfill-retention-ignores-skew: a window is aged out past the stream's age alone.
++		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-RetentionAge))
+ 		if read.FirstStoredAt.After(from) || aged {
+ 			return notRetained, true, nil
+ 		}

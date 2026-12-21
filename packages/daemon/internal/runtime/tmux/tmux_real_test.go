@@ -101,13 +101,15 @@ func requireTmux(t *testing.T) string {
 }
 
 // standins is the real `legion` (whose worker-shim every pane runs) and the stand-in OMP (as
-// `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
-// (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
-// bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle. Under Bazel (TEST_SRCDIR) both are the target's runfiles, which
-// BUILD.bazel builds with the same link (cmd/legion's legion_test_nocurl, omp_standin) and names
-// in standinLegionRunfile and standinOMPRunfile; a Bazel run missing one fails, rather than build
-// undeclared source. A go test run builds both with the host go in the checkout.
+// `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl and
+// leakguardtest.NoGitHub as the origin of their reads with no credential
+// (leakguardtest.NoNetworkLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
+// read through that gh failed would otherwise read through the system's /usr/bin/curl, with a
+// token of the rig's bundle, and then ask github.com with ls-remote. Under Bazel (TEST_SRCDIR)
+// both are the target's runfiles, which BUILD.bazel builds with the same link (cmd/legion's
+// legion_test_nonetwork, omp_standin) and names in standinLegionRunfile and standinOMPRunfile; a
+// Bazel run missing one fails, rather than build undeclared source. A go test run builds both
+// with the host go in the checkout.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {
@@ -124,7 +126,7 @@ func standins(t *testing.T) (legion, omp string) {
 		for name, source := range map[string]string{"legion": "github.com/sjawhar/legion/daemon/cmd/legion", "omp": "testdata/omp-standin.go"} {
 			args := []string{"build", "-o", filepath.Join(standinDir, name)}
 			if name == "legion" {
-				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
+				args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)
 			}
 			build := exec.Command("go", append(args, source)...)
 			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
@@ -1135,8 +1137,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile))
 	if err != nil {
 		t.Errorf("the pane's hosts.yml: %v", err)
-	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticCredentialToken(spec.Role) {
-		t.Errorf("the pane's hosts.yml holds %q (%v), want %q", token, err, staticCredentialToken(spec.Role))
+	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
+		t.Errorf("the pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
 	}
 	if info, err := os.Stat(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.ConfigFile)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the pane's config.yml: %v, %v; want mode 0600", info, err)
@@ -2017,8 +2019,8 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	}
 	if hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile)); err != nil {
 		t.Errorf("the Claude Code pane's hosts.yml: %v", err)
-	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticCredentialToken(spec.Role) {
-		t.Errorf("the Claude Code pane's hosts.yml holds %q (%v), want %q", token, err, staticCredentialToken(spec.Role))
+	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
+		t.Errorf("the Claude Code pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
 	}
 	// Every pane's command holds "omp" (in `--append-system-prompt`), so Claude Code's own marker is
 	// proven by a runtime with its launcher alone.

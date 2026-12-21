@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Fan-out retries undecided source gaps without waiting for another delivery, and keeps a damaged
+  partition stopped until a later read proves the record readable, deleted or aged out. Takeovers
+  start every free partition concurrently and distinguish deleted liveness keys from unavailable
+  records. Context-head reads check the stored-key index before deciding absence and report a key
+  that remains unavailable. Sender notices use the shared decoder before live or rebuilt copies.
+  The replay harness shares generated traces between arms and runs independent traces in parallel.
+time: 2026-12-20T14:15:00Z
+custom:
+    Issue: INFRA-8633
