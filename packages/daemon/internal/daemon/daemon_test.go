@@ -1659,33 +1659,46 @@ func (d *daemon) stop() {
 	}
 }
 
-// replySpare is how long before the test binary's deadline a reply waited for under replyContext
-// stops being waited for: half of testwait's largest margin, 30 s. Eventually, Until, Context and
-// a wait bounded by Remaining give up no later than testwait's margin, 30 s, before the deadline,
-// and a poll among them asks its question once more as it does, so a question that is a request
-// must still be answered then: a request that ended with the waits would fail its test as a request
-// error from inside the wait, and the wait's own failure, which names what it waited for, would
-// never be written. Receive gives up no later than the smaller of 30 s and a quarter of -timeout
-// before the deadline, so a reply is sure to end after every testwait wait has given up only when
-// the test binary's -timeout is more than 60 s. Ending 15 s before the deadline still leaves the
-// failure and the cleanups time to run before Go's alarm.
+// replySpare is how long a reply waited for under replyContext is still waited for after the poll
+// that asked for it has given up: half of testwait's largest margin, 30 s. Eventually, Until,
+// Context and a wait bounded by Remaining give up at the end of their span, which began before any
+// request they make did, or no later than testwait's margin, 30 s, before the deadline, and a poll
+// among them asks its question once more as it does, so a question that is a request must still be
+// answered then: a request that ended with the waits would fail its test as a request error from
+// inside the wait, and the wait's own failure, which names what it waited for, would never be
+// written. Receive gives up no later than the smaller of 30 s and a quarter of -timeout before the
+// deadline, so a reply is sure to end after every testwait wait has given up only when the test
+// binary's -timeout is more than 60 s. Ending 15 s before the deadline still leaves the failure and
+// the cleanups time to run before Go's alarm.
 const replySpare = 15 * time.Second
 
 // replyContext is the context one request or read a test makes of a server it started (a daemon,
 // an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
-// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
-// is after a poll has given up, no later than testwait's margin, 30 s before the deadline, under
-// any -timeout, so the last question of a poll that gives up is still answered, and the poll fails
-// with its own line. How long a reply takes is no subject of the tests that send them; a reply
-// that never comes still fails the test by name before Go's alarm. It reads only t's deadline and
-// fails nothing itself, so a goroutine other than the test's may call it. The reply's body is read
-// under it too, so the caller cancels it once the body is read; a context a rig keeps for every
-// request it sends (daemon.ctx, idleRigListener.ctx) is cancelled by the test's cleanup instead.
-func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
-	if deadline, bounded := t.Deadline(); bounded {
-		return context.WithDeadline(context.Background(), deadline.Add(-replySpare))
+// past the end of its span from this call (testwait.DefaultSpan, or the call's testwait.Span), or
+// until replySpare before the test binary's deadline where that comes first; under -timeout 0, at
+// replySpare past the end of its span. That is after a poll that asked for the reply has given up,
+// so the last question of a poll that gives up is still answered, and the poll fails with its own
+// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
+// still fails the test by name within the span. It reads only t's deadline and fails nothing
+// itself, so a goroutine other than the test's may call it; a call that gives more than one Span,
+// or one not longer than testwait.DefaultSpan, is a mistake in the test's own code, and panics. The
+// reply's body is read under it too, so the caller cancels it once the body is read. A rig that
+// sends requests for as long as its test runs takes one for each request, not one for the rig.
+func replyContext(t *testing.T, spans ...testwait.Span) (context.Context, context.CancelFunc) {
+	span := testwait.DefaultSpan
+	switch {
+	case len(spans) > 1:
+		panic(fmt.Sprintf("replyContext: a call gives at most one testwait.Span, and this one gave %d", len(spans)))
+	case len(spans) == 1 && time.Duration(spans[0]) <= testwait.DefaultSpan:
+		panic(fmt.Sprintf("replyContext: Span %s is not longer than testwait.DefaultSpan %s", time.Duration(spans[0]), testwait.DefaultSpan))
+	case len(spans) == 1:
+		span = time.Duration(spans[0])
 	}
-	return context.WithCancel(context.Background())
+	end := time.Now().Add(span + replySpare)
+	if deadline, bounded := t.Deadline(); bounded && deadline.Add(-replySpare).Before(end) {
+		end = deadline.Add(-replySpare)
+	}
+	return context.WithDeadline(context.Background(), end)
 }
 
 // request sends one request under d.ctx, presenting the operator's bearer when requested.
