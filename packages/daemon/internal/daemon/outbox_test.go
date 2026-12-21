@@ -3608,8 +3608,11 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		starts[0].request.Entry != entry || !starts[0].request.ResendEntry {
 		t.Fatalf("the retry's starts = %+v, want one implementer start resending entry %d", starts, entry)
 	}
-	retry := starts[0].row
-	// Execute without settling to model a stop after the launch but before the row is finished.
+	// The lane leases the row it runs (claimedRow) and executes it without settling, to model a stop
+	// after the launch but before the row is finished: the lease the lane took keeps the row where it
+	// is when the tester's start is queued (record.Store.EnqueueStart takes out only a row no live
+	// lease holds), and the row runs again once that lease lapses.
+	retry := claimedRow(t, runner, starts[0].row.ID)
 	if err := runner.execute(ctx, retry); err != nil {
 		t.Fatalf("execute the retry's start: %v", err)
 	}
