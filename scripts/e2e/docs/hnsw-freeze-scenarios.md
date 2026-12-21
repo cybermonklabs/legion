@@ -20,7 +20,7 @@ Start that scratch server with `autovacuum_freeze_max_age=50010000` and `autovac
 The resulting production threshold is 10000, so the proof exercises the real subtraction of 50000000 without consuming 150 million transaction IDs or changing a production flag.
 No threshold override is set in cases a–e and g.
 Case f sets an absolute threshold above every table's age.
-Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1055 also supports the named Go tests.
+Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1255, CI's ceiling, also supports the named Go tests.
 Use disk-backed PostgreSQL storage; the two slowed-autovacuum cases each build about 4000 heap pages and their HNSW index.
 
 The driver runs `Migrate` followed by `BuildSearchIndexes` on each empty scenario database before the harness creates controlled fixtures, locks or snapshots.
