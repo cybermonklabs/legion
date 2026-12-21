@@ -229,9 +229,11 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // It remembers what each token it minted reaches and holds and when it expires, since the
 // installation's routes decide on that scope, the token each ETag was given to, each call it
 // answered (Calls), and how many objects its GraphQL route made. The stand serves several callers
-// at once, so it holds those records and the current token-route answer under the same lock.
+// at once, so it holds those records and the current token-route answer under the same lock. Its
+// issue comments are its GitHubComments, which hold their own.
 type GitHubStand struct {
 	options GitHubOptions
+	GitHubComments
 
 	mu     sync.Mutex
 	answer GitHubAnswer
@@ -242,16 +244,6 @@ type GitHubStand struct {
 	// created counts the pull requests, issues and merge queue entries the GraphQL route made,
 	// which numbers each one.
 	created int
-	// comments is each issue's comments, by commentsKey, nextComment the id of the last one made,
-	// dropWrites how many of the next comment writes have their answer cut (DropNextWrite),
-	// holdNext whether the next comment write waits for release before it is made (HoldNextWrite),
-	// and holding how many writes wait now (HeldWrites).
-	comments    map[string][]GitHubComment
-	nextComment int64
-	dropWrites  int
-	holdNext    bool
-	release     chan struct{}
-	holding     int
 	// eventSubscriptions is every Event Streams subscription the stand made, oldest first, and
 	// nextEventSubscription the number of the last one (github_events.go).
 	eventSubscriptions    []GitHubEventSubscription

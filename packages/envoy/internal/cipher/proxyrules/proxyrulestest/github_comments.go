@@ -2,11 +2,8 @@
 // The GitHub stand-in's issue comments: POST /repos/{o}/{r}/issues/{n}/comments makes one and GET
 // of the same path lists them, paged as GitHub pages a list, and GraphQL's addComment makes one on
 // the pull request or issue its subjectId names. A pull request's conversation comments are its
-// issue's, as on GitHub. DropNextWrite makes the next comment and then cuts its answer before a
-// byte of it is sent, which is the lost answer a write's key must survive: the comment exists and
-// its caller never learns so. HoldNextWrite has the next comment wait before it is made until
-// ReleaseHold, and HeldWrites says how many wait, so a check sends an identical write while the first
-// is in flight and releases it when it chooses, rather than racing a clock.
+// issue's, as on GitHub. The stand holds them in its GitHubComments (github_comment_store.go),
+// whose DropNextWrite and HoldNextWrite cut or hold the next comment made either way.
 package proxyrulestest
 
 import (
@@ -20,67 +17,10 @@ import (
 	"time"
 )
 
-// GitHubComment is one comment the stand made, as GitHub answers it, with the installation whose
-// token made it.
-type GitHubComment struct {
-	ID           int64     `json:"id"`
-	NodeID       string    `json:"node_id"`
-	Body         string    `json:"body"`
-	URL          string    `json:"url"`
-	HTMLURL      string    `json:"html_url"`
-	CreatedAt    time.Time `json:"created_at"`
-	Installation int64     `json:"-"`
-}
-
-// githubCommentsPerPage is the page GitHub lists comments in when a request names no per_page.
-const githubCommentsPerPage = 30
-
-// DropNextWrite has the next comment the stand makes, by REST or by GraphQL, made and its answer
-// cut before a byte of it is sent: the connection under it is closed (HTTP/1.1) or its stream reset
-// (HTTP/2), as a GitHub that made the comment and then lost the answer does. The call is recorded
-// with Dropped set. Every write after it is answered.
-func (g *GitHubStand) DropNextWrite() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.dropWrites++
-}
-
-// HoldNextWrite has the next comment the stand makes, by REST or by GraphQL, wait before it is made
-// and answered until ReleaseHold: a GitHub slow to make it, so the write is in flight while another
-// arrives. Every write after it is made at once.
-func (g *GitHubStand) HoldNextWrite() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.holdNext = true
-	if g.release == nil {
-		g.release = make(chan struct{})
-	}
-}
-
-// HeldWrites is how many comment writes wait for ReleaseHold now.
-func (g *GitHubStand) HeldWrites() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.holding
-}
-
-// ReleaseHold lets every held write be made and answered, and takes back a hold no write has met.
-func (g *GitHubStand) ReleaseHold() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.holdNext = false
-	if g.release != nil {
-		close(g.release)
-		g.release = nil
-	}
-}
-
 // Comments is every comment the stand made on issue or pull request number of owner/repository,
 // in the order made, as a copy of its own.
 func (g *GitHubStand) Comments(owner, repository string, number int64) []GitHubComment {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return append([]GitHubComment(nil), g.comments[commentsKey(owner, repository, number)]...)
+	return g.Of(commentsKey(owner, repository, number))
 }
 
 // commentsKey is the key of one issue's comments: the repository folded as GitHub reads its names,
@@ -109,10 +49,10 @@ func issueCommentsRoute(seen Request) (githubRoute, bool) {
 }
 
 // answerIssueComments makes a comment from a POST's JSON body {"body": …} and answers it 201, or
-// lists the issue's comments oldest first, a page of per_page (30 when the request names none, at
-// most 100) at page (1 when it names none), with GitHub's Link header naming the next, previous and
-// last pages. A token that does not reach the repository, or holds issues below the level, is
-// refused as every route of the stand refuses it (refused).
+// lists the issue's comments made since the request's since, oldest first, a page of per_page at
+// page with GitHub's Link header (GitHubComments.Page). A token that does not reach the
+// repository, or holds issues below the level, is refused as every route of the stand refuses it
+// (refused).
 func (g *GitHubStand) answerIssueComments(w http.ResponseWriter, seen Request, route githubRoute, call *GitHubCall) {
 	if g.refused(w, githubCredential(seen), route) {
 		return
@@ -133,74 +73,28 @@ func (g *GitHubStand) answerIssueComments(w http.ResponseWriter, seen Request, r
 		return
 	}
 	query, _ := url.ParseQuery(seen.Query)
-	perPage := githubCommentsPerPage
-	if n, err := strconv.Atoi(query.Get("per_page")); err == nil && n > 0 {
-		perPage = min(n, 100)
+	page, link := g.Page(commentsKey(route.owner, route.repository, number), seen.Path, query)
+	if link != "" {
+		w.Header().Set("Link", link)
 	}
-	page := 1
-	if n, err := strconv.Atoi(query.Get("page")); err == nil && n > 0 {
-		page = n
-	}
-	all := g.Comments(route.owner, route.repository, number)
-	last := max(1, (len(all)+perPage-1)/perPage)
-	start, end := min((page-1)*perPage, len(all)), min(page*perPage, len(all))
-	link := func(n int, rel string) string {
-		return fmt.Sprintf(`<https://api.github.com%s?per_page=%d&page=%d>; rel="%s"`, seen.Path, perPage, n, rel)
-	}
-	var links []string
-	if page < last {
-		links = append(links, link(page+1, "next"), link(last, "last"))
-	}
-	if page > 1 {
-		links = append(links, link(1, "first"), link(page-1, "prev"))
-	}
-	if len(links) > 0 {
-		w.Header().Set("Link", strings.Join(links, ", "))
-	}
-	_ = json.NewEncoder(w).Encode(all[start:end])
+	_ = json.NewEncoder(w).Encode(page)
 }
 
 // makeComment makes one comment on owner/repository's issue number under call's installation and
-// answers it, first waiting for ReleaseHold where HoldNextWrite asked it to; where DropNextWrite
-// asked for it, it records the call as dropped and cuts the answer (panic with
-// http.ErrAbortHandler, which net/http answers by closing the connection or resetting the stream),
-// after the comment is made.
+// answers it (GitHubComments.Make); where DropNextWrite asked for it, it records the call as
+// dropped and cuts the answer, after the comment is made.
 func (g *GitHubStand) makeComment(owner, repository string, number int64, body string, call *GitHubCall) GitHubComment {
-	g.mu.Lock()
-	var release chan struct{}
-	if g.holdNext {
-		g.holdNext, release = false, g.release
-		g.holding++
-	}
-	g.mu.Unlock()
-	if release != nil {
-		<-release
-		g.mu.Lock()
-		g.holding--
-		g.mu.Unlock()
-	}
-	g.mu.Lock()
-	if g.comments == nil {
-		g.comments = map[string][]GitHubComment{}
-	}
-	g.nextComment++
-	id := g.nextComment
 	repositoryID := g.options.RepositoryIDs[strings.ToLower(owner+"/"+repository)]
-	comment := GitHubComment{
-		ID: id, NodeID: GitHubNodeID("IC", repositoryID, id), Body: body,
-		URL:          fmt.Sprintf("https://api.github.com/repos/%s/%s/issues/comments/%d", owner, repository, id),
-		HTMLURL:      fmt.Sprintf("https://github.com/%s/%s/issues/%d#issuecomment-%d", owner, repository, number, id),
-		CreatedAt:    g.options.Now().UTC().Truncate(time.Second),
-		Installation: call.Installation,
-	}
-	key := commentsKey(owner, repository, number)
-	g.comments[key] = append(g.comments[key], comment)
-	drop := g.dropWrites > 0
-	if drop {
-		g.dropWrites--
-	}
-	g.mu.Unlock()
-	if drop {
+	comment, cut := g.Make(commentsKey(owner, repository, number), func(id int64) GitHubComment {
+		return GitHubComment{
+			ID: id, NodeID: GitHubNodeID("IC", repositoryID, id), Body: body,
+			URL:          fmt.Sprintf("https://api.github.com/repos/%s/%s/issues/comments/%d", owner, repository, id),
+			HTMLURL:      fmt.Sprintf("https://github.com/%s/%s/issues/%d#issuecomment-%d", owner, repository, number, id),
+			CreatedAt:    g.options.Now().UTC().Truncate(time.Second),
+			Installation: call.Installation,
+		}
+	})
+	if cut {
 		call.Dropped = true
 		panic(http.ErrAbortHandler)
 	}

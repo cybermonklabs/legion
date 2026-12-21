@@ -6,6 +6,7 @@ go_library(
         "airlocktest.go",
         "castand.go",
         "github.go",
+        "github_comment_store.go",
         "github_comments.go",
         "github_events.go",
         "github_nodes.go",
