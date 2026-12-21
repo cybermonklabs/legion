@@ -1,0 +1,32 @@
+on: pull_request
+jobs:
+  suite:
+    strategy:
+      matrix:
+        copy: [1, 2]
+        config:
+          - held: ${{ contains(github.event.pull_request.labels.*.name, 'held') }}
+        leg: |-
+          ${{ fromJSON(
+            contains(github.event.pull_request.labels.*.name, 'held')
+            && '[1]' || '[2]'
+          ) }}
+        marker: ${{ fromJSON('["${{"]') }}
+        multi:
+          - held: |-
+              ${{ contains(
+                github.event.pull_request.labels.*.name, 'held') }}
+        include:
+          - extra: ${{ github.event.label.name }}
+            wide: |-
+              ${{ github.event.label.name
+              }}
+    uses: ./.github/workflows/called.yaml
+    with:
+      held: ${{ matrix.config.held }}
+      extra: ${{ matrix.extra }}
+      copy: ${{ matrix.copy }}
+      leg: ${{ matrix.leg }}
+      marker: ${{ matrix.marker }}
+      multi: ${{ matrix.multi.held }}
+      wide: ${{ matrix.wide }}

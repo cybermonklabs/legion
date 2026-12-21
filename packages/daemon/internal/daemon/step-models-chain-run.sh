@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # The runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test, which
-# bazel/tools/with-tools.sh runs under bazel/sh/deadline.sh: with-tools.sh resolves the target's
-# declared claude tool and sets LEGION_TEST_CLAUDE first, then this runs the target's inner test,
-# the package's go_test compiled with the e2e tag (go_tagged_inner, bazel/go/defs.bzl), over the
-# step-models chain.
+# bazel/tools/with-tools.sh runs under the target's deadline. with-tools.sh sets up the declared
+# tools and source tree with the pinned Bun install. This runner gives the e2e Go test that
+# checkout, the prebuilt legion runfile and an isolated home before running the chain.
 #
 # TestStepModelsLive writes its evidence to the directory LEGION_E2E_STEP_MODELS_EVIDENCE names,
 # and writes passed.txt there as its last act, only where it neither failed nor skipped
@@ -11,9 +10,8 @@
 # no test, so this runner
 # - makes the directory step-models-evidence in $TEST_UNDECLARED_OUTPUTS_DIR, which the leg keeps
 #   with the target's other outputs, and exports it as LEGION_E2E_STEP_MODELS_EVIDENCE, with
-#   LEGION_E2E_DAEMON_LOG naming daemon.log in it: the two variables CI's step-models-chain job
-#   set, with the same meaning, before the build graph chose CI's work. Bazel empties the outputs
-#   before each run, so the directory is new; where it is already there, it could hold an earlier
+#   LEGION_E2E_DAEMON_LOG naming daemon.log in it. Bazel empties the outputs before each run, so
+#   the directory is new; where it is already there, it could hold an earlier
 #   run's passed.txt, so the runner fails and runs nothing;
 # - runs the inner with its arguments, and where the inner fails exits with its status and checks
 #   nothing;
@@ -47,6 +45,19 @@ if ! mkdir "$evidence"; then
 fi
 export LEGION_E2E_STEP_MODELS_EVIDENCE=$evidence
 export LEGION_E2E_DAEMON_LOG=$evidence/daemon.log
+
+legion=${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/${LEGION_TEST_BUILD_LEGION:?the target names the legion runfile}
+if [ ! -f "$legion" ] || [ ! -x "$legion" ]; then
+  echo "step-models-chain-run.sh: no executable legion runfile at $legion" >&2
+  exit 2
+fi
+export LEGION_E2E_LEGION_BINARY=$legion
+export LEGION_E2E_CHECKOUT_ROOT=${LEGION_TEST_CHECKOUT:?the source_tree tool sets LEGION_TEST_CHECKOUT}
+# testbin.OMPHome extracts natives from the declared omp into this cache, then links them into
+# each proof's own pane HOME.
+export HOME=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}/home
+export XDG_CACHE_HOME=$HOME/.cache
+mkdir -p "$HOME"
 
 status=0
 "$inner" "$@" || status=$?
