@@ -185,10 +185,12 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 
 // schemaBeforeTaskMetadata restores the store's schema to 15 before either server starts.
 // It removes the tuples and added nodes of the task metadata, issue, check branches, size
-// creatability, schema 19 and pull-request migrations, restores plan_task's attribute positions,
-// and replays versionFifteenTypeMigration and askWaitsOnPersonMigration.
-// It leaves the migration ledger at this build's version so neither server reapplies a recorded
-// migration at boot.
+// creatability, schema 19 and pull-request migrations. An element these migrations add has a
+// since above 15, which a manifest of version 15 refuses. It restores plan_task's attribute
+// positions and replays versionFifteenTypeMigration and askWaitsOnPersonMigration, which write
+// back the version 15 attributes of the nodes those migrations moved. That models processes that
+// have not installed a committed type migration yet. It leaves the migration ledger at this
+// build's version so neither server reapplies a recorded migration at boot.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

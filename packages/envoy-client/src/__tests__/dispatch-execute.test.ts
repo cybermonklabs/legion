@@ -7691,15 +7691,19 @@ describe("executeDispatchTool", () => {
             token: "sha256:k",
             references: { comments: 0, asks: 0 },
             attributes: [
-              { name: "serves", value: requirement },
-              { name: "surface", value: "browser" },
-              { name: "run", value: "bun test web/src/features/issue" },
-              { name: "when", value: "before_merge" },
-              { name: "negative_control", value: "Draw the asks unsorted and watch this fail." },
-              { name: "ci_check", value: "##[group]legion" },
-              { name: "program", value: "\u001b[2Jcleared" },
-              { name: "ci_repo", value: '"x"' },
-              { name: "branches", value: "main\vrelease" },
+              { name: "serves", kind: "block[]", value: requirement },
+              { name: "surface", kind: "enum", value: "browser" },
+              { name: "run", kind: "string", value: "bun test web/src/features/issue" },
+              { name: "when", kind: "enum", value: "before_merge" },
+              {
+                name: "negative_control",
+                kind: "string",
+                value: "Draw the asks unsorted and watch this fail.",
+              },
+              { name: "ci_check", kind: "string", value: "##[group]legion" },
+              { name: "program", kind: "string", value: "\u001b[2Jcleared" },
+              { name: "ci_repo", kind: "string", value: '"x"' },
+              { name: "branches", kind: "string", value: "main\vrelease" },
             ],
           },
         ]
@@ -7726,6 +7730,57 @@ describe("executeDispatchTool", () => {
           "- none",
           "Links:",
           `- serves block ${requirement} (2026-10-23T00:00:00Z)`,
+        ].join("\n")
+      );
+    });
+
+    test("a plan task block prints each string list on one line", async () => {
+      const taskRef = "dispatch://CORE-1/spec#b-t1";
+      const node = {
+        ...blockNode,
+        id: "CORE-1/spec#t1",
+        block_id: "t1",
+        ref: taskRef,
+        changed_version: 2,
+        changed_at: "2026-10-23T00:00:00Z",
+        text: "Build the parser.",
+      };
+      const { result } = readBlock(
+        taskRef,
+        () => response({ node, edges: [] }),
+        () => response({ node, edges: [] }),
+        [
+          {
+            id: "t1",
+            type: "plan_task",
+            from: 0,
+            to: 10,
+            token: "sha256:t",
+            references: { comments: 0, asks: 0 },
+            attributes: [
+              { name: "steps", kind: "string", value: "implementer" },
+              { name: "skills", kind: "string[]", value: "[developing-ci]" },
+              { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+            ],
+          },
+        ]
+      );
+
+      expect((await result).text).toBe(
+        [
+          "Block: t1",
+          "Type: plan_task",
+          "Document: dispatch://CORE-1/spec",
+          "steps: implementer",
+          'skills: "[developing-ci]"',
+          'docs: ["README.md","docs/testing.md"]',
+          "Changed in version: 2",
+          "Text:",
+          "Build the parser.",
+          "Referenced by:",
+          "- none",
+          "Links:",
+          "- none",
         ].join("\n")
       );
     });

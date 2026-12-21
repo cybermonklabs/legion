@@ -299,7 +299,7 @@ const specBlocks: ArtifactBlock[] = [
       { name: "attests", kind: "block[]", value: "dispatch://DSP-2/artifact/spec-md#b-build" },
       { name: "owner", kind: "string", value: "alice" },
       { name: "size", kind: "minutes", value: 45 },
-      // A list that does not read as JSON, as a legacy writer could leave one.
+      // A list that does not read as JSON, which no Dispatch server sends.
       { name: "skills", kind: "string[]", value: "[developing-ci]" },
       { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
       { name: "issue", kind: "issue", value: "dispatch://DSP-3" },
