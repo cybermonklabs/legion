@@ -918,11 +918,8 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWith) or an OpenFrom
-// caller's, closes connections no pool records: the runner closes the ones it takes out of its
-// pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
-// own from the URL. The check could not tell their backends, still ending, from a session left
-// open, so it would fail migrates that left none.
+// Only a Fill supplies the backend identifiers to this check. Migrations open connections that
+// no pool records, so a check after migration instead uses a bounded grace (WaitForNoClientSessions).
 func noSessionLeftOpen(key, template string, closed []int32, end time.Time, bounded bool) error {
 	connection, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
@@ -933,7 +930,7 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 	var readErr error
 	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
 	if err := testwait.InHelper("storetest", what, func() bool {
-		sessions, readErr = templateSessions(connection, template)
+		sessions, readErr = templateSessions(context.Background(), connection, template)
 		return readErr != nil || !slices.ContainsFunc(sessions, func(session templateSession) bool {
 			return slices.Contains(closed, session.pid)
 		})
@@ -954,6 +951,57 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 		key, len(sessions), template, strings.Join(found, "; "))
 }
 
+// WaitForNoClientSessions checks a migrated database from the admin database without
+// ending any client sessions. It gives just-closed backends the same five-second grace
+// as a PostgreSQL clone, within the test's deadline.
+func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
+	t.Helper()
+	config, err := store.ConnConfig(databaseURL)
+	if err != nil {
+		return err
+	}
+	ready(t)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+	defer cancel()
+	admin, err := shared.admin.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire admin connection to check client sessions: %w", err)
+	}
+	defer admin.Release()
+	read := func() ([]templateSession, error) {
+		return templateSessions(ctx, admin, config.Database)
+	}
+	sessions, err := read()
+	if err != nil {
+		return fmt.Errorf("read client sessions on %q: %w", config.Database, err)
+	}
+	if len(sessions) == 0 {
+		return nil
+	}
+	ticker := time.NewTicker(testwait.Poll)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+			remaining, err := read()
+			if err == nil {
+				sessions = remaining
+				if len(sessions) == 0 {
+					return nil
+				}
+			} else if ctx.Err() == nil {
+				return fmt.Errorf("read client sessions on %q: %w", config.Database, err)
+			}
+		}
+	}
+	found := make([]string, len(sessions))
+	for i, session := range sessions {
+		found[i] = fmt.Sprintf("pid %d, application_name %q, state %q", session.pid, session.application, session.state)
+	}
+	return fmt.Errorf("client sessions still connected to %q after waiting for exit: %s", config.Database, strings.Join(found, "; "))
+}
+
 // templateSession is a client session connected to a template database, as pg_stat_activity lists
 // it.
 type templateSession struct {
@@ -963,8 +1011,8 @@ type templateSession struct {
 
 // templateSessions reads the client sessions connected to template, oldest first, each query cut
 // to leftOpenQueryShown characters.
-func templateSessions(connection *pgxpool.Conn, template string) ([]templateSession, error) {
-	rows, err := connection.Query(context.Background(), `
+func templateSessions(ctx context.Context, connection *pgxpool.Conn, template string) ([]templateSession, error) {
+	rows, err := connection.Query(ctx, `
 		select pid, coalesce(application_name, ''), coalesce(state, ''),
 			left(coalesce(query, ''), $2) || case when length(query) > $2 then '…' else '' end
 		from pg_stat_activity
