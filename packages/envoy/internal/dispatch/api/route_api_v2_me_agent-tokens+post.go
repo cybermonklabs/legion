@@ -29,6 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, tokenScopesInvalidRefusal,
 			{Condition: apicode.AgentTokenNameBlank, Code: apicode.AgentTokenInput},
+			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 		},
 	}
 })

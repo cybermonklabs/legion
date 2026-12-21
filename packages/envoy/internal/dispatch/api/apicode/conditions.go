@@ -260,7 +260,7 @@ var (
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
-	// scope the deployment does not know or the caller does not hold.
+	// scope the deployment does not know (one the caller does not hold is TokenScopeNotHeld).
 	TokenScopesInvalid = Condition{"token scopes invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
