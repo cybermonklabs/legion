@@ -310,10 +310,16 @@ func r4PreparedArchTitleFiles(engineYAML string) map[string][]byte {
 
 // r4PreparedSeedDeliveryIssue makes the case's components part of the delivery timeline: the
 // timeline names the components of each project whose issue a pull request in its window names.
-// The pull request's times are the case's own, so B and H store the same ones.
-func r4PreparedSeedDeliveryIssue(t *testing.T, s *r4PreparedStack, mergedAt time.Time) {
+// The pull request's times are the case's own, so B and H store the same ones. The issue's create,
+// which no window holds, goes on obs as answer "delivery-issue" whole with the request sent for it,
+// and the issue's row as table "delivery-issue|issues" with every column.
+func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4PreparedStack, mergedAt time.Time) {
 	t.Helper()
-	key := r4PreparedCreateIssue(t, s, "R4 delivery issue")
+	key, ans, req, win := r4PreparedCreateIssueAnswered(t, s, "R4 delivery issue")
+	r4PreparedObserveAnswer(obs, "delivery-issue", req.Method, ans, win)
+	r4PreparedObserveSent(obs, "delivery-issue", s, req, "/api/v1/issues")
+	r4PreparedObserveRows(t, obs, "delivery-issue|issues", []string{"key"}, s, `
+		select row_to_json(i)::text from issues i where key = $1`, key)
 	if _, err := s.Pool.Exec(context.Background(), `
 		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
 		values ('acme/widgets', 1, 'feat: R4 delivery', 'https://github.com/acme/widgets/pull/1', 'octocat', $1, $2, $3)`,
@@ -418,22 +424,21 @@ func r4PreparedObserveArchModel(t *testing.T, obs *r4Observation, s *r4PreparedS
 		select row_to_json(e)::text from events e where id > $1 order by id`, lastEvent)
 }
 
-// r4PreparedObserveLiveTimeline adds the live socket's timeline snapshot frame as table "live
+// r4PreparedObserveLiveTimeline adds the live socket's timeline snapshot frame as answer "live
 // timeline" (r4PreparedObserveLiveTimelineNamed).
 func r4PreparedObserveLiveTimeline(t *testing.T, obs *r4Observation, s *r4PreparedStack) {
 	t.Helper()
 	r4PreparedObserveLiveTimelineNamed(t, obs, s, "live timeline")
 }
 
-// r4PreparedObserveLiveTimelineNamed adds to obs, as the row "timeline" of table name, the whole
-// snapshot frame a timeline subscription is first sent: the timeline body the hub derived,
-// component titles included, the change position it reflects and when that change was recorded,
-// and each field's revision (api/delivery_live_diff.go, snapshot). The R4 window the subscription
-// and the read ran in goes on obs as window:<name>.
+// r4PreparedObserveLiveTimelineNamed adds to obs, as answer name, the whole snapshot frame a
+// timeline subscription is first sent (r4PreparedObserveLiveFrame), with the R4 window its
+// subscription and read ran in.
 func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4PreparedStack, name string) {
 	t.Helper()
 	window := beginR4Window(t, s.Pool, s.Role+" "+name)
 	conn := r4PreparedOpenDeliveryLive(t, s)
+	win := identifierTimeWindow{Start: time.Now()}
 	const subscription = "r4-prepared-fixed-window"
 	identifierLiveSubscribe(t, s.identifierRoleStack, conn, subscription, map[string]any{"kind": "timeline", "window": map[string]any{
 		"from": r4PreparedDeliveryTo.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano),
@@ -461,30 +466,42 @@ func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4P
 		if frame.Type != "snapshot" {
 			continue
 		}
-		r4PreparedObserveLiveFrame(t, obs, name, s, identifierLiveSnapshotOf(t, s.identifierRoleStack, conn, subscription, raw))
+		live := identifierLiveSnapshotOf(t, s.identifierRoleStack, conn, subscription, raw)
+		win.End = time.Now()
+		r4PreparedObserveLiveFrame(t, obs, name, s, live, win)
 		r4ObserveWindow(obs, name, window.end(t))
 		r4PreparedObserveSources(t, obs, s)
 		return
 	}
 }
 
-// r4PreparedObserveLiveFrame adds live, a snapshot frame read on s's live socket, to obs whole as
-// the row "timeline" of table name, its clocks and revisions bound through its own witness
-// (identifierObserveLiveFrame), and the time of the change it reflects bound to that
-// delivery_changes row's at (delivery/changes.go ChangesHead).
-func r4PreparedObserveLiveFrame(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, live *identifierLiveFrame) {
+// r4PreparedObserveLiveFrame adds live, a snapshot frame read on s's live socket over win, to obs
+// as answer name, whole: the timeline body the hub derived, component titles included, the change
+// position it reflects and when that change was recorded, and every revision
+// (api/delivery_live_diff.go, snapshot). Its mapped clock values bind through its own witness, its
+// revisions through its own bytes (r4PreparedLiveRevisionsConfig), and its changed_at to the
+// delivery_changes row it reflects (delivery/changes.go ChangesHead).
+func r4PreparedObserveLiveFrame(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, live *identifierLiveFrame, win identifierTimeWindow) {
 	t.Helper()
-	value, err := decodeStrictJSON(live.Raw)
+	r4PreparedObserveAnswer(obs, name, http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: live.Raw}, win)
+	clocks, err := live.clocks()
 	if err != nil {
+		t.Errorf("%s %s: %v", s.Role, name, err)
+	}
+	answer := obs.Answers[name]
+	answer.Clocks = clocks
+	obs.Answers[name] = answer
+	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{frame: live})
+	var frame struct {
+		Seq       *string `json:"seq"`
+		ChangedAt *string `json:"changed_at"`
+	}
+	if err := json.Unmarshal(live.Raw, &frame); err != nil {
 		t.Fatalf("%s decode the %s snapshot: %v", s.Role, name, err)
 	}
-	location := "table:" + name + "[timeline].frame"
-	r4PreparedObserveRow(obs, name, "timeline", map[string]any{"frame": value})
-	identifierObserveLiveFrame(t, obs, location, live)
-	frame, _ := value.(map[string]any)
-	if seq, ok := frame["seq"].(string); ok && frame["changed_at"] != nil {
-		r4PreparedRememberStoredTime(t, obs, s, location+".changed_at", "delivery_changes[seq=snapshot seq].at",
-			`select at from delivery_changes where seq = $1::bigint`, seq)
+	if frame.Seq != nil && frame.ChangedAt != nil {
+		r4PreparedRememberStoredTime(t, obs, s, "answer:"+name+":$.changed_at", "delivery_changes[seq=snapshot seq].at",
+			`select at from delivery_changes where seq = $1::bigint`, *frame.Seq)
 	}
 }
 
@@ -1131,7 +1148,9 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			r4PreparedObserveCall(t, obs, "tree v1", s, http.MethodGet, "/api/v1/projects/"+r4PreparedArchTitleProject+"/architecture", "/api/v1/projects/{key}/architecture")
 			r4PreparedObserveCall(t, obs, "tree v2", s, http.MethodGet, "/api/v2/projects/"+r4PreparedArchTitleProject+"/architecture", "/api/v2/projects/{key}/architecture")
 		case "delivery-live":
-			r4PreparedSeedDeliveryIssue(t, s, mergedAt)
+			before := r4PreparedLastEventID(t, s)
+			r4PreparedSeedDeliveryIssue(t, obs, s, mergedAt)
+			answerEvents["delivery-issue"] = r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
 			r4PreparedObserveCall(t, obs, "timeline", s, http.MethodGet, "/api/v2/delivery/timeline", "/api/v2/delivery/timeline")
 			r4PreparedObserveLiveTimeline(t, obs, s)
 		case "reference-head":
@@ -1215,10 +1234,8 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		if title, _ := engineRow["title"].(string); r4PreparedHoldsLoneCR(title) {
 			t.Errorf("architecture-title/%s: P stored component title holds a raw lone CR", name)
 		}
-		for _, row := range hObs.Tables["live timeline"] {
-			if frame, err := json.Marshal(row.Columns["frame"]); err == nil && r4PreparedJSONHoldsLoneCR(frame) {
-				t.Errorf("architecture-title/%s: P live timeline frame holds a raw lone CR", name)
-			}
+		if live, ok := hObs.Answers["live timeline"]; ok && r4PreparedJSONHoldsLoneCR(live.Body) {
+			t.Errorf("architecture-title/%s: P live timeline frame holds a raw lone CR", name)
 		}
 	}
 
