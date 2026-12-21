@@ -187,7 +187,9 @@ func observeTransactions() func(int) int {
 		}
 		if oracle != nil {
 			misses := oracle.misses.Load()
-			fmt.Printf("write oracle: %d commits checked, %d misses, %d left unchecked during xid measurements\n",
+			// Stderr, as storetest's other summaries: a run of the binary with -test.list
+			// prints test names alone on stdout, which bazel/go/shard-partition-check.sh reads.
+			fmt.Fprintf(os.Stderr, "write oracle: %d commits checked, %d misses, %d left unchecked during xid measurements\n",
 				oracle.checked.Load(), misses, oracle.skipped.Load())
 			if misses != 0 && code == 0 {
 				code = 1
