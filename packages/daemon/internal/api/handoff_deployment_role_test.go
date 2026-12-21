@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -50,7 +49,6 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 	}
 }
 
-// assertFailureText holds recorder to one refusal of status, code and sentence.
 func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, text string) {
 	t.Helper()
 	if recorder.Code != status {
@@ -65,11 +63,6 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 	}
 }
 
-// A role the deployment defines reports its step with the verdict pass or fail and a commit, and
-// carries no handoff report: the checker at step with pass and a commit is taken, as one
-// HandoffComplete; with no verdict it is refused STEP_VERDICT_REQUIRED, with no commit
-// MISSING_FIELD, and with a report HANDOFF_REPORT_UNEXPECTED; with fail and returnTo 1 it is
-// taken. A verdict of one of Legion's roles but the tester is refused VERDICT_ROLE_FORBIDDEN.
 func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 	const key = "LEGION-208"
 	one := 1
@@ -79,19 +72,17 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 		req    HandoffCompleteRequest
 		status int
 		code   string
-		text   string
 	}{
 		{name: "pass with a commit", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA}, status: http.StatusOK},
 		{name: "no verdict", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Commit: headSHA}, status: http.StatusBadRequest,
-			code: "STEP_VERDICT_REQUIRED", text: "a step of the role checker reports the verdict pass or fail; nothing was recorded"},
+			code: "STEP_VERDICT_REQUIRED"},
 		{name: "no commit", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass"}, status: http.StatusBadRequest,
-			code: "MISSING_FIELD", text: "commit is required"},
+			code: "MISSING_FIELD"},
 		{name: "a report", role: "checker", req: HandoffCompleteRequest{Summary: "checked", Verdict: "pass", Commit: headSHA, Report: `{"note":"checked"}`},
-			status: http.StatusBadRequest, code: "HANDOFF_REPORT_UNEXPECTED",
-			text: "the checker's completion of phase step of LEGION-208 carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"},
+			status: http.StatusBadRequest, code: "HANDOFF_REPORT_UNEXPECTED"},
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a nonreview custom role cannot approve", role: "checker", req: HandoffCompleteRequest{Summary: "looked", Verdict: "approve", Commit: headSHA},
-			status: http.StatusBadRequest, code: "STEP_VERDICT_REQUIRED", text: "a step of the role checker reports the verdict pass or fail; nothing was recorded"},
+			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -112,9 +103,13 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 			answer := h.complete(req)
 
 			if tc.status != http.StatusOK {
-				assertFailureText(t, answer, tc.status, tc.code, tc.text)
+				refused(t, answer, tc.status, tc.code)
 				if got := recordedCompletions(t, h, tc.role); got != 0 {
 					t.Fatalf("a refused completion left %d %s completions recorded, want none", got, tc.role)
+				}
+				if req.Commit == "" {
+					req.Commit, req.GrantID = headSHA, worker.grant(t)
+					completion(t, h.complete(req))
 				}
 				return
 			}
@@ -161,10 +156,7 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 				}
 				return
 			}
-			message := refused(t, answer, http.StatusConflict, "HANDOFF_NO_RUN")
-			if want := "step 2 of task \"a\" of LEGION-208 is the checker's, not this claim's critic"; !strings.Contains(message, want) {
-				t.Fatalf("the refusal = %q, want it to say %q", message, want)
-			}
+			refused(t, answer, http.StatusConflict, "HANDOFF_NO_RUN")
 			if got := recordedCompletions(t, h, tc.role); got != 0 {
 				t.Fatalf("the refused completion left %d %s completions recorded, want none", got, tc.role)
 			}

@@ -943,6 +943,87 @@ func reviewCompletionWorker(t *testing.T, h *harness) liveClaim {
 	return reviewer
 }
 
+func TestAReviewEntryTakesOnlyItsFirstVerdict(t *testing.T) {
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	reviewer := reviewCompletionWorker(t, h)
+	readAt := time.Now().UTC().Truncate(time.Microsecond)
+	applyEntryFact(t, h, handoffEngine(), "pending-review-check", intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA, ReadAt: readAt,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
+		HeadChecks: record.HeadChecksRunning, ReviewsRequested: new(0),
+	})
+	if _, _, pull := handoffRecord(t, h, reviewer.issue); pull == nil || pull.HeadChecks != record.HeadChecksRunning {
+		t.Fatalf("the pull request = %+v; want pending checks at the reviewed head", pull)
+	}
+	approve := HandoffCompleteRequest{Summary: "approved", Verdict: "approve", Commit: headSHA, Report: reviewer.report("review", 1)}
+	submit := func(req HandoffCompleteRequest) *httptest.ResponseRecorder {
+		req.GrantID = reviewer.grant(t)
+		return h.complete(req)
+	}
+	completion(t, submit(approve))
+	assertIssuePhase(t, h, phase.Reviewing)
+	before := reviewerDecision(t, h)
+	if before == nil || before.State != "approved" || before.Head != headSHA || before.Entry != 1 {
+		t.Fatalf("first review decision = %+v; want approval at %s for entry 1", before, headSHA)
+	}
+	firstRecord := h.writtenRecord(approve.Report)
+	if firstRecord.ID == "" || len(h.handoffs.written) != 1 {
+		t.Fatalf("first completion wrote %+v; want one Dispatch record", h.handoffs.written)
+	}
+
+	changes := HandoffCompleteRequest{Summary: "fix the widget", Verdict: "changes", Commit: headSHA, Report: reviewer.report("review", 2)}
+	answer := submit(changes)
+	if len(h.handoffs.written) != 1 {
+		t.Errorf("opposite verdict left %d Dispatch records; want just the approval", len(h.handoffs.written))
+	}
+	if after := reviewerDecision(t, h); !reflect.DeepEqual(after, before) {
+		t.Errorf("opposite verdict changed the decision from %+v to %+v", before, after)
+	}
+	refused(t, answer, http.StatusConflict, "REVIEW_ALREADY_DECIDED")
+	assertIssuePhase(t, h, phase.Reviewing)
+	refused(t, submit(approve), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if keys := completionKeys(t, h, reviewer.issue); len(keys) != 1 || len(h.handoffs.written) != 1 {
+		t.Fatalf("refusal and retry left completion keys %v and %d Dispatch records; want one of each", keys, len(h.handoffs.written))
+	}
+
+	seedEntryRun(t, h, reviewer.issue, claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "Review again."})
+	takeTask(t, h, reviewer.token, "outbox:new-review", "Review again.", 2, 1)
+	completion(t, submit(changes))
+	if after := reviewerDecision(t, h); after == nil || after.Entry != 2 || after.Head != headSHA || after.State != "changes_requested" {
+		t.Fatalf("new entry's decision = %+v; want changes at %s for entry 2", after, headSHA)
+	}
+	if len(h.handoffs.written) != 2 {
+		t.Fatalf("new entry left %d Dispatch records; want two", len(h.handoffs.written))
+	}
+}
+
+func TestAReviewReportCannotNameAHeadOtherThanItsVerdictCommit(t *testing.T) {
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	reviewer := reviewCompletionWorker(t, h)
+	writes := 0
+	h.handoffs.beforeHandoff = func(dispatch.HandoffWrite) { writes++ }
+	req := HandoffCompleteRequest{Summary: "approved", Verdict: "approve", Commit: headSHA}
+	for _, report := range []string{
+		fmt.Sprintf(`{"head":%q,"decision":"approve"}`, pushedSHA),
+		fmt.Sprintf(`{"head":%q,"Head":%q,"decision":"approve"}`, pushedSHA, headSHA),
+	} {
+		req.GrantID, req.Report = reviewer.grant(t), report
+		answer := h.complete(req)
+		if writes != 0 {
+			t.Errorf("report %s made %d Dispatch handoff writes; want zero", report, writes)
+		}
+		refused(t, answer, http.StatusBadRequest, "HANDOFF_REPORT_INVALID")
+		if keys := completionKeys(t, h, reviewer.issue); len(keys) != 0 {
+			t.Fatalf("bad report spent completion keys %v; want none", keys)
+		}
+	}
+	req.GrantID, req.Report = reviewer.grant(t), fmt.Sprintf(`{"head":%q,"decision":"approve"}`, headSHA)
+	completion(t, h.complete(req))
+	if id := h.writtenRecord(req.Report).ID; writes != 1 || id == "" {
+		t.Fatalf("corrected report left %d Dispatch handoff writes and record %q, want one matching record", writes, id)
+	}
+}
+
 func TestAReviewStepsVerdictWithItsCommitFillsItsReviewDecision(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	reviewer := reviewCompletionWorker(t, h)

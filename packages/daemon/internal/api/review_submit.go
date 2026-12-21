@@ -136,6 +136,11 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			"the %s of %s submits no review through the daemon: only the reviewer and a role whose step is of the type review do; nothing was posted", role, grant.Issue))
 		return
 	}
+	if s.commentReviews && req.Event == record.ReviewApprove {
+		s.writeFailure(w, r, http.StatusForbidden, "REVIEW_APPROVAL_FORBIDDEN",
+			"this project only posts findings to GitHub. Use comment for findings. Send the verdict with handoff_complete. Nothing was posted.")
+		return
+	}
 	target, refusal, err := s.reviewTarget(ctx, position, req.PullRequest)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the pull request a review is of", "issue", grant.Issue)
@@ -213,7 +218,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 func reviewRequestRefusal(req ReviewSubmitRequest) *intake.Refusal {
 	if _, known := githubReviewKinds[req.Event]; !known {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "REVIEW_EVENT_INVALID", Message: fmt.Sprintf(
-			"event %q is none of %s, %s and %s; nothing was posted", req.Event, record.ReviewApprove, record.ReviewRequestChanges, record.ReviewComment)}
+			"event %q is invalid. Use %s or %s. Nothing was posted.", req.Event, record.ReviewApprove, record.ReviewComment)}
 	}
 	if req.Event != record.ReviewApprove && strings.TrimSpace(req.Body) == "" {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "REVIEW_BODY_REQUIRED", Message: fmt.Sprintf(

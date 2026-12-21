@@ -349,7 +349,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		reviewRun = &completing
 	}
 	deploymentRole := claim.IsDeploymentRole(role)
-	review := role == claim.RoleReviewer || deploymentRole && role != "acceptance" && plan.Type(reviewRun.Kept.Type) == plan.TypeReview
+	reviewType := plan.Type(reviewRun.Kept.Type)
+	if reviewType == "" && deploymentRole && reviewRun.Ref.Kind() == record.PlaceStep {
+		step, _ := record.StepAt(position.steps, reviewRun.Ref.Place().TaskPlace())
+		reviewType = step.Type
+	}
+	review := role == claim.RoleReviewer || deploymentRole && role != "acceptance" && reviewType == plan.TypeReview
 	hasReviewRun := reviewRun.Ref.Kind() != ""
 	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
 	verdict := req.Verdict
@@ -365,6 +370,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 	} else if !review {
+		if deploymentRole && (verdict == "approve" || verdict == "changes") {
+			s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a review step may report approve or changes. Nothing was recorded.")
+			return
+		}
 		if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 			return
 		}
@@ -458,7 +467,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	word, writer, handoffPhase := phase.Handoff(of)
 	recordBacked := works && handoffPhase && writer == role && req.Report != ""
 	if recordBacked {
-		if refusal := reportInvalid(req.Report); refusal != nil {
+		var reviewCommit string
+		if review {
+			reviewCommit = req.Commit
+		}
+		if refusal := reportInvalid(req.Report, reviewCommit); refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
 		}
@@ -552,7 +565,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if review && works {
 		given := reviewRun.Entry.GivenPull
 		pull := reviewRun.PullRequest
-		if given.Known && given.Number > 0 && (pull == nil || pull.Number != given.Number || !s.renames.Same(pull.Repo, given.Repo)) {
+		if given.Known && (pull == nil && given.Number != 0 ||
+			pull != nil && (pull.Number != given.Number || !s.renames.Same(pull.Repo, given.Repo))) {
 			s.writeFailure(w, r, http.StatusConflict, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
 			return
 		}
@@ -762,21 +776,34 @@ func recordedSession(recorded dispatch.Handoff, session string) string {
 	return session
 }
 
-// reportInvalid is the 400 HANDOFF_REPORT_INVALID refusal of report, a report the daemon writes as
-// a handoff record, that is not one JSON object, or holds more than dispatch.DispatchHandoffBodyMax
-// bytes as Dispatch stores and caps a handoff body (dispatch.StoredHandoffBody); nil where
-// Dispatch takes it. It is written before anything is read or recorded, so the same completion,
-// corrected, is taken.
-func reportInvalid(report string) *intake.Refusal {
+// A review report may omit its head, but a head it names must agree with the verdict's commit:
+// Dispatch keeps the report independently of the workflow decision.
+func reportInvalid(report, reviewCommit string) *intake.Refusal {
 	stored := dispatch.StoredHandoffBody(report)
 	if length := len(stored); length > dispatch.DispatchHandoffBodyMax {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: fmt.Sprintf(
 			"the report is %d bytes, over the %d-byte limit of a handoff: shorten it and complete again; nothing was recorded", length, dispatch.DispatchHandoffBodyMax)}
 	}
-	if !json.Valid([]byte(stored)) || !strings.HasPrefix(strings.TrimLeft(stored, " \t\n"), "{") {
-		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: "the report is not one JSON object: send the handoff as one JSON object written as text and complete again; nothing was recorded"}
+	if strings.HasPrefix(strings.TrimLeft(stored, " \t\n"), "{") {
+		if reviewCommit == "" {
+			if json.Valid([]byte(stored)) {
+				return nil
+			}
+		} else {
+			var fields struct {
+				Head json.RawMessage `json:"head,case:strict"`
+			}
+			if json.Unmarshal([]byte(stored), &fields) == nil {
+				var head string
+				if fields.Head != nil && (json.Unmarshal(fields.Head, &head) != nil || head != reviewCommit) {
+					return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID",
+						Message: "the review report's head must match the commit in the completion. Nothing was recorded."}
+				}
+				return nil
+			}
+		}
 	}
-	return nil
+	return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: "the report is not one JSON object: send the handoff as one JSON object written as text and complete again; nothing was recorded"}
 }
 
 // ownClaim says token is role's own claim of issue (claim.NewToken), not a numbered agent's: the

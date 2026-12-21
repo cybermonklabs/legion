@@ -44,6 +44,7 @@ type reviewGitHub struct {
 	lose     bool
 	reject   int
 	attempts int
+	requests int
 	listFail bool
 	at       time.Time
 	posted   func()
@@ -53,6 +54,9 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 	t.Helper()
 	g := &reviewGitHub{reviews: map[string][]json.RawMessage{}, comments: map[int64][]ReviewComment{}}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.requests++
+		g.mu.Unlock()
 		path, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/")
 		number, reviews := strings.CutSuffix(strings.TrimPrefix(path, "pulls/"), "/reviews")
 		reviews = reviews && strings.HasPrefix(path, "pulls/")
@@ -160,6 +164,12 @@ func (g *reviewGitHub) creates() []map[string]any {
 	return append([]map[string]any(nil), g.created...)
 }
 
+func (g *reviewGitHub) calls() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.requests
+}
+
 // reviewTokens supplies the identity carried by a real review App lease.
 type reviewTokens struct{ handoffTokens }
 
@@ -169,10 +179,12 @@ func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 	return lease, err
 }
 
-// newReviewHarness serves the daemon's routes with the workflow deciding every fact they apply, a
-// completion through the workflow core's runner over the same engine, the review App named
-// owedReviewApp, over reviewGitHub.
 func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {
+	t.Helper()
+	return reviewHarness(t, false, clock...)
+}
+
+func reviewHarness(t *testing.T, commentReviews bool, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {
 	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
@@ -183,14 +195,14 @@ func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workf
 	}
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp, CommentReviews: commentReviews}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs, Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
-		Tokens: reviewTokens{}, GitHubAPI: github.url,
+		Tokens: reviewTokens{}, GitHubAPI: github.url, CommentReviews: commentReviews,
 		Now: now,
 	}).Handler
 	return h, engine, github
@@ -237,6 +249,36 @@ func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 		return nil
 	}
 	return row.Decision
+}
+
+func TestCommentModeRefusesAGitHubApprovalWithoutCallingGitHub(t *testing.T) {
+	h, _, github := reviewHarness(t, true)
+	reviewer := inReview(t, h)
+	before := github.calls()
+	if before == 0 {
+		t.Fatal("the implementer did not read its pull request from the GitHub test server")
+	}
+	answer := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."})
+	if got := github.calls() - before; got != 0 {
+		t.Errorf("comment mode approval made %d GitHub calls; want zero", got)
+	}
+	refused(t, answer, http.StatusForbidden, "REVIEW_APPROVAL_FORBIDDEN")
+
+	submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "The empty list is covered."}))
+	if creates := github.creates(); len(creates) != 1 || creates[0]["event"] != "COMMENT" {
+		t.Fatalf("GitHub create requests = %+v; want one COMMENT", creates)
+	}
+}
+
+func TestAnInvalidGitHubReviewEventIsRefusedWithoutCallingGitHub(t *testing.T) {
+	h, _, github := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	before := github.calls()
+	refused(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "dismiss", "body": "Review the widget."}),
+		http.StatusBadRequest, "REVIEW_EVENT_INVALID")
+	if got := github.calls() - before; got != 0 {
+		t.Fatalf("invalid review event made %d GitHub calls; want zero", got)
+	}
 }
 
 func TestASubmittedApprovalRecordsAReceiptWithoutDecidingItsRound(t *testing.T) {
