@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 # The long tests, each a part of its own with a deadline of its own.
@@ -17,6 +17,14 @@ TOOLUSER_TESTS = [
     "TestCredentialFilesUnreadableFromExecutor",
     "TestToolUserCannotReadRunCredentials",
 ]
+
+# keep
+E2E_ENV = {
+    "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+    "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+    "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+}
 
 # keep
 exports_files(
@@ -49,12 +57,7 @@ go_test(
         "//packages/daemon/internal/agentsession/e2e/mockmodel",
     ],  # keep
     deadline = 900,  # keep
-    env = {
-        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
-        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
-        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
-        "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
-    },  # keep
+    env = E2E_ENV,  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
@@ -119,6 +122,8 @@ go_test_part(
         anchored(MEMORY_TESTS),
     ],
     deadline = 2400,
+    # Process memory and the idle-session preload must not compete with other test binaries.
+    tags = ["exclusive", "x86_64"],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
@@ -192,6 +197,20 @@ go_control_test(
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/gateway",
     patch = "controls/authenticate-first-caller.patch",
+)
+
+# keep
+go_control_run_test(
+    name = "control_e2e_authenticate_first_caller_run",
+    deadline = 900,
+    env = E2E_ENV,
+    filter = "TestActorsAcceptance",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    message = "the peer must not read the owner's session",
+    patch = "controls/authenticate-first-caller.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":e2e_test",
 )
 
 # keep

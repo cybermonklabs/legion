@@ -545,7 +545,7 @@ module protocol {
     results' = results.set(c, results.get(c) + 1),
     statuses' = statuses.set(c, statuses.get(c).union(Set(records.get(c)))),
     turns' = turns,
-    turnOver' = turnOver or ends,
+    turnOver' = (turnOver or ends),
     cancelAsked' = cancelAsked,
     cancelledTurns' = cancelledTurns,
     keepInputs, keepPlans, keepStarted, keepCheckpoint,

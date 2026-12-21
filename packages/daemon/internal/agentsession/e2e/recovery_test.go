@@ -49,10 +49,17 @@ func TestExecutorReconcile(t *testing.T) {
 		})
 		t.Run("a tool that exited is collected", func(t *testing.T) {
 			r, sid, call := startToolThenKillDriver(t, m, "e2e-exited", "exited")
-			testwait.Eventually(t, "the tool to exit while no driver runs", func() bool {
-				rec, ok := r.record(sid, call)
-				return ok && rec.State == toolwrap.StateExited
-			})
+			if m == apart {
+				// The executor can commit the result and remove the exit record while the driver is down.
+				r.waitEvent(sid, "the executor to commit the tool result while no driver runs", event.KindToolResult, func(ev event.Event) bool {
+					return ev.Author == event.AuthorExecutor && decode[event.ToolResult](t, ev).CallID == call
+				})
+			} else {
+				testwait.Eventually(t, "the tool to exit while no driver runs", func() bool {
+					rec, ok := r.record(sid, call)
+					return ok && rec.State == toolwrap.StateExited
+				})
+			}
 			r.start(r.driverRole())
 			r.checkCollected(sid, call, "exited", "exited-finished")
 		})

@@ -307,7 +307,7 @@ module agentsession {
     val e = P::drvEpoch.get(d)
     val t = oRunning
     val plans = oCallEntries(calls, { ...oDriverEntry("tool_planned", e), turn: t })
-      .map(p => if (p.call == ending) { ...p, status: "ends_turn" } else p)
+      .foldl([], (l, p) => l.append(if (p.call == ending) { ...p, status: "ends_turn" } else p))
     val end = if (calls == Set()) [{ ...oDriverEntry("turn_ended", e), turn: t, status: "done" }] else []
     log' = log.append({ ...oDriverEntry("model_reply", e), turn: t }).concat(plans).concat(end),
     startList' = startList,
