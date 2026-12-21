@@ -254,10 +254,18 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 	s.mu.Unlock()
 }
 
-// endTurn answers each prompt waiting for an input the turn took, then tells a client that opted
-// in that the turn ended. It takes the waiters under the lock that next moves under, so a prompt
-// that registers after this finds the end by reading the log itself (waitTurn).
+// endTurn tells a client that opted in that the turn ended, then answers each prompt waiting for
+// an input the turn took, so a prompt's answer is its turn's last message on the connection and a
+// client that closes on the answer has the notification. A prompt that registers while the
+// notification goes out still waits on the pump: next moves past the turn's end only when the
+// waiters are taken, under the same lock, and a prompt that registers after that finds the end by
+// reading the log itself (waitTurn), once the notification is out.
 func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
+	if s.c.optedIn() {
+		if err := s.c.client().NotifyExtension(ctx, legionacp.MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
+			s.c.g.opts.Logger.Warn("gateway: notify a turn's end", "session", s.sid, "error", err)
+		}
+	}
 	s.mu.Lock()
 	var done []*waiter
 	for _, in := range end.InputSeqs {
@@ -278,12 +286,6 @@ func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
 	s.mu.Unlock()
 	for _, w := range done {
 		w.resolve(turnEnd{seq: seq, body: end})
-	}
-	if !s.c.optedIn() {
-		return
-	}
-	if err := s.c.client().NotifyExtension(ctx, legionacp.MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
-		s.c.g.opts.Logger.Warn("gateway: notify a turn's end", "session", s.sid, "error", err)
 	}
 }
 
