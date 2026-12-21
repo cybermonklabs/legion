@@ -380,9 +380,8 @@ func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
 				t.Fatalf("read the persisted review-commits wait: %v", err)
 			}
 			starts := waiting[podUpdateIssue]
-			if len(starts) != 1 || starts[0].Role != role || starts[0].Slot != "critic-2" ||
-				starts[0].Branch != taskBranch || !starts[0].Since.Equal(since) {
-				t.Fatalf("persisted starts = %+v, want the critic-2 start on %s waiting since %s", starts, taskBranch, since)
+			if len(starts) != 1 || starts[0].Role != role || starts[0].Slot != "critic-2" || !starts[0].Since.Equal(since) {
+				t.Fatalf("persisted starts = %+v, want the critic-2 start waiting since %s", starts, since)
 			}
 			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, starts[0].Slot, role, podPlanRoles{}); lack.Any() {
 				t.Fatalf("the pod lacks %+v, want its role and slot supported", lack)
@@ -429,12 +428,10 @@ func TestASlotWaitOutdatesAStandingDecline(t *testing.T) {
 }
 
 // A start waits on the pod for the slot its claim runs in and the role of its step alone: each such
-// wait is dated from its row (waitBegan) and named in a notice (waitingRoles). A start on a task's
-// own branch is no wait of a pod whose maker adopts no task's branch, whatever the runtime says of
-// it (podFacts.lacksTaskBranch): the daemon changes no working copy for it.
+// wait is dated from its row (waitBegan) and named in a notice (waitingRoles), and a start whose
+// role and slot the pod holds is no wait.
 func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 	t.Parallel()
-	const taskBranch = "legion/" + podUpdateIssue + ".b"
 	since := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
 	implementer := claim.Agent(claim.RoleImplementer)
 	for _, tc := range []struct {
@@ -450,13 +447,8 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 		{name: "a slot the pod lacks", pod: podFacts{lacks: map[claim.Role]string{"implementer-2": podUpdatePod}},
 			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: "implementer-2"},
 			want:  runtime.PodLack{Slot: true}},
-		{name: "a role the pod lacks, on a task branch", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksTaskBranch: podUpdatePod},
-			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: taskBranch},
-			want:  runtime.PodLack{Role: true}},
 		{name: "a role and a slot the pod holds", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
 			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer}},
-		{name: "a task branch of a pod whose maker adopts no task's branch", pod: podFacts{lacksTaskBranch: podUpdatePod},
-			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
