@@ -104,7 +104,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 			drive: func(t *testing.T) {
 				h := newHarness(t)
 				holds := true
-				h.m.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
+				h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 				h.reach(StateReady)
 				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Phase: phase.Implementing, Generation: 5})
 				h.must(StreamTurnStart{Claim: h.token})
@@ -143,7 +143,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.reach(StateIdle)
 				sent := len(h.prompts())
 				stale(h)
-				h.m.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
+				h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 
 				h.must(RequestDeliver{Claim: h.token, Task: next, Phase: phase.Implementing, Generation: 5})
 
@@ -198,7 +198,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.reach(StateIdle)
 				sent := len(h.prompts())
 				stale(h)
-				h.m.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
+				h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 				h.conns.Remove(h.token)
 
 				h.must(RequestDeliver{Claim: h.token, Task: next, Phase: phase.Implementing, Generation: 5})
