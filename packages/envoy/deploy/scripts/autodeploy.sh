@@ -480,6 +480,7 @@ newest_published_main() {
       return 0
     fi
   done < <(jj -R "$REPO" log -r 'ancestors(main@origin, 30)' --no-graph -T 'commit_id ++ "\n"')
+  log "latest image revision does not match any of the last 30 main commits" >&3
   return 1
 }
 
@@ -713,8 +714,6 @@ run_once() {
       log "main has a newer published image: $sha (deployed $deployed)"
       deploy "$sha" "$deployed" "${recorded#=}"
     fi
-  else
-    log "no published image among the last 30 main commits"
   fi
 }
 

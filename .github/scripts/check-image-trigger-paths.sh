@@ -769,11 +769,11 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "the term reads the digest release.yaml's build-only call, worker_image, hands on; "
         "worker-image.yaml's Record digest step writes one only where that call's publish input "
         "is true, and fails the call on an empty one. Where the term is false and worker_image "
-        "succeeded, that call built and probed this same commit in this same run, under the "
-        "same triggers, with publish false, so a build here would build the same commit again "
-        "and push nothing. Where the term is true, this call sets attest_digest and its build "
-        "job skips on worker-image.yaml's call-mode term. worker_image's build, which this check "
-        "reads under the same triggers, catches a change that breaks the build.",
+        "succeeded, the first call already built and probed this commit under the same triggers "
+        "without pushing, because its publish input was false. Without the guard, the second "
+        "call would receive an empty attest_digest, repeat that build and default to publish true. "
+        "With a digest, the second call sets attest_digest, so its build job skips. worker_image's "
+        "build, which this check reads under the same triggers, catches a change that breaks it.",
     ),
 ]
 gate_excusals: list[str] = []
