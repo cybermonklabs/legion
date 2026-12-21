@@ -5,16 +5,16 @@
  *  gate the config draws wider or narrower than this table, one it keys on another variable, and a
  *  spec file it drops from a default run each fail a row below.
  *
- *  Each default run is listed as CI runs it, the full lane's projects (the `full)` arm of
- *  .github/scripts/dispatch-browser-shard-suite.sh) and the multiprocess job's two-process run,
- *  once with no gate's variable and once with every gate's. The second is what the config selects
- *  for the commands that set them; the first must be the second less the gated rows alone.
+ *  Each default run is listed as CI runs it, the full lane's projects (the one `projects="..."`
+ *  assignment of .github/scripts/dispatch-browser-shard-suite.sh) and the multiprocess job's
+ *  two-process run, once with no gate's variable and once with every gate's. The second is what
+ *  the config selects for the commands that set them; the first must be the second less the gated
+ *  rows alone.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { laneArm, laneProjects } from "../../web/src/__tests__/shard-lanes";
 import {
   type ListedRow,
   type Listing,
@@ -22,7 +22,7 @@ import {
   verifiedGithubSpecs,
 } from "../configurations";
 import { rowLimit } from "./bounded-subprocess";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { fullLaneProjects, listing, projectArguments, retained } from "./playwright-listing";
 
 type Run = "full lane" | "two processes";
 
@@ -105,7 +105,7 @@ const gates: readonly Gate[] = [
 ];
 
 const runs: readonly Run[] = ["full lane", "two processes"];
-const fullLaneArguments = projectArguments(laneProjects(laneArm("full")));
+const fullLaneArguments = projectArguments(fullLaneProjects());
 const runEnvironment = (run: Run): Record<string, string> =>
   run === "two processes" ? { DISPATCH_E2E_PROCESSES: "2" } : {};
 const runArguments = (run: Run): string[] => (run === "full lane" ? fullLaneArguments : []);
