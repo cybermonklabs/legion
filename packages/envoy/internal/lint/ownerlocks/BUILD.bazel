@@ -21,6 +21,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/events:go_files",  # keep
         "//packages/envoy/internal/dispatch/store:go_files",  # keep
+        "//packages/envoy/internal/lint:go_files",  # keep
     ],
     deps = [
         ":ownerlocks",
