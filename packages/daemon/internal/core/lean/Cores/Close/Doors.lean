@@ -169,16 +169,30 @@ theorem task_completion_enters_wait (c : TaskCompletion)
       completionAfter (decide (.taskCompletion c)) c false = ⟨"verifying", false, true⟩ := by
   simp [decide, completionAfter, hd, hi, hp, ho, hm]
 
-/-- The inputs to `judgeOpenChange` that decide whether it ends or reports finished work. -/
+/-- What the write did before `judgeOpenChange`. An engine arrival carries a move reason.
+The core compares each written task's passed-steps flag before and after the write. A deferred
+return suppresses the finish signal until the return's carrier writes its state. An ancestry
+read or an attestation join alone supplies no finish. -/
+inductive FinishWrite where
+  | noFinish
+  | engineMove
+  | coreTasks (beforeAfterPassed : List (Bool × Bool)) (returnDeferred : Bool)
+
+def FinishWrite.isFinish : FinishWrite → Bool
+  | .noFinish => false
+  | .engineMove => true
+  | .coreTasks writes returnDeferred => !returnDeferred && writes.any (fun w => w.2 && !w.1)
+
+/-- The evidence that decides whether `judgeOpenChange` ends or reports finished work. -/
 structure OpenChangeEvidence where
   noOwnPullRequest : Bool
   reasonsResolved : Bool
-  workFinished : Bool
+  write : FinishWrite
 
-/-- Only the finishing event can ask for more work. Later reads judge the change with
-`workFinished = false`, so they do not repeat the notice. -/
+/-- A write can ask for more work only when it finishes the task's steps. A later write of an
+already-passed task is not another finish. -/
 def tellsFinishedWork (e : OpenChangeEvidence) : Bool :=
-  e.noOwnPullRequest && !e.reasonsResolved && e.workFinished
+  e.noOwnPullRequest && !e.reasonsResolved && e.write.isFinish
 
 structure CompletionEffects where
   standing : CompletionStanding
@@ -196,19 +210,33 @@ def completionEffects (a : Action) (c : TaskCompletion) (e : OpenChangeEvidence)
   else ⟨standing, hasRunningSteps, false⟩
 
 def FinishesOpenChange (effects : Action → TaskCompletion → OpenChangeEvidence → Bool → CompletionEffects) : Prop :=
-  ∀ c : TaskCompletion, c.wouldStandDone = true → c.inWorkflow = true → c.phase ≠ "verifying" →
-    c.worksOpenChange = true →
-    effects (decide (.taskCompletion c)) c ⟨true, false, true⟩ true =
+  ∀ (c : TaskCompletion) (write : FinishWrite),
+    c.wouldStandDone = true → c.inWorkflow = true → c.phase ≠ "verifying" →
+    c.worksOpenChange = true → write.isFinish = true →
+    effects (decide (.taskCompletion c)) c ⟨true, false, write⟩ true =
       ⟨⟨c.phase, true, false⟩, false, true⟩
 
 theorem finished_open_change_writes_standing_and_tells : FinishesOpenChange completionEffects := by
-  intro c hd hi hp ho
+  intro c write hd hi hp ho hf
   have h := (task_completion_leaves_change_to_judge c hd hi hp ho).1
-  simp [completionEffects, completionAfter, tellsFinishedWork, h, ho]
+  simp [completionEffects, completionAfter, tellsFinishedWork, h, ho, hf]
 
 theorem no_finished_notice_on_later_read (e : OpenChangeEvidence) :
-    tellsFinishedWork { e with workFinished := false } = false := by
-  simp [tellsFinishedWork]
+    tellsFinishedWork { e with write := .noFinish } = false := by
+  simp [tellsFinishedWork, FinishWrite.isFinish]
+
+def NoNoticeForAlreadyPassedWrite (tell : OpenChangeEvidence → Bool) : Prop :=
+  ∀ noOwnPullRequest reasonsResolved afterPassed,
+    tell ⟨noOwnPullRequest, reasonsResolved, .coreTasks [(true, afterPassed)] false⟩ = false
+
+theorem no_finished_notice_for_already_passed_write : NoNoticeForAlreadyPassedWrite tellsFinishedWork := by
+  intro noOwnPullRequest reasonsResolved afterPassed
+  simp [tellsFinishedWork, FinishWrite.isFinish]
+
+theorem no_finished_notice_with_deferred_return (noOwnPullRequest reasonsResolved : Bool)
+    (writes : List (Bool × Bool)) :
+    tellsFinishedWork ⟨noOwnPullRequest, reasonsResolved, .coreTasks writes true⟩ = false := by
+  simp [tellsFinishedWork, FinishWrite.isFinish]
 
 /-- The place the issue paused, which determines how it returns from the park. -/
 inductive WaitPlace where
