@@ -313,6 +313,7 @@ declare
   v_owner text;
   v_role text;
   v_answers uuid;
+  v_session text;
 begin
   select * into m from messages where id = p_message;
   if not found then
@@ -324,6 +325,9 @@ begin
   v_head := mirror_thread_head(p_message);
   v_owner := mirror_message_owner(v_head);
   v_role := mirror_message_carried_role(v_head);
+  -- A reply names its parent's block by node id, and the parent's comment holds that block as
+  -- comment/<id>#<block> (mirror_message_block_to_comment).
+  m.replies_to_block := regexp_replace(m.replies_to_block, '^message/', 'comment/');
   select * into c from comments where id = p_message;
   if not found then
     insert into comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
@@ -339,9 +343,12 @@ begin
       c.direct_session_id := v_owner;
     end if;
     v_answers := case when c.answers is null and m.in_reply_to is not distinct from c.reply_to then null else m.in_reply_to end;
+    -- A post on an issue has no owner session (comments_one_owner_or_session), so a message moved
+    -- back onto an issue takes its comment off the session it kept while it had none.
+    v_session := case when m.issue_key is null then coalesce(c.direct_session_id, v_owner) end;
     update comments set
       issue_key = m.issue_key, author = m.author, body = m.body, created_at = m.created_at, answers = v_answers,
-      reply_to = nullif(v_head, m.id), direct_session_id = coalesce(c.direct_session_id, v_owner), carried_role = v_role,
+      reply_to = nullif(v_head, m.id), direct_session_id = v_session, carried_role = v_role,
       broadcast_id = m.broadcast_id, broadcast_position = m.broadcast_position, replies_to_block = m.replies_to_block,
       edited_at = m.edited_at, deleted_at = m.deleted_at, deleted_by = m.deleted_by,
       replies_to_quote = m.replies_to_quote, replies_to_occurrence = m.replies_to_occurrence
@@ -349,9 +356,15 @@ begin
       and (issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role, broadcast_id,
            broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by, replies_to_quote, replies_to_occurrence)
       is distinct from
-          (m.issue_key, m.author, m.body, m.created_at, v_answers, nullif(v_head, m.id), coalesce(c.direct_session_id, v_owner),
+          (m.issue_key, m.author, m.body, m.created_at, v_answers, nullif(v_head, m.id), v_session,
            v_role, m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
            m.replies_to_quote, m.replies_to_occurrence);
+    -- search_items_comment_owner (20261221045320) drops the drain's write of a comment with no
+    -- issue and no document, but leaves the row it already holds, so a message moved off its issue
+    -- takes its comment's row out here.
+    if c.issue_key is not null and m.issue_key is null then
+      delete from search_items where kind = 'comment' and id = p_message::text;
+    end if;
   end if;
   if m.deleted_at is not null then
     update comment_block_texts set text = null where comment_id = p_message and text is not null;
@@ -375,6 +388,7 @@ begin
     return;
   end if;
   v_parent := coalesce(c.answers, c.reply_to);
+  c.replies_to_block := regexp_replace(c.replies_to_block, '^comment/', 'message/');
   perform mirror_carry_comment(v_parent);
   update messages set
     issue_key = c.issue_key, author = c.author, body = c.body, created_at = c.created_at, in_reply_to = v_parent,
@@ -955,6 +969,9 @@ declare
 begin
   if p_kind = 'message' then
     perform mirror_carry_message(p_post);
+    if not exists (select from comments where id = p_post) then
+      return;
+    end if;
   elsif exists (select from comments where id = p_post and not moved) then
     return;
   else

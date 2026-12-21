@@ -12,10 +12,12 @@
 -- owes the pass.
 --
 -- This index holds the comments the walk reads and keys them in its order, so each batch reads its
--- own 200 rows from the cursor on. Its predicate is the walk's own clause, which proves it. A row
--- leaves the index when its node is named, so once the pass has stated every moved post it holds
--- only the comments a build writes with no node, and a pass with nothing to write reads it in one
--- probe.
+-- own 200 rows from the cursor on. Its predicate names both node columns, which every writer sets
+-- together, as the walk's own clauses name them, so they prove it. A read that names node_kind alone,
+-- as refs' backlink count does of a comment naming no node (refs.rowNamesNoNode), does not prove it,
+-- so the planner never reads this index there in place of the index that read keys on. A row leaves
+-- the index when its node is named, so once the pass has stated every moved post it holds only the
+-- comments a build writes with no node, and a pass with nothing to write reads it in one probe.
 --
 -- It is built `concurrently`, outside the runner's transaction, because comments is written by
 -- every comment: a concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write
@@ -23,4 +25,4 @@
 -- INDEX CONCURRENTLY and builds again on its next attempt or boot. The release before this one
 -- does not read it, and no constraint and no later migration depends on it.
 create index concurrently if not exists comments_naming_no_node
-    on comments (id) where node_kind is null;
+    on comments (id) where node_kind is null and node_address is null;

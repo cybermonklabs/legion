@@ -649,7 +649,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 				}
 				return
 			}
-			want := model.MessageWithdrawnEventPayload{MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: turn}
+			want := model.CommentWithdrawnEventPayload{CommentID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: turn, DirectSessionID: interruptTestSession}
 			if withdrawn == nil || len(recorded) != 1 || recorded[0].Payload != want ||
 				recorded[0].Actor.Kind != "user" || recorded[0].Actor.ID != "alice" || recorded[0].Notify {
 				t.Fatalf("late withdrawal = %v, events = %+v, want one committed quiet event %+v from alice", withdrawn, recorded, want)
@@ -843,7 +843,7 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 
 type withdrawalEventRow struct {
 	ID           int64
-	Payload      model.MessageWithdrawnEventPayload
+	Payload      model.CommentWithdrawnEventPayload
 	Actor        model.Actor
 	Issue        *string
 	Seq          int
@@ -856,7 +856,7 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id, payload, actor, issue_key, seq, notify, published_at, published_destinations
-		from events where type = 'message.withdrawn' order by id
+		from events where type = 'comment.withdrawn' order by id
 	`)
 	if err != nil {
 		t.Fatal(err)
@@ -913,7 +913,7 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 		t.Fatalf("withdrawal events = %+v, want two", events)
 	}
 	for i, id := range []string{second.ID, first.ID} {
-		want := model.MessageWithdrawnEventPayload{MessageID: id, Attempt: i + 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: "turn"}
+		want := model.CommentWithdrawnEventPayload{CommentID: id, Attempt: i + 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: "turn", DirectSessionID: interruptTestSession}
 		if event := events[i]; event.Payload != want || event.Actor.ID != "alice" || event.Actor.Kind != "user" ||
 			event.Issue != nil || event.Seq != 0 || event.Notify {
 			t.Errorf("withdrawal[%d] = %+v, want %+v as alice, direct and quiet", i, event, want)
@@ -1041,9 +1041,9 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 				second.AcceptedAs == nil || *second.AcceptedAs != *accepted.AcceptedAs || second.State != accepted.State {
 				t.Errorf("retry after Stop = %+v, want acceptance and state unchanged from %+v", second, accepted.MessageDelivery)
 			}
-			want := model.MessageWithdrawnEventPayload{
-				MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession,
-				Target: "session:" + interruptTestSession, TurnID: turn,
+			want := model.CommentWithdrawnEventPayload{
+				CommentID: message.ID, Attempt: 1, SessionID: interruptTestSession,
+				Target: "session:" + interruptTestSession, TurnID: turn, DirectSessionID: interruptTestSession,
 			}
 			if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
 				t.Fatalf("withdrawal events = %+v, want exactly one naming attempt 1: %+v", got, want)
@@ -1303,7 +1303,7 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 		// status is sent, not only after the handler and all its defers return.
 		var withdrawnAt *time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
-			select withdrawn_at from message_deliveries where message_id = $1 and attempt = 1
+			select withdrawn_at from comment_deliveries where comment_id = $1 and attempt = 1
 		`, message.ID).Scan(&withdrawnAt); err != nil || withdrawnAt == nil {
 			t.Errorf("withdrawal at WriteHeader(200) = %v (%v), want a committed timestamp", withdrawnAt, err)
 		}
@@ -1315,8 +1315,8 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("committed events = %+v, want one", got)
 	}
-	if broadcast := testwait.Receive(t, "the committed withdrawal on the live event feed", feed).Event; broadcast.Type != "message.withdrawn" || broadcast.ID != got[0].ID {
-		t.Fatalf("live event = %+v, want message.withdrawn event %d", broadcast, got[0].ID)
+	if broadcast := testwait.Receive(t, "the committed withdrawal on the live event feed", feed).Event; broadcast.Type != "comment.withdrawn" || broadcast.ID != got[0].ID {
+		t.Fatalf("live event = %+v, want comment.withdrawn event %d", broadcast, got[0].ID)
 	}
 }
 
@@ -1358,7 +1358,7 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
 		t.Fatalf("delivery attempts = %+v, want one with a committed withdrawal", got)
 	}
-	want := model.MessageWithdrawnEventPayload{MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: turnID}
+	want := model.CommentWithdrawnEventPayload{CommentID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: turnID, DirectSessionID: interruptTestSession}
 	if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
 		t.Fatalf("withdrawal events = %+v, want one with payload %+v", got, want)
 	}

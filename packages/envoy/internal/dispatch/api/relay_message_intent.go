@@ -135,9 +135,8 @@ func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 // mode's key and hand the recipient a second copy of the message. It is settled instead: failed
 // with supersededByModeChangeText, carrying the receipt its row owes, and nothing sent
 // (dispatch://INFRA-7343). A newer attempt of this very mode is no such case: it carries this
-// attempt's key, so this send follows it and is answered as the duplicate it is. A mention needs
-// no such read at all: every attempt of one mention goes under that mention's one key (D2), so a
-// second frame of it is the repeat its recipient's host drops.
+// attempt's key, so this send follows it and is answered as the duplicate it is. A mention's
+// attempt is held to the same rule by its own claim (commentRelay.inspectAndClaim).
 func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
 	resolved := m.resolve(ctx)
 	stands, err := m.s.newerMessageAttemptInAnotherModeStands(ctx, m.intent, m.read.Delivery)
@@ -204,8 +203,10 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		}
 		if held {
 			m.pending = renewed
-			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			outcome, answer.cutoff = m.s.queueForUnknownSession(ctx, queuedSend{
+				sessionID: m.pending.resolved.attemptSessionID, delivery: m.pending.resolved.Delivery, body: m.message.Body,
+				urgency: m.pending.urgency, frame: m.pending.frame,
+			}, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
 		}
 		answer.handOn = held
 	}
@@ -218,8 +219,8 @@ func (m *messageRelay) post() listenerwire.DispatchPost {
 	return listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.intent.PostID}
 }
 
-func (m *messageRelay) ownerEvent() model.Event {
-	return messageDeliveryReceipt(m.message, m.actor, model.MessageDelivery{}, "")
+func (m *messageRelay) ownerEvents() []model.Event {
+	return []model.Event{messageDeliveryReceipt(m.message, m.actor, model.MessageDelivery{}, "")}
 }
 
 func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error) {

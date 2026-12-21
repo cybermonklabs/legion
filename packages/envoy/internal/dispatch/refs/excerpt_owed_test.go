@@ -572,11 +572,13 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 	}
 }
 
-// refsTriggersBeforeTheOwedRow is every trigger on refs the schema of dispatch://INFRA-7790
-// (9329b4b176af) holds: refs_excerpts_owed_notify (migration 0153), which announces each mention
-// left owed, and refs_forms_owed_delete (migration 20261117025906), which owes the forms queue each
-// source whose edges a delete removes.
-var refsTriggersBeforeTheOwedRow = []string{"refs_excerpts_owed_notify", "refs_forms_owed_delete"}
+// refsTriggersBeforeTheOwedRow is every trigger on refs but the owed row's, which adds none:
+// those the schema of dispatch://INFRA-7790 (9329b4b176af) holds, refs_excerpts_owed_notify
+// (migration 0153), which announces each mention left owed, and refs_forms_owed_delete (migration
+// 20261117025906), which owes the forms queue each source whose edges a delete removes; and
+// refs_mirror (migration 20261221060024), which carries a moved post's own references between its
+// message and its comment, a write cost of the mention rows of moved posts alone.
+var refsTriggersBeforeTheOwedRow = []string{"refs_excerpts_owed_notify", "refs_forms_owed_delete", "refs_mirror"}
 
 // This change adds no trigger to refs (R2): every trigger pg_trigger holds on refs, its internal
 // ones aside, is one the schema before the owed row holds, so every write of a mention row costs

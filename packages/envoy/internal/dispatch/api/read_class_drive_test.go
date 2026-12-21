@@ -302,6 +302,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/agents/known":                 {target: "/api/v1/agents/known?id=$session", statement: statementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
 	"GET /api/v1/agents/states":                {target: "/api/v1/agents/states?id=$session", statement: statementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
 	"GET /api/v1/agents/{session_id}/answers":  {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
+	"GET /api/v1/agents/{session_id}/comments": {target: "/api/v1/agents/$session/comments", statement: statementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+c\.id\s+as\s+root_id\b`)},
 	"GET /api/v1/agents/{session_id}/messages": {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/stream/history": {
 		target:     "/api/v1/agents/" + plannerSessionID + "/stream/history?before=probe",

@@ -198,6 +198,18 @@ var postWriters = []postWriter{
 		rig.answered(t, "s-alpha's take", bearerRequest(t, rig.handler, http.MethodPut, "/api/v2/messages/"+message+"/deliveries/1/state",
 			map[string]any{"state": "accepted", "actor": sessionActorOf("s-alpha")}))
 	}},
+	{http.MethodPut, "/api/v1/comments/{id}/deliveries/{attempt}/state", func(t *testing.T, rig *releaseOneRig) {
+		post := rig.directPost(t, "v1", "s-alpha", nil)
+		rig.sent(t, post)
+		rig.answered(t, "s-alpha's take", bearerRequest(t, rig.handler, http.MethodPut, "/api/v1/comments/"+post+"/deliveries/1/state",
+			map[string]any{"state": "accepted", "actor": sessionActorOf("s-alpha")}))
+	}},
+	{http.MethodPut, "/api/v2/comments/{id}/deliveries/{attempt}/state", func(t *testing.T, rig *releaseOneRig) {
+		post := rig.directPost(t, "v1", "s-alpha", nil)
+		rig.sent(t, post)
+		rig.answered(t, "s-alpha's take", bearerRequest(t, rig.handler, http.MethodPut, "/api/v2/comments/"+post+"/deliveries/1/state",
+			map[string]any{"state": "accepted", "actor": sessionActorOf("s-alpha")}))
+	}},
 	{http.MethodPost, "/api/v1/messages/{id}/reply", func(t *testing.T, rig *releaseOneRig) {
 		message := rig.direct(t, "s-alpha", "steer")
 		rig.sent(t, message)

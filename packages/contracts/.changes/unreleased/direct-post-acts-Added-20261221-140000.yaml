@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The comment delivery shape carries `requested_by`, `accepted_as`, `accepted_at`, `withdrawn_at`,
+  `urgency`, `connected_only` and `command_outcome`, each optional and absent from an older
+  Dispatch. The event members gain `comment.accepted` and `comment.withdrawn`.
+time: 2026-12-21T14:00:00Z
+custom:
+  Issue: INFRA-9373

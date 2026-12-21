@@ -395,9 +395,11 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 
 // The fill writes one row for every item each of the five arms searches, every column what the
 // design's source of its kind gives, and none for what no arm searches - the image, the session's
-// document, the direct message, the project document's first version - and then records itself
-// done with the time. The expectation is read from the live tables apart from the store's own
-// read (searchtest.ExpectedItemsQuery), and the names of four items are spelled out here as well.
+// document, the direct message and its comment, the project document's first version - and then
+// records itself done with the time. The issue message is a moved post, so its comment, which the
+// mirror writes, is a comment on the issue the comment arm searches. The expectation is read from
+// the live tables apart from the store's own read (searchtest.ExpectedItemsQuery), and the names of
+// four items are spelled out here as well.
 //
 // Negative control: a fill whose sources leave out a kind leaves that kind's items out; seen
 // failing with the ask source taken out of searchItemSources.
@@ -413,8 +415,8 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	}
 	stored := storedSearchItems(t, store)
 	want := expectedSearchItems(t, store)
-	if len(want) != 10 {
-		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10: the expectation reads the wrong rows", len(want))
+	if len(want) != 11 {
+		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10 and the issue message's comment: the expectation reads the wrong rows", len(want))
 	}
 	requireSearchItems(t, stored, want)
 	for key, name := range map[searchItemKey]string{
@@ -429,6 +431,8 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 		{"document", f.image}:           "<absent>",
 		{"document", f.sessionDocument}: "<absent>",
 		{"message", f.directMessage}:    "<absent>",
+		{"comment", f.issueMessage}:     "",
+		{"comment", f.directMessage}:    "<absent>",
 		{"comment", f.documentComment}:  "",
 		{"ask", f.issueAsk}:             "",
 	} {
@@ -799,7 +803,9 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 // api/broadcasts.go inserts one per recipient in one transaction - queues nothing when it is
 // written, edited or deleted, while a message on an issue queues its insert and its delete, a
 // message moved off its issue queues the row that takes it out of search_items, and one moved back
-// onto an issue the row that writes it again.
+// onto an issue the row that writes it again. Each message is a moved post, and the comment the
+// mirror keeps beside it is searched exactly while the message is: on an issue, and not as a direct
+// post.
 //
 // Negative control: the trigger that queued every message's write fails the direct message's
 // rows, and one that read only the new row's issue would fail the move off the issue; seen failing
@@ -850,8 +856,12 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 			t.Errorf("%s queued %d rows for the message, want %d", row.name, queued, row.queued)
 		}
 		drainSearchItems(t, store)
-		if _, held := storedSearchItems(t, store)[searchItemKey{"message", row.id}]; held != row.held {
+		stored := storedSearchItems(t, store)
+		if _, held := stored[searchItemKey{"message", row.id}]; held != row.held {
 			t.Errorf("after %s search_items holds a row for the message: %v, want %v", row.name, held, row.held)
+		}
+		if _, held := stored[searchItemKey{"comment", row.id}]; held != row.held {
+			t.Errorf("after %s search_items holds a row for the message's comment: %v, want %v", row.name, held, row.held)
 		}
 	}
 }

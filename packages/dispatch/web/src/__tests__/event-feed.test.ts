@@ -2326,6 +2326,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
+  "comment.accepted": event("comment.accepted", {
+    comment_id: "comment-1",
+    target: "session:planner",
+  }),
   "comment.anchor_refreshed": event("comment.anchor_refreshed", { anchor: null, id: "comment-1" }),
   "comment.answered": event("comment.answered", { anchor: null, id: "comment-1" }),
   "comment.created": event("comment.created", { anchor: null, id: "comment-1" }),
@@ -2334,6 +2338,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "comment.edited": event("comment.edited", { anchor: null, id: "comment-1" }),
   "comment.reopened": event("comment.reopened", { anchor: null, id: "comment-1" }),
   "comment.resolved": event("comment.resolved", { anchor: null, id: "comment-1" }),
+  "comment.withdrawn": event("comment.withdrawn", {
+    comment_id: "comment-1",
+    target: "session:planner",
+    session_id: "planner",
+  }),
   "decision.kept": event("decision.kept", {
     artifact_id: "artifact-3",
     block_id: "b-1",

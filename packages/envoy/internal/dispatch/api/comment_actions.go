@@ -161,15 +161,16 @@ func writerNamed(actor model.Actor) string {
 // lockOwnerOfComment reads the comment and locks its owner, answering whether that owner is
 // open. A deleted project document is not refused here: resolving, reopening, editing, deleting
 // and delivering an existing comment write no document text, and accept/reject check the anchored
-// document's mark themselves. A post of a direct conversation has no owner row, so its own row is
-// locked (lockDirectPost), and the conversation is always open.
+// document's mark themselves. A post of a direct conversation, and a carried post to a role that
+// no session owns yet, has no owner row, so its own row is locked (lockDirectPost), and the
+// conversation is always open.
 func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
 	owner := commentOwner(unlockedComment)
-	if owner.SessionID != nil {
+	if owner.IssueKey == nil && owner.ArtifactID == nil {
 		return true, lockDirectPost(ctx, tx, id)
 	}
 	_, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), readsDeleted)

@@ -86,13 +86,14 @@ func (r MovedRule) IsExcluded() bool { return r.kind == movedExcluded }
 
 // The conditions the Derived rules hold, over the message-side row m and the comment-side row c.
 const (
-	// movedThreadHead is the head of m's thread, the root its in_reply_to chain climbs to, or m's
-	// own id for a root.
-	movedThreadHead = `(with recursive up(id, parent) as (
-		select m.id, m.in_reply_to
+	// movedThreadHead is the head of m's thread: the root its in_reply_to chain climbs to, or, for
+	// a message more than 64 replies deep, the message 64 steps up, where the base's thread record
+	// stops its walk; m's own id for a root.
+	movedThreadHead = `(with recursive up(id, parent, steps) as (
+		select m.id, m.in_reply_to, 0
 		union all
-		select p.id, p.in_reply_to from up join messages p on p.id = up.parent
-	) select id from up where parent is null)`
+		select p.id, p.in_reply_to, up.steps + 1 from up join messages p on p.id = up.parent where up.steps < 64
+	) select id from up order by steps desc limit 1)`
 	// movedOwnerSession is the session that owns m's thread: its head's session target with no
 	// issue, or, for a head to a role with no issue, the first session an attempt of it reached;
 	// none on an issue, none for a role post no attempt has brought to a session yet, and none for a
@@ -169,7 +170,7 @@ var MovedPairs = append([]MovedPair{
 			{"target", "carried_role", Derived("the role the thread was sent to", `c.carried_role is not distinct from `+movedCarriedRole)},
 			{"broadcast_id", "broadcast_id", Same},
 			{"broadcast_position", "broadcast_position", Same},
-			{"replies_to_block", "replies_to_block", Same},
+			movedNode("replies_to_block", "replies_to_block"),
 			{"edited_at", "edited_at", Same},
 			{"deleted_at", "deleted_at", Same},
 			{"deleted_by", "deleted_by", Same},

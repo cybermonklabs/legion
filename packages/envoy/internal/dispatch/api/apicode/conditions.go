@@ -329,6 +329,8 @@ var (
 	// DirectReplyToAnOwnedComment is an answer at the direct-reply route to a comment an issue or a
 	// document owns.
 	DirectReplyToAnOwnedComment = Condition{"direct reply to a comment an issue or a document owns"}
+	// WriteOfACommentNoSessionOwns is a write of a carried post to a role that no session owns yet.
+	WriteOfACommentNoSessionOwns = Condition{"write of a carried post no session owns"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT

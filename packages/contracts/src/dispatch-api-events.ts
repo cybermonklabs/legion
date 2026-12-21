@@ -8,8 +8,10 @@ import type {
   AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
+  CommentAcceptedEventPayload,
   CommentDeliveryEventPayload,
   CommentEventPayload,
+  CommentWithdrawnEventPayload,
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
@@ -370,6 +372,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "comment.delivery";
       readonly payload: CommentDeliveryEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.accepted";
+      readonly payload: CommentAcceptedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.withdrawn";
+      readonly payload: CommentWithdrawnEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.answered";

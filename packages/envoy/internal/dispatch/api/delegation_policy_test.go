@@ -12,18 +12,20 @@ import (
 )
 
 var delegationOperationRows = map[string]bool{
-	"POST /api/v1/issues/{key}/comments":   true,
-	"POST /api/v2/issues/{key}/comments":   true,
-	"POST /api/v1/artifacts/{id}/comments": true,
-	"POST /api/v2/artifacts/{id}/comments": true,
-	"POST /api/v1/comments/{id}/reply":     true,
-	"POST /api/v2/comments/{id}/replies":   true,
-	"POST /api/v1/issues/{key}/messages":   true,
-	"POST /api/v2/issues/{key}/messages":   true,
-	"POST /api/v1/messages/{id}/reply":     true,
-	"POST /api/v2/messages/{id}/replies":   true,
-	"POST /api/v1/comments/{id}/resolve":   true,
-	"PUT /api/v2/comments/{id}/state":      true,
+	"POST /api/v1/issues/{key}/comments":        true,
+	"POST /api/v2/issues/{key}/comments":        true,
+	"POST /api/v1/artifacts/{id}/comments":      true,
+	"POST /api/v2/artifacts/{id}/comments":      true,
+	"POST /api/v1/comments/{id}/reply":          true,
+	"POST /api/v2/comments/{id}/replies":        true,
+	"POST /api/v1/comments/{id}/direct-replies": true,
+	"POST /api/v2/comments/{id}/direct-replies": true,
+	"POST /api/v1/issues/{key}/messages":        true,
+	"POST /api/v2/issues/{key}/messages":        true,
+	"POST /api/v1/messages/{id}/reply":          true,
+	"POST /api/v2/messages/{id}/replies":        true,
+	"POST /api/v1/comments/{id}/resolve":        true,
+	"PUT /api/v2/comments/{id}/state":           true,
 }
 
 var delegationComputationRows = map[string]bool{
@@ -195,7 +197,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		walked++
 	}
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted ||
-		operations != 12 || computations != 12 || refusedComputations != 3 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
+		operations != 14 || computations != 12 || refusedComputations != 3 || reads == 0 || writingGETs == 0 || refusedV2 == 0 {
 		t.Fatalf("inventory walked=%d mounted=%d operations=%d computations=%d refused computations=%d reads=%d writing GETs=%d forbidden v2=%d",
 			walked, mounted, operations, computations, refusedComputations, reads, writingGETs, refusedV2)
 	}

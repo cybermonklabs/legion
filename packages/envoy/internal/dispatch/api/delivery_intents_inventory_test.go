@@ -52,6 +52,10 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 			"and it opens no attempt and makes no delivery",
 		"POST /api/v2/comments/{id}/replies": "a session's reply to a mention: its target names the attempt it answers, " +
 			"and it opens no attempt and makes no delivery",
+		"POST /api/v1/comments/{id}/direct-replies": "a session's answer to an attempt of a direct post: its target names the attempt " +
+			"it answers, and it opens no attempt and makes no delivery",
+		"POST /api/v2/comments/{id}/direct-replies": "a session's answer to an attempt of a direct post: its target names the attempt " +
+			"it answers, and it opens no attempt and makes no delivery",
 	}
 	selected := deliveryWriteRoutes()
 	covered := map[string][]string{}
@@ -417,6 +421,10 @@ func (rig *inventoryRig) rows() []inventoryRow {
 			inventoryRow{
 				name: "a message to a session on the agents route (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
 				prepare: rig.agentMessage(version), status: http.StatusCreated,
+			},
+			inventoryRow{
+				name: "a direct post to a session (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/comments"},
+				prepare: rig.commentCreate("/api/"+version+"/agents/s-alpha/comments", "session:s-alpha", "agent:s-alpha"), status: http.StatusCreated,
 			},
 			inventoryRow{
 				name: "a message to a role on the issue route (" + version + ")", routes: []string{"POST /api/" + version + "/issues/{key}/messages"},

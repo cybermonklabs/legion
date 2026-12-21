@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func TestMain(m *testing.M) {
@@ -232,11 +235,13 @@ func TestSeedAtASmallScale(t *testing.T) {
 // assertWindowVectors holds the vectors of the four window kinds to the seed's rule
 // (embeddedRows): for every other document, ask, comment and message in plan order, its first
 // window by id holds a vector and its other windows hold none, and no window of any other owner
-// holds one. It reads the kinds and each plan row's owner key from windowedKinds, and which owners
-// the rule takes from the plan, not from embeddedRows, so it holds the rule rather than restating
-// the code. Each kind must hold windows with a vector, since a kind with none leaves its window
-// arm of meaning search reading nothing on a seeded database; the counts are logged for that
-// reason.
+// holds one. Each message is a moved post, whose windows the embeddings mirror keeps as its
+// comment's, with a vector where the message's window holds one, so the comment of a message
+// follows the message's rule. It reads the kinds and each plan row's owner key from windowedKinds,
+// and which owners the rule takes from the plan, not from embeddedRows, so it holds the rule rather
+// than restating the code. Each kind must hold windows with a vector, since a kind with none
+// leaves its window arm of meaning search reading nothing on a seeded database; the counts are
+// logged for that reason.
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	// taken is, for each window kind, every owner key of the plan and whether the rule takes it.
@@ -247,6 +252,9 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 		for index := range count {
 			taken[windowed.kind][windowed.owner(run.plan, index)] = index%2 == 0
 		}
+	}
+	for index, message := range run.plan.messages {
+		taken[refs.ItemComment.WindowKind()][refs.ItemComment.WindowOwnerKey(message.ID)] = index%2 == 0
 	}
 
 	rows, err := database.Pool.Query(context.Background(), `
@@ -463,9 +471,15 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 	}
 }
 
+// TestSeedCommentsOnTheSchemaBeforeAnswers seeds the schema of a release before
+// 20261105014808_comments_answers: the base's head, which every release-1 migration's down file
+// restores newest first (rollBackToTheBase), with that migration's rollback over it. This release's
+// mark trigger and mirror read comments.answers, so a schema without the column is one without
+// them.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	rollBackToTheBase(t, database)
 	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261105014808_comments_answers.down.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -481,6 +495,43 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+}
+
+// rollBackToTheBase runs, newest first, the down file of every migration above the base's newest
+// (storetest.MovedPostsBaseMigration), each statement on its own as an operator's psql runs it, so
+// a concurrent index's drop runs outside a transaction.
+func rollBackToTheBase(t *testing.T, database *store.Store) {
+	t.Helper()
+	const directory = "../../internal/dispatch/store/migrations"
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatalf("list the migrations: %v", err)
+	}
+	var downs []string
+	for _, entry := range entries {
+		version, _, named := strings.Cut(entry.Name(), "_")
+		number, err := strconv.ParseInt(version, 10, 64)
+		if !named || err != nil || number <= storetest.MovedPostsBaseMigration || !strings.HasSuffix(entry.Name(), ".down.sql") {
+			continue
+		}
+		downs = append(downs, entry.Name())
+	}
+	if len(downs) == 0 {
+		t.Fatal("no migration stands above the base's newest, so nothing was rolled back")
+	}
+	slices.Sort(downs)
+	slices.Reverse(downs)
+	for _, name := range downs {
+		text, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for _, statement := range pgmigrate.Statements(string(text)) {
+			if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+				t.Fatalf("roll back %s: %s: %v", name, statement, err)
+			}
+		}
 	}
 }
 

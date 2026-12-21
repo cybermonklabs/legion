@@ -20,10 +20,11 @@ const (
 
 // Text stored before this release was indexed by no build that reads an issue's Decisions page as
 // the issue, so the seed owes the bootstrap queue every comment, every ask, every issue message and
-// every document with a markdown version, with no edit and no command run. An image's version and
-// a direct message, which no mention is indexed from, are owed nothing, no `scope` row is written
-// (the reading changes no `#id`), and the live queue, which only the relay and the insert triggers
-// write, holds nothing the seed wrote.
+// every document with a markdown version, with no edit and no command run; the issue message's
+// comment, which the copy carries, is owed beside it. An image's version and a direct message,
+// which no mention is indexed from, are owed nothing, no `scope` row is written (the reading changes
+// no `#id`), and the live queue, which only the relay and the insert triggers write, holds nothing
+// the seed wrote.
 func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,7 +41,8 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 	assertOwedIn(t, store, "refs_decisions_forms_owed")
 }
 
@@ -73,7 +75,8 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 }
 
 // While the seed's transaction holds a row for every stored text uncommitted, a writer of the
@@ -223,8 +226,9 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
 	assertOwedIn(t, store, queue)
 
-	// One statement that deletes every source's row relays each once: the four texts, and not the
-	// image, which no trigger owes.
+	// One statement that deletes every source's row relays each once: the four texts and the issue
+	// message's comment twin, which the mirror owed beside the message, and not the image, which no
+	// trigger owes.
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
 			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('message', $4::uuid)
@@ -235,7 +239,8 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 }
 
 // The relay fires at the end of the statement that deletes the row it relays, so the delete of
@@ -279,8 +284,9 @@ func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 // whether or not anything was deleted: the release before this one reads the Decisions page's link
 // as that document, and a block that also names the issue loses nothing while it adds the
 // document's edge. Only that target is read, a row an upsert finds present is not an insert, one
-// statement owes each owner once, an issue message is owed and a direct message is not, and a
-// row already owed keeps its enqueued_at.
+// statement owes each owner once, an issue message is owed with its comment twin, whose block
+// mention the mirror writes, and a direct message is not, and a row already owed keeps its
+// enqueued_at.
 func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -313,13 +319,18 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 
 	for _, owner := range []struct {
 		table, column, kind, id string
+		twin                    bool
 	}{
-		{"block_refs", "artifact_id", "artifact", fixture.document},
-		{"comment_block_refs", "comment_id", "comment", fixture.comment},
-		{"message_block_refs", "message_id", "message", fixture.message},
-		{"ask_block_refs", "ask_id", "ask", fixture.ask},
+		{"block_refs", "artifact_id", "artifact", fixture.document, false},
+		{"comment_block_refs", "comment_id", "comment", fixture.comment, false},
+		{"message_block_refs", "message_id", "message", fixture.message, true},
+		{"ask_block_refs", "ask_id", "ask", fixture.ask, false},
 	} {
 		source := owedSource{owner.kind, owner.id}
+		owes := []owedSource{source}
+		if owner.twin {
+			owes = append(owes, fixture.twin())
+		}
 		query := insert(owner.table, owner.column)
 
 		// The issue's own edge, an artifact that is not the retired document, a block and a
@@ -331,7 +342,7 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 
 		// The retired document's edge owes the owner.
 		write(owner.table+" retired document", query, owner.id, "artifact", "CORE-1/decisions-md")
-		assertOwedIn(t, store, queue, source)
+		assertOwedIn(t, store, queue, owes...)
 
 		// An insert that finds the row already there inserts nothing and owes nothing.
 		write("clear the row", `delete from refs_decisions_forms_owed`)
@@ -341,7 +352,7 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 		// A project's document and an agent's, whose keys end in the same slug, owe too, and a row
 		// already owed keeps the enqueued_at it holds.
 		write(owner.table+" a project's retired document", query, owner.id, "artifact", "CORE/decisions-md")
-		owed := assertOwedIn(t, store, queue, source)
+		owed := assertOwedIn(t, store, queue, owes...)
 		write(owner.table+" an agent's retired document", query, owner.id, "artifact", "agent/s1/decisions-md")
 		if at := readOwedIn(t, store, queue)[source]; !at.Equal(owed[source]) {
 			t.Fatalf("%s: a second insert moved the owed row's enqueued_at to %v, want %v", owner.table, at, owed[source])

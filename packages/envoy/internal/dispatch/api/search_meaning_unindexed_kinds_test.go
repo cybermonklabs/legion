@@ -185,7 +185,9 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 // related-item check, which waits on the held server's embedder. The control is a search naming
 // no kind, which has meaning arms: under the same hold it waits its server's wait in line
 // (busySlotWait), then answers its keyword hits marked embedder_unavailable, with no embedding
-// call and a keyword-busy record whose meaning_slot step timed out, so every slot was held.
+// call and a keyword-busy record whose meaning_slot step timed out, so every slot was held. The
+// corpus's message is a comment too, under its own id (the mirror's comment of a moved post), so a
+// search of comments finds it by its words beside the corpus's comment, in either order of rank.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
 	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
 	// so the test must finish inside it.
@@ -197,16 +199,20 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: held, store: database, slotWait: busySlotWait})
 	testcleanup.Add(t, sync.OnceFunc(func() { close(held.release) }))
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
+	comments := slices.Sorted(slices.Values([]string{corpus.commentID, corpus.messageID}))
 	for _, row := range []struct {
 		target string
 		want   map[string][]string
 	}{
-		{"/api/v1/search/results?q=astrolabe&kind=comment", map[string][]string{"comment": {corpus.commentID}}},
+		{"/api/v1/search/results?q=astrolabe&kind=comment", map[string][]string{"comment": comments}},
 		{"/api/v1/search?q=astrolabe&kind=document", map[string][]string{"document": {corpus.primaryArtifactID}}},
 		{"/api/v2/search-results?q=astrolabe&kind=comment&kind=document",
-			map[string][]string{"comment": {corpus.commentID}, "document": {corpus.primaryArtifactID}}},
+			map[string][]string{"comment": comments, "document": {corpus.primaryArtifactID}}},
 	} {
 		answer := searchUnindexedKinds(t, handler, row.target)
+		for _, ids := range answer.hits {
+			slices.Sort(ids)
+		}
 		if answer.degraded != "" || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
 			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v and no mark", row.target, answer.hits, answer.degraded, row.want)
 		}

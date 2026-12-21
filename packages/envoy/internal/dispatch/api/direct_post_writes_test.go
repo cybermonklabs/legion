@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -257,26 +258,46 @@ func TestADirectPostsEventsCarryNoProject(t *testing.T) {
 // TestADirectPostCreateAnswersTheOutcomeTheRelaySettled: on the server's fake clock, the create of
 // a direct post waits up to a second for the relay's outcome of its attempt and answers the
 // attempt as the relay settled it - sent, queued for a stopped session - or pending once nothing
-// settled it within the second, as a direct message's create answers. A create that answered at
-// once, as an issue comment's does, answers pending in the first two rows.
+// settled it within the second, as a direct message's create answers. Each act a direct post's
+// attempt carries is answered as the relay settled it too: its urgency on the sent attempt, a
+// model switch to a stopped session failed with the listener's reason, a command line sent, and a
+// post to a session no store of the listener's holds queued by Dispatch itself. A create that
+// answered at once, as an issue comment's does, answers pending in each settled row.
 func TestADirectPostCreateAnswersTheOutcomeTheRelaySettled(t *testing.T) {
 	t.Parallel()
 	rig := newAnswersRig(t)
 	for _, row := range []struct {
-		name, session string
-		advance       time.Duration
-		state         string
+		name, session, body string
+		extra               map[string]any
+		advance             time.Duration
+		state               string
+		check               func(model.CommentDelivery) bool
 	}{
-		{"the relay settles it sent 200 ms after the commit", "s-connected", 200 * time.Millisecond, model.DeliveryStateSent},
-		{"the relay settles it queued for a stopped session", "s-stopped", 0, model.DeliveryStateQueued},
-		{"nothing settles it within a second on the server's clock", "s-connected", time.Second, model.DeliveryStatePending},
+		{name: "the relay settles it sent 200 ms after the commit", session: "s-connected", advance: 200 * time.Millisecond, state: model.DeliveryStateSent},
+		{name: "the relay settles it queued for a stopped session", session: "s-stopped", state: model.DeliveryStateQueued},
+		{name: "nothing settles it within a second on the server's clock", session: "s-connected", advance: time.Second, state: model.DeliveryStatePending},
+		{name: "an urgent post is settled sent with its urgency", session: "s-connected", extra: map[string]any{"urgency": "high"},
+			advance: 200 * time.Millisecond, state: model.DeliveryStateSent,
+			check: func(attempt model.CommentDelivery) bool { return deref(attempt.Urgency) == "high" }},
+		{name: "a switch to a stopped session is settled failed", session: "s-stopped", body: "/model claude-opus", state: model.DeliveryStateFailed,
+			check: func(attempt model.CommentDelivery) bool { return deref(attempt.Error) == "the session is stopped" }},
+		{name: "a command post is settled sent", session: "s-connected", body: "/compact", advance: 200 * time.Millisecond, state: model.DeliveryStateSent},
+		{name: "a post to a session the listener does not know is queued by Dispatch", session: "s-unknown", state: model.DeliveryStateQueued,
+			check: func(attempt model.CommentDelivery) bool {
+				return deref(attempt.SessionID) == "s-unknown" && attempt.EnvelopeID != nil
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			text := directText("A direct post whose create waits for the relay")
+			if row.body != "" {
+				// A switch line is one value with no whitespace (isSessionSwitchCommand).
+				text = row.body + "-" + strings.TrimSpace(directText(""))
+			}
 			release := rig.listened.hold(t)
 			bound := rig.fake.Now().Add(time.Second)
-			answered := rig.inBackgroundOn(t, context.Background(), http.MethodPost, "/api/v1/agents/"+row.session+"/comments",
-				map[string]any{"body": text, "delivery": "steer"})
+			body := map[string]any{"body": text, "delivery": "steer"}
+			maps.Copy(body, row.extra)
+			answered := rig.inBackgroundOn(t, context.Background(), http.MethodPost, "/api/v1/agents/"+row.session+"/comments", body)
 			post := testwait.Until(t, "the direct post to commit its delivery intent", func() (string, bool) {
 				select {
 				case answer := <-answered:
@@ -312,8 +333,8 @@ func TestADirectPostCreateAnswersTheOutcomeTheRelaySettled(t *testing.T) {
 			if err := json.Unmarshal(answer.Body.Bytes(), &created); err != nil {
 				t.Fatalf("decode the create's answer: %v", err)
 			}
-			if len(created.Deliveries) != 1 || created.Deliveries[0].State != row.state {
-				t.Errorf("the create answered the attempts %+v, want one %s", created.Deliveries, row.state)
+			if len(created.Deliveries) != 1 || created.Deliveries[0].State != row.state || (row.check != nil && !row.check(created.Deliveries[0])) {
+				t.Errorf("the create answered the attempts %+v, want one %s as the row says", created.Deliveries, row.state)
 			}
 			release()
 			awaitIntentsSettled(t, rig.database, post)

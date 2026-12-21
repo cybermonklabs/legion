@@ -57,14 +57,15 @@ func seedThreadTypes(t *testing.T) threadTypeSeed {
 }
 
 // wantTypes is each thread's kind and the ask type its row carries: an ask's thread the type of
-// its ask, every other row none.
+// its ask, every other row none. An issue message's thread is a comment's: the mirror writes the
+// comment of each moved post, and its thread row carries the comment's kind.
 func (seed threadTypeSeed) wantTypes() map[string][2]string {
 	return map[string][2]string{
 		seed.question: {"ask", "question"},
 		seed.approval: {"ask", "approval"},
 		seed.decision: {"ask", "decision"},
 		seed.comment:  {"comment", ""},
-		seed.message:  {"message", ""},
+		seed.message:  {"comment", ""},
 		seed.agent:    {"agent", ""},
 	}
 }

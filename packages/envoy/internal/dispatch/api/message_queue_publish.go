@@ -45,14 +45,28 @@ import (
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
+	return s.mayQueueForUnknownSessionOf(messageTarget(message.Target), pending.resolved.attemptSessionID, connectedOnly, failure)
+}
+
+// mayQueueForUnknownSessionOf is mayQueueForUnknownSession over a route and the session its
+// attempt names, for a message's attempt and for a direct post's alike.
+func (s *server) mayQueueForUnknownSessionOf(target, attemptSessionID string, connectedOnly bool, failure string) bool {
 	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(messageTarget(message.Target))
-	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
+	route, err := model.ParseRoute(target)
+	return err == nil && route.Kind == "session" && route.ID == attemptSessionID
 }
 
-// queueForUnknownSession queues a targeted message for a session no store of the listener's holds:
+// queuedSend is what a queue Dispatch makes itself publishes for one attempt: the session it is
+// queued for, the attempt's mode, the post's body, its urgency and its frame.
+type queuedSend struct {
+	sessionID, delivery, body string
+	urgency                   *string
+	frame                     []byte
+}
+
+// queueForUnknownSession queues a targeted send for a session no store of the listener's holds:
 // it publishes onto the session's own subject, in the form every reader takes
 // (contracts.LegacyAgentSubject, through contracts.AgentSendEnvelope), the envelope the
 // listener's send route would have stored for this attempt, under the same dedupe key, and
@@ -74,13 +88,9 @@ func (s *server) mayQueueForUnknownSession(
 // relay leaves the attempt pending with its delivery intent, which the next process's relay tries
 // again under the same key, and a publish that started may still have stored the message.
 func (s *server) queueForUnknownSession(
-	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string,
+	ctx context.Context, send queuedSend, key string, wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
-	envelope := queuedEnvelope(listenerSendInput(
-		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, pending.frame, false,
-	))
+	envelope := queuedEnvelope(listenerSendInput(send.sessionID, send.delivery, send.body, key, send.urgency, wanted, send.frame, false))
 	// The listener refuses to store an envelope that does not validate, and so does this.
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil

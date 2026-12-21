@@ -48,10 +48,11 @@ func seedBlockIndexIssue(t *testing.T, store *Store) {
 
 // What a build that predates the block index writes during the roll reaches the index: every
 // document version it inserts marks its document owed again, and each comment, ask and issue
-// message whose text holds `#b-` is owed, on insert and on an edit of its text. A text without
-// `#b-`, a direct message, an image's version and an edit of a column other than the text owe
-// nothing. A block-aware build's own index, in the version's transaction, leaves the document
-// indexed, and the owed reads are served by their indexes.
+// message whose text holds `#b-` is owed, on insert and on an edit of its text, the issue message
+// with the comment the mirror keeps beside it. A text without `#b-`, a direct message, an image's
+// version and an edit of a column other than the text owe nothing. A block-aware build's own
+// index, in the version's transaction, leaves the document indexed, and the owed reads are served
+// by their indexes.
 func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -138,13 +139,14 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		returning id::text`)
 	const queue = "block_grammar_owed"
 	comment := owedSource{"comment", blockComment}
-	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
+	message, twin := owedSource{"message", blockMessage}, owedSource{"comment", blockMessage}
+	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, message, twin)
 
 	// An edit that writes `#b-` into a text owes it; an edit of another column owes nothing.
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || '#b-ship-it' where id = $1`, plainComment); err != nil {
 		t.Fatalf("edit comment: %v", err)
 	}
-	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
+	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, message, twin)
 	if _, err := store.Pool.Exec(ctx, `delete from block_grammar_owed where kind = 'comment' and id = $1`, blockComment); err != nil {
 		t.Fatalf("drain comment: %v", err)
 	}
@@ -180,7 +182,8 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 
 // Text stored before the block index is owed by the migrations themselves: 0121 owes every
 // document, and 0126 owes each comment, ask and issue message whose text holds `#b-`, and nothing
-// else. A row a trigger already owed before the seed ran keeps its enqueued_at.
+// else; the copy of this release carries the issue message's debt to its comment. A row a trigger
+// already owed before the seed ran keeps its enqueued_at.
 func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -233,7 +236,7 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 
 	owed := assertOwedIn(t, store, "block_grammar_owed",
 		owedSource{"comment", blockComment}, owedSource{"comment", raced},
-		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
+		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage}, owedSource{"comment", blockMessage})
 	if at := owed[owedSource{"comment", raced}]; !at.Equal(past) {
 		t.Fatalf("the seed moved the raced comment's enqueued_at to %v, want %v kept", at, past)
 	}

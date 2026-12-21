@@ -21,6 +21,7 @@ import {
   threadLoginsFields,
   WrittenReplyBlockSchema,
 } from "./dispatch-api-refs";
+import { ASK_URGENCIES } from "./dispatch-tools";
 
 /**
  * The comment: the row, who it mentions, how each mention was delivered, and the payloads of
@@ -56,6 +57,24 @@ export const commentDeliveryFields = {
   resolve_error: z.string().nullable(),
   reply_id: z.string().nullable(),
   created_at: z.string(),
+  /** Whoever's write opened the attempt: the person who wrote a direct post or retried a
+   *  mention, or the session a bearer's retry named. Absent on an attempt that records nobody and
+   *  from a Dispatch older than the field. A frame carries it, so it is read as a frame reads an
+   *  actor. */
+  requested_by: InboundActorSchema.nullable().optional(),
+  /** The attempt's session took the direct post as its user's own turn
+   *  (`PUT /comments/{id}/deliveries/{attempt}/state`), and when. At most one attempt of a comment
+   *  is ever accepted; absent on every other attempt. */
+  accepted_as: z.enum(["user_turn"]).nullable().optional(),
+  accepted_at: z.string().nullable().optional(),
+  /** When a stop removed the post from the attempt's session queue; absent when it did not. */
+  withdrawn_at: z.string().nullable().optional(),
+  /** The urgency a person set on a direct post, which its attempt's sends carry. */
+  urgency: z.enum(ASK_URGENCIES).nullable().optional(),
+  /** The attempt's sends reach only a session that is running now. Absent means false. */
+  connected_only: z.boolean().optional(),
+  /** What the attempt's session reported of the command line its post held. */
+  command_outcome: z.enum(["ran", "refused", "not_sent"]).nullable().optional(),
 };
 
 export const WrittenCommentDeliverySchema = z.strictObject(commentDeliveryFields).readonly();
@@ -288,6 +307,37 @@ export const CommentDeliveryEventPayloadSchema = z
   .readonly();
 
 export type CommentDeliveryEventPayload = z.output<typeof CommentDeliveryEventPayloadSchema>;
+
+/** `comment.accepted`: the session an attempt of a direct post went to took the post as its
+ *  user's own turn. It is never a second `comment.delivery` receipt; the send still appends its
+ *  own. `direct_session_id` is the conversation's session, which owns the event. */
+export const CommentAcceptedEventPayloadSchema = z
+  .strictObject({
+    comment_id: z.string(),
+    attempt: z.number().int().positive(),
+    session_id: z.string(),
+    accepted_as: z.literal("user_turn"),
+    target: z.string(),
+    direct_session_id: z.string().optional(),
+  })
+  .readonly();
+
+export type CommentAcceptedEventPayload = z.output<typeof CommentAcceptedEventPayloadSchema>;
+
+/** `comment.withdrawn`: a stop removed the post from one session's queue, on its latest attempt
+ *  to that session. `direct_session_id` is absent on an issue's or a document's comment. */
+export const CommentWithdrawnEventPayloadSchema = z
+  .strictObject({
+    comment_id: z.string(),
+    attempt: z.number().int().positive(),
+    session_id: z.string(),
+    target: z.string(),
+    turn_id: z.string(),
+    direct_session_id: z.string().optional(),
+  })
+  .readonly();
+
+export type CommentWithdrawnEventPayload = z.output<typeof CommentWithdrawnEventPayloadSchema>;
 
 // ThreadFollowerEventPayload is the wire payload of thread.follower_added and
 // thread.follower_removed: which session joined or left which comment thread, and who did it.

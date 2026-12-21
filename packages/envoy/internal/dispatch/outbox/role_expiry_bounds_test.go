@@ -81,8 +81,9 @@ func TestAWindowOfManyEventsMakesOneMessageTheBodyCheckTakes(t *testing.T) {
 
 // A window whose post was made but whose mark never committed - the process died between the two -
 // is posted again by the next pass, and that post finds the message the first one wrote: the issue
-// holds one message for the window. With the window's own message id taken away, the second post
-// writes a second message.
+// holds one message for the window. The lost mark leaves neither column naming the post: the
+// mirror writes comment_id beside message_id only with the mark. With the window's own message id
+// taken away, the second post writes a second message.
 func TestAWindowPostedAgainAfterItsMarkWasLostHoldsOneMessage(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -98,7 +99,7 @@ func TestAWindowPostedAgainAfterItsMarkWasLostHoldsOneMessage(t *testing.T) {
 		t.Fatalf("T-1 holds %d system messages once the window ended, want one", len(posted))
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update outbox_role_undelivered_notes set posted_at = null, message_id = null where role = $1
+		update outbox_role_undelivered_notes set posted_at = null, message_id = null, comment_id = null where role = $1
 	`, role); err != nil {
 		t.Fatalf("undo the window's mark: %v", err)
 	}

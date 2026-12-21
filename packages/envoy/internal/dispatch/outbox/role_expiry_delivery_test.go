@@ -725,13 +725,25 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	return found
 }
 
+// keptDeliveryEnds is what kept_delivery_expiries holds once end is recorded, in
+// keptDeliveryExpiryRows' order: end itself, and, for a message, which is a moved post, the row of
+// its comment that the mirror records beside it (storetest.MovedPairs).
+func keptDeliveryEnds(end keptDeliveryExpiryRow) []keptDeliveryExpiryRow {
+	if end.kind != listenerwire.DispatchPostMessage {
+		return []keptDeliveryExpiryRow{end}
+	}
+	twin := end
+	twin.kind = listenerwire.DispatchPostComment
+	return []keptDeliveryExpiryRow{twin, end}
+}
+
 // A kept delivery's notice says whether its copy's forward may have reached the role's holder
 // (bus.KeptCopyExpiry.ForwardUnconfirmed), and the attempts it settles say so too, in their error
 // and in their receipts, so a person who presses Retry knows a second copy may follow; a notice
 // that says no such thing settles them with the plain error. Either way every attempt ends
-// settled, and the end of the copy is recorded with the qualifier. With the qualifier taken away,
-// the two rows' attempts read alike, and the first, whose forward may have reached the holder,
-// fails its error.
+// settled, and the end of the copy is recorded with the qualifier, a message's on its comment's
+// row too (keptDeliveryEnds). With the qualifier taken away, the two rows' attempts read alike,
+// and the first, whose forward may have reached the holder, fails its error.
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -766,7 +778,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 
 				checkKeptDeliverySettledWith(t, rig, subscription, post, role,
 					[]roleAttempt{expiredAttemptWith(carried, tc.failure)}, []roleAttempt{carried}, tc.failure)
-				want := []keptDeliveryExpiryRow{{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, forward: tc.forward}}
+				want := keptDeliveryEnds(keptDeliveryExpiryRow{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, forward: tc.forward})
 				if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want %+v", got, want)
 				}
@@ -944,7 +956,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 
 				want := append([]roleAttempt{expiredAttempt(carried)}, standing[1:]...)
 				checkKeptDeliverySettled(t, rig, subscription, post, home, want, []roleAttempt{carried})
-				wantEnds := append([]keptDeliveryExpiryRow{{envelope: carried.envelope, role: home, kind: kind.post, post: post.ID}}, forgedEnds...)
+				wantEnds := append(keptDeliveryEnds(keptDeliveryExpiryRow{envelope: carried.envelope, role: home, kind: kind.post, post: post.ID}), forgedEnds...)
 				if ends := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(ends, wantEnds) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want the real notice's and no other role's settled, %+v", ends, wantEnds)
 				}

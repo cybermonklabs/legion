@@ -15,11 +15,14 @@ type graphEdgeRow struct {
 
 // graph_edges is one typed relation over refs and every structural column: each seeded relation
 // appears exactly once with its kind, anchors that are JSON null or absent produce nothing, and
-// the guard in 0032 leaves well-formed uuid anchors alone. Beside the fixture's relations stands
-// the one constrained_by tuple from each kind of the lens catalogue to its source, which every
-// migrated store holds (migrations 20261123174710 and 20261123174720) and the view's tuple arm
-// answers: they are read from the store as the seed wrote them, so a kind the seed adds or drops
-// moves this expectation with it.
+// the guard in 0032 leaves well-formed uuid anchors alone. The issue message and its reply are
+// moved posts, and the view keeps its message arms for the base: the mirror's comment of each
+// holds the message's mention, and the reply's head and parent (replies_to and answers), as
+// comment edges beside the message ones.
+// Beside the fixture's relations stands the one constrained_by tuple from each kind of the lens
+// catalogue to its source, which every migrated store holds (migrations 20261123174710 and
+// 20261123174720) and the view's tuple arm answers: they are read from the store as the seed wrote
+// them, so a kind the seed adds or drops moves this expectation with it.
 func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -84,6 +87,9 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		{"comment", ids.Reply, "replies_to", "comment", ids.AnchoredComment, false},
 		{"comment", ids.AskReply, "replies_to", "ask", ids.PlainAsk, false},
 		{"message", ids.MessageReply, "replies_to", "message", ids.Message, false},
+		{"comment", ids.Message, "mentions", "issue", "CORE-2", true},
+		{"comment", ids.MessageReply, "replies_to", "comment", ids.Message, false},
+		{"comment", ids.MessageReply, "answers", "comment", ids.Message, false},
 		{"ask", ids.PlainAsk, "followed_by", "session", "s1", false},
 		{"issue", "CORE-2", "affects", "component", "CORE/web", false},
 	}
@@ -204,7 +210,9 @@ func TestGraphEdgesCarryBlockMentionsAndPartOf(t *testing.T) {
 // part_of its item nor the source of the links it held. A reply whose request names an ask names
 // a part of that ask in the same comments.replies_to_block column a reply to a comment names a
 // comment block in, so the two kinds are told apart by the node id's prefix: the ask part's
-// reply reaches ask_block and the comment block's reply comment_block.
+// reply reaches ask_block and the comment block's reply comment_block. The message and its reply
+// are moved posts: the mirror's comment of the message holds its block as a comment block, with
+// its part_of and its link, and the reply's comment names that comment block.
 func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -265,6 +273,7 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	}
 	commentBlock, messageBlock := "comment/"+comment+"#b1", "message/"+message+"#b1"
 	askBlock := "ask/" + ask + "#b1"
+	movedBlock := "comment/" + message + "#b1"
 	want := []graphEdgeRow{
 		{"comment_block", commentBlock, "part_of", "comment", comment, false},
 		{"comment_block", commentBlock, "mentions", "issue", "CORE-2", true},
@@ -272,6 +281,9 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 		{"message_block", messageBlock, "part_of", "message", message, false},
 		{"message_block", messageBlock, "mentions", "issue", "CORE-2", true},
 		{"message", messageReply, "replies_to", "message_block", messageBlock, false},
+		{"comment_block", movedBlock, "part_of", "comment", message, false},
+		{"comment_block", movedBlock, "mentions", "issue", "CORE-2", true},
+		{"comment", messageReply, "replies_to", "comment_block", movedBlock, false},
 		{"ask_block", askBlock, "part_of", "ask", ask, false},
 		{"ask_block", askBlock, "mentions", "issue", "CORE-2", true},
 		{"comment", askReply, "replies_to", "ask_block", askBlock, false},

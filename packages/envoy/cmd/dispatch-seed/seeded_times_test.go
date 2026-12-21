@@ -75,8 +75,9 @@ func (hold timeHold) String() string {
 // as a JSON document whose times are its strings at any depth that are wholly a timestamp: a text
 // value that is wholly a timestamp as that one string, a text value that is a JSON object or array
 // as that document, and any other text value as none, so a text column's newest time is the
-// newest of both forms. The table is aliased and the column qualified, so a column named like the
-// JSON item's alias reads its own value.
+// newest of both forms. A column's '-infinity' is a cursor's start (comment_parties_cursor's), no
+// time, which a Go time cannot hold, so it is read as none. The table is aliased and the column
+// qualified, so a column named like the JSON item's alias reads its own value.
 func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
 	from := pgx.Identifier{table}.Sanitize()
 	value := "seeded." + pgx.Identifier{column}.Sanitize()
@@ -87,7 +88,7 @@ func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
 	}
 	switch hold {
 	case heldAsColumn:
-		return fmt.Sprintf(`select max(%s)::timestamptz from %s as seeded`, value, from), nil
+		return fmt.Sprintf(`select max(%[1]s)::timestamptz from %[2]s as seeded where %[1]s <> '-infinity'`, value, from), nil
 	case heldInJSON:
 		return heldIn(value + "::jsonb"), []any{wholeTimestamp}
 	default:

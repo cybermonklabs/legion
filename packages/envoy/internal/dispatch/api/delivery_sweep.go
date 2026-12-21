@@ -31,8 +31,9 @@ import (
 // (model.MentionAttemptStandsSQL) - and it is pending, its claim lapsed, and opened over a lease
 // ago: every attempt a write opens commits claimed, and the relay renews that claim on the
 // attempt and on its intent while it holds the intent (renewPendingIntentClaims in
-// internal/dispatch/outbox), so no attempt a live relay holds is owed. owedCommentAttempt and
-// model.OwedMessageAttemptSQL spell that, for the passes here and for the adoption's own reads.
+// internal/dispatch/outbox), so no attempt a live relay holds is owed. owedCommentAttempt spells
+// that for the passes here, and the outbox's adoption reads it from the comment side
+// (owedCarriedAttemptOf).
 //
 // A Define's side question (createDefinition) is a frame with no message row, and so no attempt:
 // its definition row holds question_owed from the transaction that commits it until the side

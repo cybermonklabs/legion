@@ -272,19 +272,28 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 		if err := json.Unmarshal(answer.Body.Bytes(), &list); err != nil {
 			t.Fatalf("decode /api/v1/me/replies: %v", err)
 		}
+		// The message's thread is a comment's thread too: the mirror writes the comment of each
+		// moved post, and its thread row carries the comment's kind.
+		subjects := map[string]string{rootComment.ID: "comment", rootMessage.ID: "message", ask.ID: "ask"}
 		seen := map[string]bool{}
 		for _, row := range list.Rows {
-			seen[row.Kind] = true
-			switch row.Kind {
-			case "comment", "message":
-				requireTreeWithoutTheFooter(t, "Inbox "+row.Kind+" row", json.RawMessage(row.SubjectTree), row.Kind)
-			case "ask":
+			word, held := subjects[row.ThreadID]
+			if !held {
+				continue
+			}
+			seen[row.ThreadID] = true
+			switch {
+			case word == "ask" && row.Kind == "ask":
 				requireTreeKeepsTheFooter(t, "Inbox ask row's subject_tree", "ask subjects read in latest mode", json.RawMessage(row.SubjectTree))
+			case word != "ask" && row.Kind == "comment":
+				requireTreeWithoutTheFooter(t, "Inbox "+word+" thread's comment row", json.RawMessage(row.SubjectTree), word)
+			default:
+				t.Errorf("/api/v1/me/replies lists the %s thread as a %s row", word, row.Kind)
 			}
 		}
-		for _, kind := range []string{"comment", "message", "ask"} {
-			if !seen[kind] {
-				t.Errorf("/api/v1/me/replies had no %s row: %s", kind, answer.Body.String())
+		for thread, word := range subjects {
+			if !seen[thread] {
+				t.Errorf("/api/v1/me/replies had no row of the %s thread: %s", word, answer.Body.String())
 			}
 		}
 	})

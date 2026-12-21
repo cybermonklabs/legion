@@ -1,0 +1,102 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "accepted_as": {
+      "type": "string"
+    },
+    "accepted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "body": {
+      "type": "string"
+    },
+    "command_outcome": {
+      "type": "string"
+    },
+    "comment_id": {
+      "type": "string"
+    },
+    "connected_only": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "duplicate": {
+      "type": "boolean"
+    },
+    "envelope_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reply_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "requested_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "resolve_error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "urgency": {
+      "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "comment_id",
+    "target",
+    "attempt",
+    "delivery",
+    "session_id",
+    "envelope_id",
+    "duplicate",
+    "state",
+    "error",
+    "resolve_error",
+    "reply_id",
+    "created_at",
+    "body"
+  ],
+  "type": "object"
+}

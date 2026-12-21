@@ -186,12 +186,24 @@ func (d oldBuildDelivery) requireOldBuildTakesNothing(t *testing.T, rig *intentR
 		}
 		return
 	}
-	count("the older build's sweep (model.OwedMessageAttemptSQL)", `
+	count("the older build's sweep (its model.OwedMessageAttemptSQL)", `
 		select count(*) from message_deliveries d
-		where `+model.OwedMessageAttemptSQL("d", "$1")+` and d.message_id = $2`, contracts.DeliveryDuplicateWindow.Seconds(), d.post)
+		where `+oldBuildOwedMessageAttemptSQL("d", "$1")+` and d.message_id = $2`, contracts.DeliveryDuplicateWindow.Seconds(), d.post)
 	count("the claim of an older build's Retry and keyed repeat (recordPendingMessageDelivery's model.DeliveryClaimFreeSQL)", `
 		select count(*) from message_deliveries
 		where message_id = $1 and state = 'pending' and `+model.DeliveryClaimFreeSQL, d.post)
+}
+
+// oldBuildOwedMessageAttemptSQL is the rule by which the older build's sweep owes a targeted
+// message's attempt, read as the row named row, with windowSeconds the duplicate window in
+// seconds, as that build spells it (model.OwedMessageAttemptSQL, which release 1's comment-side
+// adoption no longer calls): its message's latest attempt, pending, held by no sender, opened
+// more than a claim lease ago and less than the duplicate window ago.
+func oldBuildOwedMessageAttemptSQL(row, windowSeconds string) string {
+	return `(` + row + `.state = 'pending' and ` + model.DeliveryClaimFreeRowSQL(row) + `
+			  and ` + row + `.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
+			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
+			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
 }
 
 // attemptStateOf is the state the delivery's attempt row is in now.

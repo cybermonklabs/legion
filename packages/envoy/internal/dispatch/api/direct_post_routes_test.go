@@ -23,11 +23,14 @@ const (
 	// them: 409 NOT_AN_ISSUE_MESSAGE with no text of the post, and nothing stored.
 	ruleRefusedWrite directPostRule = "a refused write"
 	// ruleReply is an answer: the conversation's session's is taken, and a session outside it is
-	// refused 403 REPLY_FORBIDDEN.
+	// refused 403 REPLY_FORBIDDEN; on a carried post to a role no session owns, the role's live
+	// holder's answer is taken, and sets the post's owner.
 	ruleReply directPostRule = "the reply rule"
-	// ruleRetry is a Retry, which the conversation's session and a person make.
+	// ruleRetry is a Retry, which the conversation's session and a person make, and on a carried
+	// post no session owns the person scope alone, opening an attempt and appending no event.
 	ruleRetry directPostRule = "a Retry"
-	// ruleTake is the take, the conversation's session's alone.
+	// ruleTake is the take, the conversation's session's alone, under a bearer credential; a post
+	// no session owns is refused 409 COMMENT_HAS_NO_OWNER.
 	ruleTake directPostRule = "the take"
 	// ruleNotOnTheIssue is a read within an issue, which holds no direct post: 404 to everyone.
 	ruleNotOnTheIssue directPostRule = "a read within an issue"
@@ -43,8 +46,10 @@ type directPostRoute struct {
 	text   bool
 }
 
+// answering is an answer to attempt 1 of the post's one mention, which the route reads where the
+// body names no target.
 func answering(text string) map[string]any {
-	return map[string]any{"target": "session:" + directSession, "attempt": 1, "body": "An answer: " + text}
+	return map[string]any{"attempt": 1, "body": "An answer: " + text}
 }
 
 // directPostRoutes is every route of the table that takes the id of a comment or of a message,
@@ -76,11 +81,13 @@ var directPostRoutes = map[string]directPostRoute{
 	"POST /api/v1/comments/{id}/direct-replies":           {rule: ruleReply, body: answering},
 	"POST /api/v2/comments/{id}/direct-replies":           {rule: ruleReply, body: answering},
 	"POST /api/v1/comments/{id}/deliveries": {rule: ruleRetry, body: func(string) map[string]any {
-		return map[string]any{"target": "session:" + directSession, "delivery": "aside"}
+		return map[string]any{"delivery": "aside"}
 	}},
 	"POST /api/v2/comments/{id}/deliveries": {rule: ruleRetry, body: func(string) map[string]any {
-		return map[string]any{"target": "session:" + directSession, "delivery": "aside"}
+		return map[string]any{"delivery": "aside"}
 	}},
+	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state":   {rule: ruleTake, body: func(string) map[string]any { return map[string]any{"state": "accepted"} }},
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state":   {rule: ruleTake, body: func(string) map[string]any { return map[string]any{"state": "accepted"} }},
 	"GET /api/v1/issues/{key}/messages/{id}":                 {rule: ruleNotOnTheIssue},
 	"GET /api/v1/messages/{id}":                              {rule: ruleSessionRead, text: true},
 	"GET /api/v2/messages/{id}":                              {rule: ruleSessionRead, text: true},
@@ -152,9 +159,9 @@ func (want directAnswer) holds(response *httptest.ResponseRecorder) bool {
 var directPostAnswers = map[directPostRule][4]directAnswer{
 	ruleSessionRead:   {{400, "SESSION_REQUIRED"}, {403, "THREAD_FORBIDDEN"}, {200, ""}, {200, ""}},
 	ruleRefusedWrite:  {{409, "NOT_AN_ISSUE_MESSAGE"}, {409, "NOT_AN_ISSUE_MESSAGE"}, {409, "NOT_AN_ISSUE_MESSAGE"}, {409, "NOT_AN_ISSUE_MESSAGE"}},
-	ruleReply:         {{anyStatus4xx, ""}, {403, "REPLY_FORBIDDEN"}, {anyStatus2xx, ""}, {anyStatus4xx, ""}},
+	ruleReply:         {{anyStatus4xx, ""}, {403, "REPLY_FORBIDDEN"}, {anyStatus2xx, ""}, {403, "REPLY_FORBIDDEN"}},
 	ruleRetry:         {{anyStatus4xx, ""}, {403, "THREAD_FORBIDDEN"}, {anyStatus2xx, ""}, {anyStatus2xx, ""}},
-	ruleTake:          {{anyStatus4xx, ""}, {403, "ACCEPT_FORBIDDEN"}, {anyStatus2xx, ""}, {anyStatus4xx, ""}},
+	ruleTake:          {{anyStatus4xx, ""}, {403, "ACCEPT_FORBIDDEN"}, {anyStatus2xx, ""}, {403, "ACCEPT_FORBIDDEN"}},
 	ruleNotOnTheIssue: {{404, ""}, {404, ""}, {404, ""}, {404, ""}},
 }
 
@@ -165,9 +172,9 @@ var directPostAnswers = map[directPostRule][4]directAnswer{
 var ownerlessPostAnswers = map[directPostRule][4]directAnswer{
 	ruleSessionRead:   {{400, "SESSION_REQUIRED"}, {403, "THREAD_FORBIDDEN"}, {403, "THREAD_FORBIDDEN"}, {200, ""}},
 	ruleRefusedWrite:  directPostAnswers[ruleRefusedWrite],
-	ruleReply:         {{anyStatus4xx, ""}, {403, "REPLY_FORBIDDEN"}, {anyStatus2xx, ""}, {anyStatus4xx, ""}},
-	ruleRetry:         {{anyStatus4xx, ""}, {anyStatus4xx, ""}, {anyStatus4xx, ""}, {anyStatus2xx, ""}},
-	ruleTake:          {{anyStatus4xx, ""}, {anyStatus4xx, ""}, {anyStatus4xx, ""}, {anyStatus4xx, ""}},
+	ruleReply:         {{anyStatus4xx, ""}, {403, "REPLY_FORBIDDEN"}, {anyStatus2xx, ""}, {403, "REPLY_FORBIDDEN"}},
+	ruleRetry:         {{anyStatus4xx, ""}, {403, "THREAD_FORBIDDEN"}, {403, "THREAD_FORBIDDEN"}, {anyStatus2xx, ""}},
+	ruleTake:          {{anyStatus4xx, ""}, {409, "COMMENT_HAS_NO_OWNER"}, {409, "COMMENT_HAS_NO_OWNER"}, {403, "ACCEPT_FORBIDDEN"}},
 	ruleNotOnTheIssue: directPostAnswers[ruleNotOnTheIssue],
 }
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -74,11 +75,13 @@ func messageEventOwnerKey(message model.Message, target string) string {
 }
 
 // attemptDelivery is what attempt 1 of a direct post carries beside its mode: the urgency the
-// person set and whether it may reach only a running session. Every other comment's attempt
-// carries neither.
+// person set, whether it may reach only a running session, and the person who asked for it
+// (comment_deliveries.requested_by), whose post the take holds a person to have requested, as a
+// direct message's first attempt records its author. Every other comment's attempt carries none.
 type attemptDelivery struct {
 	urgency       *string
 	connectedOnly bool
+	requestedBy   *model.Actor
 }
 
 // queueMentionAttempt queues attempt 1 of one mention of commentID on the writer's ledger and
@@ -89,13 +92,21 @@ type attemptDelivery struct {
 func queueMentionAttempt(
 	ledger *docs.Ledger, commentID string, mention model.Mention, delivery attemptDelivery, attempt *model.CommentDelivery,
 ) error {
+	var requester []byte
+	if delivery.requestedBy != nil {
+		encoded, err := json.Marshal(delivery.requestedBy)
+		if err != nil {
+			return err
+		}
+		requester = encoded
+	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
-			                                urgency, connected_only)
-			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5)
+			                                urgency, connected_only, requested_by)
+			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5, $6)
 			returning `+commentDeliveryColumns,
-			commentID, mention.Target, mention.Delivery, delivery.urgency, model.ConnectedOnlyColumn(delivery.connectedOnly),
+			commentID, mention.Target, mention.Delivery, delivery.urgency, model.ConnectedOnlyColumn(delivery.connectedOnly), requester,
 		).QueryRow(func(row pgx.Row) error {
 			read, err := scanCommentDelivery(row)
 			*attempt = read

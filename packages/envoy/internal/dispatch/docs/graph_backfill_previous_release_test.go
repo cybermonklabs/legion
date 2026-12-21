@@ -419,11 +419,19 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
 // build drains the same way: a build of either text beside the other reads rule 1's cursors,
 // horizons and marks rightly. The digest moved from
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to
 // 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
 // before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+//
+// It moved again, from 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a to the one
+// below, when the tick's read of the comments it writes (refs.CommentsNamingNoNode) came to read
+// each comment's scope from more columns (refs.CommentScopeColumns): the session that owns a
+// direct post, the role a carried post's mark names and its thread head's author, the head through
+// a left join of comments on its primary key (refs.CommentScopeJoins), beside the issue's join it
+// already made. The statement's condition is unchanged, and a left join on a primary key adds and
+// drops no row, so it selects the same comments; only the parties it reads for their nodes are new.
 var markingStatementDigests = map[int]string{
-	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
+	1: "a3f760709eb5e27bdf7a11f944ee8abc2b4d2dd378511409ad7c4f12cd826f89",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

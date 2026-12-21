@@ -64,8 +64,9 @@ func TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue(t *testing.T) {
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
 	assertOwedIn(t, store, queue)
 
-	// One statement that deletes every source's row relays each once: the four texts, and not the
-	// image, which no trigger owes.
+	// One statement that deletes every source's row relays each once: the four texts and the issue
+	// message's comment twin, which the mirror owed beside the message, and not the image, which no
+	// trigger owes.
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
 			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('message', $4::uuid)
@@ -76,7 +77,8 @@ func TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 }
 
 // The drain's reads, exactly as refs.ListOwedAfter runs them on refs.RefsStoreFormsOwed, go through

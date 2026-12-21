@@ -77,12 +77,15 @@ type listenerLog struct {
 }
 
 // listenerRequest is one call the server made of the listener: its method and path, and for a
-// send (POST /v1/messages/send) the message it carried, the session or role it named and its
-// idempotency key.
+// send (POST /v1/messages/send) the message it carried, the session or role it named, its
+// idempotency key, its urgency, whether it asked for a running session, and its frame.
 type listenerRequest struct {
 	method, path         string
 	message, session     string
 	role, idempotencyKey string
+	urgency              string
+	connectedOnly        bool
+	payload              string
 }
 
 func (r listenerRequest) String() string {
@@ -117,6 +120,13 @@ func newListenerLog(t *testing.T, upstream string) *listenerLog {
 				t.Errorf("decode a send at the listener's front: %v", err)
 			}
 			request.message, request.session, request.role, request.idempotencyKey = send.Message, send.TargetSession, send.Role, send.IdempotencyKey
+			request.connectedOnly = send.ConnectedOnly
+			if send.Urgency != nil {
+				request.urgency = *send.Urgency
+			}
+			if send.Payload != nil {
+				request.payload = *send.Payload
+			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		}
 		l.mu.Lock()

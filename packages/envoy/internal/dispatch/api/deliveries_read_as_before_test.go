@@ -715,8 +715,9 @@ func commentCreatedPayload(t *testing.T, database *store.Store, commentID string
 }
 
 // encodeReadAsBefore is entry as the golden file holds it: indented under the file's array, HTML
-// left as it is, and every value that differs between runs a placeholder
-// (normalizeReadAsBefore, normalizeEventIDs).
+// left as it is, every value that differs between runs a placeholder (normalizeReadAsBefore,
+// normalizeEventIDs), and each comment attempt without the members release 1 adds to it
+// (withoutReleaseOneDeliveryMembers).
 func encodeReadAsBefore(t *testing.T, entry any) []byte {
 	t.Helper()
 	var encoded bytes.Buffer
@@ -726,7 +727,52 @@ func encodeReadAsBefore(t *testing.T, entry any) []byte {
 	if err := encoder.Encode(entry); err != nil {
 		t.Fatalf("encode a golden entry: %v", err)
 	}
-	return normalizeEventIDs(normalizeReadAsBefore(bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))))
+	return normalizeEventIDs(normalizeReadAsBefore(withoutReleaseOneDeliveryMembers(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")))))
+}
+
+// releaseOneDeliveryMembers are the members release 1 adds to a comment's delivery attempt, each
+// optional (commentDeliveryFields in packages/contracts), which the base never answered for one.
+var releaseOneDeliveryMembers = []string{
+	`"requested_by":`, `"accepted_at":`, `"accepted_as":`, `"withdrawn_at":`, `"urgency":`, `"connected_only":`, `"command_outcome":`,
+}
+
+// withoutReleaseOneDeliveryMembers is encoded, an entry as encodeReadAsBefore indents it, without
+// release 1's members of each comment attempt - an object whose first member is comment_id - so
+// the attempt is compared with the base's on the members the base answered. A message's attempt,
+// which answered those members at the base already, keeps them.
+func withoutReleaseOneDeliveryMembers(encoded []byte) []byte {
+	lines := strings.Split(string(encoded), "\n")
+	kept := make([]string, 0, len(lines))
+	attempt := ""
+	for index := 0; index < len(lines); index++ {
+		line := lines[index]
+		trimmed := strings.TrimLeft(line, " ")
+		indent := line[:len(line)-len(trimmed)]
+		switch {
+		case strings.HasPrefix(trimmed, `"comment_id":`):
+			attempt = indent
+		case attempt != "" && len(indent) < len(attempt):
+			attempt = ""
+		}
+		if attempt == "" || indent != attempt || !slices.ContainsFunc(releaseOneDeliveryMembers, func(member string) bool {
+			return strings.HasPrefix(trimmed, member)
+		}) {
+			kept = append(kept, line)
+			continue
+		}
+		if strings.HasSuffix(trimmed, "{") || strings.HasSuffix(trimmed, "[") {
+			for index+1 < len(lines) {
+				index++
+				if next := lines[index]; strings.HasPrefix(next, indent) && !strings.HasPrefix(next, indent+" ") {
+					break
+				}
+			}
+		}
+		if index+1 < len(lines) && strings.HasPrefix(strings.TrimLeft(lines[index+1], " "), "}") && len(kept) > 0 {
+			kept[len(kept)-1] = strings.TrimSuffix(kept[len(kept)-1], ",")
+		}
+	}
+	return []byte(strings.Join(kept, "\n"))
 }
 
 // readAsBeforeEventIDs matches the event_ids list of a write's write_recipients as the encoder
@@ -1023,6 +1069,24 @@ type readAsBeforeListener struct {
 	gates  map[string]chan struct{}
 	stalls []readAsBeforeStall
 	keys   map[string]bool
+	// successors is what GET /v1/sessions/<id>/successors answers for a session it names: the
+	// sessions that replaced it, under principal, or a 503 where unavailable is set. Any other
+	// session is answered 404, a listener that names no successor.
+	successors map[string]readAsBeforeSuccessors
+}
+
+// readAsBeforeSuccessors is the stand-in's answer to a session's successor lookup.
+type readAsBeforeSuccessors struct {
+	successors  []string
+	principal   string
+	unavailable bool
+}
+
+// nameSuccessors makes the stand-in answer session's successor lookup with answer.
+func (l *readAsBeforeListener) nameSuccessors(session string, answer readAsBeforeSuccessors) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.successors[session] = answer
 }
 
 // readAsBeforeStall is a send the stand-in holds before it answers it: every send whose message is
@@ -1035,7 +1099,8 @@ type readAsBeforeStall struct {
 
 func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSession, roles map[string]string) *readAsBeforeListener {
 	t.Helper()
-	listener := &readAsBeforeListener{sessions: sessions, roles: roles, gates: map[string]chan struct{}{}, keys: map[string]bool{}}
+	listener := &readAsBeforeListener{sessions: sessions, roles: roles, gates: map[string]chan struct{}{}, keys: map[string]bool{},
+		successors: map[string]readAsBeforeSuccessors{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer listener.calls.took()()
 		if r.Method == http.MethodGet {
@@ -1063,6 +1128,8 @@ func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSessi
 				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions/") && strings.HasSuffix(r.URL.Path, "/successors"):
+			listener.writeSuccessors(w, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			listener.writeSend(t, w, r)
 		default:
@@ -1119,6 +1186,25 @@ func (l *readAsBeforeListener) writeRole(w http.ResponseWriter, role string) {
 		"role": role, "holder": holder, "title": session.title, "capabilities": session.capabilities,
 		"holder_state": envoy.StateLive, "last_seen": readAsBeforeLastSeen,
 	})
+}
+
+// writeSuccessors answers GET /v1/sessions/<id>/successors as nameSuccessors set it.
+func (l *readAsBeforeListener) writeSuccessors(w http.ResponseWriter, session string) {
+	l.mu.Lock()
+	answer, named := l.successors[session]
+	l.mu.Unlock()
+	switch {
+	case !named:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no session ` + session + `"}`))
+	case answer.unavailable:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"the known-session store did not answer"}`))
+	default:
+		_ = json.NewEncoder(w).Encode(listenerwire.SessionSuccessors{
+			SessionID: session, Principal: answer.principal, Successors: answer.successors,
+		})
+	}
 }
 
 // writeSend answers POST /v1/messages/send as the target session is set to, once any stall that

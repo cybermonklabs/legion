@@ -124,7 +124,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 
 // TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses is R3 for the attempt whose sender still
 // held it when the holder's first intent pass ran. The adoption takes an attempt only once no
-// sender does (model.OwedMentionAttemptSQL and owedMessageAttemptSQL, both on
+// sender does (model.OwedMentionAttemptSQL and owedCarriedAttemptOf, both on
 // model.DeliveryClaimFreeSQL), so a sender that wrote its claim and then died leaves an attempt
 // the first pass must pass over. Nothing is written to this database after the seed - no post, no
 // event, no delivery intent - so none of the pass's other wakes can come: a

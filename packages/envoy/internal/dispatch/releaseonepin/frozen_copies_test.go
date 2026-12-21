@@ -26,6 +26,7 @@ const (
 	baseSchemaFile   = "packages/contracts/schemas/dispatch-frame.schema.json"
 	frozenSchemaFile = "packages/contracts/fixtures/base-dispatch-frame-schema.json"
 	baseReaderFile   = "packages/envoy/internal/contracts/dispatch_frame.go"
+	baseSendersFile  = "packages/envoy/internal/dispatch/outbox/intents.go"
 )
 
 // frozenCopy is one file a release-1 check reads as the base build has it: the commit the copy
@@ -41,7 +42,9 @@ type frozenCopy struct {
 
 // frozenCopies is every frozen copy of a base reader: the frozen frame schema, which the
 // TypeScript checks and TestEachReleaseOneFrameIsValidUnderTheBaseSchema read and whose $comment
-// names its commit, and the Go reader DispatchPayloadIsEvent with the schema it reads.
+// names its commit, the Go reader DispatchPayloadIsEvent with the schema it reads, and the base
+// senders' predicates the api package's TestABaseSenderTakesNoReleaseOneAttempt copies
+// (BaseSendersCommit), which hold no predicate while the pinned base carries no guard.
 func frozenCopies(t *testing.T) []frozenCopy {
 	t.Helper()
 	schema := readRepositoryFile(t, frozenSchemaFile)
@@ -54,6 +57,7 @@ func frozenCopies(t *testing.T) []frozenCopy {
 		{"the schema the reader reads", PayloadReaderCommit, []byte(dispatchFrameSchemaJSON + "\n"), baseSchemaFile,
 			withCommentOf([]byte(dispatchFrameSchemaJSON))},
 		{"the reader", PayloadReaderCommit, reader, baseReaderFile, inPackage("contracts", "releaseonepin")},
+		{"the base senders' predicates", BaseSendersCommit, nil, baseSendersFile, func(*testing.T, []byte) []byte { return nil }},
 	}
 }
 

@@ -1,0 +1,367 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// directReplyRow is one call of an answer route: what it sends, and what it is answered.
+type directReplyRow struct {
+	name   string
+	call   func(t *testing.T) *httptest.ResponseRecorder
+	status int
+	code   string
+}
+
+// definitionFor writes a definition whose side question went to session, its wait open or
+// ended, and answers its id: the id a Define side question's frame names in delivery.comment_id.
+func (rig *directPostRig) definitionFor(t *testing.T, session string, open bool) string {
+	t.Helper()
+	id := uuid.NewString()
+	created := "now()"
+	if !open {
+		created = "now() - interval '1 day'"
+	}
+	seedExec(t, rig.database, "write a definition whose side question went to "+session, `
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, created_at)
+		select $1::uuid, 'alice', a.id, '{a word}', $2, 'What does the word mean here?', `+created+`
+		from artifacts a order by a.created_at limit 1`, id, session)
+	return id
+}
+
+// TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays: POST
+// /comments/{id}/direct-replies takes an answer from each credential the message reply route
+// takes - the shared agent token naming the session in actor, and a broker token proving the
+// session - and refuses with each code its section of the spec lists, at each version; an answer
+// after the attempt's answer is answered the first reply, marked a duplicate, or posted as a
+// follow-up; an error report fails the attempt; a definition's id is answered as the definition
+// keeps its answer (rows red until the definition's answer is served there). Each refusal stores
+// nothing. A route that took a credential of another session's, or refused none of these, fails a
+// row.
+func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	answer := func(version, post string, body map[string]any) *httptest.ResponseRecorder {
+		return bearerRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/comments/"+post+"/direct-replies", body)
+	}
+	of := func(session string, members map[string]any) map[string]any {
+		body := map[string]any{"actor": sessionActorOf(session), "attempt": 1}
+		for key, value := range members {
+			body[key] = value
+		}
+		return body
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			fresh := func(t *testing.T) string {
+				t.Helper()
+				return rig.post(t, "v1", directSession, directText("A direct post answered at "+version))
+			}
+			issueComment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
+				"body": directText("An issue comment"), "mentions": []map[string]any{{"target": "session:" + directSession}},
+			}))
+			awaitIntentsSettled(t, rig.database, issueComment.ID)
+			wrongRoute := "POST /api/v2/comments/{id}/replies"
+			if version == "v1" {
+				wrongRoute = "POST /api/v1/comments/{id}/reply"
+			}
+			rows := []directReplyRow{
+				{"the shared agent token naming S", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"body": "An answer."}))
+				}, http.StatusCreated, ""},
+				{"a broker token proving S", func(t *testing.T) *httptest.ResponseRecorder {
+					return rig.asSession(t, rig.sessionToken(directSession, false), http.MethodPost,
+						"/api/"+version+"/comments/"+fresh(t)+"/direct-replies", map[string]any{"attempt": 1, "body": "An answer."})
+				}, http.StatusCreated, ""},
+				{"a broker token proving T naming S", func(t *testing.T) *httptest.ResponseRecorder {
+					return rig.asSession(t, rig.sessionToken(outsideSession, false), http.MethodPost,
+						"/api/"+version+"/comments/"+fresh(t)+"/direct-replies", of(directSession, map[string]any{"body": "An answer."}))
+				}, http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
+				{"a person's cookie", func(t *testing.T) *httptest.ResponseRecorder {
+					return dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/comments/"+fresh(t)+"/direct-replies",
+						of(directSession, map[string]any{"body": "An answer."}), "alice")
+				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
+				{"a session outside the conversation", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(outsideSession, map[string]any{"body": "Not mine."}))
+				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
+				{"neither body nor error", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, nil))
+				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
+				{"both body and error", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"body": "An answer.", "error": "and an error"}))
+				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
+				{"an attempt below 1", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), map[string]any{"actor": sessionActorOf(directSession), "attempt": 0, "body": "An answer."})
+				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
+				{"an outcome on a post with no command", func(t *testing.T) *httptest.ResponseRecorder {
+					post := fresh(t)
+					if took := rig.take(t, "v1", post, 1, directSession, nil); took.Code != http.StatusOK {
+						t.Fatalf("S's take: status=%d body=%s", took.Code, took.Body.String())
+					}
+					return answer(version, post, of(directSession, map[string]any{"body": "Done.", "command_outcome": "ran"}))
+				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
+				{"an outcome on an attempt no session took", func(t *testing.T) *httptest.ResponseRecorder {
+					post := rig.post(t, "v1", directSession, "/compact "+directText(version))
+					return answer(version, post, of(directSession, map[string]any{"body": "Done.", "command_outcome": "ran"}))
+				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
+				{"an outcome outside its values", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"body": "Done.", "command_outcome": "maybe"}))
+				}, http.StatusBadRequest, ""},
+				{"follow_up outside its values", func(t *testing.T) *httptest.ResponseRecorder {
+					return bearerRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/comments/"+fresh(t)+"/direct-replies?follow_up=maybe",
+						of(directSession, map[string]any{"body": "An answer."}))
+				}, http.StatusBadRequest, ""},
+				{"an actor that is no session", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), map[string]any{"actor": map[string]any{"kind": "user", "id": "alice"}, "attempt": 1, "body": "An answer."})
+				}, http.StatusBadRequest, "ACTOR_KIND"},
+				{"an id no comment has", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, uuid.NewString(), of(directSession, map[string]any{"body": "An answer."}))
+				}, http.StatusNotFound, "COMMENT_NOT_FOUND"},
+				{"an attempt the post does not have", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), map[string]any{"actor": sessionActorOf(directSession), "attempt": 7, "body": "An answer."})
+				}, http.StatusNotFound, "COMMENT_NOT_FOUND"},
+				{"an issue's comment", func(t *testing.T) *httptest.ResponseRecorder {
+					response := answer(version, issueComment.ID, of(directSession, map[string]any{"body": "An answer."}))
+					if !strings.Contains(response.Body.String(), wrongRoute) {
+						t.Errorf("the refusal %s names no %s", response.Body.String(), wrongRoute)
+					}
+					return response
+				}, http.StatusBadRequest, "COMMENT_NOT_DIRECT"},
+				{"an empty body", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"body": "   "}))
+				}, http.StatusBadRequest, "MENTION_INPUT"},
+				{"a block named by an error report", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"error": "failed", "reply_to_block": "b1"}))
+				}, http.StatusBadRequest, "INVALID_COMMENT"},
+				{"a block past its bound", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"body": strings.Repeat("a", 200_000)}))
+				}, http.StatusBadRequest, "CAP_EXCEEDED"},
+				{"an ask block in the body", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{
+						"body": ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"}))
+				}, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY"},
+				{"a block the post does not hold", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"body": "An answer.", "reply_to_block": "b-missing"}))
+				}, http.StatusBadRequest, "INVALID_COMMENT"},
+				{"a quote the block does not hold", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"body": "An answer.", "reply_to_block": "b1", "quote": "words it never held"}))
+				}, http.StatusNotFound, "TARGET_NOT_FOUND"},
+				{"a quote the block holds twice", func(t *testing.T) *httptest.ResponseRecorder {
+					post := rig.post(t, "v1", directSession, "twice and twice "+directText(""))
+					return answer(version, post, of(directSession, map[string]any{"body": "An answer.", "reply_to_block": "b1", "quote": "twice"}))
+				}, http.StatusConflict, "TARGET_AMBIGUOUS"},
+				{"a deleted post", func(t *testing.T) *httptest.ResponseRecorder {
+					post := fresh(t)
+					seedExec(t, rig.database, "delete the post", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, post)
+					return answer(version, post, of(directSession, map[string]any{"body": "An answer."}))
+				}, http.StatusConflict, "POST_DELETED"},
+				{"a successor the listener cannot name", func(t *testing.T) *httptest.ResponseRecorder {
+					post := fresh(t)
+					rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{unavailable: true})
+					defer rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{})
+					return answer(version, post, of(successorSession, map[string]any{"body": "An answer."}))
+				}, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE"},
+				{"an error report", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, fresh(t), of(directSession, map[string]any{"error": "the host refused it"}))
+				}, http.StatusOK, ""},
+				{"a repeat of the answer", func(t *testing.T) *httptest.ResponseRecorder {
+					post := fresh(t)
+					if first := answer(version, post, of(directSession, map[string]any{"body": "An answer."})); first.Code != http.StatusCreated {
+						t.Fatalf("the first answer: status=%d body=%s", first.Code, first.Body.String())
+					}
+					response := answer(version, post, of(directSession, map[string]any{"body": "An answer again."}))
+					if !strings.Contains(response.Body.String(), `"duplicate":true`) {
+						t.Errorf("the repeat answered %s, want the first reply marked duplicate", response.Body.String())
+					}
+					return response
+				}, http.StatusOK, ""},
+				{"a follow-up", func(t *testing.T) *httptest.ResponseRecorder {
+					post := fresh(t)
+					if first := answer(version, post, of(directSession, map[string]any{"body": "An answer."})); first.Code != http.StatusCreated {
+						t.Fatalf("the first answer: status=%d body=%s", first.Code, first.Body.String())
+					}
+					return bearerRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/comments/"+post+"/direct-replies?follow_up=true",
+						of(directSession, map[string]any{"body": "And one more thing."}))
+				}, http.StatusCreated, ""},
+				{"a definition's id", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, rig.definitionFor(t, directSession, true), of(directSession, map[string]any{"body": "It means a rule."}))
+				}, http.StatusAccepted, ""},
+				{"a definition's id whose wait ended", func(t *testing.T) *httptest.ResponseRecorder {
+					return answer(version, rig.definitionFor(t, directSession, false), of(directSession, map[string]any{"body": "It means a rule."}))
+				}, http.StatusConflict, "DEFINITION_ANSWER_LATE"},
+			}
+			if version == "v2" {
+				rows = append(rows, directReplyRow{"a query key the route does not read", func(t *testing.T) *httptest.ResponseRecorder {
+					return bearerRequest(t, rig.handler, http.MethodPost, "/api/v2/comments/"+fresh(t)+"/direct-replies?shout=true",
+						of(directSession, map[string]any{"body": "An answer."}))
+				}, http.StatusBadRequest, "QUERY_KEY_UNKNOWN"})
+			}
+			for _, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					before := answersStored(t, rig)
+					response := row.call(t)
+					if response.Code != row.status || (row.code != "" && refusalCode(response.Body.Bytes()) != row.code) {
+						t.Errorf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
+					}
+					if response.Code >= 400 && strings.HasPrefix(refusalMessage(response), "no route for ") {
+						t.Errorf("the refusal %s reads as no route", response.Body.String())
+					}
+					if response.Code >= 400 && row.status >= 400 {
+						if after := answersStored(t, rig); after != before {
+							t.Errorf("the refused answer stored an answer: %s, then %s", before, after)
+						}
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("the broker's delegated token", func(t *testing.T) {
+		delegated := newDelegationAPIRig(t)
+		post := func(t *testing.T, session string) string {
+			t.Helper()
+			response := dispatchRequest(t, delegated.handler, http.MethodPost, "/api/v1/agents/"+session+"/comments",
+				map[string]any{"body": directText("A direct post to " + session), "delivery": "steer"}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("alice's post to %s: status=%d body=%s", session, response.Code, response.Body.String())
+			}
+			id := decodeBody[model.Comment](t, response).ID
+			relaySeededIntents(t, delegated.served, delegated.database, id)
+			return id
+		}
+		for _, version := range []string{"v1", "v2"} {
+			own := post(t, delegated.subject)
+			other := post(t, "another-subject")
+			definition := uuid.NewString()
+			seedExec(t, delegated.database, "write a definition for the subject", `
+				insert into definitions (id, person, artifact_id, words, writer, agent_question)
+				select $1::uuid, 'alice', a.id, '{a word}', $2, 'What does it mean?' from artifacts a order by a.created_at limit 1`,
+				definition, delegated.subject)
+			for _, row := range []struct {
+				name   string
+				path   string
+				body   map[string]any
+				status int
+				code   string
+			}{
+				{"its session's own post", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "body": "The subject's answer."}, http.StatusCreated, ""},
+				{"an error report", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "error": "failed"}, http.StatusForbidden, delegationOnlyCode},
+				{"a command outcome", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "body": "Ran.", "command_outcome": "ran"}, http.StatusForbidden, delegationOnlyCode},
+				{"a follow-up", "/api/" + version + "/comments/" + own + "/direct-replies?follow_up=true", map[string]any{"attempt": 1, "body": "More."}, http.StatusForbidden, delegationOnlyCode},
+				{"a follow-up at the comment reply route", "/api/" + version + "/comments/" + own + map[string]string{"v1": "/reply", "v2": "/replies"}[version] + "?follow_up=true",
+					map[string]any{"attempt": 1, "body": "More."}, http.StatusForbidden, delegationOnlyCode},
+				{"another session's post", "/api/" + version + "/comments/" + other + "/direct-replies", map[string]any{"attempt": 1, "body": "Not mine."}, http.StatusForbidden, delegationOnlyCode},
+				{"a definition's id", "/api/" + version + "/comments/" + definition + "/direct-replies", map[string]any{"attempt": 1, "body": "It means a rule."}, http.StatusForbidden, delegationOnlyCode},
+			} {
+				t.Run(version+" "+row.name, func(t *testing.T) {
+					response := delegated.send(t, http.MethodPost, row.path, row.body, "")
+					if response.Code != row.status || (row.code != "" && refusalCode(response.Body.Bytes()) != row.code) {
+						t.Errorf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
+					}
+				})
+			}
+		}
+	})
+}
+
+// refusalMessage is a refusal's error text.
+func refusalMessage(response *httptest.ResponseRecorder) string {
+	return decodeBodyLoose(response).Error
+}
+
+// decodeBodyLoose reads a refusal's body, empty where it is none.
+func decodeBodyLoose(response *httptest.ResponseRecorder) apiErrorBody {
+	var body apiErrorBody
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	return body
+}
+
+// answersStored is what an answer stores, as one line: the posts sessions wrote, and the attempts an
+// answer settled - answered by a reply, or failed by an error report. A refused answer moves
+// neither, though the post a row answers was written before it.
+func answersStored(t *testing.T, rig *directPostRig) string {
+	t.Helper()
+	var stored string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select concat_ws(' ', (select count(*) from comments where author->>'kind' = 'session'),
+		                      (select count(*) from comment_deliveries where reply_id is not null or state = 'failed'))`).Scan(&stored); err != nil {
+		t.Fatalf("count the answers stored: %v", err)
+	}
+	return stored
+}
+
+// TestEachAnswerRouteOfADirectPostChecksTheSessionRule: each answer route of a direct post - the
+// two comment reply routes and direct-replies, at each version - takes S's answer and refuses
+// T's, under a credential that names no project (the shared agent token) and under a broker token
+// that names one: the project check never reads a post that has no project. A successor's body is
+// taken and its command outcome refused; a broadcast copy's answer is kept; a definition's id is
+// answered as the definition keeps its answer (rows red until it is served there). A route that
+// ran the project check on a direct post refuses the broker token's S; one that took any session
+// takes T's.
+func TestEachAnswerRouteOfADirectPostChecksTheSessionRule(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	named := ciphertoken.Caller{Person: brokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{brokerTestProject}}.Principal()
+	rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{successors: []string{successorSession}, principal: named})
+	routes := []string{"/api/v1/comments/%s/reply", "/api/v2/comments/%s/replies", "/api/v1/comments/%s/direct-replies", "/api/v2/comments/%s/direct-replies"}
+	credentials := []struct {
+		name string
+		send func(t *testing.T, path, session string, body map[string]any) *httptest.ResponseRecorder
+	}{
+		{"a credential naming no project", func(t *testing.T, path, session string, body map[string]any) *httptest.ResponseRecorder {
+			body["actor"] = sessionActorOf(session)
+			return bearerRequest(t, rig.handler, http.MethodPost, path, body)
+		}},
+		{"a broker token naming a project", func(t *testing.T, path, session string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.asSession(t, rig.sessionToken(session, false), http.MethodPost, path, body)
+		}},
+	}
+	for _, route := range routes {
+		for _, credential := range credentials {
+			t.Run(credential.name+" "+strings.ReplaceAll(strings.ReplaceAll(route, "/", "."), "%s", "{id}"), func(t *testing.T) {
+				path := func(post string) string { return strings.Replace(route, "%s", post, 1) }
+				post := rig.post(t, "v1", directSession, directText("A direct post"))
+				refused := credential.send(t, path(post), outsideSession, map[string]any{"attempt": 1, "body": "Not mine."})
+				requireDirectRefusal(t, "T's body", refused, http.StatusForbidden, "REPLY_FORBIDDEN", "")
+				refused = credential.send(t, path(post), outsideSession, map[string]any{"attempt": 1, "body": "Not mine.", "command_outcome": "ran"})
+				requireDirectRefusal(t, "T's outcome", refused, http.StatusForbidden, "REPLY_FORBIDDEN", "")
+				if stored := credential.send(t, path(post), directSession, map[string]any{"attempt": 1, "body": "S's answer."}); stored.Code != http.StatusCreated {
+					t.Errorf("S's answer: status=%d body=%s, want 201", stored.Code, stored.Body.String())
+				}
+
+				command := rig.post(t, "v1", directSession, "/compact "+directText(""))
+				if took := rig.take(t, "v1", command, 1, directSession, nil); took.Code != http.StatusOK {
+					t.Fatalf("S's take of the command: status=%d body=%s", took.Code, took.Body.String())
+				}
+				refused = credential.send(t, path(command), successorSession, map[string]any{"attempt": 1, "body": "Compacted.", "command_outcome": "ran"})
+				requireDirectRefusal(t, "the successor's outcome", refused, http.StatusForbidden, "REPLY_FORBIDDEN", "")
+				if taken := credential.send(t, path(command), successorSession, map[string]any{"attempt": 1, "body": "The successor's answer."}); taken.Code != http.StatusCreated {
+					t.Errorf("the successor's body: status=%d body=%s, want 201", taken.Code, taken.Body.String())
+				}
+
+				created := decodeBody[broadcastResponse](t, postBroadcast(t, rig.handler, map[string]any{
+					"body": directText("A broadcast"), "delivery": "steer", "session_ids": []string{directSession},
+				}, "alice"))
+				copyID := awaitBroadcastDeliveries(t, rig.handler, created.ID).Recipients[0].Message.ID
+				awaitIntentsSettled(t, rig.database, copyID)
+				if kept := credential.send(t, path(copyID), directSession, map[string]any{"attempt": 1, "body": "S's answer to the copy."}); kept.Code != http.StatusCreated {
+					t.Errorf("S's answer to a broadcast copy: status=%d body=%s, want 201", kept.Code, kept.Body.String())
+				}
+
+				definition := rig.definitionFor(t, directSession, true)
+				if kept := credential.send(t, path(definition), directSession, map[string]any{"attempt": 1, "body": "It means a rule."}); kept.Code != http.StatusAccepted {
+					t.Errorf("S's answer to a definition's side question: status=%d body=%s, want 202", kept.Code, kept.Body.String())
+				}
+			})
+		}
+	}
+}

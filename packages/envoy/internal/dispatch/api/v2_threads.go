@@ -523,7 +523,7 @@ func (s *server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
 		!s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.answerCommentDelivery(w, r, v2Body[commentReplyInput](r))
+	s.answerCommentDelivery(w, r, v2Body[commentReplyInput](r), v2Query[commentRepliesV2Query](r).FollowUp, nil)
 }
 
 // commentStateOf is the state a comment's thread stands in, as PUT /api/v2/comments/{id}/state

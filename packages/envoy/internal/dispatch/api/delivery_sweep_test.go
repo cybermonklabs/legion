@@ -488,7 +488,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	// Each message is seeded with its attempts in one transaction: the relay beside the server
 	// reads the attempts at any moment, and the overtaken message's attempt 1 alone, before its
 	// attempt 2, is an owed attempt the relay rightly adopts (the latest attempt, its claim lapsed:
-	// model.OwedMessageAttemptSQL). A shape "-" is an attempt opened now that no sender claimed.
+	// owedCarriedAttemptOf in internal/dispatch/outbox). A shape "-" is an attempt opened now that no sender claimed.
 	message := func(attempts ...string) string {
 		t.Helper()
 		ctx := context.Background()

@@ -165,8 +165,9 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 // which no latest-mode row of it stands beside, and every other text in the latest mode - so a
 // read of it after the pass copies them and parses nothing. The pass takes one row a batch, so it
 // crosses from each kind to the next at a batch's edge and reads every kind past a key, the
-// component's pair of a project and an id among them: nine rows, two of them asks, and a last batch
-// that finds none past the component.
+// component's pair of a project and an id among them: ten rows, two of them asks and one the
+// comment the mirror keeps beside the issue message, a moved post, whose body it takes as a text
+// again, and a last batch that finds none past the component.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -180,8 +181,8 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	if !done.finished {
 		t.Errorf("the pass did not finish; it took %d texts in %d batches", done.texts, done.batches)
 	}
-	if done.texts != len(texts) || done.rows != 9 || done.batches != 10 {
-		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded of 9 rows in 10 batches",
+	if done.texts != len(texts)+1 || done.rows != 10 || done.batches != 11 {
+		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded and the message's body again for its comment, of 10 rows in 11 batches",
 			done.texts, done.rows, done.batches, len(texts))
 	}
 	for _, text := range texts {

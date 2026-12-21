@@ -129,6 +129,12 @@ type Deps struct {
 	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
 	// this package's tests do, whose two stores are one pool.
 	IntentStore *store.Store
+	// EarlierCommentPosts reports whether a live process of a build before release 1 still
+	// writes messages (processes.EarlierCommentPosts, which cmd/dispatch passes): while one does,
+	// the intent pass and the adoption leave to that build's message senders what that build
+	// sends (leftToEarlierBuildOf, adoptableAtSQL). Nil reads as none, as this package's tests
+	// that run no earlier build pass it.
+	EarlierCommentPosts func(context.Context) (bool, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both
@@ -213,6 +219,18 @@ func (d Deps) intentStore() *store.Store {
 		return d.IntentStore
 	}
 	return d.Store
+}
+
+// earlierCommentPosts is Deps.EarlierCommentPosts, false where none is set.
+func (d Deps) earlierCommentPosts(ctx context.Context) (bool, error) {
+	if d.EarlierCommentPosts == nil {
+		return false, nil
+	}
+	earlier, err := d.EarlierCommentPosts(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read whether a process of an earlier build writes messages: %w", err)
+	}
+	return earlier, nil
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.

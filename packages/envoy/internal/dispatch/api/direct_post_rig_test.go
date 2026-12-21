@@ -15,11 +15,13 @@ import (
 )
 
 // The sessions of a direct post's tests: S, whose conversation the posts are of; T, a session
-// outside it; and the role S holds.
+// outside it; a session the listener names as S's successor where a test names it so; and the
+// role S holds.
 const (
-	directSession  = "s-alpha"
-	outsideSession = "s-beta"
-	directRole     = "r-alpha"
+	directSession    = "s-alpha"
+	outsideSession   = "s-beta"
+	successorSession = "s-gamma"
+	directRole       = "r-alpha"
 )
 
 // directPostRig is the server the tests of a direct post drive: newIntentRig's, whose listener
@@ -38,14 +40,23 @@ type directPostRig struct {
 
 func newDirectPostRig(t *testing.T) *directPostRig {
 	t.Helper()
+	return newDirectPostRigOn(t, testServerOptions{})
+}
+
+// newDirectPostRigOn is newDirectPostRig on a server built with options' other settings: the
+// agent stream a Stop reaches, an agent publisher.
+func newDirectPostRigOn(t *testing.T, options testServerOptions) *directPostRig {
+	t.Helper()
 	modes := []string{"btw", "aside", "steer"}
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		directSession:  {title: "alpha", capabilities: modes},
-		outsideSession: {title: "beta", capabilities: modes},
+		directSession:    {title: "alpha", capabilities: modes},
+		outsideSession:   {title: "beta", capabilities: modes},
+		successorSession: {title: "gamma", capabilities: modes},
 	}, map[string]string{directRole: directSession})
 	broker := ciphertokentest.NewStubBroker(t)
+	options.brokerTokens = stubBrokerTokens(t, broker)
 	rig := &directPostRig{
-		intentRig: newIntentRig(t, "REL", listener, nil, testServerOptions{brokerTokens: stubBrokerTokens(t, broker)}),
+		intentRig: newIntentRig(t, "REL", listener, nil, options),
 		broker:    broker, caller: newBrokerCaller(t), published: &recordingOutboxPublisher{}, tokens: map[string]bool{},
 	}
 	// The outbox beside the server, marked as the one that relays, so no wait starts another

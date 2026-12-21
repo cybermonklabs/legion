@@ -65,10 +65,15 @@ func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) 
 // refsGrammarFixture is one of every reference source, written by raw SQL as a server of the
 // release before the queue writes them - which is what such a write is at the database, a row and
 // nothing indexed from it: a document with a markdown version, an image whose version has none, an
-// ask, a comment, an issue message and a direct message.
+// ask, a comment, an issue message and a direct message. The issue message is a moved post: the
+// mirror, or for a message stored before it the copy, keeps a comment of the same id beside it.
 type refsGrammarFixture struct {
 	document, image, ask, comment, message, direct string
 }
+
+// twin is the issue message's comment as an owed source: each owed-record queue owes it exactly
+// while it owes the message (storetest.MovedPairs).
+func (f refsGrammarFixture) twin() owedSource { return owedSource{"comment", f.message} }
 
 func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 	t.Helper()
@@ -110,8 +115,9 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 // Text stored before this release was indexed without the whole grammar - the bare issue keys, the
 // `#id`s and the short ids it resolves - so the seed owes a re-index to every comment, every ask,
 // every issue message and every document with a markdown version, and to each such document's
-// scope, with no edit and no command run. An image's version and a direct message, which no
-// mention is indexed from, are owed nothing.
+// scope, with no edit and no command run; the issue message's comment, which the copy carries, is
+// owed beside it. An image's version and a direct message, which no mention is indexed from, are
+// owed nothing.
 func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -128,7 +134,8 @@ func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 		owedSource{"scope", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 }
 
 // The triggers are live before the seed runs, so a write that lands between them is owed by its
@@ -155,7 +162,8 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 		owedSource{"scope", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
 		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
 	}
@@ -164,10 +172,11 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 // What a build that predates the whole grammar writes during the roll is owed a re-index by the
 // triggers, whatever its text says: no SQL predicate finds a bare issue key, a `#id` or a short
 // id. A comment, an ask and an issue message are owed on insert and on an edit of the text or of
-// the columns that say which document a `#id` in it resolves against; a document version owes its
-// document and its scope; an ask that gains a question block owes that document's scope; and an
-// image's version, a direct message, an update of a column the index does not read and a write
-// that leaves every column it does read as it found it - an anchor refresh - owe nothing.
+// the columns that say which document a `#id` in it resolves against, the issue message with its
+// comment twin; a document version owes its document and its scope; an ask that gains a question
+// block owes that document's scope; and an image's version, a direct message, an update of a
+// column the index does not read and a write that leaves every column it does read as it found it
+// - an anchor refresh - owe nothing.
 func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -181,7 +190,8 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	owed := assertOwedIn(t, store, queue, document, scope, comment, ask, message)
+	twin := fixture.twin()
+	owed := assertOwedIn(t, store, queue, document, scope, comment, ask, message, twin)
 
 	// A drain settles what it indexed; an edit of the text owes it again.
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
@@ -203,7 +213,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update messages set body = body || ' And #q1.' where id = $1`, fixture.direct); err != nil {
 		t.Fatalf("edit the direct message: %v", err)
 	}
-	assertOwedIn(t, store, queue, comment, message)
+	assertOwedIn(t, store, queue, comment, message, twin)
 
 	// A later write of a row already owed moves its enqueued_at, so a drain that listed the
 	// earlier time leaves it owed.
@@ -314,7 +324,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if !strings.Contains(plan, "refs_grammar_owed_enqueued") || strings.Contains(plan, "Sort") {
 		t.Errorf("the owed read's plan does not read refs_grammar_owed_enqueued in order:\n%s", plan)
 	}
-	if len(owed) != 5 {
-		t.Fatalf("the fixture owed %v, want one row per source and one scope", owed)
+	if len(owed) != 6 {
+		t.Fatalf("the fixture owed %v, want one row per source, the issue message's twin and one scope", owed)
 	}
 }

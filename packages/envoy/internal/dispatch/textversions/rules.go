@@ -135,6 +135,8 @@ var unchangingTypes = map[string]string{
 	"comment.reopened":                          "the comment's body does not change",
 	"comment.anchor_refreshed":                  "the comment's body does not change",
 	"comment.delivery":                          "the comment's body does not change",
+	"comment.accepted":                          "a comment's acceptance carries no text",
+	"comment.withdrawn":                         "a comment's withdrawal carries no text",
 	"suggestion.accepted":                       "the comment's body does not change: the suggestion changes the document through its own artifact.version",
 	"suggestion.rejected":                       "the comment's body does not change",
 	"message.delivery":                          "a message's delivery carries no text",

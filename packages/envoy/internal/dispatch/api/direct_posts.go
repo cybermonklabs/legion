@@ -88,7 +88,7 @@ func (direct *directPost) attempt() attemptDelivery {
 	if direct == nil {
 		return attemptDelivery{}
 	}
-	return attemptDelivery{urgency: direct.urgency, connectedOnly: direct.connectedOnly}
+	return attemptDelivery{urgency: direct.urgency, connectedOnly: direct.connectedOnly, requestedBy: &direct.actor}
 }
 
 // noted records the post on the request's access log line, as a direct message's send does
@@ -286,16 +286,44 @@ func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) 
 
 // directReplyInput is the body of POST /comments/{id}/direct-replies: the answering session in
 // actor, the attempt it answers, an answer or an error, the attempt's target where the caller
-// names it, and the block of the post the answer quotes.
+// names it, the command outcome of an accepted command post, and the block of the post the
+// answer quotes.
 type directReplyInput struct {
-	Actor        *model.Actor `json:"actor"`
-	Attempt      int          `json:"attempt" required:"true"`
-	Body         *string      `json:"body"`
-	Error        *string      `json:"error"`
-	Target       *string      `json:"target"`
-	ReplyToBlock *string      `json:"reply_to_block"`
-	Quote        *string      `json:"quote"`
-	Occurrence   *int         `json:"occurrence"`
+	Actor          *model.Actor                       `json:"actor"`
+	Attempt        int                                `json:"attempt" required:"true"`
+	Body           *string                            `json:"body"`
+	Error          *string                            `json:"error"`
+	Target         *string                            `json:"target"`
+	CommandOutcome *model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent" description:"Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running."`
+	ReplyToBlock   *string                            `json:"reply_to_block"`
+	Quote          *string                            `json:"quote"`
+	Occurrence     *int                               `json:"occurrence"`
+}
+
+// answerDirectReplyV1 is POST /api/v1/comments/{id}/direct-replies, which reads its own body and
+// its ?follow_up= (answerDirectReply).
+func (s *server) answerDirectReplyV1(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) ||
+		!requireBearerCaller(w, r, apicode.ReplyForbidden, "an answer at direct-replies is a session's, made with an agent's credential") {
+		return
+	}
+	var input directReplyInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	followUp, followUpErr := followUpRequested(r)
+	s.answerDirectReply(w, r, input, followUp, followUpErr)
+}
+
+// answerDirectReplyV2 is POST /api/v2/comments/{id}/direct-replies, whose body and query the
+// route decoded (answerDirectReply).
+func (s *server) answerDirectReplyV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) ||
+		!requireBearerCaller(w, r, apicode.ReplyForbidden, "an answer at direct-replies is a session's, made with an agent's credential") {
+		return
+	}
+	s.answerDirectReply(w, r, v2Body[directReplyInput](r), v2Query[commentRepliesV2Query](r).FollowUp, nil)
 }
 
 // answerDirectReply is POST /comments/{id}/direct-replies at both versions: the session's answer
@@ -303,11 +331,7 @@ type directReplyInput struct {
 // answer to a mention (answerCommentDelivery), with no project check: the conversation holds
 // none. A comment an issue or a document owns is 400 COMMENT_NOT_DIRECT naming the comment reply
 // route of the request's version, and an id no comment holds 404 COMMENT_NOT_FOUND.
-func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "an answer at direct-replies is a session's, made with an agent's credential") {
-		return
-	}
+func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request, input directReplyInput, followUp bool, followUpErr error) {
 	id := r.PathValue("id")
 	direct, owner, _, found, err := s.directPostOwner(r.Context(), id)
 	if err != nil {
@@ -326,15 +350,14 @@ func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.CommentNotDirect, "comment "+id+" belongs to an issue or a document: answer it at "+route)
 		return
 	}
-	input := v2Body[directReplyInput](r)
 	reply := commentReplyInput{
 		Actor: input.Actor, Target: input.Target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
-		ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
+		CommandOutcome: input.CommandOutcome, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
 	}
 	if reply.Target == nil && owner != nil {
 		reply.Target = new("session:" + *owner)
 	}
-	s.answerCommentDelivery(w, r, reply)
+	s.answerCommentDelivery(w, r, reply, followUp, followUpErr)
 }
 
 // agentCommentsQuery is the query of GET /agents/{session_id}/comments: one page, and unread=true

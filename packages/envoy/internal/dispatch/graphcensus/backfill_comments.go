@@ -130,7 +130,9 @@ func readCommentRows(ctx context.Context, database *store.Store, after string) (
 // that stored it, or $3, the store's sentinel, where none did, and what its node's scope is read
 // from (refs.CommentScopeColumns). The comments naming no node are what comments_naming_no_node
 // (migration 20261221081000) holds, in this order, so a walk reads one batch of that index from the
-// cursor on, and a walk with nothing to write reads an empty index.
+// cursor on, and a walk with nothing to write reads an empty index. It names both node columns, as
+// that index's predicate does and every writer sets them: a read that names node_kind alone does
+// not prove the predicate, so no such read takes the index in place of the one it keys on.
 //
 // The event that stored a comment is the first comment.created that names it, and for a moved post,
 // a comment the copy or the mirror carried from a message, the first message.created or, for a
@@ -157,7 +159,7 @@ var CommentRowsStatement = `
 		       ) end, $3),
 		       ` + refs.CommentScopeColumns + `
 		from comments c` + refs.CommentStoreJoins + refs.CommentScopeJoins + `
-		where c.node_kind is null and c.id > $1::uuid and ` + refs.CommentInTheStore + `
+		where c.node_kind is null and c.node_address is null and c.id > $1::uuid and ` + refs.CommentInTheStore + `
 		order by c.id
 		limit $2
 	`

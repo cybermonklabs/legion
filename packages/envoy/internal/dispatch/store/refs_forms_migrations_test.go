@@ -21,9 +21,10 @@ const (
 
 // Text stored before this release was indexed by no build that reads an issue's tab addresses or
 // a document's dashboard URLs, so the seed owes a re-index to every comment, every ask, every
-// issue message and every document with a markdown version, with no edit and no command run. An
-// image's version and a direct message, which no mention is indexed from, are owed nothing, and
-// no `scope` row is written: these forms change no `#id`.
+// issue message and every document with a markdown version, with no edit and no command run; the
+// issue message's comment, which the copy carries, is owed beside it. An image's version and a
+// direct message, which no mention is indexed from, are owed nothing, and no `scope` row is
+// written: these forms change no `#id`.
 func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,7 +40,8 @@ func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 }
 
 // The source triggers are live before the seed runs, so a write that lands between them is owed by
@@ -65,7 +67,8 @@ func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin())
 	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
 		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
 	}
@@ -73,9 +76,9 @@ func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 
 // What a build that predates the forms writes during the roll is owed a re-index by the source
 // triggers, on the writes refs_grammar_owed's triggers owe it for, whatever its text says: a
-// comment, an ask and an issue message on insert and on an edit of the text or of the columns that
-// say which document a `#id` in it resolves against, an ask on a write of its options or its
-// answer too, which are its parts, and a document version its document. An
+// comment, an ask and an issue message, with its comment twin, on insert and on an edit of the
+// text or of the columns that say which document a `#id` in it resolves against, an ask on a write
+// of its options or its answer too, which are its parts, and a document version its document. An
 // image's version, a direct message, an update of a column the index does not read, an anchor
 // refresh and an ask's question-block settlement owe nothing of their own - the last owes no
 // `scope` row either, since these forms change no `#id` - beyond the ask itself, whose
@@ -99,7 +102,8 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	assertOwedIn(t, store, queue, document, comment, ask, message)
+	twin := fixture.twin()
+	assertOwedIn(t, store, queue, document, comment, ask, message, twin)
 
 	// A column the index does not read owes nothing; an edit of the text owes it again.
 	drain()
@@ -110,7 +114,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("edit the message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.message)
 	write("edit the direct message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.direct)
 	write("edit the ask's question", `update asks set question = question || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.ask)
-	assertOwedIn(t, store, queue, comment, message, ask)
+	assertOwedIn(t, store, queue, comment, message, twin, ask)
 
 	// A later write of a row already owed moves its enqueued_at, so a drain that listed the
 	// earlier time leaves it owed.

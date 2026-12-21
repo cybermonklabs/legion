@@ -256,6 +256,9 @@ var (
 	ClaimContended    = both("CLAIM_CONTENDED", http.StatusConflict)
 	CommentIDInput    = both("COMMENT_ID_INPUT", http.StatusBadRequest)
 	CommentNotFound   = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	// CommentHasNoOwner refuses a write of a carried post to a role that no attempt has brought to
+	// a session yet, which no session owns (the take of PUT /comments/{id}/deliveries/{attempt}/state).
+	CommentHasNoOwner = both("COMMENT_HAS_NO_OWNER", http.StatusConflict)
 	// CommentNotDirect is an answer at POST /comments/{id}/direct-replies to a comment an issue or a
 	// document owns, which the comment reply route of its version takes.
 	CommentNotDirect    = both("COMMENT_NOT_DIRECT", http.StatusBadRequest)

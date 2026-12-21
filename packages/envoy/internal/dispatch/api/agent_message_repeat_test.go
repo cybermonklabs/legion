@@ -129,7 +129,7 @@ func commitKeyedDelivery(t *testing.T, database *store.Store, messageID, deliver
 //
 // Its creation is a claim lease and a second into the past, as a build before the delivery
 // intents really leaves one: the relay adopts an attempt an older build left only once it has
-// waited that lease (owedMessageAttemptSQL in internal/dispatch/outbox), which is the same bound
+// waited that lease (owedCarriedAttemptOf in internal/dispatch/outbox), which is the same bound
 // that build's own delivery sweep took it by (dispatch://INFRA-7343, W6).
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()

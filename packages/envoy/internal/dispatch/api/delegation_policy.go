@@ -24,6 +24,7 @@ const (
 	delegationIssueComment    delegationWrite = "issue-comment"
 	delegationDocumentComment delegationWrite = "document-comment"
 	delegationCommentReply    delegationWrite = "comment-reply"
+	delegationDirectReply     delegationWrite = "direct-reply"
 	delegationIssueMessage    delegationWrite = "issue-message"
 	delegationMessageReply    delegationWrite = "message-reply"
 	delegationResolve         delegationWrite = "resolve"
@@ -149,6 +150,7 @@ func projectScopeRefusal(r *http.Request, route apiRoute, covers string) *apiErr
 var (
 	delegationCommentMembers      = []string{"body", "actor", "anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "turn"}
 	delegationCommentReplyMembers = []string{"body", "actor", "target", "attempt", "reply_to_block", "quote", "occurrence"}
+	delegationDirectReplyMembers  = []string{"body", "actor", "attempt", "target", "reply_to_block", "quote", "occurrence"}
 	delegationMessageMembers      = []string{"body", "actor", "in_reply_to", "in_reply_to_block", "quote", "occurrence"}
 	delegationMessageReplyMembers = []string{"body", "actor", "attempt", "in_reply_to_block", "quote", "occurrence"}
 	delegationResolveMembers      = []string{"actor"}
@@ -160,6 +162,8 @@ func delegationMembers(operation delegationWrite) []string {
 		return delegationCommentMembers
 	case delegationCommentReply:
 		return delegationCommentReplyMembers
+	case delegationDirectReply:
+		return delegationDirectReplyMembers
 	case delegationIssueMessage:
 		return delegationMessageMembers
 	case delegationMessageReply:
@@ -337,8 +341,86 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 			return errorf(apicode.InvalidJSON, "invalid JSON body")
 		}
 		return s.delegationMessageDelivery(r, input.Attempt)
+	case delegationCommentReply, delegationDirectReply:
+		// A follow-up is no text answer of its attempt, and it rides in the query, which the
+		// body's members do not show: read as the reply routes read it (followUpRequested), a
+		// value outside true and false is refused with it.
+		if followUp, err := followUpRequested(r); followUp || err != nil {
+			return delegationRefusal("a follow-up is not a text answer of this operation")
+		}
+		var input commentReplyInput
+		if route.decoded() {
+			if route.Delegation == delegationDirectReply {
+				direct := v2Body[directReplyInput](r)
+				input = commentReplyInput{Attempt: direct.Attempt, Target: direct.Target}
+			} else {
+				input = v2Body[commentReplyInput](r)
+			}
+		} else if err := json.Unmarshal(data, &input); err != nil {
+			return errorf(apicode.InvalidJSON, "invalid JSON body")
+		}
+		return s.delegationCommentDelivery(r, input.Attempt, input.Target)
 	}
 	return nil
+}
+
+// delegationCommentDelivery is the attempt check of a delegated answer to a comment's attempt, on
+// the comment side, as delegationMessageDelivery's is on the message side. At direct-replies, and
+// at the comment reply routes on a post that no issue or document owns, it admits the attempt's
+// session, the role's live holder (lookUpRoleHolderReply) and the replier of an attempt kept for
+// the role (keptMentionReplier), and refuses any other delegated caller and a definition's id; an
+// issue's or a document's comment at the comment reply routes is left to the project check
+// (withinProjectScope).
+func (s *server) delegationCommentDelivery(r *http.Request, attempt int, target *string) error {
+	id := r.PathValue("id")
+	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, id)
+	if unaddressed(err) {
+		return delegationRefusal("the comment does not resolve to an authorized conversation delivery")
+	}
+	if err != nil {
+		return err
+	}
+	if comment.IssueKey != nil || comment.ArtifactID != nil {
+		return nil
+	}
+	if !fitsIntegerColumn(attempt) {
+		return delegationRefusal("the conversation reply names no delivery for this subject")
+	}
+	var mention string
+	var session *string
+	var state string
+	err = s.deps.Store.Pool.QueryRow(r.Context(), `
+		select d.target, d.session_id, d.state
+		from comment_deliveries d
+		where d.comment_id = $1 and d.target = coalesce($2, d.target) and d.attempt = $3
+		order by d.target
+		limit 1
+	`, comment.ID, target, attempt).Scan(&mention, &session, &state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return delegationRefusal("the conversation reply names no delivery for this subject")
+	}
+	if err != nil {
+		return err
+	}
+	actor, _ := s.brokerCredentialActor(r)
+	if session != nil && *session == actor.ID {
+		return nil
+	}
+	roleReply, err := s.lookUpRoleHolderReply(r.Context(), mention, session, actor, s.callerPrincipal(r))
+	if err != nil {
+		return err
+	}
+	if roleReply.allows(mention) {
+		return nil
+	}
+	kept, err := s.keptMentionReplier(r.Context(), comment.ID, attempt, &mention)
+	if err != nil {
+		return err
+	}
+	if kept.takes(mention, deref(session), state, actor.ID) {
+		return nil
+	}
+	return delegationRefusal("the conversation delivery is not authorized for this subject")
 }
 
 func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, queryer, string) (string, bool, error), id string) error {

@@ -435,12 +435,20 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 }
 
 // owedIDs is every item of kind the fixture wrote whose windows do not stand for its blocks, in
-// the order ItemsOwedWindows answers them.
+// the order ItemsOwedWindows answers them. A comment's include each message's: a stored message
+// is a comment with the same id, and the mirror carries each message's blocks, block state, stamp
+// and windows to its comment, which owes its windows exactly while the message does.
 func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
+	kinds := []ItemKind{kind}
+	if kind == ItemComment {
+		kinds = append(kinds, ItemMessage)
+	}
 	var owed []string
-	for _, item := range f.items[kind] {
-		if item.state.owed {
-			owed = append(owed, item.id)
+	for _, of := range kinds {
+		for _, item := range f.items[of] {
+			if item.state.owed {
+				owed = append(owed, item.id)
+			}
 		}
 	}
 	slices.Sort(owed)

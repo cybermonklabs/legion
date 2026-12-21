@@ -32,9 +32,10 @@ func DistinctWords(n int, paragraph string) string {
 // two parts the name is made of, which the test makes the name of), text and search (as text).
 // Each search is the vector today's arm of the kind matches: the item's own search column, and
 // for a document the search column of its latest version with markdown, which document_search
-// holds a copy of; a document's name and slug are in its text and not in its vector. It is
-// written apart from the store's own read (store.searchItemSources) so that the two do not share
-// a mistake: an issue's spec by its own join of the primary document's latest version, a
+// holds a copy of; a document's name and slug are in its text and not in its vector. A comment on
+// neither an issue nor a document, a direct post, is in no arm, as a direct message is not.
+// It is written apart from the store's own read (store.searchItemSources) so that the two do not
+// share a mistake: an issue's spec by its own join of the primary document's latest version, a
 // document's latest version with markdown by a lateral over artifact_versions rather than through
 // document_search, a project by scalar reads rather than joins.
 const ExpectedItemsQuery = `
@@ -65,6 +66,7 @@ const ExpectedItemsQuery = `
 	       c.issue_key, c.author::text, coalesce(c.edited_at, c.created_at), 'comment', c.id::text, '', '',
 	       search_text(c.body), coalesce(c.search, ''::tsvector)::text
 	  from comments c
+	 where c.issue_key is not null or c.artifact_id is not null
 	union all
 	select 'ask', k.id::text,
 	       coalesce((select i.project_key from issues i where i.key = k.issue_key),

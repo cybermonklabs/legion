@@ -27,6 +27,14 @@ func TestAnOwnerlessCommentEventIsTheSessionsLane(t *testing.T) {
 			CommentID: "a-post", Target: "session:" + session, Attempt: 1, Delivery: "steer", State: model.DeliveryStateSent,
 			DirectSessionID: &session,
 		}),
+		directPostEvent("comment.accepted", model.CommentAcceptedEventPayload{
+			CommentID: "a-post", Attempt: 1, SessionID: session, AcceptedAs: "user_turn", Target: "session:" + session,
+			DirectSessionID: session,
+		}),
+		directPostEvent("comment.withdrawn", model.CommentWithdrawnEventPayload{
+			CommentID: "a-post", Attempt: 1, SessionID: session, Target: "session:" + session, TurnID: "a-turn",
+			DirectSessionID: session,
+		}),
 	} {
 		key, err := eventOwnerKey(event)
 		if err != nil || key != "agent:"+session {

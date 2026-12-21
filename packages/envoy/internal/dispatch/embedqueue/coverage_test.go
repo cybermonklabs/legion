@@ -1350,8 +1350,12 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 		"message_block": report.Kinds.MessageBlock.Items,
 	} {
 		want := int64(1)
-		if kind == "ask_part" {
+		switch kind {
+		case "ask_part":
 			want = 2
+		case "comment_block":
+			// The comment's window, and the twin the mirror gives the message's window.
+			want += int64(seeded - 6)
 		}
 		if counts != want {
 			t.Errorf("%s items = %d, want %d", kind, counts, want)

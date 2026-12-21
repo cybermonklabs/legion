@@ -105,6 +105,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -491,6 +492,20 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				handler(w, r)
 				return
 			}
+			// A post that no issue or document owns, and a definition's side question, hold no
+			// project: at the comment reply routes their answer is held to the session rule the
+			// handler applies (answerCommentDelivery), not to a project.
+			if commentAnswerRoute(route) {
+				bySession, err := s.answeredBySessionRule(r.Context(), r.PathValue("id"))
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if bySession {
+					handler(w, r)
+					return
+				}
+			}
 			// Delegated answer writes and a CI run's results belong to their one project.
 			// A computation remains a read, and an ordinary named credential keeps its public
 			// project access.
@@ -555,6 +570,28 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		// all (scopeNoWrite).
 		return handler
 	}
+}
+
+// commentAnswerRoute is that route is one of the two comment reply routes, POST
+// /api/v1/comments/{id}/reply and POST /api/v2/comments/{id}/replies.
+func commentAnswerRoute(route apiRoute) bool {
+	return route.Method == http.MethodPost &&
+		(route.Pattern == "/api/v1/comments/{id}/reply" || route.Pattern == "/api/v2/comments/{id}/replies")
+}
+
+// answeredBySessionRule is that id names a comment that no issue or document owns - a direct
+// post, a broadcast copy or a carried post - or a definition, whose side question's answer names
+// the definition's id. An id Postgres will not read as a uuid names neither.
+func (s *server) answeredBySessionRule(ctx context.Context, id string) (bool, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return false, nil
+	}
+	var bySession bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select exists (select 1 from comments where id = $1::uuid and issue_key is null and artifact_id is null)
+		    or exists (select 1 from definitions where id = $1::uuid)
+	`, id).Scan(&bySession)
+	return bySession, err
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to

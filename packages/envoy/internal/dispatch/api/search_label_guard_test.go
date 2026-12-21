@@ -20,6 +20,11 @@ var searchLabelMoveAllowed = map[string]string{
 	// The migration that added artifacts.project_key fills the new column from each artifact's
 	// issue, the project it already belonged to, long before search_items existed (20261201082431).
 	"internal/dispatch/store/migrations/0009_project_artifacts.up.sql": "fills a new column with the project an artifact already had",
+	// The mirror functions carry a post's whole row between a message and its comment, issue_key
+	// among the columns, and no route of either build writes a post's issue_key (api/project_scope.go),
+	// so the value they write is the one the twin holds; a message that leaves its issue has its
+	// comment's search_items row deleted in the same function.
+	"internal/dispatch/store/migrations/20261221060000_mirror_functions.up.sql": "carries a post's issue_key between its two twins, which no route moves",
 }
 
 // TestNoMigrationOrScriptMovesASearchItemToAnotherProject holds what a search scoped to a project

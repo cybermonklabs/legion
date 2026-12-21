@@ -638,10 +638,11 @@ type standInListener struct {
 }
 
 // standInSend is one send the stand-in took: the session and the role it named, its idempotency
-// key, the attempt its frame names, and what the stand-in did with it.
+// key, the attempt its frame names, the frame itself, and what the stand-in did with it.
 type standInSend struct {
 	session, role, key string
 	attempt            int
+	frame              string
 	answered           string
 }
 
@@ -775,7 +776,7 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		if err := json.Unmarshal([]byte(*send.Payload), &frame); err != nil {
 			t.Errorf("decode the frame of a send at the stand-in listener: %v", err)
 		}
-		taken.attempt = frame.Delivery.Attempt
+		taken.attempt, taken.frame = frame.Delivery.Attempt, *send.Payload
 	}
 	record := l.record
 	if gate := l.gateOf(send.IdempotencyKey); gate != nil {

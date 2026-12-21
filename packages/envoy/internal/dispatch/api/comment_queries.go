@@ -968,7 +968,7 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 			var commentID string
 			var mention model.Mention
 			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 				return nil, err
 			}
 			side := sides[commentID]

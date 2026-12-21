@@ -21,6 +21,7 @@ import (
 var v1CodeExceptions = map[string]string{
 	"AGENT_HISTORY_NO_ANSWER 409": bothVersionRowCode,
 	"AGENT_NO_ANSWER 409":         bothVersionRowCode,
+	"COMMENT_HAS_NO_OWNER 409":    bothVersionRowCode,
 	"COMMENT_NOT_DIRECT 400":      bothVersionRowCode,
 	"API_V1_ENDED 410":            "R3.4's end code, new",
 	"ORIGIN_REFUSED 403":          "R3.2's code for the cookie-origin guard, new",

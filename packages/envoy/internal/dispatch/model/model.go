@@ -3572,22 +3572,22 @@ type Mention struct {
 	SessionID *string `json:"session_id"`
 }
 
-// CommentMentionIdempotencyKey is the idempotency key every send of a comment's mention of target
-// goes under, <comment>:<target>:<mention mode>. mentionMode is the mode the comment recorded on
-// that mention (comment_mentions.delivery), never the mode of the attempt being sent: the
-// mention's first attempt is opened in it (writeComment in internal/dispatch/api), so this is
-// one key per mention, the same for its automatic send, for the delivery sweep's resend and for a
-// dashboard Retry in any mode. Whichever copy reaches the recipient second therefore repeats the
-// key of the one that landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS
-// in packages/contracts). An attempt a Retry overtook is sent after that Retry whenever the Retry
-// failed (MentionAttemptStandsSQL), and a Retry recorded failed may still have reached the session
-// - a receipt timeout says so itself - so one key per mention is what makes that send safe: the
-// session keeps one copy whichever of the two arrives first. The consequence is that a Retry in
-// any mode of a mention whose earlier attempt reached the session is recorded duplicate and
-// delivers nothing. The API sends the mention under it, and the outbox keys the copy it publishes
-// to a session whose mention failed by the same send's dedupe key (contracts.AgentSendDedupeKey).
-func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string {
-	return commentID + ":" + target + ":" + mentionMode
+// CommentMentionIdempotencyKey is the idempotency key a send of an attempt of a comment's mention
+// of target goes under, <comment>:<target>:<mode>, mode the attempt's own. It is scoped to the
+// mention and the mode and stable across every attempt of that pair, as a message's key is to the
+// message and the mode (MessageIdempotencyKey): the mention's first attempt is opened in the mode
+// the comment recorded on it (writeComment in internal/dispatch/api), and the delivery sweep's
+// resend and a Retry in the same mode repeat its key, so whichever copy reaches the recipient
+// second is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
+// An attempt a Retry overtook is sent after that Retry whenever the Retry failed
+// (MentionAttemptStandsSQL), and a Retry recorded failed may still have reached the session - a
+// receipt timeout says so itself - so one key per mention and mode is what makes that send safe.
+// A Retry in another mode settles the attempt it takes over failed and opens one of its own under
+// that mode's key (claimCommentDeliveryAttempt in internal/dispatch/api), as a message's does. The
+// API sends the mention under it, and the outbox keys the copy it publishes to a session whose
+// mention failed by the same send's dedupe key (contracts.AgentSendDedupeKey).
+func CommentMentionIdempotencyKey(commentID, target, mode string) string {
+	return commentID + ":" + target + ":" + mode
 }
 
 // MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
@@ -3773,20 +3773,6 @@ func MentionAttemptIsTheMentionsSQL(row string) string {
 // reads the attempts of the same target beside it and so must qualify its columns.
 func DeliveryClaimFreeRowSQL(row string) string {
 	return `(` + row + `.claimed_at is null or ` + row + `.claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
-}
-
-// OwedMessageAttemptSQL is true of an owed attempt of a targeted message, read as the row named
-// row, with windowSeconds the statement's parameter holding contracts.DeliveryDuplicateWindow in
-// seconds: its message's latest attempt, pending, held by no sender, opened more than
-// DeliveryClaimLapse ago and less than that duplicate window ago. The delivery sweep's reads, the
-// outbox's adoption of an attempt a build before the delivery intents left, and the test that
-// reads what an older build's sweep would take all spell it here, so none of them can come to a
-// different answer about which attempt is owed (dispatch://INFRA-7343).
-func OwedMessageAttemptSQL(row, windowSeconds string) string {
-	return `(` + row + `.state = 'pending' and ` + DeliveryClaimFreeRowSQL(row) + `
-			  and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `
-			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
-			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
 }
 
 // mentionAttemptPastClaimLapseSQL is true of a pending attempt that is the mention's
@@ -4056,6 +4042,49 @@ type CommentDelivery struct {
 	ResolveError *string   `json:"resolve_error"`
 	ReplyID      *string   `json:"reply_id"`
 	CreatedAt    time.Time `json:"created_at"`
+	// RequestedBy is the actor whose write opened the attempt: the person who wrote a direct post
+	// or retried a mention, or the session a bearer's Retry named. Absent on an attempt that records
+	// nobody, which no take reads as a person's.
+	RequestedBy *Actor `json:"requested_by,omitempty"`
+	// AcceptedAt and AcceptedAs record that the attempt's session took a direct post as
+	// AcceptedAs, "user_turn" (PUT /comments/{id}/deliveries/{attempt}/state). At most one attempt
+	// of a comment is ever accepted.
+	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+	AcceptedAs *string    `json:"accepted_as,omitempty"`
+	// WithdrawnAt records that a Stop removed the post from the attempt's session queue.
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	// Urgency and ConnectedOnly are what the attempt's sends carry: the urgency a person set on a
+	// direct post, and its ask that only a running session take it.
+	Urgency       *string `json:"urgency,omitempty"`
+	ConnectedOnly bool    `json:"connected_only,omitempty"`
+	// CommandOutcome is what the attempt's session reported of the command line the post held:
+	// ran, refused or not_sent (SessionAnswerCommandOutcome).
+	CommandOutcome *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+}
+
+// CommentAcceptedEventPayload is `comment.accepted`: the session an attempt of a direct post went
+// to took the post as AcceptedAs. It is never a second `comment.delivery` receipt; the attempt's
+// send still appends its own. DirectSessionID is the conversation's session, which owns the event.
+type CommentAcceptedEventPayload struct {
+	CommentID       string `json:"comment_id"`
+	Attempt         int    `json:"attempt"`
+	SessionID       string `json:"session_id"`
+	AcceptedAs      string `json:"accepted_as"`
+	Target          string `json:"target"`
+	DirectSessionID string `json:"direct_session_id,omitempty"`
+}
+
+// CommentWithdrawnEventPayload is `comment.withdrawn`: a Stop removed the post from SessionID's
+// queue, on the latest attempt to it. DirectSessionID is the session of the direct conversation
+// the post is of, which owns the event where no issue and no document does; absent on an issue's
+// or a document's comment.
+type CommentWithdrawnEventPayload struct {
+	CommentID       string `json:"comment_id"`
+	Attempt         int    `json:"attempt"`
+	SessionID       string `json:"session_id"`
+	Target          string `json:"target"`
+	TurnID          string `json:"turn_id"`
+	DirectSessionID string `json:"direct_session_id,omitempty"`
 }
 
 // CommentDeliveryEventPayload is the durable outcome of one mention delivery attempt.

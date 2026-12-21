@@ -3,13 +3,17 @@
 -- The copy of messages to comments, the first copy of this release: every message becomes the
 -- comment of the same id, by storetest.MovedPairs' rules, as the mirror of messages
 -- (20261221060003) carries one. The comment takes answers as the message's parent and reply_to as
--- the head of its thread, and its owner from the head through the functions the mirror uses
--- (20261221060000): on a thread with no issue, a head to session:<id> gives direct_session_id; a
--- head to role:<name> gives carried_role and, once an attempt of the head reached a session, that
--- session as direct_session_id; a head whose target names neither, which no writer of the base
--- makes and no reader of the base delivers, gives no owner and its raw target as carried_role, which
--- comments_one_owner_or_session admits. comments.moved is set on every carried row, also on a
--- comment the mirror inserted first, and a comment whose owner the mirror already moved keeps it.
+-- the head of its thread: its root, or for a message more than 64 replies deep the message 64 steps
+-- up, where the mirror's walk (mirror_thread_head) and the base's thread record stop, so the
+-- carried reply's thread record names the thread the base's does. Its owner comes from the head
+-- through the functions the mirror uses (20261221060000): on a thread with no issue, a head to
+-- session:<id> gives direct_session_id; a head to role:<name> gives carried_role and, once an
+-- attempt of the head reached a session, that session as direct_session_id; a head whose target
+-- names neither, which no writer of the base makes and no reader of the base delivers, gives no
+-- owner and its raw target as carried_role, which comments_one_owner_or_session admits. A message
+-- on an issue has no owner session. A reply to a block names it as the parent's comment holds it,
+-- comment/<id>#<block>. comments.moved is set on every carried row, also on a comment the mirror
+-- inserted first, and a comment with no issue whose owner the mirror already moved keeps it.
 -- Every mirror migration but the one of embeddings comes before this one, so a base write that
 -- commits after this copy reached its row reaches the comment through the mirror.
 --
@@ -61,14 +65,16 @@ begin
     with recursive thread (id, head, depth) as (
       select m.id, m.id, 0 from messages m where m.in_reply_to is null
       union all
-      select r.id, t.head, t.depth + 1 from messages r join thread t on r.in_reply_to = t.id
+      select r.id, case when t.depth < 64 then t.head else mirror_thread_head(r.id) end, t.depth + 1
+      from messages r join thread t on r.in_reply_to = t.id
     )
     insert into comments as c (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
                                broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
                                replies_to_quote, replies_to_occurrence, moved)
     select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(t.head, m.id),
            mirror_message_owner(t.head), mirror_message_carried_role(t.head),
-           m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
+           m.broadcast_id, m.broadcast_position, regexp_replace(m.replies_to_block, '^message/', 'comment/'),
+           m.edited_at, m.deleted_at, m.deleted_by,
            m.replies_to_quote, m.replies_to_occurrence, true
     from thread t join messages m on m.id = t.id
     where t.depth = v_depth
@@ -77,7 +83,8 @@ begin
     on conflict (id) do update set
       issue_key = excluded.issue_key, author = excluded.author, body = excluded.body, created_at = excluded.created_at,
       answers = excluded.answers, reply_to = excluded.reply_to,
-      direct_session_id = coalesce(c.direct_session_id, excluded.direct_session_id), carried_role = excluded.carried_role,
+      direct_session_id = case when excluded.issue_key is null then coalesce(c.direct_session_id, excluded.direct_session_id) end,
+      carried_role = excluded.carried_role,
       broadcast_id = excluded.broadcast_id, broadcast_position = excluded.broadcast_position,
       replies_to_block = excluded.replies_to_block, edited_at = excluded.edited_at, deleted_at = excluded.deleted_at,
       deleted_by = excluded.deleted_by, replies_to_quote = excluded.replies_to_quote,
@@ -87,7 +94,8 @@ begin
            c.replies_to_quote, c.replies_to_occurrence, c.moved)
           is distinct from
           (excluded.issue_key, excluded.author, excluded.body, excluded.created_at, excluded.answers, excluded.reply_to,
-           coalesce(c.direct_session_id, excluded.direct_session_id), excluded.carried_role, excluded.broadcast_id,
+           case when excluded.issue_key is null then coalesce(c.direct_session_id, excluded.direct_session_id) end,
+           excluded.carried_role, excluded.broadcast_id,
            excluded.broadcast_position, excluded.replies_to_block, excluded.edited_at, excluded.deleted_at,
            excluded.deleted_by, excluded.replies_to_quote, excluded.replies_to_occurrence, true);
   end loop;
@@ -101,14 +109,16 @@ begin
                              broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by, replies_to_quote,
                              replies_to_occurrence, moved)
   select m.id, m.issue_key, m.author, m.body, m.created_at, mirror_message_owner(m.id), mirror_message_carried_role(m.id),
-         m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
+         m.broadcast_id, m.broadcast_position, regexp_replace(m.replies_to_block, '^message/', 'comment/'),
+         m.edited_at, m.deleted_at, m.deleted_by,
          m.replies_to_quote, m.replies_to_occurrence, true
   from messages m
   where not exists (select from thread t where t.id = m.id)
   for share of m
   on conflict (id) do update set
     issue_key = excluded.issue_key, author = excluded.author, body = excluded.body, created_at = excluded.created_at,
-    direct_session_id = coalesce(c.direct_session_id, excluded.direct_session_id), carried_role = excluded.carried_role,
+    direct_session_id = case when excluded.issue_key is null then coalesce(c.direct_session_id, excluded.direct_session_id) end,
+    carried_role = excluded.carried_role,
     broadcast_id = excluded.broadcast_id, broadcast_position = excluded.broadcast_position,
     replies_to_block = excluded.replies_to_block, edited_at = excluded.edited_at, deleted_at = excluded.deleted_at,
     deleted_by = excluded.deleted_by, replies_to_quote = excluded.replies_to_quote,
