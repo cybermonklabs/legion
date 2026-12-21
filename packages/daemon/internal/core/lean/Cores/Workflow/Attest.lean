@@ -222,7 +222,7 @@ again. -/
 def returnedFailure (s : State) (t : Task) (place entry : Int64) : Bool :=
   (failedInputs s t place entry).any fun id =>
     let (a, ok) := evidenceOf s.evidence id t.id place
-    ok && returnRecordOf a.returnedFor a.entry a.attempt (taskOf s.tasks id).1.passGap != ReturnRecord.noReturn
+    ok && returnRecordOf a.returnedFor a.entry a.attempt (taskOf s.tasks id).1.pass != ReturnRecord.noReturn
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
