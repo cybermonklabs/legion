@@ -379,8 +379,8 @@ var (
 	// creates branches, so a write may add or change it in any document. A build at version 18
 	// reads branches and creates none: there a write that adds branches to a document that does
 	// not already hold it is refused earlier as INVALID_MARKDOWN (an element that build cannot
-	// create yet), and a markdown round trip without new_document is judged as a replacement
-	// over a document that already holds what the text holds.
+	// create yet). A markdown round trip without new_document is judged as a replacement over a
+	// document that already holds what the text holds.
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck names the block and the first rule its ci_check or ci_repo breaks
 	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
@@ -768,7 +768,8 @@ var (
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
 	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
 	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
-	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	ApproveOnlyToken    = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
 	// to another person or the close of another session's approval request, under a token the
 	// secrets broker minted for a person's pod (model.Credential.PersonPod): the pod's agent acts
