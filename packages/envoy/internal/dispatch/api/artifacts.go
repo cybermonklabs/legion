@@ -1916,11 +1916,14 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	// Exactly `true` asks for the download, as `blocks=true` asks for the blocks of the /text
 	// routes; any other value, `1` included, answers as without the parameter. `blocks` reads the
 	// same way here.
-	download := r.URL.Query().Get("download") == "true"
-	withBlocks := r.URL.Query().Get("blocks") == "true"
+	query := r.URL.Query()
+	download := query.Get("download") == "true"
+	withBlocks := query.Get("blocks") == "true"
+	withTaskIdentities := query.Get("task-identities") == "true"
 	var shape readShape
 	shape.flag("blocks", withBlocks)
 	shape.flag("download", download)
+	shape.flag("task-identities", withTaskIdentities)
 	noteReadShape(r.Context(), shape)
 	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
@@ -1928,7 +1931,7 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	successorValue(r, "id", artifact.ID)
-	s.serveArtifactVersion(w, r, artifact, number, download, withBlocks, nil)
+	s.serveArtifactVersion(w, r, artifact, number, download, withBlocks, withTaskIdentities, nil)
 }
 
 // serveArtifactVersion answers version number of artifact, read as its row alone: the work of
@@ -1940,14 +1943,14 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // the row it is not (pgx.ErrNoRows, which is /api/v1's 404 NOT_FOUND). What the version stores
 // decides how it is served, not the artifact's kind: a document holds a version that stores bytes
 // and no Markdown when an upload made a file or an image that document (storeArtifact), and that
-// version is served as the file it was. Of the artifact's other versions it reads one fact, and
-// only for an answer that carries a file name: whether a newer one follows (versionName). The
+// version is served as the file it was. Only a read with task identities needs the earlier
+// versions' text: the graph address alone does not distinguish tasks that reused a slug. The
 // version of the route that called it (requestAPIVersion) decides the validator of a download and
 // of a file's bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's
 // answers do not change (a file keeps its bare stored hash, a download carries no ETag, and
 // neither reads If-None-Match). A document version's JSON on /api/v2 is tagged by the
 // conditional-read layer (tagAnswers).
-func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool, missing error) {
+func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks, withTaskIdentities bool, missing error) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	refuse := func(err error) {
 		if missing != nil && errors.Is(err, pgx.ErrNoRows) {
@@ -2005,6 +2008,12 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
+			}
+			if withTaskIdentities {
+				if err := docs.AddVersionTaskIdentities(ctx, pool, artifact.ID, artifact.RefKey, number, listed); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
 			}
 			if listed == nil {
 				listed = []model.ArtifactBlock{}

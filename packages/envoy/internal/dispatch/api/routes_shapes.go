@@ -694,16 +694,21 @@ type artifactVersionQuery struct {
 	// the size of that text. A block's references read zero and it carries no embedding state:
 	// both describe the live document, not a version. Any other value carries no blocks.
 	Blocks bool `query:"blocks"`
+	// TaskIdentities adds block_id to plan tasks when blocks=true. The suffix is the first
+	// version of the task's uninterrupted run up to the version requested.
+	TaskIdentities bool `query:"task-identities"`
 }
 
 // artifactVersionAsOfQuery is GET /api/v1/artifacts/{id}/versions/{number}'s query:
-// artifactVersionQuery's key and as_of.
+// artifactVersionQuery's keys and as_of.
 type artifactVersionAsOfQuery struct {
 	// Download is artifactVersionQuery's Download.
 	Download bool `query:"download"`
 	// Blocks is artifactVersionQuery's Blocks: a version's blocks are read from its own text,
 	// which no later write changes, so a cut changes no block, only which versions exist.
 	Blocks bool `query:"blocks"`
+	// TaskIdentities is artifactVersionQuery's TaskIdentities.
+	TaskIdentities bool `query:"task-identities"`
 	// AsOf is the cut the route answers as of (asOfQuery). A version made after the cut is 404.
 	AsOf string `query:"as_of"`
 }

@@ -337,6 +337,7 @@ type PlanDocument struct {
 // reads as not recorded.
 type PlanTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs,omitempty"`
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
@@ -357,6 +358,8 @@ type PlanAttester struct {
 // AttestationRecord.
 type AttestationWrite struct {
 	Step       string `json:"step"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
 	Entry      int64  `json:"entry"`
 	Attempt    int    `json:"attempt"`
 	SourceHead string `json:"source_head"`
@@ -1001,6 +1004,7 @@ type DocumentVersion struct {
 // line and its closing fence.
 type DocumentBlock struct {
 	ID         string
+	BlockID    string
 	Type       string
 	Attributes map[string]string
 	Text       string

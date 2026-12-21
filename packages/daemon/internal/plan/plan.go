@@ -131,8 +131,8 @@ const DefaultTask = "default"
 // Task is one `plan_task` block of a plan that Legion carries out, a task at the top or a part of a
 // task (Places), as FromBlocks reads it.
 type Task struct {
-	// ID is the block's id, which every record of the task's steps names.
-	ID string
+	// ID is the task's slug. BlockID identifies the particular occurrence of that slug in Dispatch.
+	ID, BlockID string
 	// Needs are the tasks this task needs, each by its id, in the order the block writes them:
 	// FromBlocks reads each `needs` word, a reference to a block or a word, as the id of the task
 	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another

@@ -224,6 +224,7 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
+		BlockID: "default:" + PlanID(issue.Key, issue.Generation),
 		StepsByDefault: true, State: record.TaskWaiting}
 	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps
@@ -407,13 +408,22 @@ func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.I
 // holds the attesters of the version in force. It sets them on a copy of node's tasks, so the
 // node the caller passed keeps the attesters it had.
 func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.PlanRecord {
-	if stored == nil || !stored.TaskAttestations {
+	if stored == nil {
 		return node
 	}
-	attesters := stored.PlanAttesters()
+	var attesters map[string][]record.PlanAttester
+	if stored.TaskAttestations {
+		attesters = stored.PlanAttesters()
+	}
 	node.Tasks = slices.Clone(node.Tasks)
 	lists := make([][]record.PlanAttester, len(node.Tasks))
 	for i := range node.Tasks {
+		if task, ok := stored.TaskOf(node.Tasks[i].ID); ok {
+			node.Tasks[i].BlockID = task.BlockID
+		}
+		if attesters == nil {
+			continue
+		}
 		lists[i] = attesters[node.Tasks[i].ID]
 		if lists[i] == nil {
 			lists[i] = []record.PlanAttester{}

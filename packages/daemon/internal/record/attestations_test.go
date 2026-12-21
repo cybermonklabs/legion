@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
@@ -90,6 +91,80 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		must(t, err)
 		if !reflect.DeepEqual(got, []Attestation{a}) {
 			t.Fatalf("old attempt replaced passing evidence: %+v", got)
+		}
+	})
+}
+
+func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
+	t.Parallel()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	place := TaskPlace{Kind: PlaceStep, Position: 1}
+	keepPlan := func(tx pgx.Tx, version int, role, typ string) {
+		t.Helper()
+		v, tasks, steps := ownersPlan(planIssue, gen, version, planOwner, planGivenAt)
+		tasks[0].BlockID = planIssue + "/plan-md#a@1"
+		tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: version,
+			BlockID: planIssue + "/plan-md#c@1", Needs: []string{"a"}, State: TaskRunning, Place: place})
+		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: role, Type: plan.Type(typ)})
+		putPlan(t, tx, v, tasks, steps)
+	}
+	startRole := func(tx pgx.Tx, task TaskID, role, id string) Run {
+		t.Helper()
+		run, err := records.StartRun(ctx, tx, task, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-" + role), StartedAt: planGivenAt,
+			Entry: RunEntry{Entry: 8}, Record: func(StepRef) StepRecord { return StepRecord{ID: id, Role: role} },
+		})
+		must(t, err)
+		return run
+	}
+	const oldStep, newStep = "16aee37d-b058-49b3-98a4-164ed7e6467a", "b2f976d1-52fa-4b01-ac1f-159d42029802"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		keepPlan(tx, 1, "tester", "testing")
+		task := taskOf(t, tx, planIssue, gen, "c").ID
+		before := startRole(tx, task, "tester", oldStep)
+		evidence := Attestation{Issue: planIssue, Generation: gen, Task: "a",
+			Attester: "c", Position: 1, Entry: 8, Attempt: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
+		must(t, records.PutAttestation(ctx, tx, evidence))
+		var first string
+		must(t, tx.QueryRow(ctx, `select payload->>'step' from outbox where kind = $1`, string(OutboxKindAttestationRecord)).Scan(&first))
+		if first != oldStep {
+			t.Fatalf("the tester published step %q, want %q before the plan edit", first, oldStep)
+		}
+		_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+		must(t, err)
+		end(t, tx, before.Ref)
+		must(t, records.StopTask(ctx, tx, task, "replace the tester"))
+		keepPlan(tx, 2, "reviewer", "review")
+		after := startRole(tx, taskOf(t, tx, planIssue, gen, "c").ID, "reviewer", newStep)
+		if before.Entry != after.Entry || before.Ref.Position() != after.Ref.Position() || before.Kept.ID == after.Kept.ID || before.Role == after.Role {
+			t.Fatalf("did not create a role-local entry collision: before %+v, after %+v", before, after)
+		}
+		for _, replay := range []struct {
+			name  string
+			queue func()
+		}{
+			{"boot", func() { _, err := records.QueueOpenAttestations(ctx, tx, issue.Project); must(t, err) }},
+			{"carry", func() { must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true)) }},
+		} {
+			replay.queue()
+			var step, targetBlock, attesterBlock string
+			must(t, tx.QueryRow(ctx, `select payload->>'step', payload->>'task_block_id', payload->>'attester_block_id'
+				from outbox where kind = $1`, string(OutboxKindAttestationRecord)).Scan(&step, &targetBlock, &attesterBlock))
+			if step != oldStep || targetBlock != planIssue+"/plan-md#a@1" || attesterBlock != planIssue+"/plan-md#c@1" {
+				t.Errorf("%s sent %q for (%q, %q), want the tester's step for the unchanged task identities", replay.name, step, targetBlock, attesterBlock)
+			}
+			_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+			must(t, err)
+		}
+		evidence.Verdict, evidence.Attempt = "read", 2
+		must(t, records.PutAttestation(ctx, tx, evidence))
+		current, err := records.Attestations(ctx, tx, planIssue, gen)
+		must(t, err)
+		if len(current) != 1 || current[0].Verdict != "read" || current[0].Step != newStep {
+			t.Fatalf("the reviewer reported its verdict and got %+v, want read with the reviewer's own step %q", current, newStep)
 		}
 	})
 }

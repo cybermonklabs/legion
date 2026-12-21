@@ -24,7 +24,7 @@ const (
 // its attributes as its opening line writes them, and its text. Dispatch gives a version's typed
 // blocks alone, since only a typed block keeps its id from one read of the version to the next.
 type Block struct {
-	ID, Type   string
+	ID, BlockID, Type string
 	Attributes map[string]string
 	Text       string
 }
@@ -125,7 +125,7 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
-	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
+	task := Task{ID: block.ID, BlockID: block.BlockID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
 	if named {
 		issue := issueOf(task.IssueRef)
 		if issue == "" || task.IssueRef != "dispatch://"+issue {
@@ -439,6 +439,12 @@ func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
 
+// Replaces reports a new occurrence of the same slug. A plan recorded before Dispatch supplied
+// block identities does not prove that an occurrence changed.
+func (t Task) Replaces(held Task) bool {
+	return t.ID == held.ID && t.BlockID != "" && held.BlockID != "" && t.BlockID != held.BlockID
+}
+
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
 // steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
 // parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
@@ -450,7 +456,7 @@ func sameBlock(a, b Task) bool {
 // (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
 // of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
-	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return !a.Replaces(b) && a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
