@@ -148,12 +148,11 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
           ...(ports.fakeGithub.port ? { FAKE_GITHUB_PORT: String(ports.fakeGithub.port) } : {}),
           ...(ports.fakeModel.port ? { FAKE_MODEL_PORT: String(ports.fakeModel.port) } : {}),
         };
-        const start = (webDist: string, port?: string) =>
+        const start = (webDist: string) =>
           startHarness({
             env: {
               ...env,
               DISPATCH_E2E_SERVER_WEB_DIST: webDist,
-              ...(port === undefined ? {} : { DISPATCH_E2E_PORT: port }),
             },
             listeners: [cookieGate ? { ...listener, health: undefined } : listener],
             logDir: info.outputDir,
@@ -168,8 +167,11 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
           applicationServerKey: publicKey.toString("base64url"),
           cookieGate,
           restart: async (webDist) => {
+            if (!cookieGate) throw new Error("Restarting requires a stable front door");
+            // A rolling deploy keeps the browser's origin, not its backend listener.
             await server?.stop();
-            server = await start(webDist, port);
+            server = await start(webDist);
+            cookieGate.forwardTo(server.env.DISPATCH_E2E_PORT);
           },
         });
       } finally {

@@ -546,57 +546,59 @@ pushTest.describe("behind a cookie gate", () => {
       }
     }
   );
-});
 
-// SLOW(>=2s): Restarts the real server with a second web build before exercising chunk recovery.
-pushTest(
-  "a controlling worker serves no requests and leaves deployment recovery alone",
-  async ({ browser, rig }, info) => {
-    const context = await signInAt(browser, rig.origin);
-    try {
-      const page = await context.newPage();
-      await page.goto(`${rig.origin}${settings}`);
-      await registered(page);
-      const responses: { path: string; fromWorker: boolean }[] = [];
-      page.on("response", (response) => {
-        responses.push({
-          path: new URL(response.url()).pathname,
-          fromWorker: response.fromServiceWorker(),
+  // SLOW(>=2s): Restarts the real server with a second web build before exercising chunk recovery.
+  pushTest(
+    "a controlling worker serves no requests and leaves deployment recovery alone",
+    async ({ browser, rig }, info) => {
+      const context = await signInAt(browser, rig.origin);
+      try {
+        const page = await context.newPage();
+        await page.goto(`${rig.origin}${settings}`);
+        await registered(page);
+        const responses: { path: string; fromWorker: boolean }[] = [];
+        page.on("response", (response) => {
+          responses.push({
+            path: new URL(response.url()).pathname,
+            fromWorker: response.fromServiceWorker(),
+          });
         });
-      });
-      const source = webDistOf("a");
-      const dest = info.outputPath("next-web-build");
-      const index = await readFile(join(source, "index.html"), "utf8");
-      const entry = /\/assets\/index-[\w-]+\.js/u.exec(index)?.[0];
-      if (!entry) throw new Error("The running build names no entry chunk");
-      const nextEntry = "/assets/index-push-next.js";
-      await mkdir(dest);
-      await writeFile(join(dest, "index.html"), index.replaceAll(entry, nextEntry));
-      await mkdir(join(dest, "assets"));
-      for (const asset of await readdir(join(source, "assets"))) {
-        await symlink(
-          join(source, "assets", asset),
-          join(dest, "assets", asset === basename(entry) ? basename(nextEntry) : asset)
-        );
+        const source = webDistOf("a");
+        const dest = info.outputPath("next-web-build");
+        const index = await readFile(join(source, "index.html"), "utf8");
+        const entry = /\/assets\/index-[\w-]+\.js/u.exec(index)?.[0];
+        if (!entry) throw new Error("The running build names no entry chunk");
+        const nextEntry = "/assets/index-push-next.js";
+        await mkdir(dest);
+        await writeFile(join(dest, "index.html"), index.replaceAll(entry, nextEntry));
+        await mkdir(join(dest, "assets"));
+        for (const asset of await readdir(join(source, "assets"))) {
+          await symlink(
+            join(source, "assets", asset),
+            join(dest, "assets", asset === basename(entry) ? basename(nextEntry) : asset)
+          );
+        }
+        await symlink(join(source, "sw.js"), join(dest, "sw.js"));
+        await symlink(join(source, "push-label.js"), join(dest, "push-label.js"));
+        // Dispatch reads the entry name at boot. The tab keeps running A until the failed chunk reloads it.
+        await rig.restart(dest);
+        await page.clock.setFixedTime(Date.now() + 61_000);
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(
+          page.getByRole("status", { name: "A new version is available" })
+        ).toBeVisible();
+        expect(responses.some((row) => row.path === "/api/v1/dashboard/builds")).toBe(true);
+        expect(responses.filter((row) => row.fromWorker)).toEqual([]);
+        const reload = page.waitForEvent("load");
+        await failBuildScript(page);
+        await reload;
+        await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+        expect(responses.some((row) => row.path === nextEntry)).toBe(true);
+        expect(responses.some((row) => row.path === settings)).toBe(true);
+        expect(responses.filter((row) => row.fromWorker)).toEqual([]);
+      } finally {
+        await context.close();
       }
-      await symlink(join(source, "sw.js"), join(dest, "sw.js"));
-      await symlink(join(source, "push-label.js"), join(dest, "push-label.js"));
-      // Dispatch reads the entry name at boot. The tab keeps running A until the failed chunk reloads it.
-      await rig.restart(dest);
-      await page.clock.setFixedTime(Date.now() + 61_000);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
-      expect(responses.some((row) => row.path === "/api/v1/dashboard/builds")).toBe(true);
-      expect(responses.filter((row) => row.fromWorker)).toEqual([]);
-      const reload = page.waitForEvent("load");
-      await failBuildScript(page);
-      await reload;
-      await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
-      expect(responses.some((row) => row.path === nextEntry)).toBe(true);
-      expect(responses.some((row) => row.path === settings)).toBe(true);
-      expect(responses.filter((row) => row.fromWorker)).toEqual([]);
-    } finally {
-      await context.close();
     }
-  }
-);
+  );
+});
