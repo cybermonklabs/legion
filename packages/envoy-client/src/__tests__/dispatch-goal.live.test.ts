@@ -201,11 +201,12 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
           {
             id: string;
             settled: boolean;
+            notify: boolean;
             destinations: string[];
             payload: Record<string, unknown>;
           }[]
         >`
-        select id::text, published_at is not null as settled,
+        select id::text, published_at is not null as settled, notify,
                coalesce(published_destinations, '{}'::text[]) as destinations, payload
         from events where issue_key = ${target} and type = ${type} order by id
       `
@@ -224,6 +225,7 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       expect(rows).toHaveLength(1);
       const [row] = rows;
       if (!row) throw new Error(`Missing ${type} on ${target}`);
+      expect(row.notify).toBe(false);
       expect(row.payload).toMatchObject(payload);
       expect([...row.destinations].sort()).toEqual([...to].sort());
       // The outbox records the role as a destination but forwards straight to its holder.
@@ -330,15 +332,18 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         const rows = await eventRows(issue, "comment.created");
         return rows.find(({ payload }) => payload.id === note.id);
       };
-      await until("the human comment reaches a holder that follows nothing", async () => {
-        const row = await commentFor();
-        return (
-          row !== undefined &&
-          delivered.some(
-            ({ event, subject }) => event === row.id && subject === deliverSubject(NEXT)
-          )
-        );
-      });
+      await until(
+        "the human comment reaches the unfollowing holder and the issue follower",
+        async () => {
+          const row = await commentFor();
+          return (
+            row !== undefined &&
+            [deliverSubject(NEXT), deliverSubject(FOLLOWER)].every((destination) =>
+              delivered.some(({ event, subject }) => event === row.id && subject === destination)
+            )
+          );
+        }
+      );
 
       await upload(issue, "plan.md", PLAN);
       printed(await checkIn(NEXT, { block_id: "review", revision: 1, holder_session: NEXT }));
@@ -494,6 +499,30 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         goal_id: acting.goal_id,
         open_item_ids: expect.arrayContaining(otherItems.map(({ item_id }) => item_id)),
       });
+
+      // A real reply to the person's ask proves the same Inbox read can see an issue notification.
+      const inboxPath = `/api/v1/me/replies?issue=${issue}&kind=reply,agent&state=inbox`;
+      expect(await asPerson("GET", inboxPath)).toMatchObject({ total: 0 });
+      const ask = await asPerson<{ id: string }>("POST", `/api/v1/issues/${issue}/asks`, {
+        question: "What did the goal verification find?",
+      });
+      await asPerson("POST", `/api/v1/asks/${ask.id}/resolve`, {
+        kind: "resolved",
+        reason: "The goal verification result is known.",
+      });
+      const inboxControl = printed<{ id: string }>(
+        await runAs(NEXT, "api", [
+          "--path",
+          `/api/v1/issues/${issue}/comments`,
+          "--method",
+          "POST",
+          "--body",
+          JSON.stringify({ ask_id: ask.id, body: "The Dispatch goal verification passed." }),
+        ])
+      );
+      await until("the person's Inbox contains the control reply", async () =>
+        JSON.stringify(await asPerson("GET", inboxPath)).includes(inboxControl.id)
+      );
     } finally {
       subscription.unsubscribe();
     }

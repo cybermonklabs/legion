@@ -128,7 +128,6 @@ func TestGoalMovesAndOnlyEndsAfterTheLastOwnerItem(t *testing.T) {
 func TestGoalReadsNewestApprovalRatherThanLiveSpec(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
-	createPlainIssue(t, rig.handler, brokerTestProject)
 	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Approve the objective", "First draft.")
 	path := "/api/v2/issues/" + issue.Key + "/goal"
 	started := rig.asPerson(t, http.MethodPut, path, map[string]string{"session_id": "goal-objective-holder"})
