@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Record on the project's worker event lane each message the listener takes on a role topic of an
+  issue, as a `notice` (its kind, a reason that quotes none of its text, the recipient role, and
+  the session where the listener named one), and the prompt that starts work again in an earlier
+  phase after a tester's fail, a review's request for changes or a worker's move back, as a
+  `send_back` (the role that sent it, the two phases and the transition). Both carry the SHA-256
+  of the exact text, never the text. A notice is recorded once for each message, however often its
+  publish is retried, and a failure to record it is logged and changes nothing of the delivery.
+custom:
+  Issue: LINUX-2194
