@@ -873,7 +873,7 @@ theorem approvalKept_refuse {s : State} {st : Stepping} {status : Int64} {code w
 theorem approvalKept_same (s : State) : ApprovalKept s (s, []) := ⟨rfl, fun _ => Or.inl rfl⟩
 
 theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Ak ⟨completionApproval (Case.decidesReview s r) s.pullRequest r, s.pullRequest.mergerTold⟩ st := by
+    Ak ⟨completionApproval (Case.decidesReview s r) s.pullRequest (Case.task s r).id r, s.pullRequest.mergerTold⟩ st := by
   induction h with
   | base row h =>
     subst h
@@ -898,11 +898,11 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) :
     ∃ approval, KeptAs ⟨approval, s.pullRequest.mergerTold⟩ (report s t r) ∧
       (approval = s.pullRequest.approval ∨
-        Taken s r ∧ approval = completionApproval (Case.decidesReview s r) s.pullRequest r) := by
+        Taken s r ∧ approval = completionApproval (Case.decidesReview s r) s.pullRequest (Case.task s r).id r) := by
   have unchanged : ∀ {out}, ApprovalKept s out →
       ∃ approval, KeptAs ⟨approval, s.pullRequest.mergerTold⟩ out ∧
         (approval = s.pullRequest.approval ∨
-          Taken s r ∧ approval = completionApproval (Case.decidesReview s r) s.pullRequest r) :=
+          Taken s r ∧ approval = completionApproval (Case.decidesReview s r) s.pullRequest (Case.task s r).id r) :=
     fun h => ⟨_, h, Or.inl rfl⟩
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
   rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h

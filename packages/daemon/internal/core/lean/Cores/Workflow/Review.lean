@@ -303,7 +303,7 @@ def linkedRounds («at» : Core.Time) (row : Row) (entry : Run) : List PullReque
 def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round :=
   if !roundStands t || !reviewRerunDecisionCurrent s t row then default
   else
-    let own := if s.pullRequest.state != "" then some s.pullRequest else none
+    let own := if s.pullRequest.state != "" && s.pullRequest.task == t.id then some s.pullRequest else none
     let r := pullRound «at» row row.decision own true
     if r.outcome == .roundRejected || !worksLinks t then r
     else linkedRounds «at» row (entryRun s.runs t.id row.place row.role).1 s.linked 1 r
@@ -437,7 +437,7 @@ def withoutDeferred (row : Row) : Row := Id.run do
 def roundWaits (s : State) (t : Task) : Bool :=
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
   roundStands t && reviewRerunDecisionCurrent s t row &&
-    (s.pullRequest.state != "" && (deferredFor row s.pullRequest ||
+    (s.pullRequest.state != "" && s.pullRequest.task == t.id && (deferredFor row s.pullRequest ||
       completionDecided row row.decision && roundWaitsOnMergeState row.decision s.pullRequest true) ||
     worksLinks t &&
       let (entry, _) := entryRun s.runs t.id row.place row.role

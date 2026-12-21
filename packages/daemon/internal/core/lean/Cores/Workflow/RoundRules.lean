@@ -291,7 +291,8 @@ def linkedRules (t : Core.Time) (row : Row) (entry : Run) : List PullRequest →
 def roundRule (s : State) (T : Task) (row : Row) (t : Core.Time) : Judged :=
   if ¬ (RoundStands T ∧ CurrentRerunDecision s T row) then (.roundOpen, .stuckNone, 0)
   else
-    let own := pullRule t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true
+    let own := pullRule t row row.decision
+      (if s.pullRequest.state ≠ "" ∧ s.pullRequest.task = T.id then some s.pullRequest else none) true
     let initial : Judged := (own.1, own.2, 0)
     if initial.1 == .roundRejected || !worksLinks T then initial
     else linkedRules t row (entryRun s.runs T.id row.place row.role).1 s.linked 1 initial
@@ -358,8 +359,9 @@ theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
       have both := h.mpr hs
       simp only [Bool.and_eq_true] at both
       simp [both.1, both.2]
-    simp only [h', hs, ↓reduceIte, Bool.false_eq_true, not_true_eq_false, Id.run, pure, bne_iff_ne]
-    let pr := if s.pullRequest.state ≠ "" then some s.pullRequest else none
+    simp only [h', hs, ↓reduceIte, Bool.false_eq_true, not_true_eq_false, Id.run, pure,
+      Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
+    let pr := if s.pullRequest.state ≠ "" ∧ s.pullRequest.task = T.id then some s.pullRequest else none
     let own := pullRound t row row.decision pr true
     let initial := pullRule t row row.decision pr true
     have proj : judged own = (initial.1, initial.2, 0) := judged_pull _ _ _ _ _

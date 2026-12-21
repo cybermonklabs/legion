@@ -835,7 +835,7 @@ def takenWith (s : State) (t : Core.Time) (r : Report) (row : Row) : Stepping :=
   closeOwed { s := { s with applied := putApplied s.applied { key := r.key, report := r.body },
                             rows := putRow s.rows row, movedAt := t,
                             linked := Case.completedLinks s r,
-                            pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
+                            pullRequest := completionPull (Case.decidesReview s r) s.pullRequest (Case.task s r).id r },
               effects := [], «at» := t } (runMatch s r) Core.Advanced
 
 /-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. -/

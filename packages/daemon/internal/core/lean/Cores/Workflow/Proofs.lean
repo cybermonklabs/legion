@@ -254,7 +254,7 @@ def ratedRow (s : State) (t : Core.Time) (r : Report) : Row :=
 
 /-- A technical read is owed (rule 17, "Current at reviewing"). -/
 def deferredRead (s : State) (t : Core.Time) (r : Report) : Bool :=
-  Case.current s r && technicalReadOwed s (Case.task s r) (ratedRow s t r)
+  Case.current s r && s.pullRequest.task == (Case.task s r).id && technicalReadOwed s (Case.task s r) (ratedRow s t r)
 
 /-- A technical read is owed only at a reviewer's completion at `T`'s review. -/
 theorem deferredRead_stands {s : State} {t : Core.Time} {r : Report} (h : deferredRead s t r = true) :
@@ -305,7 +305,7 @@ def takenSt (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.run d
   let mut st : Stepping := { s, effects := [], «at» }
   st := spend st r
   st := { st with s.linked := Case.completedLinks s r,
-                  s.pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
+                  s.pullRequest := completionPull (Case.decidesReview s r) s.pullRequest (Case.task s r).id r }
   st := { st with s.rows := putRow st.s.rows (completedRow s «at» r) }
   st := { st with s.movedAt := «at» }
   st := closeOwed st (fun o => o.task == (Case.entry s r).task && o.place == (Case.entry s r).place &&
@@ -618,7 +618,8 @@ def taken0 (s : State) (t : Core.Time) (r : Report) : Stepping :=
   { s := { s with
       applied := putApplied s.applied { key := r.key, report := r.body }, rows := takenRows s t r, movedAt := t,
       owed := owedLeft s r, lastEffect := lastAfter s.lastEffect (s.owed.filter (runMatch s r)),
-      linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
+      linked := Case.completedLinks s r,
+      pullRequest := completionPull (Case.decidesReview s r) s.pullRequest (Case.task s r).id r },
     effects := closes s r, «at» := t }
 
 /-- The stepping a current report moves from on a plan that does not attest: rule 17's taken step, at a reviewer's
@@ -1027,7 +1028,8 @@ def Advances (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List 
 
 /-- The round reads the approval written by the completion, not the approval it replaced. -/
 def reviewState (s : State) (r : Report) : State :=
-  { s with linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
+  { s with linked := Case.completedLinks s r,
+    pullRequest := completionPull (Case.decidesReview s r) s.pullRequest (Case.task s r).id r }
 
 def round (s : State) (t : Core.Time) (r : Report) : Round :=
   reviewRound (reviewState s r) (Case.task s r) (completedRow s t r) t
@@ -1320,7 +1322,7 @@ def TakenState (s : State) (t : Core.Time) (r : Report) (L : Core.EffectID) : St
   { s with
     applied := putApplied s.applied { key := r.key, report := r.body }, rows := takenRows s t r, movedAt := t,
     owed := owedLeft s r, lastEffect := L,
-    linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
+    linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest (Case.task s r).id r }
 
 /-- doc.go rule 17 on an attesting plan: "where r.Read read a head, T's JoinedHead is r.Commit and its JoinedInputs the
 read's inputs, T's own left out"; every other task, and every other field of `T`, as it was. -/
@@ -5783,7 +5785,8 @@ def taken1 (s : State) (t : Core.Time) (r : Report) : Stepping :=
   { s := { s with
       applied := putApplied s.applied { key := r.key, report := r.body }, rows := putRow s.rows (completedRow s t r),
       movedAt := t, owed := owedLeft s r, lastEffect := lastAfter s.lastEffect (s.owed.filter (runMatch s r)),
-      linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
+      linked := Case.completedLinks s r,
+      pullRequest := completionPull (Case.decidesReview s r) s.pullRequest (Case.task s r).id r },
     effects := closes s r, «at» := t }
 
 theorem takenSt_attests (hc : Case.current s r = true) (ha : s.attests = true) :

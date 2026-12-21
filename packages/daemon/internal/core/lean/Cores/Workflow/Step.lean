@@ -418,9 +418,11 @@ def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (n
 def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) (discarded : Bool := false) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
+  if pr.task != t.id || pr.state != PullRequestOpen || pr.approval.yes then
+    return st
   let place := rolePlace t Reviewer
   let atMerge := standing t == Merging
-  if !isStepPlace t place || place >= t.«at» || pr.state != PullRequestOpen || pr.approval.yes ||
+  if !isStepPlace t place || place >= t.«at» ||
       !discarded && (!atMerge || pr.resetWhy != "" || !t.reruns.isEmpty) ||
       !atMerge && t.«at» >= mergePlace t then
     return st
@@ -435,7 +437,8 @@ def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) (discarde
 
 def discardUnbackedApproval (st : Stepping) (t : Task) : Bool × Stepping :=
   let a := st.s.pullRequest.approval
-  if !a.yes || st.s.rows.any (fun row => row.task == t.id && completionApproves row a.head) then
+  if st.s.pullRequest.task != t.id || !a.yes ||
+      st.s.rows.any (fun row => row.task == t.id && completionApproves row a.head) then
     (false, st)
   else (true, { st with s.pullRequest.approval := default })
 
@@ -451,7 +454,7 @@ def checkMergerApproval (st : Stepping) (ti : Nat) : Bool × Stepping :=
 def tellMergerApproval (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
-  if standing t != Merging || pr.state != PullRequestOpen then return st
+  if standing t != Merging || pr.state != PullRequestOpen || pr.task != t.id then return st
   let needsReview := rolePlace t Reviewer != 0
   if needsReview && !pr.approval.yes && pr.resetWhy == "" && t.reruns.isEmpty then return st
   let merges := t.reruns.isEmpty && (!needsReview || pr.approval.yes)
@@ -519,7 +522,8 @@ def moveOnWithApproval (st : Stepping) (ti : Nat) (carried : Handoff) (ended : N
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  if approvedHead != "" then
+  let pr := st.s.pullRequest
+  if approvedHead != "" && (pr.state == "" || pr.number != approvedPull || pr.task == t.id) then
     st := (emit st { (default : Effect) with
       kind := EffectBindApproval
       bind := { task := t.id, head := approvedHead, entry := worked.entry, pullRequest := approvedPull } }).2
@@ -1279,8 +1283,8 @@ among `Linked`, its decision kept and taken back where it no longer stands at th
 "Linked pull requests"; N5). -/
 def changeOn (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Stepping := Id.run do
   let pr := p.pullRequest
-  if st.s.ownsPullRequest pr then
-    let t := st.s.tasks.getD ti default
+  let t := st.s.tasks.getD ti default
+  if pr.task == t.id && st.s.pullRequest.task == t.id && st.s.ownsPullRequest pr then
     let moved := st.s.pullRequest.head != pr.head
     let (unbacked, st) := if moved || standing t == Merging then discardUnbackedApproval st t else (false, st)
     let old := st.s.pullRequest
@@ -1346,7 +1350,7 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     let place := rolePlace t Reviewer
     let row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
-    if by_ == CauseMergeState && deferredFor row pr &&
+    if by_ == CauseMergeState && pr.task == t.id && deferredFor row pr &&
         (pr.mergeability == MergeabilityMergeable ||
           conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded) then
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
@@ -1482,14 +1486,14 @@ def reviewBasisRefusal (decides : Bool) (pr : PullRequest) (entry : Run) (r : Re
 def reviewRow (decides : Bool) (row : Row) (entry : Run) (r : Report) : Row :=
   if decides then { row with decision := reviewDecision row.decision entry r } else row
 
-def completionPull (decides : Bool) (pr : PullRequest) (r : Report) : PullRequest :=
-  if decides && pr.state != "" && pr.head == r.commit then
+def completionPull (decides : Bool) (pr : PullRequest) (task : String) (r : Report) : PullRequest :=
+  if decides && pr.state != "" && pr.task == task && pr.head == r.commit then
     if r.verdict == VerdictPass then { pr with approval := { yes := true, head := r.commit } }
     else { pr with approval := default, resetWhy := "the reviewer requested changes" }
   else pr
 
-def completionApproval (decides : Bool) (pr : PullRequest) (r : Report) : Approval :=
-  (completionPull decides pr r).approval
+def completionApproval (decides : Bool) (pr : PullRequest) (task : String) (r : Report) : Approval :=
+  (completionPull decides pr task r).approval
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -1611,10 +1615,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with completed := «at», failedTasks := r.failedTasks }
   row := if decides then reviewedHead s row entry r else row
   st := { st with s.linked := completionLinked decides s.linked t entry decision,
-                  s.pullRequest := completionPull decides s.pullRequest r }
+                  s.pullRequest := completionPull decides s.pullRequest t.id r }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
+  let deferred := current && s.pullRequest.task == t.id && technicalReadOwed s t row
   if deferred then
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }

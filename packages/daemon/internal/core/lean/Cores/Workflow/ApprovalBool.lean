@@ -549,7 +549,7 @@ theorem step_yes_only_by_approving_review (s : State) (e : Event) (hno : s.pullR
     rw [ha] at hyes ⊢
     unfold completionApproval completionPull at hyes ⊢
     by_cases h : (Case.decidesReview s e.report && s.pullRequest.state != "" &&
-        s.pullRequest.head == e.report.commit) = true
+        s.pullRequest.task == (Case.task s e.report).id && s.pullRequest.head == e.report.commit) = true
     · simp only [h, ↓reduceIte] at hyes ⊢
       simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at h
       have hd := h.1.1

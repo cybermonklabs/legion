@@ -23,7 +23,7 @@ def reviewerClaim : String := "LEG-7/" ++ Reviewer
 
 /-- Task `a`'s own pull request, open at `head`, GitHub's merge state of it `mergeState`. -/
 def pull (head mergeState : String) : PullRequest :=
-  { (default : PullRequest) with state := PullRequestOpen, head, repo := "acme/app", number := 7, mergeState }
+  { (default : PullRequest) with task := "a", state := PullRequestOpen, head, repo := "acme/app", number := 7, mergeState }
 
 /-- Task `a` at `place`, the implementer's run of entry 1 and the reviewer's of entry `entry`, its own pull request
 open at `h2` with GitHub's merge state `mergeState`. -/
@@ -372,6 +372,29 @@ theorem tell_merger_can_queue_review :
     (tellMergerApproval st 0).s.tasks = s.tasks ∧
       (tellMerger st 0).s.tasks ≠ s.tasks ∧
       ((tellMerger st 0).s.tasks.getD 0 default).reruns = [2] := by
+  decide +kernel
+
+def siblingRecoveryFixture : State :=
+  { atMerge { yes := true, head := "prior" } with
+    tasks := [{ task "a" line 2 with round := 7 }, task "b" line 3],
+    rows := [priorReview VerdictPass, { priorReview VerdictPass with task := "b" }],
+    pullRequest := { pull "h2" "behind" with approval := { yes := true, head := "prior" }, checks := "build" } }
+
+def SiblingRecoveryKeepsApproval (recover : Stepping → Nat → Stepping) : Prop :=
+  let s := siblingRecoveryFixture
+  let out := (recover (stepping s) 1).s
+  out.pullRequest = s.pullRequest ∧ out.tasks = s.tasks ∧
+    roundWaits out (out.tasks.getD 0 default) = false
+
+theorem sibling_recovery_keeps_approval : SiblingRecoveryKeepsApproval tellMerger := by
+  unfold SiblingRecoveryKeepsApproval
+  decide +kernel
+
+def rebindsSiblingApproval (st : Stepping) (_ : Nat) : Stepping :=
+  { st with s.pullRequest.approval := { yes := true, head := st.s.pullRequest.head } }
+
+theorem sibling_rebinding_refuted : ¬ SiblingRecoveryKeepsApproval rebindsSiblingApproval := by
+  unfold SiblingRecoveryKeepsApproval
   decide +kernel
 
 /-- The loader rejects this state: a task with a merge step cannot be stored as passed.
