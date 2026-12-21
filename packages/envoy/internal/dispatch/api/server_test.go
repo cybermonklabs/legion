@@ -159,8 +159,10 @@ type testServerOptions struct {
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
-	servedOrigins []string
-	formerOrigins []string
+	servedOrigins       []string
+	formerOrigins       []string
+	pushPublicKey       string
+	pushEndpointOrigins []string
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
@@ -639,28 +641,30 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		CIStamps:         options.ciStamps,
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		MergeWindowRepos: options.mergeWindowRepos,
-		ConflictWorker:   options.conflictWorker,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		GitHubTokenKeys:  testSigningKey,
-		GitHubOAuth:      options.githubOAuth,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+		Store:               database,
+		Identity:            people,
+		AgentTokens:         sharedAgentTokens(t, "agent-token"),
+		CIStamps:            options.ciStamps,
+		NewIssueLabel:       options.newIssueLabel,
+		NewIssueSession:     options.newIssueSession,
+		SpecForm:            specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:           testServerURL,
+		PushPublicKey:       options.pushPublicKey,
+		PushEndpointOrigins: options.pushEndpointOrigins,
+		ServedOrigins:       options.servedOrigins,
+		FormerOrigins:       options.formerOrigins,
+		Docs:                documentService,
+		Events:              broker,
+		MergeWindowRepos:    options.mergeWindowRepos,
+		ConflictWorker:      options.conflictWorker,
+		App:                 options.app,
+		GitHubAPIBase:       options.githubAPIBase,
+		GitHubTokenKeys:     testSigningKey,
+		GitHubOAuth:         options.githubOAuth,
+		TestHooksEnabled:    options.testHooks,
+		StreamHeartbeat:     options.streamHeartbeat,
+		EnvoyURL:            options.envoyURL,
+		EnvoyTimeout:        options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.

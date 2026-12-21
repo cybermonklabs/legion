@@ -18,6 +18,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	ctx := t.Context()
+	const login = "request-activity@example.test"
+	for _, age := range []time.Duration{0, 15 * time.Minute, 2 * time.Hour} {
+		var old time.Time
+		if age != 0 {
+			if err := database.Pool.QueryRow(ctx, `update people set last_request_at = now() - $2::bigint * interval '1 second' where email = $1 returning last_request_at`, login, int64(age/time.Second)).Scan(&old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := people.Record(ctx, login); err != nil {
+			t.Fatal(err)
+		}
+		var got *time.Time
+		if err := database.Pool.QueryRow(ctx, `select last_request_at from people where email = $1`, login).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || (age == 15*time.Minute && !got.Equal(old)) || (age == 2*time.Hour && !got.After(old.Add(time.Hour))) {
+			t.Errorf("last_request_at after a request, prior age %s: got %v, previous %v", age, got, old)
+		}
+	}
+}
+
 // A sign-in and a confirmation are each dated by the database's now(), and Membership answers the
 // confirmation's age by the database's clock: a row aged ninety minutes in SQL reads ninety minutes
 // old, and the confirmation that follows reads new again. Each age is held to the span between two

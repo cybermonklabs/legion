@@ -384,6 +384,10 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	}
 	if signIn != nil {
 		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
+	} else if recorded, ok := people.(interface {
+		RecordRequest(context.Context, string) error
+	}); ok {
+		cookieIdentity.RecordRequest = recorded.RecordRequest
 	}
 	return cookieIdentity
 }

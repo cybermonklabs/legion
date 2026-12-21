@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A person can turn push notifications on or off for their browser.
+  If they move to the canonical Dispatch address, subscribing there replaces their former-address subscription with the same device label.
+time: 2026-12-21T03:27:25Z
+custom:
+  Issue: INFRA-1159

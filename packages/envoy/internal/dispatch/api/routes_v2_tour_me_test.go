@@ -96,6 +96,25 @@ func meTourSteps() []tourStep {
 			Setup: func(_ *testing.T, tour *routeTour) tourRequest { return tourRequest{As: tourBearer(tour.personToken)} },
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/push", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodPost, Pattern: "/me/push-subscriptions", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{As: alice, Header: http.Header{"Origin": {testServerURL}}, Body: pushTestBody(pushTestEndpoint, "Phone")}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				registered := pushTestRequest(t, tour.handler, http.MethodPost, pushSubscriptionsPath, "alice", testServerURL, pushTestBody(pushTestEndpoint, "Phone"))
+				requirePushAnswer(t, registered, http.StatusOK, "")
+				return tourRequest{Path: map[string]string{"id": pushTestEndpointID}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "id", Value: strings.Repeat("A", 43), Code: apicode.PushSubscriptionNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/agent-tokens", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.agentToken(t)

@@ -73,6 +73,7 @@ go_test(
         "mounted_paths_test.go",
         "parallel_rule_test.go",
         "people_directory_test.go",
+        "push_subscriptions_test.go",
         "refusal_codes_test.go",
         "router_test.go",
         "rum_test.go",

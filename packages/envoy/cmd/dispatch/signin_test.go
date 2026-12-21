@@ -12,11 +12,61 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestCookieRequestRecordsLastRequestOnlyWithoutAConfirmer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	keys := auth.SingleSigningKey("test-cookie-key")
+	people := peoplestore.NewPgPeopleStore(database.Pool, keys, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	const login = "push-request@example.test"
+	if err := people.SignIn(ctx, login, "test-refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := sessions.EnsureSession(ctx, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, keys, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(t *testing.T) *time.Time {
+		t.Helper()
+		var at *time.Time
+		if err := database.Pool.QueryRow(ctx, `select last_request_at from people where email = $1`, login).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/", nil)
+	request.AddCookie(cookie)
+	withConfirmer := requestIdentityFor(bootConfig{SignInIssuer: "https://id.example"}, keys, people, sessions, &oidc.CodeFlow{})
+	if got, err := withConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("confirmed cookie login = %q, %v", got, err)
+	}
+	if at := read(t); at != nil {
+		t.Errorf("a cookie with a membership confirmer wrote last_request_at: %s", at)
+	}
+	withoutConfirmer := requestIdentityFor(bootConfig{DevSignIn: true}, keys, people, sessions, nil)
+	for _, repeat := range []bool{false, true} {
+		previous := read(t)
+		if got, err := withoutConfirmer.Login(request); got != login || err != nil {
+			t.Fatalf("cookie login = %q, %v", got, err)
+		}
+		if at := read(t); at == nil || repeat && (previous == nil || !at.Equal(*previous)) {
+			t.Errorf("last_request_at after a cookie request (repeat %t) = %v, previous = %v", repeat, at, previous)
+		}
+	}
+}
 
 // The boot's retirement of the refresh tokens stored in plain text is bounded: a sign-in pool that
 // accepts the connection and never answers delays the start by the bound, not by each token's own
