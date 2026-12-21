@@ -640,12 +640,10 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 // logged holds, which a run writes once, when it ends, and answers it.
 func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
 	t.Helper()
-	var found map[string]string
-	pollUntil(t, 30*time.Second, "the run record of rewrite run "+run, func() bool {
-		found = runRecordOf(t, logged, run)
-		return found != nil
+	return testwait.Until(t, "the run record of rewrite run "+run, func() (map[string]string, bool) {
+		found := runRecordOf(t, logged, run)
+		return found, found != nil
 	})
-	return found
 }
 
 // runRecordOf is the run record of the Rewrite run run among the lines logged holds, nil until the
