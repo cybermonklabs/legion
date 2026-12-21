@@ -229,3 +229,42 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		}
 	}
 }
+
+// A run file's fill_mailboxes is refused, naming why: on a run on the listener, with a hold or a
+// drain_bound that is no positive duration, with at, hold and drain_bound past its phase's end, and
+// beside another event or a planted fault in its phase. The committed full-store phase renders.
+func TestAFillMailboxesEventIsRefusedOutsideItsPhaseAndBounds(t *testing.T) {
+	t.Parallel()
+	const event = "        drain_bound: 10m\n"
+	for _, row := range []struct {
+		name, from, to, refusal string
+		listener                bool
+	}{
+		{"on the listener", "    duration: 10m\n", "    duration: 10m\n    events:\n      - event: fill_mailboxes\n        at: 0s\n        hold: 1m\n        drain_bound: 5m\n",
+			"fill_mailboxes is a native run's event", true},
+		{"a hold of 0", "hold: 1m", "hold: 0s", "hold 0s is not a positive duration", false},
+		{"a negative drain_bound", "drain_bound: 10m", "drain_bound: -1m", "drain_bound -1m is not a positive duration", false},
+		{"past the phase's end", "drain_bound: 10m", "drain_bound: 10m1s", "pass the phase's end at 11m0s", false},
+		{"beside another event", event, event + "      - event: reconnect_all\n        at: 5m\n", "fill_mailboxes is the one event of its phase", false},
+		{"beside a fault", event, event + "    fault:\n      fault: paused_former_holder\n", "fill_mailboxes is the one event of its phase", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := nativeTestOptions(t, nativeTestRunFiles[0])
+			if row.listener {
+				opts = jobTestOptions(jobTestLoadRun)
+			}
+			if _, err := RenderJobManifest(opts); err != nil {
+				t.Fatalf("the run file renders unchanged with %v", err)
+			}
+			changed := strings.Replace(string(opts.RunFileData), row.from, row.to, 1)
+			if changed == string(opts.RunFileData) {
+				t.Fatalf("the run file holds no %q", row.from)
+			}
+			opts.RunFileData = []byte(changed)
+			if _, err := RenderJobManifest(opts); err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Errorf("the run file renders: %v, want a refusal naming %q", err, row.refusal)
+			}
+		})
+	}
+}
