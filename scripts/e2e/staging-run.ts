@@ -766,8 +766,40 @@ async function main() {
       case "cleanup": {
         requireInput(run.captured || v.abort, "cleanup needs a captured run or --abort");
         if (!["done", "backlog"].includes(issue.status)) {
-          const stopped = await setStatus("backlog");
-          requireInput(stopped.status === "backlog", "Dispatch did not stop the issue");
+          if (target.mode === "scratch") {
+            // The scratch harness's trusted operator is not an unrelated agent session.
+            await localRequest(
+              target.dispatch,
+              path,
+              "PATCH",
+              {
+                status: "backlog",
+                expected_sequence: issue.last_seq,
+              },
+              { "X-Dispatch-User": "staging-run-probe" }
+            );
+          } else if (issue.status === "triage") {
+            await setStatus("backlog");
+          } else {
+            const stop = env.STAGING_RUN_STOP_COMMAND ?? "";
+            requireInput(
+              stop.startsWith("/"),
+              "an admitted issue needs STAGING_RUN_STOP_COMMAND with authority to stop it"
+            );
+            await command([
+              stop,
+              "--issue",
+              run.issue,
+              "--expected-sequence",
+              String(issue.last_seq),
+            ]);
+          }
+          const stopped = await api(path);
+          requireInput(
+            ["backlog", "done"].includes(stopped.status),
+            "Dispatch did not stop the issue"
+          );
+          issue.status = stopped.status;
         }
         await discover(target, dir, run);
         await save(dir, "manifest.json", run);

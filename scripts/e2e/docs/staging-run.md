@@ -37,6 +37,9 @@ Use a different private directory for each issue; `create` refuses to reuse an e
 
 - `cleanup` requires a capture, or `--abort` for an incomplete run.
   It preserves daemon-written `done`; otherwise it moves the owned issue to backlog to stop it.
+  For admitted staging issues, `STAGING_RUN_STOP_COMMAND` is an absolute executable called with `--issue KEY --expected-sequence N`.
+  It must use an authorized operator or the issue's authorized architect and verify that the daemon accepted the move before returning.
+  An unrelated session's status write can be reasserted by the daemon and is not a stop.
   It discovers pull requests from native step attribution and the issue's branch family.
   It closes owned open pull requests and deletes only owned branches.
   It does not delete Dispatch issues or touch the default branch.

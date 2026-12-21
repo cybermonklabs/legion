@@ -39,6 +39,16 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	board := &personHandoverRig{t: t, baseURL: r.scratch.base, cfg: r.cfg}
 	github := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), merged: map[int]string{}}
 	r.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
+		// The GitHub fixture handles ref reads and writes, but not the deletion route.
+		if request.Method == http.MethodDelete && request.URL.Path == "/repos/"+liveRepo+"/git/refs/heads/legion/"+key {
+			cmd := exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)
+			if err := cmd.Run(); err != nil {
+				http.Error(w, "could not delete the owned fixture branch", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if request.Method != http.MethodGet || !strings.HasPrefix(request.URL.Path, "/repos/"+liveRepo+"/git/matching-refs/") {
 			github.serveGitHub(w, request)
 			return
@@ -175,6 +185,9 @@ If the plan registers, register the already approved specification in the normal
 	cleaned = true
 	if status := board.issue(key).Status; status != "backlog" {
 		t.Fatalf("the cleaned scratch issue is %s, want backlog", status)
+	}
+	if err := exec.Command("git", "-C", github.repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key).Run(); err == nil {
+		t.Fatal("cleanup left the owned fixture branch")
 	}
 	t.Logf("REHEARSAL: %s approved; real architect received the joined-plan refusal; no work or merge step launched", key)
 }
