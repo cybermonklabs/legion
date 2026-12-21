@@ -141,6 +141,7 @@ go_test(
         "volumetrimrows_test.go",
         "volumeusage_test.go",
         "volumewalk_test.go",
+        "vwsmove_admin_test.go",
         "vwsmove_test.go",
         "watchman_env_test.go",
         "watchman_test.go",
