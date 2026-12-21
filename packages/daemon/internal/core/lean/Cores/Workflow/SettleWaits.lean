@@ -330,7 +330,7 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     all_goals first
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
       | with_reducible exact hrej
-      | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
+      | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (by with_reducible exact endingOf_task _ _ _ _ _),
           hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)⟩
 
 /-- The settle, its pass repeated until a pass changes nothing, leaves each task it holds running and waiting for its
