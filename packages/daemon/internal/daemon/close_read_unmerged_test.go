@@ -50,7 +50,8 @@ func capturedUnmergedHeads(t *testing.T, handler *outboxFactHandler) []unmergedH
 	return answer.Unmerged
 }
 
-// The close read compares passed heads with all merges of the issue, including linked pull requests.
+// The close read compares passed heads with all merges of the issue, including linked pull requests,
+// and names each unmerged commit once, under the first task in plan order that passed at it.
 func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
@@ -64,7 +65,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	passed := map[string]string{"a0": first, "b": hb, "t": h1, "c": hc}
+	passed := map[string]string{"a0": first, "b": hb, "t": h1, "c": hc, "u": hc}
 	read := func(t *testing.T, merged bool) []unmergedHeadEvidence {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
@@ -75,7 +76,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenAt: since}
 		var tasks []record.PlanTask
-		for _, id := range []string{"a0", "b", "t", "c", "w"} {
+		for _, id := range []string{"a0", "b", "t", "c", "u", "w"} {
 			tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1,
 				BlockText: "Task " + id + ".", State: record.TaskWaiting})
 		}
@@ -83,7 +84,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 			if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
 				return err
 			}
-			for _, id := range []string{"a0", "b", "t", "c"} {
+			for _, id := range []string{"a0", "b", "t", "c", "u"} {
 				if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, id, passed[id]); err != nil {
 					return err
 				}
@@ -115,9 +116,9 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 		return capturedUnmergedHeads(t, handler)
 	}
 	if got, want := read(t, true), []unmergedHeadEvidence{{Task: "c", Head: hc}, {Task: "t", Head: h1}}; !slices.Equal(got, want) {
-		t.Errorf("the unmerged heads = %+v, want %+v: a0 and b are each held by a merged head", got, want)
+		t.Errorf("the unmerged heads = %+v, want %+v: a0 and b are each held by a merged head, and u's head is c's", got, want)
 	}
-	t.Run("control: with no merge every passed head is unmerged", func(t *testing.T) {
+	t.Run("control: with no merge every passed commit is unmerged", func(t *testing.T) {
 		want := []unmergedHeadEvidence{{Task: "a0", Head: first}, {Task: "b", Head: hb}, {Task: "c", Head: hc}, {Task: "t", Head: h1}}
 		if got := read(t, false); !slices.Equal(got, want) {
 			t.Fatalf("the unmerged heads with no merge = %+v, want %+v", got, want)
@@ -207,6 +208,99 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 	})
 }
 
+// reversedTaskPulls answers the task pull requests in the reverse of the store's order.
+type reversedTaskPulls struct{ record.Store }
+
+func (s reversedTaskPulls) TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
+	rows, err := s.Store.TaskPullRequestRows(ctx, tx, issue)
+	slices.Reverse(rows)
+	return rows, err
+}
+
+// The plan's tasks come in the database's collation and their pull requests in byte order, and the
+// two disagree on a0 and a-b. Whatever the orders, each task's held commit is compared, so a-b's,
+// which no merge holds, is named.
+func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	held := repo.Commit(t, "held", map[string]string{"b.txt": "b at held\n"}, "a-b's held completion, never merged")
+	merged := map[string]string{
+		"a0":  repo.Commit(t, "a0", map[string]string{"a.txt": "a0\n"}, "a0's work, merged as #21"),
+		"a-b": repo.Commit(t, "a-b", map[string]string{"b.txt": "b at merge\n"}, "a-b's work, merged as #22"),
+	}
+	numbers := map[string]int{"a0": 21, "a-b": 22}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if !repo.Handler(w, r) {
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	for _, tc := range []struct {
+		name    string
+		records func(record.Store) record.Store
+	}{
+		{name: "the store's order", records: func(s record.Store) record.Store { return s }},
+		{name: "the reverse of the store's order", records: func(s record.Store) record.Store { return reversedTaskPulls{s} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
+				Source: record.PlanSourceOwner, GivenAt: since}
+			var tasks []record.PlanTask
+			for _, id := range []string{"a0", "a-b"} {
+				tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1,
+					BlockText: "Task " + id + ".", State: record.TaskWaiting})
+			}
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+					return err
+				}
+				if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{
+					{Repo: "acme/widgets", Number: 21}, {Repo: "acme/widgets", Number: 22}}); err != nil {
+					return err
+				}
+				for _, id := range []string{"a0", "a-b"} {
+					branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, id))
+					if err != nil {
+						return err
+					}
+					if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, id, merged[id]); err != nil {
+						return err
+					}
+					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: numbers[id],
+						Branch: branch, Base: "main", HeadSHA: merged[id], MergeSHA: merged[id], State: record.PullRequestMerged,
+						MergedAt: since, MergedAsOwn: true, Failing: []string{}}); err != nil {
+						return err
+					}
+				}
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a-b-implementer",
+					StepTask: "a-b", StepPlace: 1, HandoffCommit: held})
+			}); err != nil {
+				t.Fatalf("store the plan, the merges and a-b's held completion of %s: %v", issue.Key, err)
+			}
+			handler := &outboxFactHandler{}
+			runner := &outbox{log: quietLogger(), pool: pool, records: tc.records(records), tokens: roleTokens{}, githubAPI: api,
+				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+				handlers: []intake.Handler{handler}, now: func() time.Time { return since.Add(time.Hour) }}
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, time.Now())
+			row.ID = 96
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("the read: %v", err)
+			}
+			if got, want := capturedUnmergedHeads(t, handler), []unmergedHeadEvidence{{Task: "a-b", Head: held}}; !slices.Equal(got, want) {
+				t.Fatalf("the unmerged heads = %+v, want %+v: a-b's own pull request merged at another head than its held completion", got, want)
+			}
+		})
+	}
+}
+
+// A carried head is read against the merge of the change that carried it. A later generation's
+// merge, of a branch started at the base after a squash merge or of a request's change after a
+// person's close, does not descend from that head and reads it no more.
 func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
@@ -221,10 +315,11 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	}})
 	for _, tc := range []struct {
 		name, mergedHead string
-		close            bool
+		earlier, close   bool
 	}{
 		{name: "missing passed head remains a reason", mergedHead: missing},
 		{name: "merge containing the passed head allows close", mergedHead: included, close: true},
+		{name: "a head an earlier change carried and merged holds no later close", mergedHead: missing, earlier: true, close: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -234,6 +329,9 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 			now := entered.Add(time.Minute)
 			issue := waitingIssue(t, entered, record.StoredWait{Entered: entered, EnteredGeneration: 3})
 			issue.NextChanges = 1
+			if tc.earlier {
+				issue.NextChanges = 2
+			}
 			putOutboxIssue(t, pool, records, issue)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{
@@ -241,12 +339,16 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				if _, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: 2,
+				carrier := issue.Generation
+				if tc.earlier {
+					carrier--
+				}
+				if _, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: carrier - 1,
 					Kind: record.DefectKindUnmergedHead, Head: passed, UnmergedTask: "t", Text: "Task t passed at " + passed,
-					ReportedAt: entered.Add(-time.Hour), CarriedBy: issue.Generation}); err != nil {
+					ReportedAt: entered.Add(-time.Hour), CarriedBy: carrier}); err != nil {
 					return err
 				}
-				return records.MergeDefects(ctx, tx, issue.Key, issue.Generation, entered)
+				return records.MergeDefects(ctx, tx, issue.Key, carrier, entered)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -263,7 +365,7 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 			got := storedIssueOf(t, ctx, pool, records, issue.Key)
 			if tc.close {
 				if got.Phase != phase.Done || got.ClosedOnChecksAt == nil {
-					t.Fatalf("the change contains the earlier work, but issue = %s at generation %d with close marker %v", got.Phase, got.Generation, got.ClosedOnChecksAt)
+					t.Fatalf("issue = %s at generation %d with close marker %v; want a close on the checks", got.Phase, got.Generation, got.ClosedOnChecksAt)
 				}
 				return
 			}

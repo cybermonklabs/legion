@@ -153,12 +153,20 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-// CarriedUnmergedHeads lists the commits whose reasons a change marked merged. The close reader
-// checks whether a merge actually contains each distinct commit; the oldest reason names the task.
-func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error) {
+// CarriedUnmergedHeads lists the commits whose reasons the change of generation carried and marked
+// merged. The close reader checks whether a merge of that generation actually contains each
+// distinct commit; the oldest reason names the task. A later generation's merges need not descend
+// from the commit: its branch starts at the base, and a squash merge leaves no commit of the branch
+// on the base. So a commit the carrying change's merge does not hold is a new reason of that
+// generation (workflow's recordUnmergedReasons), and only that reason's carrying change reads it
+// again.
+func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
+	if generation > maxInt64 {
+		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)
+	}
 	rows, err := tx.Query(ctx, `select distinct on (head) head, unmerged_task from defects
-		where issue = $1 and kind = 'unmerged_head' and merged_at is not null and withdrawn_at is null and head <> ''
-		order by head, id`, issue)
+		where issue = $1 and carried_by = $2 and kind = 'unmerged_head' and merged_at is not null and withdrawn_at is null and head <> ''
+		order by head, id`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
 	}

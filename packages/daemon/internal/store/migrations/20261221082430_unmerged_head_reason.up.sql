@@ -15,5 +15,5 @@
 alter table defects drop constraint defects_kind_check;
 alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect', 'request', 'unmerged_head'));
 alter table defects add column unmerged_task text not null default '';
-create index defects_carried_unmerged_head on defects (issue, head, id)
+create index defects_carried_unmerged_head on defects (issue, carried_by, head, id)
     where kind = 'unmerged_head' and merged_at is not null and withdrawn_at is null;
