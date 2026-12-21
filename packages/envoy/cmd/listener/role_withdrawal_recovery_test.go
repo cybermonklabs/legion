@@ -152,7 +152,7 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 	})
 	t.Run("late_acceptance_role_moves_after_relay", runLateAcceptanceRoleMovesAfterRelay)
 	t.Run("late_acceptance_role_moves_before_relay", runLateAcceptanceRoleMovesBeforeRelay)
-	t.Run("late_acceptance_copy_from_takeover", runLateAcceptanceCopyFromTakeover)
+	t.Run("late_acceptance_copy_from_takeover", func(t *testing.T) { runLateAcceptanceCopyFromTakeover(t) })
 	t.Run("consumed_while_away", func(t *testing.T) {
 		t.Run("duplicate_winner", runConsumedWhileAwayDuplicateWinner)
 	})
@@ -578,7 +578,8 @@ const (
 	markPassedLine    = "listener recovery went past a marked replacement"
 	lateRelaySentLine = "listener session relay sent a late role message to its own holder"
 	relayKeptCopyLine = "listener session relay copied a role message to the role's kept lane: another session holds the role, or none does"
-	relayGaveBackLine = "listener session relay gave a role message back to the server: its withdrawn original has no validated replacement"
+	gaveBackPrefix    = "listener session relay gave a role message back to the server: "
+	relayGaveBackLine = gaveBackPrefix + "its withdrawn original has no validated replacement"
 	lateStoredSeries  = `test_role_late_acceptances{copy="stored"}`
 	lateStoodSeries   = `test_role_late_acceptances{copy="stood"}`
 	marksPassedSeries = "test_role_recovery_marks_passed"
@@ -822,13 +823,17 @@ func markLateForward(t *testing.T, rig *crashRig, pause *withdrawalPause, holder
 	defer pause.armed.Store(false)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
-	testwait.Receive(t, "the publish's forward to "+holder+" waiting inside the listener", held)
+	beforeAnswer(t, "the publish's forward to "+holder+" waiting inside the listener", held, answered)
 	rig.clock.advance(56 * time.Minute)
 	release()
-	testwait.Receive(t, "the publish route's withdrawal of its late forward to "+holder+", before its claim read", pause.held)
+	beforeAnswer(t, "the publish route's withdrawal of its late forward to "+holder+", before its claim read", pause.held, answered)
 	var sent []relayedFrame
 	if stand != nil {
-		sent = append(sent, awaitFrameOf(t, stand, holder, message))
+		var seq uint64
+		if w, found := lateForwardOn(rig, subject, message); found {
+			seq = w.seq
+		}
+		sent = append(sent, awaitLateForwardSent(t, rig, stand, holder, message, seq))
 	}
 	rig.claim(rig.away, other, role)
 	pause.resume <- struct{}{}
@@ -837,25 +842,94 @@ func markLateForward(t *testing.T, rig *crashRig, pause *withdrawalPause, holder
 	if err := json.Unmarshal(answer.Body.Bytes(), &failure); err != nil || answer.Code != http.StatusGatewayTimeout || failure.Holder != holder || !strings.Contains(failure.Error, roles.ErrForwardStoredTooLate.Error()) {
 		t.Fatalf("the publish answered %d %s, want 504 delivery_failed naming %s and %q", answer.Code, answer.Body.String(), holder, roles.ErrForwardStoredTooLate)
 	}
+	w, found := lateForwardOn(rig, subject, message)
+	if !found {
+		t.Fatalf("%s's subject holds no forward of the publish", holder)
+	}
+	marked, err := readStoredAt(ctx, rig.cfg().client, subject, w.seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marks := withdrawalMarks(t, rig, role, ""); marks != marksBefore+1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks after the publish's late withdrawal, want %d", marks, marksBefore+1)
+	}
+	if len(sent) == 1 && sent[0].seq != marked.Sequence {
+		t.Fatalf("%s's relay sent the message at %d, want the late forward W at %d", holder, sent[0].seq, marked.Sequence)
+	}
+	return lateMark{event: w.item.EventID, stored: marked, sent: sent}
+}
+
+// lateForwardOn is the newest frame of message on subject that carries no KeptAt: the publish
+// route's late forward W, not the kept walk's forward of a copy.
+func lateForwardOn(rig *crashRig, subject, message string) (storedEnvelope, bool) {
 	frames := rig.stored(subject)
 	for i := len(frames) - 1; i >= 0; i-- {
-		if frames[i].item.PayloadSummary != message || frames[i].item.KeptAt != nil {
-			continue
+		if frames[i].item.PayloadSummary == message && frames[i].item.KeptAt == nil {
+			return frames[i], true
 		}
-		marked, err := readStoredAt(ctx, rig.cfg().client, subject, frames[i].seq)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if marks := withdrawalMarks(t, rig, role, ""); marks != marksBefore+1 {
-			t.Fatalf("the kept lane holds %d withdrawal marks after the publish's late withdrawal, want %d", marks, marksBefore+1)
-		}
-		if len(sent) == 1 && sent[0].seq != marked.Sequence {
-			t.Fatalf("%s's relay sent the message at %d, want the late forward W at %d", holder, sent[0].seq, marked.Sequence)
-		}
-		return lateMark{event: frames[i].item.EventID, stored: marked, sent: sent}
 	}
-	t.Fatalf("%s's subject holds no forward of the publish", holder)
-	return lateMark{}
+	return storedEnvelope{}, false
+}
+
+// awaitLateForwardSent waits for holder's relay to send stand W, the publish route's late forward
+// stored at seq on holder's subject. The route stays parked at its withdrawal (withdrawalPause)
+// while this waits, so no answer of the publish can end it; it fails t instead on a fact that rules
+// the frame out: holder's relay logged that it gave W back or copied it to the role's kept lane, or
+// holder's consumer acknowledged W while the stand-in never took W's frame. The floor is read
+// before the stand-in's record (sessionStandIn.heard): the stand-in records a frame before it
+// answers it, and the relay acknowledges W only after that answer, so a floor past W with W
+// unrecorded means the relay settled W without sending it. A seq of 0, W not found, leaves the
+// frame alone to end the wait.
+func awaitLateForwardSent(t *testing.T, rig *crashRig, stand *sessionStandIn, holder, message string, seq uint64) relayedFrame {
+	t.Helper()
+	ctx := testwait.Context(t)
+	return testwait.Until(t, holder+" to receive a frame of "+message, func() (relayedFrame, bool) {
+	drain:
+		for {
+			select {
+			case frame := <-stand.frames:
+				if frame.item.PayloadSummary == message {
+					return frame, true
+				}
+			default:
+				break drain
+			}
+		}
+		if seq == 0 {
+			return relayedFrame{}, false
+		}
+		logs := rig.harness.logs.String()
+		if lines := relayGaveBack(logs, holder, seq); len(lines) > 0 {
+			t.Fatalf("%s's relay gave W at %d back to the server instead of sending it: %v", holder, seq, lines)
+		}
+		if lines := linesIn(logs, relayKeptCopyLine, map[string]any{"session_id": holder, "stream_seq": float64(seq)}); len(lines) > 0 {
+			t.Fatalf("%s's relay copied W at %d to the role's kept lane instead of sending it: %v", holder, seq, lines)
+		}
+		info, err := rig.consumers.Info(ctx, holder)
+		if err == nil && info.AckFloor.Stream >= seq && !stand.heardFrame(seq) {
+			t.Fatalf("%s's consumer acknowledged W at %d (floor %d) and its stand-in never took W's frame: the relay settled W without sending it", holder, seq, info.AckFloor.Stream)
+		}
+		return relayedFrame{}, false
+	})
+}
+
+// beforeAnswer waits for step, a point the publish reaches before it answers, and fails t naming
+// the publish's answer when that comes first, since step can then no longer come.
+func beforeAnswer(t *testing.T, what string, step <-chan struct{}, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case <-step:
+			return "", true
+		default:
+		}
+		select {
+		case answer := <-answered:
+			t.Fatalf("the publish answered %d %s before %s", answer.Code, answer.Body.String(), what)
+		default:
+		}
+		return "the publish has not answered", false
+	})
 }
 
 // requireSharedForwardID fails t unless W, the publish route's forward to holder of a second
@@ -1113,12 +1187,14 @@ func runChainDeadlineAfterSwitch(t *testing.T) {
 		return ack, nil
 	})
 	rig.relayed(origin, answerDone)
+	// Any give-back of the original ends the wait, whatever its reason; the assertions below judge
+	// which it was, so a relay that gives it back for another reason fails the row there.
 	testwait.Until(t, "the recovery of the original at "+fmt.Sprint(original.Sequence)+" to end, acknowledged or given back", func() (string, bool) {
 		info, err := rig.consumers.Info(ctx, origin)
 		if err != nil {
 			return err.Error(), false
 		}
-		gaveBack := linesIn(rig.harness.logs.String(), relayGaveBackLine, map[string]any{"session_id": origin, "stream_seq": float64(original.Sequence)})
+		gaveBack := relayGaveBack(rig.harness.logs.String(), origin, original.Sequence)
 		return fmt.Sprintf("floor %d, %d lines giving it back", info.AckFloor.Stream, len(gaveBack)), info.AckFloor.Stream >= original.Sequence || len(gaveBack) > 0
 	})
 	if onward, forwarded := replacementAfter(t, rig, contracts.LegacyAgentSubject(holder), message, marked.stored.Sequence); forwarded {
@@ -1150,6 +1226,22 @@ func runChainDeadlineAfterSwitch(t *testing.T) {
 	if got := framesOf(rig.throughHandover(back, holder, role), message); len(got) != 0 {
 		t.Fatalf("%s received the message after the hold bound: %v", holder, frameEvents(got))
 	}
+}
+
+// relayGaveBack is every line in which sessionID's relay gave the message at seq back to the server,
+// whatever its reason, in log order.
+func relayGaveBack(logs, sessionID string, seq uint64) []map[string]any {
+	var found []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil {
+			continue
+		}
+		if name, _ := record["msg"].(string); strings.HasPrefix(name, gaveBackPrefix) && record["session_id"] == sessionID && record["stream_seq"] == float64(seq) {
+			found = append(found, record)
+		}
+	}
+	return found
 }
 
 // runChainReplay is chain_replay where the mark is the publish route's late withdrawal of its own
@@ -1390,8 +1482,8 @@ func runLateAcceptanceRoleMovesBeforeRelay(t *testing.T) {
 // next, and the takeover pass of the record holder left copies W to the kept lane, whose walk
 // forwards it to next, before recovery's copy check. Recovery then finds that copy standing and
 // accepts on it: each of the two sessions receives the message once, under W's event id.
-func runLateAcceptanceCopyFromTakeover(t *testing.T) {
-	rig := newCrashRig(t)
+func runLateAcceptanceCopyFromTakeover(t *testing.T, options ...crashRigOption) {
+	rig := newCrashRig(t, options...)
 	const origin, holder, next, role = "ses_from_takeover_origin", "ses_from_takeover_holder", "ses_from_takeover_next", "copy-from-takeover"
 	cfg, ctx := rig.cfg(), testwait.Context(t)
 	setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
@@ -1440,5 +1532,20 @@ func runLateAcceptanceCopyFromTakeover(t *testing.T) {
 	requireLateAcceptances(t, rig, item.EventID, holder, "stood")
 	if reached, want := rig.reachedSessions(item.EventID), slices.Sorted(slices.Values([]string{holder, next})); !slices.Equal(reached, want) {
 		t.Fatalf("the lines of event %s name the sessions %v, want %v", item.EventID, reached, want)
+	}
+}
+
+// TestLateAcceptanceCopyFromTakeoverWhenTheRelayReadsTheReplacementFirst runs
+// late_acceptance_copy_from_takeover with the rig's record of recovery's replacement W held until a
+// reader has asked the rig for W's store time (crashStoreOrder): holder's relay reads W before the
+// stream's acknowledgement of W has been recorded, which the stream allows, since it hands a stored
+// message to its consumers without waiting for the acknowledgement it sends the publisher. The
+// relay must still read W's store time on the row's clock and judge W late (crashRig.storedAt).
+func TestLateAcceptanceCopyFromTakeoverWhenTheRelayReadsTheReplacementFirst(t *testing.T) {
+	t.Parallel()
+	order := newStoreOrder()
+	runLateAcceptanceCopyFromTakeover(t, crashStoreOrder(order))
+	if seq, asked := order.heldUntilAsked(); !asked {
+		t.Fatalf("the rig recorded the forward at %d before a reader asked for its store time, so the row did not run in the order it is about", seq)
 	}
 }

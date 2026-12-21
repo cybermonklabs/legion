@@ -79,8 +79,17 @@ type crashRig struct {
 	lane *natsgo.Conn
 	hold atomic.Pointer[func(contracts.Envelope)]
 	// storeOffsets is, for each forward of the listener's that the stream stored, by its stream
-	// sequence, how far the row's clock ran ahead of the stream's when it did (recordStore).
+	// sequence, how far the row's clock ran ahead of the stream's when it did (recordStores).
 	storeOffsets sync.Map
+	// inFlight is each forward of the listener's whose acknowledgement the rig has not yet read and
+	// recorded (recordStores): the channel closed once it has, and the subject it publishes on.
+	inFlight struct {
+		sync.Mutex
+		forwards map[chan struct{}]string
+	}
+	// storeOrder, when set, holds a record of a forward's store time until a reader asked for it
+	// (crashStoreOrder).
+	storeOrder *storeOrder
 	// afterStore, when set, is the answer a forward of the listener's gives once the stream
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
@@ -99,6 +108,7 @@ type crashRigSettings struct {
 	routeClock    clock.Clock
 	edge          *edgeGrant
 	deliveryClock *clocktest.Fake
+	storeOrder    *storeOrder
 }
 
 // crashRigOption is one setting of the listener a crash rig builds, applied to its configuration
@@ -137,6 +147,82 @@ func crashDeliveryClock(fake *clocktest.Fake) crashRigOption {
 	return func(s *crashRigSettings) { s.deliveryClock = fake }
 }
 
+// crashStoreOrder has the rig hold its record of the first forward of the listener's that the stream
+// stores (recordStores) until a reader of the listener has asked the rig for that forward's store
+// time (storedAt), so the reader asks before the record whatever the machine's scheduling.
+func crashStoreOrder(order *storeOrder) crashRigOption {
+	return func(s *crashRigSettings) { s.storeOrder = order }
+}
+
+// storeOrder is the order crashStoreOrder forces: the sequences whose store time a reader asked
+// for, and the record it held.
+type storeOrder struct {
+	held atomic.Bool
+
+	mu      sync.Mutex
+	asked   map[uint64]bool
+	changed chan struct{}
+	// heldSeq is the sequence of the record the order held, and askedFirst whether a reader's
+	// question, not the row's end, released it.
+	heldSeq    uint64
+	askedFirst bool
+}
+
+func newStoreOrder() *storeOrder {
+	return &storeOrder{asked: map[uint64]bool{}, changed: make(chan struct{})}
+}
+
+// ask notes that a reader asked for the store time of the message at seq; a nil order notes
+// nothing.
+func (o *storeOrder) ask(seq uint64) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.asked[seq] {
+		return
+	}
+	o.asked[seq] = true
+	close(o.changed)
+	o.changed = make(chan struct{})
+}
+
+// hold holds the first record the order sees, that of the forward stored at seq, until a reader
+// has asked for seq's store time or ctx ends; a nil order holds nothing.
+func (o *storeOrder) hold(ctx context.Context, seq uint64) {
+	if o == nil || !o.held.CompareAndSwap(false, true) {
+		return
+	}
+	for {
+		o.mu.Lock()
+		asked, changed := o.asked[seq], o.changed
+		if asked {
+			o.heldSeq, o.askedFirst = seq, true
+		}
+		o.mu.Unlock()
+		if asked {
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			o.mu.Lock()
+			o.heldSeq = seq
+			o.mu.Unlock()
+			return
+		}
+	}
+}
+
+// heldUntilAsked is the sequence of the record the order held, and whether a reader's question
+// released it.
+func (o *storeOrder) heldUntilAsked() (uint64, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.heldSeq, o.askedFirst
+}
+
 func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
 	t.Helper()
 	return newCrashRigOn(t, testnats.URL(t), options...)
@@ -163,7 +249,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := &crashRig{t: t, ctx: testwait.Context(t), url: sessionsURL, clock: &stateClock{}}
+	rig := &crashRig{t: t, ctx: testwait.Context(t), url: sessionsURL, clock: &stateClock{}, storeOrder: settings.storeOrder}
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
@@ -176,16 +262,15 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		held = &heldBounds{Fake: settings.deliveryClock}
 	}
 	holdDeliveryBoundsOn(cfg, held)
-	forward := cfg.forwardRole
+	forward := rig.recordStores(cfg.forwardRole)
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout, keep, bound)
+		stored, err := forward(subject, item, msgID, timeout, keep, bound)
 		if err != nil {
 			return nil, err
 		}
-		stored := rig.recordStore(wait)
 		return func() (bus.StoredAck, error) {
 			ack, err := stored()
 			if after := rig.afterStore.Load(); after != nil && err == nil {
@@ -257,17 +342,73 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	return rig
 }
 
-// recordStore is wait, the wait of a forward of the rig's listener, which records under the
-// stream sequence of a forward the stream stored how far the row's clock then ran ahead of the
-// stream's (storedAt). A duplicate names a frame stored earlier, so it records nothing.
-func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus.StoredAck, error) {
-	return func() (bus.StoredAck, error) {
-		ack, err := wait()
-		if err == nil && !ack.Duplicate {
-			rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
+// recordStores is start, a forward of a listener whose stores the rig reads on the row's clock,
+// recording under the stream sequence of each forward the stream stored how far the row's clock
+// then ran ahead of the stream's (storedAt). A duplicate names a frame stored earlier, so it
+// records nothing. The stream hands a message it stored to the consumers that follow its subject
+// without waiting for the acknowledgement it sends the publisher, so a session relay can read a
+// forward before its acknowledgement reaches the listener. So each forward is registered in flight
+// before it publishes, and its acknowledgement is read and recorded on a goroutine of the rig's
+// own, whether or not, and however late, its caller waits; the wait start returns gives that
+// goroutine's answer.
+func (rig *crashRig) recordStores(start roleForwardStart) roleForwardStart {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
+		recorded := rig.forwardInFlight(subject)
+		wait, err := start(subject, item, msgID, timeout, keep, bound)
+		if err != nil {
+			rig.forwardRecorded(recorded)
+			return nil, err
 		}
-		return ack, err
+		var ack bus.StoredAck
+		var waitErr error
+		go func() {
+			defer rig.forwardRecorded(recorded)
+			ack, waitErr = wait()
+			if waitErr == nil && !ack.Duplicate {
+				rig.storeOrder.hold(rig.ctx, ack.Sequence)
+				rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
+			}
+		}()
+		return func() (bus.StoredAck, error) {
+			<-recorded
+			return ack, waitErr
+		}, nil
 	}
+}
+
+// forwardInFlight registers a forward of the listener's that is about to publish on subject, and
+// returns the channel forwardRecorded closes once the rig has read and recorded its
+// acknowledgement.
+func (rig *crashRig) forwardInFlight(subject string) chan struct{} {
+	recorded := make(chan struct{})
+	rig.inFlight.Lock()
+	defer rig.inFlight.Unlock()
+	if rig.inFlight.forwards == nil {
+		rig.inFlight.forwards = map[chan struct{}]string{}
+	}
+	rig.inFlight.forwards[recorded] = subject
+	return recorded
+}
+
+// forwardRecorded ends the registration forwardInFlight made.
+func (rig *crashRig) forwardRecorded(recorded chan struct{}) {
+	rig.inFlight.Lock()
+	defer rig.inFlight.Unlock()
+	delete(rig.inFlight.forwards, recorded)
+	close(recorded)
+}
+
+// forwardsInFlight is the channel of each forward on subject registered and not yet recorded.
+func (rig *crashRig) forwardsInFlight(subject string) []chan struct{} {
+	rig.inFlight.Lock()
+	defer rig.inFlight.Unlock()
+	var on []chan struct{}
+	for recorded, published := range rig.inFlight.forwards {
+		if published == subject {
+			on = append(on, recorded)
+		}
+	}
+	return on
 }
 
 // afterStoreOf sets the answer every forward of the listener's gives once the stream answered it
@@ -278,13 +419,32 @@ func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) 
 }
 
 // storedAt is the listener's read of the time the stream stored the message at seq, which the
-// stream answered as at (takeoverFaultHooks.storedAt): at moved by the offset recordStore recorded
+// stream answered as at (takeoverFaultHooks.storedAt): at moved by the offset recordStores recorded
 // for a forward of the rig's listener, so a forward stored while the row held the clock ahead is
 // as late by the stream's time as by the listener's, and at itself for every other message, a
 // forward of another listener (routesOf) among them. An envelope's issued_at keeps the real clock
 // (contracts.NowMillis), so an envelope built after the row moved the clock, and stored by this
 // listener, reads as stored that much after it was issued.
-func (rig *crashRig) storedAt(_ string, seq uint64, at time.Time) time.Time {
+//
+// A reader holds only a message the stream already stored, and each forward of the rig's listener
+// is registered before it publishes, so where seq has no record yet it waits for the forwards in
+// flight on subject at the question, then looks again: seq then has its record if it is such a
+// forward, whether the reader or the forward's acknowledgement came first. Every reader names the
+// subject the message was stored on (withStoredAt, readStoredFrame), and waits for no other
+// subject's forwards, so a forward whose acknowledgement never comes holds only readers of its own
+// subject, and those only until the row ends (rig.ctx).
+func (rig *crashRig) storedAt(subject string, seq uint64, at time.Time) time.Time {
+	rig.storeOrder.ask(seq)
+	if offset, ok := rig.storeOffsets.Load(seq); ok {
+		return at.Add(offset.(time.Duration))
+	}
+	for _, recorded := range rig.forwardsInFlight(subject) {
+		select {
+		case <-recorded:
+		case <-rig.ctx.Done():
+			return at
+		}
+	}
 	if offset, ok := rig.storeOffsets.Load(seq); ok {
 		return at.Add(offset.(time.Duration))
 	}

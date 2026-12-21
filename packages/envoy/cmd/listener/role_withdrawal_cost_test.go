@@ -138,13 +138,12 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	// A late acceptance's replacement is late by the stream's time of its store as the rig's
 	// clock reads it (crashRig.storedAt), so the measured listener's forwards record that offset too.
 	if lateAcceptance {
-		forward := cfg.forwardRole
+		forward := rig.recordStores(cfg.forwardRole)
 		cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
-			wait, err := forward(subject, item, msgID, timeout, keep, bound)
+			stored, err := forward(subject, item, msgID, timeout, keep, bound)
 			if err != nil {
 				return nil, err
 			}
-			stored := rig.recordStore(wait)
 			if state != "fence return over a standing copy" {
 				return stored, nil
 			}

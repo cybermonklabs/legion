@@ -247,6 +247,12 @@ type sessionStandIn struct {
 	closed     atomic.Bool
 	probed     atomic.Int32
 	probeReply atomic.Pointer[string]
+	// heard is the stream sequence of every frame the stand-in took, recorded before it answers
+	// the frame. The relay acknowledges a frame only after that answer, so a row that sees the
+	// consumer's floor past a frame the record lacks knows the relay settled it without sending it
+	// (heardFrame), where frames alone can trail the answer.
+	heardMu sync.Mutex
+	heard   map[uint64]bool
 }
 
 // answerDone answers a frame received and done at once: the session wrote it.
@@ -284,6 +290,7 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(relayHeaderStreamSeq), err)
 		}
 		frame.seq = seq
+		standIn.noteHeard(seq)
 		if !standIn.silent.Load() && answer != nil {
 			for _, reply := range answer(frame) {
 				standIn.reply(frame, reply)
@@ -297,6 +304,23 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 		t.Fatalf("flush the stand-in's subscription: %v", err)
 	}
 	return standIn
+}
+
+// noteHeard records that the stand-in took the frame of stream sequence seq.
+func (s *sessionStandIn) noteHeard(seq uint64) {
+	s.heardMu.Lock()
+	defer s.heardMu.Unlock()
+	if s.heard == nil {
+		s.heard = map[uint64]bool{}
+	}
+	s.heard[seq] = true
+}
+
+// heardFrame reports whether the stand-in took the frame of stream sequence seq.
+func (s *sessionStandIn) heardFrame(seq uint64) bool {
+	s.heardMu.Lock()
+	defer s.heardMu.Unlock()
+	return s.heard[seq]
 }
 
 // close marks the stand-in closed and closes its connection, as its test's cleanup does and as a
