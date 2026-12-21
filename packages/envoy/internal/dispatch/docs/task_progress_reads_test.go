@@ -86,34 +86,34 @@ func seedCountedIssues(t *testing.T, database *store.Store, issues, versions int
 	}
 }
 
-// statementRecorder records the text and the arguments of every statement started on the pool it
+// passStatements records the text and the arguments of every statement started on the pool it
 // traces (storetest.Traced), so a test can explain each statement a pass sent.
-type statementRecorder struct {
+type passStatements struct {
 	mu         sync.Mutex
-	statements []recordedStatement
+	statements []passStatement
 }
 
-type recordedStatement struct {
+type passStatement struct {
 	sql       string
 	arguments []any
 }
 
-func (r *statementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (r *passStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.statements = append(r.statements, recordedStatement{sql: data.SQL, arguments: slices.Clone(data.Args)})
+	r.statements = append(r.statements, passStatement{sql: data.SQL, arguments: slices.Clone(data.Args)})
 	return ctx
 }
 
-func (r *statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *passStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // reads is each distinct statement recorded that reads or writes rows, in the order first sent: a
 // transaction's begin (with the bounds it arms), commit and rollback are left out.
-func (r *statementRecorder) reads() []recordedStatement {
+func (r *passStatements) reads() []passStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	seen := map[string]bool{}
-	var reads []recordedStatement
+	var reads []passStatement
 	for _, statement := range r.statements {
 		word, _, _ := strings.Cut(strings.TrimSpace(statement.sql), " ")
 		switch strings.ToLower(word) {
@@ -154,7 +154,7 @@ func TestEveryTaskProgressStatementReadsAtMostABatchOfIssues(t *testing.T) {
 		}
 		drifted = append(drifted, key)
 	}
-	recorder := &statementRecorder{}
+	recorder := &passStatements{}
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: storetest.TracedStore(t, database, recorder), Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
