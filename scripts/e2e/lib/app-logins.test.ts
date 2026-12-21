@@ -63,7 +63,7 @@ const keyApp = (id: string, command = `cat -- ${shellQuote(join(dir, `key-${id}.
 // is given stdin, so a token command that inherited it would read `stdin-leak` where the
 // closed-stdin case expects nothing.
 async function run(path: string, env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", script, path, standIn], {
+  const child = Bun.spawn([process.execPath, script, path, standIn], {
     env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
     stdin: new Blob(["stdin-leak"]),
     stdout: "pipe",
