@@ -16,7 +16,7 @@ def stepCallsAgain (s : State) (e : Event) : State × List Effect :=
 theorem breaks_endsTurnAfterAllResults : ¬ EndsTurnAfterAllResults stepCallsAgain := by
   intro h
   obtain ⟨who, ins, only, -⟩ := h.2 ready 9 "b" .ok (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide) ⟨_, by decide, by decide, by decide⟩
+    (by decide) (by decide) (by decide)
   have emitted : (stepCallsAgain ready (.toolResult 9 "b" .ok)).2 =
       [.endTurn .done [1] "a", .callModel 1 2] := by decide
   rw [emitted] at only

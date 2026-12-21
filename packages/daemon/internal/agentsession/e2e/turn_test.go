@@ -208,6 +208,30 @@ func TestEveryTurnEndCode(t *testing.T) {
 		return sid
 	}
 
+	checkRefusals := func(t *testing.T, results []event.Event, want int) {
+		t.Helper()
+		for _, ev := range results {
+			result := decode[event.ToolResult](t, ev)
+			if ev.Author != event.AuthorDriver || !result.Refused || result.Status != event.StatusError ||
+				!result.Result.IsError || len(result.Result.Content) != 1 ||
+				!strings.HasPrefix(result.Result.Content[0].Text, `apply_patch: a patch starts with "*** Begin Patch"`) {
+				t.Fatalf("call %s did not get the driver's patch refusal: %+v (author %s)", result.CallID, result, ev.Author)
+			}
+		}
+		if len(results) != want {
+			t.Fatalf("committed %d patch refusals, want %d", len(results), want)
+		}
+	}
+	checkStoppedAfter := func(t *testing.T, evs []event.Event, rule string, want int) {
+		t.Helper()
+		if n := len(ofKind(evs, event.KindModelReply)); n != want {
+			t.Fatalf("the refused turn committed %d model replies, want %d", n, want)
+		}
+		if n := len(r.model.forRule(t, rule)); n > want {
+			t.Fatalf("the refused turn sent %d requests to the model, want no more than %d", n, want)
+		}
+	}
+
 	cases := map[event.TurnCode]struct{ agent, prompt string }{
 		"done":             {"worker", "e2e-resume"},
 		"cancelled":        {"worker", "e2e-actors"},
@@ -229,7 +253,8 @@ func TestEveryTurnEndCode(t *testing.T) {
 			sid := do(t, tc.agent, tc.prompt, code)
 			if code == "refused_loop" {
 				evs := r.events(sid)
-				if results := ofKind(evs, event.KindToolResult); len(results) != 3 {
+				results := ofKind(evs, event.KindToolResult)
+				if len(results) != 3 {
 					t.Fatalf("the turn did not stop at the third refusal: %d results", len(results))
 				}
 				if starts := ofKind(evs, event.KindToolStarted); len(starts) != 0 {
@@ -242,13 +267,40 @@ func TestEveryTurnEndCode(t *testing.T) {
 				if calls := snapshot.Head.OpenCalls; len(calls) != 0 {
 					t.Fatalf("the stopped turn left pending calls: %v", calls)
 				}
+				checkRefusals(t, results, 3)
+				checkStoppedAfter(t, evs, "turn-refused-loop", 3)
 			}
 		})
 	}
 	t.Run("changed_arguments", func(t *testing.T) {
 		sid := do(t, "worker", "e2e-turn-changed-arguments", "done")
-		if n := len(ofKind(r.events(sid), event.KindToolResult)); n != 3 {
+		results := ofKind(r.events(sid), event.KindToolResult)
+		if n := len(results); n != 3 {
 			t.Fatalf("the changed call did not run through the model: %d results, want 3", n)
+		}
+		checkRefusals(t, results, 3)
+	})
+	t.Run("changed_call_resets", func(t *testing.T) {
+		sid := do(t, "worker", "e2e-turn-argument-reset", "refused_loop")
+		evs := r.events(sid)
+		checkRefusals(t, ofKind(evs, event.KindToolResult), 5)
+		checkStoppedAfter(t, evs, "turn-argument-reset", 5)
+	})
+	t.Run("run_resets", func(t *testing.T) {
+		sid := do(t, "worker", "e2e-turn-run-reset", "done")
+		evs := r.events(sid)
+		results := ofKind(evs, event.KindToolResult)
+		if len(results) != 5 {
+			t.Fatalf("the turn committed %d results, want two refusals on either side of a successful call", len(results))
+		}
+		checkRefusals(t, results[:2], 2)
+		checkRefusals(t, results[3:], 2)
+		if result := decode[event.ToolResult](t, results[2]); result.Status != event.StatusOK || result.Refused || result.Result.IsError {
+			t.Fatalf("the middle call did not succeed: %+v", result)
+		}
+		docs := ofKind(evs, event.KindDocRevision)
+		if len(docs) != 1 || decode[event.DocRevision](t, docs[0]).Text != "ran between refusals" {
+			t.Fatalf("the middle call did not save its notes: %v", docs)
 		}
 	})
 }

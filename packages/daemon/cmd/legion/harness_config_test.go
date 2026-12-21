@@ -110,6 +110,7 @@ func TestHarnessExecutorCallTimeoutConfig(t *testing.T) {
 }
 
 func TestHarnessToolUserRefusesRoot(t *testing.T) {
+	// Not parallel: the test temporarily replaces lookupHarnessToolUser for the process.
 	const alias = "legion-test-root-alias"
 	lookup := lookupHarnessToolUser
 	lookupHarnessToolUser = func(name string) (*user.User, error) {

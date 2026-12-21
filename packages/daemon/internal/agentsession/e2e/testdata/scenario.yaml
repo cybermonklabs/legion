@@ -166,16 +166,17 @@ rules:
     match: e2e-turn-provider-error
     steps:
       - fail: server
+  # The input fits the offered schema; the harness rejects its patch syntax before starting it.
   - name: turn-refused-loop
     match: e2e-turn-refused-loop
     steps:
       - calls:
-          - name: unavailable
-            input: {value: first}
+          - name: apply_patch
+            input: {input: "first malformed patch"}
         repeat: 2
       - calls:
-          - name: unavailable
-            input: {value: first}
+          - name: apply_patch
+            input: {input: "first malformed patch"}
           - name: notes
             input: {text: must-not-run}
       - text: The turn should already have stopped.
@@ -183,13 +184,40 @@ rules:
     match: e2e-turn-changed-arguments
     steps:
       - calls:
-          - name: unavailable
-            input: {value: first}
+          - name: apply_patch
+            input: {input: "first malformed patch"}
         repeat: 2
       - calls:
-          - name: unavailable
-            input: {value: second}
+          - name: apply_patch
+            input: {input: "second malformed patch"}
       - text: The changed request broke the streak.
+  - name: turn-argument-reset
+    match: e2e-turn-argument-reset
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: apply_patch
+            input: {input: "second malformed patch"}
+        repeat: 3
+      - text: The new streak should already have stopped the turn.
+  - name: turn-run-reset
+    match: e2e-turn-run-reset
+    steps:
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - calls:
+          - name: notes
+            input: {text: ran between refusals}
+      - calls:
+          - name: apply_patch
+            input: {input: "first malformed patch"}
+        repeat: 2
+      - text: The successful call broke the streak.
 
   # A duplicate delivery while its turn runs.
   - name: dup

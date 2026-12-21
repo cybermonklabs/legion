@@ -40,7 +40,7 @@ func readFile(t *testing.T, path string) string {
 }
 
 func TestWritesRespectWorkspaceModes(t *testing.T) {
-	// The umask is process-wide; this test must not run in parallel.
+	// Not parallel: syscall.Umask changes permissions for the whole process.
 	previous := syscall.Umask(0o077)
 	defer syscall.Umask(previous)
 	path := filepath.Join(t.TempDir(), "file")

@@ -265,8 +265,10 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver, settleWindow)
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
+	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
 	r.idleSessions(950)
 	r.requireSessionCount(t, 1000)
+	t.Logf("%s: idle preload reached 1,000 sessions; sampling the driver", r.mode)
 	at1000 := r.idleMemory(driver, settleWindow)
 	busy1000 := r.memoryWithModelTurnsHeld(t, c, driver, held, 2)
 	delta50, delta1000 := busy50-at50, busy1000-at1000
