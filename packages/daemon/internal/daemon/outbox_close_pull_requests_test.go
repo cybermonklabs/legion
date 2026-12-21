@@ -196,11 +196,18 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a same-second reopen during the comment wins", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{reopenOnComment: true})
 	})
+	t.Run("a same-second reopen before the post-close read wins", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, reopenBeforeRead: true})
+	})
+	t.Run("a generation change during the pre-close read prevents the write", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{changeGenerationOnRead: true})
+	})
 }
 
 type siblingCloseScenario struct {
-	pushBefore, pushDuring, rejectOnce     bool
-	recloseDuringRecovery, reopenOnComment bool
+	pushBefore, pushDuring, rejectOnce       bool
+	recloseDuringRecovery, reopenOnComment   bool
+	reopenBeforeRead, changeGenerationOnRead bool
 }
 
 func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
@@ -257,6 +264,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	reject := scenario.rejectOnce
 	var loseReopenRead bool
 	var closedAt time.Time
+	changeGeneration := scenario.changeGenerationOnRead
 	var writes []string
 	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/pulls/1" {
@@ -282,6 +290,15 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			http.Error(w, "the reopen succeeded but its read failed", http.StatusServiceUnavailable)
 			return
 		}
+		if r.Method == http.MethodGet && changeGeneration {
+			changeGeneration = false
+			tag, err := rig.pool.Exec(r.Context(), `update issues set generation = generation + 1 where key = $1 and generation = $2`,
+				issue.Key, int64(issue.Generation))
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Errorf("change generation during the live pull request read: %v, %v", tag, err)
+			}
+		}
+		replyState := state
 		if r.Method == http.MethodPatch {
 			var body struct{ State string }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -295,6 +312,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				return
 			}
 			state = body.State
+			replyState = state
 			writes = append(writes, state)
 			if state == "closed" {
 				at = at.Add(time.Second)
@@ -310,6 +328,15 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				if after, err := rig.runner.recordedIssue(r.Context(), issue.Key); err != nil || after == nil || after.Phase != "verifying" {
 					t.Errorf("issue after the provisional webhook = %+v, %v, want verifying before settlement", after, err)
 				}
+				if scenario.reopenBeforeRead {
+					state = "open"
+					if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "reopen-before-post-close-read", intake.PullRequestOpened{
+						Repo: "acme/widgets", Number: 1, Branch: branch, Base: "main", HeadSHA: head,
+						UpdatedAt: closedAt, Reopened: true,
+					}, rig.runner.handlers...); err != nil {
+						t.Errorf("apply the same-second reopen before the next read: %v", err)
+					}
+				}
 			}
 			if state == "open" && scenario.recloseDuringRecovery {
 				loseReopenRead = true
@@ -317,10 +344,10 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		repository := map[string]string{"full_name": "acme/widgets"}
 		var closed *time.Time
-		if state == "closed" {
+		if replyState == "closed" {
 			closed = &closedAt
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "state": state, "merged": false,
+		_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "state": replyState, "merged": false,
 			"head": map[string]any{"sha": head, "ref": branch, "repo": repository},
 			"base": map[string]any{"ref": "main", "repo": repository}, "updated_at": at, "closed_at": closed})
 	}})
@@ -407,7 +434,16 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	}
 	mu.Lock()
 	gotWrites, gotState := slices.Clone(writes), state
+	firstClose := closedAt
 	mu.Unlock()
+	if scenario.changeGenerationOnRead {
+		after := recordOf(t, rig.pool, rig.records, issue.Key)
+		if after.Generation != issue.Generation+1 || gotState != "open" || len(gotWrites) != 0 || len(closing.calls()) != 0 {
+			t.Fatalf("the old generation performed GitHub writes after the live read: generation = %d, state = %q, writes = %q, comments = %q",
+				after.Generation, gotState, gotWrites, closing.calls())
+		}
+		return
+	}
 	if !scenario.pushDuring && !scenario.pushBefore {
 		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" ||
 			!slices.Equal(gotWrites, []string{"closed"}) || gotState != "closed" {
@@ -416,15 +452,19 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		return
 	}
-	if gotState != "open" || (scenario.pushBefore && len(gotWrites) != 0) ||
-		(scenario.pushDuring && !slices.Equal(gotWrites, []string{"closed", "open"})) ||
-		len(closing.calls()) != 0 {
+	var wantWrites []string
+	if scenario.reopenBeforeRead {
+		wantWrites = []string{"closed"}
+	} else if scenario.pushDuring {
+		wantWrites = []string{"closed", "open"}
+	}
+	if gotState != "open" || !slices.Equal(gotWrites, wantWrites) || len(closing.calls()) != 0 {
 		t.Fatalf("an unproved head must stay open without a merge comment: writes = %q, state = %q, comments = %q",
 			gotWrites, gotState, closing.calls())
 	}
 	if scenario.pushDuring {
 		applyFact(t, rig.pool, "test", "late-close-webhook", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
-			HeadSHA: advanced, UpdatedAt: closedAt}, rig.runner.handlers...)
+			HeadSHA: advanced, UpdatedAt: firstClose, ClosedAt: firstClose}, rig.runner.handlers...)
 	}
 	if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "verifying" {
 		t.Fatalf("issue stands at %s, want verifying", got.Phase)
@@ -444,6 +484,70 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'notice'
 		and payload->>'kind' = 'close-unmerged-task-head' and strpos(payload->>'reason', $2) > 0`, issue.Key, advanced).Scan(&notices); err != nil || notices != 1 {
 		t.Fatalf("architect notices on the advanced head = %d, %v, want exactly one", notices, err)
+	}
+	if scenario.reopenBeforeRead {
+		// The suppression key names the bot's close response, not all closes of that head.
+		later := firstClose.Add(2 * time.Minute)
+		applyFact(t, rig.pool, "test", "later-human-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+			HeadSHA: advanced, UpdatedAt: later, ClosedAt: later}, rig.runner.handlers...)
+		assertSiblingPullState(t, rig, advanced, record.PullRequestClosed, later)
+	}
+}
+
+func TestSiblingSettlementFromAnExpiredLeaseCannotConsumeTheCurrentLease(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
+	rig.pullRequestsOnGitHub(t, &closingGitHub{}, rig.branch(t, "t"), rig.branch(t, "m"))
+	rig.merge(t, 2)
+	var id int64
+	if err := rig.pool.QueryRow(t.Context(), `select id from outbox where kind = 'task_pull_requests_close'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(now time.Time) record.OutboxRow {
+		t.Helper()
+		var row record.OutboxRow
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			claimed, ok, err := rig.records.ClaimRow(ctx, tx, id, now, rowLease)
+			if err == nil && !ok {
+				return fmt.Errorf("could not claim sibling cleanup row %d", id)
+			}
+			row = claimed
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	now := time.Now()
+	stale, current := claim(now), claim(now.Add(rowLease+time.Second))
+	if stale.LeaseToken == current.LeaseToken || stale.Attempts != current.Attempts {
+		t.Fatalf("reclaim must change the lease without incrementing attempts: stale = %+v, current = %+v", stale, current)
+	}
+	pending := func() record.TaskPullRequestsClose {
+		t.Helper()
+		var raw []byte
+		if err := rig.pool.QueryRow(t.Context(), `select payload from outbox where id = $1`, id).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var row record.TaskPullRequestsClose
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	// Main does not contain the sibling head, so both executors reach ApplyFact to retire the
+	// candidate without making a GitHub write. Let the expired executor reach it first.
+	if err := rig.runner.execute(t.Context(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if row := pending(); row.SiblingDone || len(row.SiblingHeads) != 1 {
+		t.Fatalf("stale lease changed the cleanup: %+v", row)
+	}
+	if err := rig.runner.execute(t.Context(), current); err != nil {
+		t.Fatal(err)
+	}
+	if row := pending(); !row.SiblingDone || len(row.SiblingHeads) != 0 {
+		t.Fatalf("the current lease's settlement was suppressed: %+v", row)
 	}
 }
 
