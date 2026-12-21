@@ -1156,7 +1156,7 @@ The held rows pair where they agree once every timestamp is masked and every gen
 
 - a UUID binds through the fixture tokens refusal-build's `B`-to-`H` comparison binds and the UUIDs paired rows hold;
 
-- the hash of the secret each side's request presented binds to the other side's (`famMiscBindPresentedSecrets`), since each stack mints secrets of its own;
+- the hash of the secret each side's request presented binds to the other side's (`famMiscBindPresentedSecrets`), and the hash of each personal token the two builders' stacks minted at their start binds to the other stack's of the same name (`famMiscBindStackSecrets`, `newAgentToken` at `api/agent_tokens.go:459`), since each stack mints secrets of its own and `B`'s builder sends its seeds with them;
 
 - an integer of a table's own identity column (a sequence or identity default, read from the catalog) is masked until a pair binds it, and an integer a column holds as another table's identity (by a foreign key, or one of `famMiscEventIDHolders`, each cited from its migration, the graph, priority and workflow tables' `source_event` among them) is written as its binding, and as itself where none binds it, so an unbound holder stays a difference; a holder never binds, and an id `BindPair` refuses as not one to one leaves both rows unpaired;
 
@@ -1168,20 +1168,26 @@ The held rows pair where they agree once every timestamp is masked and every gen
 
 - an agent token's `prefix` is read as the slice of the token its `token_hash` names (`famMiscTokenPrefixImage`), so it pairs where the hash binds;
 
+- an `ask.opened` event's `payload.opened_event_id` is read as the row's own id where it is that row's id (`famMiscOpenedEventImage`): `B`'s broker writes the event's own id there (`events/broker.go:323` at `B` `e510ed74`) and each database numbers its events, so the event pairs, and its id binds, through its integer identity, and the rows whose `source_event` names it pair through the holders; an `opened_event_id` naming another event stays as it is;
+
+- the `at` of an ask's resolution in a `graph_tuples` resolution value (`ResolutionValue`, `asks/settle.go:532` at `B` `e510ed74`, whose `At` `docs/ask_row.go:153` mints) is read as a time its writer minted where the row's `xmin` committed in a recorded writer window of its side and the `at` lies inside that window's time (`famMiscResolutionAtImage`): that member alone is replaced by the writer's name and every other byte of the value is compared; an `at` outside the window, or a time in another member, stays as it is;
+
+- each side's one `backlink_counts.storage`, its database's storage identity (`keptCountStorage`, `refs/kept_counts.go:73` at `B` `e510ed74`, which `store.StorageIdentity` hashes over each counted relation's oid and file node), binds to the other side's once (`famMiscBindKeptCountStorage`); a side holding two values binds none;
+
 - `request_keys.response` is read through as the effect comparison reads it (`famMiscStoredAnswer`): its JSON value, and its bytes as their string tokens, decoded, with every other byte kept exactly;
 
 - an `issue_facts_computed.computed_build` is written as the Legion facts passes of the one process whose own log records passes inside the family's recorded window holding the row's `computed_at`, that process's `/healthz` commit being the build (`famMiscBindFactsBuild`, `identifierFactsPassBuild`); with no such window or process it stays as it is, named in the log.
 
-A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, records it: its first 50 differing rows, findings first, each by its table, the SHA-256 of its key, its side, its class and why it was held (`seed`, `request` or `read <file:line>`).
-Each row takes the class of the first rule that places it (`famMiscPriorStateClass`, `famMiscPriorRecord`):
+A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, records it: its first 50 differing rows, findings first, each by its table, the SHA-256 of its key, its side, its class with the writer it names, its `xmin` and why it was held (`seed`, `request` or `read <file:line>`).
+Each row takes its class by who wrote it, from its `xmin` and the transaction windows the family records on each database (`famMiscWriterLog`): each case's `B` and `H` builder calls and requests (`famMiscPriorStateClass`, `famMiscPriorRecord`):
 
-- `b-seeds`: its `xmin` committed inside the window of `B`'s own builder on its side, so the two builders wrote it from one seq and it is a difference of `B`'s own two builds;
+- `b-seeds`: its `xmin` committed in a window of `B`'s, the builder or the request of any case, named, so it is a difference of `B`'s own two builds;
 
-- `w-seeds`: a row of `B-shared`'s whose `xmin` committed before the first process after `W`'s seeding served that database, `H`'s, or `B`'s where `B` started first (`identifierRoleStack.startXact`), a row the copy should hold too;
+- `h-writes`: its `xmin` committed in a window of `H`'s, a builder or a request; and a `VisibleProjectsSQL` `sees=` difference whose key is that of a `B-shared` `projects` row this rule places, a project `H`'s side wrote;
 
-- `h-writes`: a row of `B-shared`'s written after that, outside `B`'s builder window; the row of `B-own`'s with the same table and key, the copy's state of a row `H`'s side changed; and a `VisibleProjectsSQL` `sees=` difference whose key is that of a `B-shared` `projects` row this rule places, a project `H`'s side wrote;
+- `w-seeds`: its `xmin` committed before the first process after `W`'s seeding served the shared database, `H`'s, or `B`'s where `B` started first (`identifierRoleStack.startXact`), a row `W`'s seeding wrote and the copy holds too; a `B-own` row of `W`'s whose `B-shared` row of the same table and key is `h-writes` is `h-writes`, the copy's state of a row `H`'s side changed;
 
-- `unclassed`: a row no rule places.
+- `unclassed`: a row in no recorded window, named with its table and `xmin`.
 
 A side no capture read is `unread`.
 The record's class is the first of `unread`, `unclassed`, `b-seeds`, `w-seeds` and `h-writes` its rows hold.
