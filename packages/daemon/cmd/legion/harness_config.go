@@ -41,6 +41,7 @@ type harnessConfig struct {
 	Executor struct {
 		ID        string `yaml:"id"`
 		Workdir   string `yaml:"workdir"`
+		ToolUser  string `yaml:"tool_user"`
 		Listen    string `yaml:"listen"`
 		URL       string `yaml:"url"`
 		TokenFile string `yaml:"token_file"`
@@ -120,6 +121,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"record-dir", cfgString(cfg.RecordDir)},
 		{"output-dir", cfgString(cfg.OutputDir)},
 		{"workdir", cfgString(cfg.Executor.Workdir)},
+		{"tool-user", cfgString(cfg.Executor.ToolUser)},
 		{"toolwrap", cfgString(cfg.Toolwrap)},
 		{"executor-listen", cfgString(cfg.Executor.Listen)},
 		{"executor-url", cfgString(cfg.Executor.URL)},

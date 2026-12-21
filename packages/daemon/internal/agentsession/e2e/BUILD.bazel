@@ -8,6 +8,9 @@ STEP_TESTS = ["TestStepOverhead"]
 # keep
 MEMORY_TESTS = ["TestDriverMemory"]
 
+# keep
+TOOLUSER_TESTS = ["TestToolUserCannotReadRunCredentials"]
+
 go_test(
     name = "e2e_test",
     srcs = [
@@ -18,11 +21,12 @@ go_test(
         "recovery_test.go",
         "rig_test.go",
         "smoke_test.go",
+        "tooluser_test.go",
         "turn_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(STEP_TESTS + MEMORY_TESTS),
+        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = glob(["testdata/**"]) + [
@@ -52,6 +56,22 @@ go_test(
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# Switching Unix users needs sudo -n, which the Linux sandbox refuses.
+# keep
+go_test_part(
+    name = "e2e_tooluser_test",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(TOOLUSER_TESTS),
+    ],
+    deadline = 900,
+    tags = [
+        "no-sandbox",
+        "x86_64",
     ],
 )
 

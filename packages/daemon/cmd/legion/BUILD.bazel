@@ -88,6 +88,7 @@ go_library(
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

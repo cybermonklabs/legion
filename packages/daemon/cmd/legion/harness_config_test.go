@@ -10,10 +10,10 @@ import (
 
 func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
 	t.Parallel()
-	cfgFile := writeFile(t, "dirs.yaml", "harness:\n  record_dir: /configured-records\n  output_dir: /configured-output\n")
+	cfgFile := writeFile(t, "dirs.yaml", "harness:\n  record_dir: /configured-records\n  output_dir: /configured-output\n  executor:\n    tool_user: configured-user\n")
 	old := writeFile(t, "old-dirs.yaml", "harness:\n  executor:\n    dir: /old-records\n")
 	for _, cmd := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessExecutorCommand} {
-		for _, flags := range [][]string{nil, {"--record-dir", "/flag-records", "--output-dir", "/flag-output"}} {
+		for _, flags := range [][]string{nil, {"--record-dir", "/flag-records", "--output-dir", "/flag-output", "--tool-user", "flag-user"}} {
 			c := cmd(io.Discard, io.Discard)
 			args := append([]string{"--config", cfgFile}, flags...)
 			if err := c.ParseFlags(args); err != nil {
@@ -22,11 +22,11 @@ func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
 			if err := c.PreRunE(c, nil); err != nil {
 				t.Fatal(err)
 			}
-			wantRecord, wantOutput := "/configured-records", "/configured-output"
+			wantRecord, wantOutput, wantUser := "/configured-records", "/configured-output", "configured-user"
 			if len(flags) != 0 {
-				wantRecord, wantOutput = "/flag-records", "/flag-output"
+				wantRecord, wantOutput, wantUser = "/flag-records", "/flag-output", "flag-user"
 			}
-			for flag, want := range map[string]string{"record-dir": wantRecord, "output-dir": wantOutput} {
+			for flag, want := range map[string]string{"record-dir": wantRecord, "output-dir": wantOutput, "tool-user": wantUser} {
 				if got, err := c.Flags().GetString(flag); err != nil || got != want {
 					t.Errorf("%s --%s = %q, %v; want %q", c.Name(), flag, got, err, want)
 				}

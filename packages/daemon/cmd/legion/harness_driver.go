@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -141,6 +144,7 @@ type executorFlags struct {
 	recordDir string
 	outputDir string
 	workdir   string
+	toolUser  string
 	toolwrap  string
 }
 
@@ -151,10 +155,15 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.outputDir, "output-dir", "", "the executor's exclusive tool-output directory, on disk because output may exceed memory; "+cachePath+"/output when empty, whatever --record-dir names")
 	cmd.Flags().StringVar(&f.workdir, "workdir", "", "the directory each tool process starts in; the current directory when empty")
 	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
+	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files; the process's own user when empty")
 }
 
 // open starts an executor that writes to log as id.
 func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) (*executor.Executor, error) {
+	identity, err := f.toolIdentity()
+	if err != nil {
+		return nil, err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -166,9 +175,75 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 	}
 	return executor.New(executor.Config{
 		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Workdir: f.workdir, Toolwrap: f.toolwrap,
+		User:    identity,
 		Resolve: registry.Resolver(self), Log: log, Start: procgroup.NoReaper,
 		Logf: func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 	})
+}
+
+func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
+	if f.toolUser == "" {
+		return nil, nil
+	}
+	const setting = "--tool-user (harness.executor.tool_user)"
+	fail := func(err error) (*toolwrap.Identity, error) {
+		return nil, fmt.Errorf("%s %q: %w", setting, f.toolUser, err)
+	}
+	account, err := user.Lookup(f.toolUser)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requireToolUserCapabilities(); err != nil {
+		return fail(err)
+	}
+	uid, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil {
+		return fail(fmt.Errorf("read UID: %w", err))
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil {
+		return fail(fmt.Errorf("read GID: %w", err))
+	}
+	groupIDs, err := account.GroupIds()
+	if err != nil {
+		return fail(err)
+	}
+	groups := make([]uint32, 0, len(groupIDs))
+	for _, group := range groupIDs {
+		id, err := strconv.ParseUint(group, 10, 32)
+		if err != nil {
+			return fail(fmt.Errorf("read supplementary GID: %w", err))
+		}
+		groups = append(groups, uint32(id))
+	}
+	return &toolwrap.Identity{UID: uint32(uid), GID: uint32(gid), Groups: groups}, nil
+}
+
+func requireToolUserCapabilities() error {
+	// Linux capability numbers, as encoded in CapEff. Check root too: a container can drop either.
+	const setGID, setUID = 1 << 6, 1 << 7
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return fmt.Errorf("cannot check CAP_SETUID and CAP_SETGID: %w", err)
+	}
+	for line := range strings.Lines(string(status)) {
+		mask, ok := strings.CutPrefix(line, "CapEff:")
+		if !ok {
+			continue
+		}
+		effective, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 64)
+		if err != nil {
+			return fmt.Errorf("cannot read CAP_SETUID and CAP_SETGID: %w", err)
+		}
+		if effective&setUID == 0 {
+			return errors.New("switching tool users requires CAP_SETUID")
+		}
+		if effective&setGID == 0 {
+			return errors.New("switching tool groups requires CAP_SETGID")
+		}
+		return nil
+	}
+	return errors.New("cannot check CAP_SETUID and CAP_SETGID: /proc/self/status has no CapEff")
 }
 
 func harnessCache(kind string) (string, error) {

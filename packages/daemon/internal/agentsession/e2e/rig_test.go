@@ -140,6 +140,7 @@ type rig struct {
 	recordDir         string
 	outputDir         string
 	workDir           string
+	toolUser          string
 	gatewayAddr       string
 	executorAddr      string
 	executorTokenFile string
@@ -280,6 +281,9 @@ func (r *rig) args(role string) []string {
 	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
 	// The executor starts each tool under the legion-toolwrap the test names, wherever it lies.
 	tools := []string{"--record-dir", r.recordDir, "--output-dir", r.outputDir, "--workdir", r.workDir, "--toolwrap", binary(r.t, "legion-toolwrap")}
+	if r.toolUser != "" {
+		tools = append(tools, "--tool-user", r.toolUser)
+	}
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
