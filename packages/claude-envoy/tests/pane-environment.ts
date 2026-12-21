@@ -11,10 +11,13 @@ import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 // plain token would still send the pane's real one, and a file pointer that does not resolve fails
 // the client outright.
 //
-// Then the broker settings a pod carries: DISPATCH_TOKEN_BROKER and the variables cipher-client
-// reads, less the home directories every process keeps. Left set, a client a test points at its
-// own Dispatch trades at the pod's real broker under the test's session, and the fixture's bearer
-// is never sent.
+// Then the broker settings a pod carries or a session can: DISPATCH_TOKEN_BROKER with its read
+// trade (DISPATCH_TOKEN_BROKER_READ, DISPATCH_TOKEN_BROKER_AS_OF), the dispatch command's broker
+// token files (DISPATCH_BROKER_TOKEN_FILE, DISPATCH_BROKER_DPOP_KEY_FILE), which dispatchSettings
+// checks before every other credential, and the variables cipher-client reads, less the home
+// directories every process keeps. Left set, a client a test points at its own Dispatch trades at
+// the pod's real broker under the test's session, or turns Dispatch off beside the token files,
+// and the fixture's bearer is never sent.
 const paneVariables = [
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
@@ -25,13 +28,19 @@ const paneVariables = [
   "ENVOY_CONFIG_FILE",
   "XDG_CONFIG_HOME",
   "DISPATCH_TOKEN_BROKER",
+  "DISPATCH_TOKEN_BROKER_READ",
+  "DISPATCH_TOKEN_BROKER_AS_OF",
+  "DISPATCH_BROKER_TOKEN_FILE",
+  "DISPATCH_BROKER_DPOP_KEY_FILE",
   ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),
 ] as const
 
 // Starts each test in the calling file with those variables unset, and ENVOY_CONFIG_FILE naming a
 // file that holds no section, so nothing comes from the caller's own envoy.json; restores the
 // process's own values after it, so a test that sets one of them needs no save and restore of its
-// own. A test that spawns a subprocess with a literal env needs none of this.
+// own. A test that spawns a subprocess with a literal env needs none of this. A row waits for the
+// Dispatch work it starts before it ends: work that runs after the row's end runs under the
+// process's own settings again.
 //
 // Set and delete the variables themselves; never replace `process.env` with a copy to restore it.
 // That swaps the runtime's environment object for a plain one, so later writes reach neither the
