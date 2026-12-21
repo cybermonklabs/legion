@@ -270,8 +270,9 @@ func goalCheckLandings(r *goalRecord, out *result) {
 	}
 }
 
-// goalCheckEvidence holds land's evidence run to the main record at its merge: each failed target
-// at an input key the record does not hold fails, naming who as the merge that added it.
+// goalCheckEvidence holds land's evidence run to the main record at its merge. A target whose
+// build failure shows no failure of its own action is unread. A failed target at an input key
+// the record does not hold fails, naming who as the merge that added it.
 func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result) {
 	record, err := selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
 	if err != nil {
@@ -293,6 +294,10 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result
 			continue
 		}
 		for _, target := range file.Targets {
+			if why := target.UnknownBuildFailure(); why != "" {
+				out.unread("landed commit %s evidence target %s failed to build %s", land.Commit, target.Label, why)
+				continue
+			}
 			if len(target.FailedInputKeys) == 0 {
 				out.unread("landed commit %s evidence target %s has no failed input key", land.Commit, target.Label)
 				continue
