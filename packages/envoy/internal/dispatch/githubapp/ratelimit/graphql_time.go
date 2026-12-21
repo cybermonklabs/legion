@@ -48,17 +48,18 @@ func (s *Store) TakeGraphQLTime(ctx context.Context, scope string, now time.Time
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('github_graphql_time:' || $1, 0))`, scope); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `delete from github_graphql_time where scope = $1
-			and ((waiting_until is null and sent_at <= $2) or waiting_until <= $3)`, scope, now.Add(-GraphQLWindow), now); err != nil {
-			return err
-		}
 		var first int64
-		if err := tx.QueryRow(ctx, `select coalesce((select id from github_graphql_time
-			where scope = $1 and waiting_until is not null order by id limit 1), 0)`, scope).Scan(&first); err != nil {
+		var expires time.Time
+		read := tx.QueryRow(ctx, `with pruned as (
+			delete from github_graphql_time where scope = $1
+				and ((waiting_until is null and sent_at <= $2) or waiting_until <= $3)
+		) select id, waiting_until from github_graphql_time
+			where scope = $1 and waiting_until > $3 order by id limit 1`, scope, now.Add(-GraphQLWindow), now)
+		if err := read.Scan(&first, &expires); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if first != 0 && first != ticket {
-			wait = graphQLWaitLeast
+			wait = min(graphQLWaitLeast, expires.Sub(now))
 		} else {
 			var err error
 			wait, err = graphQLBudgetWait(ctx, tx, scope, now)
@@ -105,14 +106,18 @@ func graphQLBudgetWait(ctx context.Context, tx pgx.Tx, scope string, now time.Ti
 	var window []sent
 	var spent time.Duration
 	var oldestInFlight time.Time
+	var inFlightCount int
 	var at time.Time
 	var took time.Duration
 	var inFlight bool
 	if _, err := pgx.ForEachRow(rows, []any{&at, &took, &inFlight}, func() error {
 		window = append(window, sent{at, took})
 		spent += took
-		if inFlight && oldestInFlight.IsZero() {
-			oldestInFlight = at
+		if inFlight {
+			inFlightCount++
+			if oldestInFlight.IsZero() {
+				oldestInFlight = at
+			}
 		}
 		return nil
 	}); err != nil {
@@ -121,6 +126,9 @@ func graphQLBudgetWait(ctx context.Context, tx pgx.Tx, scope string, now time.Ti
 	if spent+GraphQLQueryMost <= GraphQLBudget {
 		return 0, nil
 	}
+	// When one query's settlement can free room, check sooner. The next reader has the turn,
+	// so sleeping to the full in-flight bound here can leave available room idle.
+	oneSettlementCanFreeRoom := inFlightCount == 1 && spent < GraphQLBudget
 	var wait time.Duration
 	for _, q := range window {
 		spent -= q.took
@@ -130,7 +138,11 @@ func graphQLBudgetWait(ctx context.Context, tx pgx.Tx, scope string, now time.Ti
 		}
 	}
 	if !oldestInFlight.IsZero() {
-		wait = min(wait, max(oldestInFlight.Add(GraphQLQueryMost).Sub(now), graphQLWaitLeast))
+		retry := max(oldestInFlight.Add(GraphQLQueryMost).Sub(now), graphQLWaitLeast)
+		if oneSettlementCanFreeRoom {
+			retry = graphQLWaitLeast
+		}
+		wait = min(wait, retry)
 	}
 	return wait, nil
 }

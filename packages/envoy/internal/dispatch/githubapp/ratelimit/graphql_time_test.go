@@ -276,11 +276,12 @@ func TestAWaitingGraphQLReaderCanLeaveWithoutTakingRoom(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			younger, wait, err := store.TakeGraphQLTime(ctx, scope, now.Add(2*time.Second), 0)
+			// Stagger the retries so they do not naturally fall exactly on the older wait's expiry.
+			next := now.Add(2300 * time.Millisecond)
+			younger, wait, err := store.TakeGraphQLTime(ctx, scope, next, 0)
 			if err != nil || younger == 0 || wait <= 0 {
 				t.Fatalf("take behind older waiter: id=%d wait=%s err=%v", younger, wait, err)
 			}
-			next := now.Add(2 * time.Second)
 			if cancel {
 				if err := store.CancelGraphQLWait(ctx, older); err != nil {
 					t.Fatal(err)
@@ -294,7 +295,9 @@ func TestAWaitingGraphQLReaderCanLeaveWithoutTakingRoom(t *testing.T) {
 					}
 					wait = retry
 				}
-				next = olderRetry.Add(time.Second)
+				if next.After(olderRetry.Add(time.Second)) {
+					t.Fatalf("the younger reader was told to retry %s after the missed retry; want at most 1s", next.Sub(olderRetry))
+				}
 			}
 			if id, wait, err := store.TakeGraphQLTime(ctx, scope, next, younger); err != nil || id != younger || wait != 0 {
 				t.Fatalf("take after the older waiter %s: id=%d wait=%s err=%v", name, id, wait, err)
