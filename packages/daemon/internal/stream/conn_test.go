@@ -696,7 +696,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
 			p.send(answer)
 			p.send(answer)
 			p.conn.Close()
-			want := []Event{Closed{Claim: testClaim}}
+			want := []Event{Closed{Claim: testClaim, Generation: testGeneration}}
 			if !test.success {
 				want = append([]Event{LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy",
 					Outcome: runtime.OutcomeUnrecognised, Unanswered: true, ConnSequence: conn.Sequence(), Request: frame.ID}}, want...)
