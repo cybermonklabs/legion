@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -143,6 +145,99 @@ observeWaiters:
 	if err := testwait.Receive(t, "the holder ending", holder); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestReadForThirdInstallationDoesNotWaitForOtherInstallations(t *testing.T) {
+	for _, lane := range []GraphQLLane{GraphQLTargeted, GraphQLBulk} {
+		t.Run(fmt.Sprintf("bulk=%t", bool(lane)), func(t *testing.T) {
+			fake := &limitGitHub{installationID: 7}
+			hold := make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			held := make(chan struct{}, 2)
+			fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/graphql" {
+					fake.serve(w, r)
+					return
+				}
+				var request struct{ Query string }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				if strings.HasPrefix(request.Query, "query Hold") {
+					held <- struct{}{}
+					select {
+					case <-hold:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"dispatch"}}}`)
+			}})
+			_, a, b := twoProcesses(t, fake)
+			t.Cleanup(release)
+			ctx := testwait.Context(t)
+			done := make(chan error, 2)
+			for _, id := range []int64{7, 8} {
+				token, err := a.Token(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					_, _, _, _, err := a.GraphQLTimed(ctx, token, "query Hold { viewer { login } }", nil, lane)
+					done <- err
+				}()
+				testwait.Receive(t, "a held query of its own installation reaching GitHub", held)
+			}
+			for _, row := range []struct {
+				process string
+				client  *Client
+			}{{"a second process", b}, {"the process holding both other installations' queries", a}} {
+				token, err := row.client.Token(ctx, 9)
+				if err != nil {
+					t.Fatal(err)
+				}
+				short, cancel := context.WithTimeout(ctx, 3*time.Second)
+				_, status, _, times, err := row.client.GraphQLTimed(short, token, "query Other { viewer { login } }", nil, lane)
+				cancel()
+				if err != nil || status != http.StatusOK || !times.Sent {
+					t.Errorf("installation 9 on %s: GitHub status %d, sent %t, slot wait %s, err %v", row.process, status, times.Sent, times.Wait, err)
+				} else {
+					t.Logf("installation 9 reached GitHub from %s after slot wait %s", row.process, times.Wait)
+				}
+			}
+			release()
+			for range 2 {
+				if err := testwait.Receive(t, "a held query ending", done); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+}
+
+func TestGraphQLSlotFailureIsReportedWithoutCountingASend(t *testing.T) {
+	fake := startLimitGitHub(t)
+	client := fake.newClient(t, WithLimits(&failedGraphQLSlot{}))
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Count the GraphQL attempt, not the token mint.
+	ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+	_, _, _, times, err := client.GraphQLTimed(ctx, token, "query { viewer { login } }", nil, GraphQLBulk)
+	if !errors.Is(err, context.DeadlineExceeded) || times.Sent || fake.count("POST /graphql") != 0 {
+		t.Fatalf("want a slot deadline without an HTTP request; sent %t, error %v", times.Sent, err)
+	}
+	if sent, failed, cause := attempt.Outcome(); sent || !failed || !strings.Contains(cause, "wait for installation 7's GraphQL slot") {
+		t.Fatalf("attempt sent=%t failed=%t cause=%q; want the local slot error and no send", sent, failed, cause)
+	}
+}
+
+type failedGraphQLSlot struct{ holdingLimits }
+
+func (failedGraphQLSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {
+	return nil, context.DeadlineExceeded
 }
 
 func TestAQueuedGraphQLReadSeesTheSecondaryLimitThatTheSlotHolderRecorded(t *testing.T) {
