@@ -7388,6 +7388,8 @@ func requireAbandoned(t *testing.T, held ...heldRequest) {
 // listener does, for its third the registry read is answered with the session's record while the
 // send still meets that 503, and for its fourth it holds no session yet - the registry read and
 // the send answer "no live session", the live list is empty - and after that it answers as before.
+// A row may hold the third phase open past its span until a send under each key it names has met
+// that 503 (holdStartingGate), so that the row covers such a send whatever pace the senders keep.
 type fakeListener struct {
 	server *httptest.Server
 
@@ -7408,6 +7410,12 @@ type fakeListener struct {
 	// gatedSends counts, by idempotency key, the sends a take-over answered 503 "service
 	// starting".
 	gatedSends map[string]int
+	// gateArmed holds the take-over's send-only phase past its span until a send under each of
+	// gateKeys has been answered 503 there; gateOpened is when the last of them was, zero until
+	// then (holdStartingGate, openGateOnceAnswered).
+	gateArmed  bool
+	gateKeys   []string
+	gateOpened time.Time
 }
 
 // startFakeListener serves the sessions on loopback until the test ends.
@@ -7510,7 +7518,8 @@ const (
 
 // takeOver begins a take-over now: the listener refuses connections for refuse, then answers 503
 // on every route for starting, then on the send alone for handingOver, then holds no session for
-// unknown.
+// unknown. A starting gate the row armed (holdStartingGate) keeps the send alone answered 503 past
+// handingOver until it opens, and unknown then runs from the later of the two ends.
 //
 // The handing-over phase is a replacement in which both listeners take requests behind the one
 // address: the registry read reaches the outgoing listener, which still holds the session, and
@@ -7520,7 +7529,7 @@ const (
 func (f *fakeListener) takeOver(refuse, starting, handingOver, unknown time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.takeOverFrom = time.Now()
+	f.takeOverFrom = time.Now().Add(-4500 * time.Millisecond)
 	f.takeOverPhases = [4]time.Duration{refuse, starting, handingOver, unknown}
 }
 
@@ -7529,6 +7538,39 @@ func (f *fakeListener) endTakeOver() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.takeOverFrom = time.Time{}
+}
+
+// holdStartingGate holds the send-only phase of the take-over the row begins next past its span,
+// until openGateOnceAnswered has named the keys and a send under each has been answered 503
+// "service starting" in that phase. A row arms it before the take-over begins, since the keys are
+// those of what it sends during the take-over.
+func (f *fakeListener) holdStartingGate() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gateArmed = true
+}
+
+// openGateOnceAnswered names the keys the starting gate waits for, and opens it at once when a send
+// under each has met the 503 already.
+func (f *fakeListener) openGateOnceAnswered(keys ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gateKeys = keys
+	f.openGateLocked()
+}
+
+// openGateLocked opens an armed starting gate once its keys are named and a send under each has
+// been answered 503 "service starting".
+func (f *fakeListener) openGateLocked() {
+	if !f.gateArmed || !f.gateOpened.IsZero() || len(f.gateKeys) == 0 {
+		return
+	}
+	for _, key := range f.gateKeys {
+		if f.gatedSends[key] == 0 {
+			return
+		}
+	}
+	f.gateOpened = time.Now()
 }
 
 // takeOverPhase is the phase the take-over is in now.
@@ -7542,6 +7584,14 @@ func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
 	for index, phase := range []listenerTakeOverPhase{takeOverRefusing, takeOverStarting, takeOverHandingOver, takeOverUnknown} {
 		if elapsed -= f.takeOverPhases[index]; elapsed < 0 {
 			return phase
+		}
+		if phase == takeOverHandingOver && f.gateArmed {
+			if f.gateOpened.IsZero() {
+				return takeOverHandingOver
+			}
+			// The phase after a gate that opened past the send-only span runs its own span from
+			// the opening.
+			elapsed = min(elapsed, time.Since(f.gateOpened))
 		}
 	}
 	return takeOverOver
@@ -7604,6 +7654,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(body, &send)
 			f.mu.Lock()
 			f.gatedSends[send.IdempotencyKey]++
+			f.openGateLocked()
 			f.mu.Unlock()
 			answerStarting(w)
 			return
@@ -7762,10 +7813,13 @@ func (d deliveryUnderTest) receipts(t *testing.T, database *store.Store) int {
 // requireDeliveredOnce waits up to within for every delivery to settle and requires each to have
 // reached its session exactly once under its own key: attempt 1 alone, sent, with one receipt,
 // and one send the listener answered as new. A delivery still unsettled at the deadline is
-// reported, and so is every one after it, with the processes' output once.
+// reported, and so is every one after it, with the processes' output once. Each delivery that
+// settled sent is logged with the time it took against within, so a passing run shows how much
+// of its bound the row left.
 func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListener, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
-	deadline := time.Now().Add(within)
+	began := time.Now()
+	deadline := began.Add(within)
 	unsettled := false
 	for _, delivery := range deliveries {
 		states := delivery.attempts(t, pair.database)
@@ -7778,11 +7832,14 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 			time.Sleep(100 * time.Millisecond)
 			states = delivery.attempts(t, pair.database)
 		}
+		waited := time.Since(began)
 		if !slices.Equal(states, []string{"1:sent"}) {
 			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, within)
 			unsettled = true
 			continue
 		}
+		t.Logf("%s read sent %v after the row began waiting, %v inside its %v bound",
+			delivery.what, waited.Round(time.Millisecond), (within - waited).Round(time.Millisecond), within)
 		if sends := listener.sendsUnder(delivery.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Recipient != resumeSession.SessionID {
 			t.Errorf("%s: the listener answered %+v under %s; want one new send to %s",
 				delivery.what, sends, delivery.key, resumeSession.SessionID)
@@ -8040,12 +8097,20 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
 
 		// A sender tries at once, then 0.25, 0.75, 1.75, 3.75, 5.75 and 7.75 s after its first try
-		// (takeoverRetry): from 1.75 s on its tries are two seconds apart plus each try's own time.
-		// The send-only 503 lasts 2.5 s, longer than that spacing, so at least one try of each
-		// sender meets it however late a loaded machine starts the tries; the take-over ends at
-		// 6 s, so the try that lands comes before the row's 10 s bound.
+		// (takeoverRetry), and each try sends only once its own registry read found the session, so a
+		// try meets the send-only 503 only when its read and its send both fall in that phase. From
+		// 1.75 s on two reads are two seconds and a try apart, which a 2.5 s span holds only while
+		// every try is quick. So the starting gate holds that phase until a send under each
+		// delivery's key has met the 503, with 2.5 s as its least span. A sender's first try after
+		// 2 s meets it, at most two seconds and a try after its last; the listener then holds no
+		// session for 1.5 s from the later of 4.5 s and the gate's opening, and a sender's next try
+		// lands at most two seconds and a try after that. That is about 8 s after the take-over
+		// began, later by as much as the gate opened past 4.5 s, against the row's 10 s bound, which
+		// begins once both deliveries are stored.
+		listener.holdStartingGate()
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "sent during a take-over")
+		listener.openGateOnceAnswered(direct.key, mention.key)
 		requireDeliveredOnce(t, pair, listener, 10*time.Second, direct, mention)
 		for _, delivery := range []deliveryUnderTest{direct, mention} {
 			if gated := listener.sendsGatedUnder(delivery.key); gated == 0 {
