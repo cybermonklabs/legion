@@ -211,9 +211,12 @@ func (h *mergeBotRuntime) writerApp() (int64, string) {
 	return 1, "runtime"
 }
 
-// runtimeSource is the checkout's root, which the staging proof builds its server and worker from
-// with the host go, stamps with the checkout's commit, and runs the dispatch command of: under
-// Bazel, the checkout the runfiles link to (testcheckout).
+// runtimeSource is the checkout's root, under Bazel the checkout the runfiles link to
+// (testcheckout): the staging proof reads its files and runs its dispatch command. Under go test
+// the proof also builds its server, worker and checker from it with the host go and stamps the
+// server with the checkout's commit. Under Bazel they are the declared builds
+// (DISPATCH_MERGE_BOT_RUNTIME_*), and only a planted control builds its server and worker from the
+// checkout.
 func runtimeSource(t *testing.T) string {
 	t.Helper()
 	dir, err := testcheckout.Find()

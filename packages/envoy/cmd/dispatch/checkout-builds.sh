@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # The action of dispatch_checkout_builds (checkout_builds.bzl): builds the main package of this
-# tree's <package> twice into <output>. Both variants include:
+# tree's <package> three times, for dispatch_checkout_builds_test and
+# dispatch_merge_bot_runtime_test, into <output>:
 #   envoy-dispatch-observations  stamped as the image build stamps a server,
 #                                -ldflags "-X main.buildCommit=<COMMIT>"
-#                                (legion_observations_process_test.go)
+#                                (legion_observations_process_test.go, and the merge bot runtime
+#                                proof's server)
 #   COMMIT                       the commit the declared files make as a git repository of one
 #                                commit with the fixed author, committer, date and message of the
 #                                source_tree_git tool's tree (bazel/tools/with-tools.sh), so it is a
 #                                function of the files the builds read alone
-#
-# The checkout variant also includes:
 #   envoy-dispatch-newer         unstamped, with a Go overlay that stands for <schema> a copy of it
 #                                raised one schema version and declaring the typed block newer from
 #                                that version, as the release introducing it would ship it
@@ -18,11 +18,14 @@
 #                                a go test run's overlay, which the test holds it to: jq -S -c -j
 #                                writes them only while <schema> holds no <, >, &, U+2028 or U+2029
 #                                (Go escapes those characters, jq does not) and only integer numbers
-# For the runtime variant, the second binary is envoy-dispatch-runtime-inactive: the same server
-# with the step-completion log the inactive merge-bot proof uses (overlayFlags).
+#   envoy-dispatch-runtime-inactive
+#                                stamped as envoy-dispatch-observations is, with a Go overlay of
+#                                the merge bot's bot.go that logs each step the bot completes: the
+#                                server of the merge bot runtime proof's inactive cases
+#                                (overlayFlags, merge_bot_runtime_harness_test.go)
 #
 # Usage (the rule writes it):
-#   checkout-builds.sh <go> <proxy> <jq> <files> <package> <schema> <output> <checkout|runtime>
+#   checkout-builds.sh <go> <proxy> <jq> <files> <package> <schema> <output>
 # <go> is the rules_go SDK's go; <proxy> the declared module tree (@go_module_proxy); <jq> the
 # pinned jq; <files> a file listing every declared input, one path from the execution root a line,
 # each copied under that path; <package> the directory of the main package from the root; <schema>
@@ -30,7 +33,7 @@
 #
 # Go runs with a HOME, a build cache and a module cache of the action's own, and reads every module
 # from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum pins each): no step reaches the
-# network. Both builds take -trimpath, since the copy is in a fresh mktemp directory, and
+# network. Each build takes -trimpath, since the copy is in a fresh mktemp directory, and
 # -buildvcs=false, as cmdtest's builds do: the copy is a git repository, whose state go build would
 # otherwise record in the binary.
 set -euo pipefail
@@ -44,7 +47,6 @@ files=$4
 package=$5
 schema=$6
 output=$PWD/$7
-variant=$8
 
 work=$(mktemp -d "$PWD/checkout-builds.XXXXXX")
 # Go's module cache is read-only unless -modcacherw; rm needs the write bit throughout.
@@ -94,20 +96,6 @@ build() {
 build -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
 printf '%s\n' "$commit" >"$output/COMMIT"
 
-if [[ "$variant" == runtime ]]; then
-  source=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
-  "$jq" -R -s -j 'split("b.Step(ctx)") |
-    if length != 2 then error("expected one merge bot step") else
-      .[0] + "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")" + .[1]
-    end' "$source" >"$work/inactive.go"
-  "$jq" -n --arg source "$source" --arg replacement "$work/inactive.go" \
-    '{Replace: {($source): $replacement}}' >"$work/overlay.json"
-  build -overlay "$work/overlay.json" -ldflags "-X main.buildCommit=$commit" \
-    -o "$output/envoy-dispatch-runtime-inactive" .
-  exit
-fi
-[[ "$variant" == checkout ]] || { echo "unknown checkout build variant: $variant" >&2; exit 2; }
-
 # The overlay's manifest is encoded as raisedManifest's json.Marshal of a map encodes it: keys
 # sorted (-S), compact (-c), no final newline (-j). The key order of a type's attributes is the
 # order the server writes them in a typed block, so a manifest in the file's own order would be
@@ -116,3 +104,15 @@ fi
   attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$output/newer-blocks.json"
 printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$output/newer-blocks.json" >"$work/overlay.json"
 build -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
+
+# The inactive cases' server: bot.go with the log line overlayFlags adds for a go test run after
+# its one b.Step(ctx). The builds share this action's GOCACHE, so this one reuses each package the
+# change to bot.go does not reach.
+bot=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
+"$jq" -R -s -j 'split("b.Step(ctx)") |
+  if length != 2 then error("expected one merge bot step") else
+    .[0] + "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")" + .[1]
+  end' "$bot" >"$work/inactive-bot.go"
+printf '{"Replace":{"%s":"%s"}}\n' "$bot" "$work/inactive-bot.go" >"$work/inactive.json"
+build -overlay "$work/inactive.json" -ldflags "-X main.buildCommit=$commit" \
+  -o "$output/envoy-dispatch-runtime-inactive" .

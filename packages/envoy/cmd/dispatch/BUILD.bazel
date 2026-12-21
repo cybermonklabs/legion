@@ -332,12 +332,14 @@ go_srcs(
     deps = [":dispatch"],
 )
 
-# The two builds CHECKOUT_BUILDS takes, made by an action Bazel caches from :dispatch_go_srcs and
-# the workspace's module files, with the declared module tree and no network (checkout_builds.bzl,
-# checkout-builds.sh): envoy-dispatch-newer, with an overlay of schema raised a version and
-# declaring the typed block newer (newer-blocks.json, the bytes the test holds to a go test run's);
-# envoy-dispatch-observations, stamped with COMMIT, the commit of those files made a git repository
-# of one commit as the source_tree_git tool makes its tree.
+# The three builds CHECKOUT_BUILDS and MERGE_BOT_RUNTIME take, made by one action Bazel caches from
+# :dispatch_go_srcs and the workspace's module files, with the declared module tree and no network
+# (checkout_builds.bzl, checkout-builds.sh): envoy-dispatch-newer, with an overlay of schema raised
+# a version and declaring the typed block newer (newer-blocks.json, the bytes the test holds to a go
+# test run's); envoy-dispatch-observations, stamped with COMMIT, the commit of those files made a
+# git repository of one commit as the source_tree_git tool makes its tree; and
+# envoy-dispatch-runtime-inactive, that stamped build with an overlay of the merge bot's bot.go
+# that logs each step it completes. The three share the action's Go build cache.
 # keep
 dispatch_checkout_builds(
     name = "checkout_builds",
@@ -346,20 +348,6 @@ dispatch_checkout_builds(
         ":dispatch_go_srcs",
         "//:go_work",
     ],
-    schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-)
-
-# The merge-bot proof takes the stamped server and the same server with its step-completion log.
-# Both are built from the declared server sources, once per input set (checkout-builds.sh).
-# keep
-dispatch_checkout_builds(
-    name = "merge_bot_runtime_builds",
-    testonly = True,
-    srcs = [
-        ":dispatch_go_srcs",
-        "//:go_work",
-    ],
-    runtime_instrumentation = True,
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
@@ -677,9 +665,11 @@ go_test_part(
     tags = [],
 )
 
-# MERGE_BOT_RUNTIME takes its server variants and the worker and checker from Bazel. A planted
-# control still builds the changed command with an overlay. The CLI runs from the declared Bun
-# install, and the checkout and source files remain available for those controls.
+# MERGE_BOT_RUNTIME takes its servers, envoy-dispatch-observations and
+# envoy-dispatch-runtime-inactive, from :checkout_builds, and the worker and checker from their
+# go_binary rules. A planted control still builds the changed command with an overlay. The CLI runs
+# from the declared Bun install, and the checkout and source files remain available for those
+# controls.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -689,19 +679,19 @@ go_test_part(
         anchored(MERGE_BOT_RUNTIME),
     ],
     data = [
+        ":checkout_builds",
         ":commands_go_srcs",
-        ":merge_bot_runtime_builds",
         "//:.github/workflows/ci.yaml",
         "//packages/cipher-client:tree",
         "//packages/contracts:srcs",
         "//packages/envoy-client:tree",
-        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-bot-check",
+        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
         "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
     env = {
-        "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :merge_bot_runtime_builds)",
+        "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
         "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
         "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
     },
