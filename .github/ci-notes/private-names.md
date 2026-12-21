@@ -16,7 +16,7 @@ On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the pull 
 ci.yaml's private-names job, the graph-selected Bazel tests that run the check (over the tree, the built site, and the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles), docs-site.yaml's build job, both pr-title jobs and ci-proof-reader.yaml's read job (through `ci-test-results proof`, over a window reading's printed lines before it publishes them) run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes):
 the rules the script spells, on every event, with no list.
 The verdict says that the list was not checked and names the jobs that read it: this workflow checks a same-repository pull request's head and text, and `docs-pages.yaml` checks the built site. The release workflows' names jobs check their packages' rendered changelog entries. `pi_legion_names` also checks the whole Pi Legion tarball, and `claude_envoy_names` checks the Claude Code plugin's `dist/` and `legion/`, apart from bundled community skills, and the whole Codex tarball.
-To check the list by hand, run `agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]`.
+To check the list by hand, run `agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]`: a public-only pass is no pass of the list.
 
 This workflow is where the list meets a pull request.
 GitHub takes its file, and every file it runs, from main: the trigger is `pull_request_target`.

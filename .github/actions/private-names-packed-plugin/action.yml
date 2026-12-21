@@ -30,8 +30,8 @@ description: >-
   (.github/scripts/check-release-credentials.sh reads these steps).
   release.yaml's claude_envoy_names calls it with artifact and the list from the release
   Environment. It checks the Claude tarball, then the Codex tarball with package codex-envoy.
-  pi_legion_names calls it with package pi-legion. Each caller controls its own permissions
-  and checkout.
+  pi_legion_names calls it the same way with package pi-legion. No caller passes directory.
+  Each caller keeps its own needs, conditions, permissions and checkout.
 
 inputs:
   package:
@@ -111,9 +111,8 @@ runs:
         fi
         mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
-    # Claude and Codex keep the path of the vendored client's exception; Pi Legion keeps its own
-    # path for audited upstream matches. A path argument scans the extracted files, including
-    # dot directories, without reading a Git repository.
+    # The script's path behind $GITHUB_WORKSPACE is the form check-release-credentials.sh
+    # recognizes as running no dependency code.
     - name: Check the packed files name nothing private
       shell: bash
       working-directory: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree

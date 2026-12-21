@@ -3,8 +3,8 @@ name: Release Packages
 # Each package is built by a build job of its own and published by the one publish job. A build
 # job runs the dependencies' code and every module it links, so it holds no write scope and no
 # secret, hands what it made over as an artifact, and ends in a tripwire (`release-push.sh
-# no-credential`). Each build's names job checks what that build hands publish for private names
-# with the deployment's term list, which no build job holds; the jobs that read a secret name the
+# no-credential`). Where a package has a names job, it checks what its build hands publish for
+# private names with the deployment's term list, which no build job holds; the jobs that read a secret name the
 # release Environment, which admits main alone. publish holds the credentials and runs no
 # dependency code: only release-push.sh, git, gh, jq, sha256sum, npm and the pinned actions its
 # steps use, with no cache restored, and the deploy key reaches only the steps that push a tag.

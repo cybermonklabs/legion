@@ -22,8 +22,9 @@ from it anyway. For packages with a names job, that job checks the artifacts bet
 publish for private names: rendered changelog entries and, for the scanned plugins, the tarballs.
 The Pi Legion tarball includes public upstream text that the committed rules mistake for a private
 name. `check-private-names.sh` allows the audited matches in six files of the bundled
-compound-engineering package only while their bytes match. That exception does not apply to the
-deployment's term list.
+compound-engineering package only while their bytes match. An update that changes one of the six
+files fails `pi_legion_names` until a person approves a new inventory in the script. That
+exception does not apply to the deployment's term list.
 A names job runs no dependency code. Publishing Pi Envoy requires a successful build without
 a skip result; publishing the other packages also requires their names jobs to pass.
 The publish job holds the credentials and runs no dependency code: only
@@ -32,9 +33,9 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release has five stages: builds; names jobs where present; publish alongside the worker
-image build; the worker image attestation; and the worker image release. Each stage holds what
-the one before it may not: publish cannot run in a
+So a release waits for a runner five times: for the four build jobs together; for three names
+jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
+worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
 attestations: write, cannot run in the job that ran the Dockerfile.
@@ -386,9 +387,9 @@ whether worker_image_attest attests the image, and each step decides for its own
 A package's first publish step runs when its build released and, for packages with a names job,
 that job succeeded. Each later step runs when the one before it in the same package succeeded
 (`steps.<id>.outcome`, under `!cancelled()`). A failed artifact check or publish step stops the
-rest of its own package. Legion waits for both Oh My Pi plugins because it links them, and
-Codex Envoy also waits for `claude_envoy_names`. Each package starts from the run's commit
-(`git checkout --force --detach
+rest of its own package. One package's failure never holds back another whose build released,
+except that Legion waits for both Oh My Pi plugins because it links them, and Codex Envoy also
+waits for `claude_envoy_names`. Each package starts from the run's commit (`git checkout --force --detach
 "$GITHUB_SHA"` and `git clean -ffdx`, in its hand-over check), and nothing of a release is
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
