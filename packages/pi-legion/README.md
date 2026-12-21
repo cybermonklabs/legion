@@ -89,10 +89,10 @@ declares no contract and the boot gate refuses it.
 ## Session history on resume
 
 The extension registers its phase-stall, workspace-notice and controller-record reducers synchronously at factory load on hosts with `registerSessionReducer`.
-The first copy registers each id once per process and stores the registered object on interface version 11 in `@legion/pi-shared`.
+The first copy registers each id once per process and stores the registered object on interface version 12 in `@legion/pi-shared`.
 Later factory bindings and same-interface copies, including independent bundles, register no duplicate reducer or carry rule and read through the first copy's objects with their own session managers.
 A copy that finds another interface version declares nothing; the existing interface refusal still decides whether a Legion pane may run.
-Version-10 objects may lack the reducer contract; a version-10/version-11 pair is refused before a worker claims or exposes the `legion` tool.
+Version-11 objects may lack the reducer contract; a version-11/version-12 pair is refused before a worker claims or exposes the `legion` tool.
 The host's owner and digest checks remain unchanged, including full-history admission for a later copy that registered no reducer.
 The stall reducer reads the branch's newest record this build understands, with legacy-state normalization and the existing report fields.
 The notice reducer keeps notice ids on the active branch, so recovery that leaves a copy on an abandoned branch still resends the current process's notice.

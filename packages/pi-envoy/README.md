@@ -394,11 +394,11 @@ included. A message the live view shows before the journal holds it, such as an 
 streams, moves to that place once the journal holds it.
 
 On a host with `registerSessionReducer`, the extension declares its historical readers synchronously at factory load.
-The first copy registers each reducer id once per process and shares its registered object through interface version 11 in `@legion/pi-shared`.
+The first copy registers each reducer id once per process and shares its registered object through interface version 12 in `@legion/pi-shared`.
 Later factory bindings and same-interface plugin copies, including independent bundles, register no duplicate reducers or carry rules and read through those canonical objects on their own session managers.
 The first owner's module hashes and the host's reducer digest rules stay in force.
 A copy that finds another interface version declares nothing, leaving the first publisher and the existing warn-once behavior intact.
-Version-10 objects may lack the reducer contract; a version-10/version-11 pair is refused before a worker claims or exposes the `legion` tool.
+Version-11 objects may lack the reducer contract; a version-11/version-12 pair is refused before a worker claims or exposes the `legion` tool.
 This does not mark a later copy as reducer-backed: the host still admits full history before hooks of an extension that registered no reducer, and unrelated extensions still cannot take a reducer id.
 Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
 Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
