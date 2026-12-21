@@ -790,6 +790,21 @@ modification time.
 | `unresponsive` | It last registered longer ago than the live window but inside the gone horizon, `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). **It is not dead.** It keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it. |
 | `gone` | It last registered before the gone horizon, or Envoy holds no record of it. |
 
+The listener keeps a copy of the session records. `GET /v1/sessions` answers from that copy and
+measures each session's age at the current time, with one exception. When the copy stops following
+its bucket, through a lost NATS connection or while the listener reads the bucket again, the copy
+cannot see the heartbeats that could renew a session. If the copy completed a read of its bucket
+before that moment, the listener still answers from it within the copy's stale bound, 2 minutes
+from that moment or half the bucket's `MaxAge` when that is shorter (see
+[Health and readiness](#health-and-readiness)), and `GET /v1/sessions` measures each age at that
+moment. So a session that read `live` then is still listed `live`. A session that stopped
+registering after that moment can also stay listed until a completed read restores following or
+the copy passes that bound. A copy still on its first read gets no such exception. Once a completed
+read restores following, it measures each age at the current time again. Every other answer about
+a session measures its age at the current time throughout. So during that time
+`GET /v1/registry/<id>`, a role answer's `holder_state`, `last_seen` in a 404 and a Legion agent's
+`live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
+
 The role claim reaper, a deregistration, an unsubscribe and an edge listener's registration of
 another project's role release a role claim. The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and
