@@ -860,6 +860,9 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 		t.Fatalf("after its merge %s is %+v, want it merged at merge-6990", linkedPR, pr)
 	}
 	closedDone(t, r.pool, child, "the merge of "+linkedPR)
+	if got := storedIssue(t, r.pool, child); got.Status != "retro" {
+		t.Fatalf("after the linked merge the child stands at %s, want the retro its merger chose, not the earlier todo observation", got.Status)
+	}
 	if got := storedIssue(t, r.pool, child).Merge; got.Repo != deployLink.Repo || got.Number != deployLink.Number {
 		t.Fatalf("after the merge of %s the merge snapshot of %s = %+v, want %s, made after #43's", linkedPR, child, got, linkedPR)
 	}

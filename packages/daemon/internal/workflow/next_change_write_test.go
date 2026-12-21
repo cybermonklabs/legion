@@ -154,8 +154,9 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 	rig := newWaitRig(t, "")
 	startedChange(t, rig, waitChild)
 	write := rig.keepWrite(waitChild)
+	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
-	rig.stands(waitChild, phase.Verifying, "retro")
+	rig.stands(waitChild, phase.Verifying, "in_progress")
 	before := rig.standing(waitChild)
 
 	event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
@@ -169,7 +170,9 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 	}
 	rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
 	closedOnChecks(t, rig, waitChild)
-	if rig.firstID(waitChild, "dispatch_status", "observedStatus", "todo") == 0 {
+	if !slices.ContainsFunc(statusWrites(t, rig.pool, waitChild), func(row record.StatusWrite) bool {
+		return row.Kind == record.CloseStatusRow && row.Status == record.DoneStatus && row.ObservedStatus == "todo"
+	}) {
 		t.Fatal("no close status row observed Dispatch's todo after the marked echo")
 	}
 }
@@ -233,7 +236,7 @@ func TestTheMarkedEventOfTheFirstOfTwoChangesMovesNothing(t *testing.T) {
 			first := rig.keepWrite(key)
 			rig.ranOut(key, string(record.OutboxKindDispatchStatus))
 			rig.readAt(key, changeGeneration, answerOf(key, nil, passing("c-after", merge)))
-			rig.stands(key, phase.Verifying, "retro")
+			rig.stands(key, phase.Verifying, "todo")
 			rig.readAt(key, changeGeneration, answerOf(key, nil, failingAt("c-after", merge, "result-2")))
 			rig.started(key, changeGeneration+1, 2)
 			second := rig.keepWrite(key)
@@ -251,7 +254,7 @@ func TestTheMarkedEventOfTheFirstOfTwoChangesMovesNothing(t *testing.T) {
 			rig.movedNothing(key, before, own)
 
 			rig.readAt(key, changeGeneration+1, answerOf(key, nil, passing("c-after", merge)))
-			rig.stands(key, phase.Verifying, "todo")
+			rig.stands(key, phase.Verifying, "in_progress")
 			if got := rig.issue(key); got.Generation != changeGeneration+1 || got.NextChange != 0 {
 				t.Fatalf("%s after the read stands at generation %d with change %d open, want its change %d ended", key, got.Generation,
 					got.NextChange, changeGeneration+1)
@@ -898,7 +901,7 @@ func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.
 		startedChange(t, rig, waitChild)
 		write := rig.keepWrite(waitChild)
 		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
-		rig.stands(waitChild, phase.Verifying, "retro")
+		rig.stands(waitChild, phase.Verifying, "todo")
 		before := rig.standing(waitChild)
 		entered := rig.stored(waitChild).Entered
 		event := marked(rig, write, rig.issue(waitChild).LastDispatchSeq+1)

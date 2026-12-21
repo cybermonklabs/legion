@@ -238,7 +238,7 @@ func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 			t.Fatalf("the newest read = %+v, want the failed read after the close", read)
 		}
 		rig.toldNoResult("after a failed read after the close")
-		rig.stands(waitRoot, phase.Verifying, "retro")
+		rig.stands(waitRoot, phase.Verifying, "testing")
 		missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
 		rig.read(waitRoot, missing)
 		rig.toldNoResult("after the usable read that followed the failed one", toldRecordedNoPass)

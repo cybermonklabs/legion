@@ -155,6 +155,7 @@ func (e *Engine) recordOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return err
 		}
 		if status == "" {
+			// The identity and sequence fence matched this observation, not an earlier cached status.
 			issue.Status = fact.Status
 		}
 	}

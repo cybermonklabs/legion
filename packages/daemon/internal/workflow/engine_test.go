@@ -392,7 +392,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	}
 	assertPhase(t, pool, phase.Verifying)
 	assertOutboxCount(t, pool, "linger_close", 0)
-	assertOutboxCount(t, pool, "dispatch_status", 1)
+	assertOutboxCount(t, pool, "dispatch_status", 0)
 
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", "child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the child's merge: %v", err)
@@ -421,8 +421,8 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
-	// Each issue wrote testing at its merge and done at its close.
-	assertOutboxCount(t, pool, "dispatch_status", 4)
+	// Each issue closed on its first counted read, without an intermediate status.
+	assertOutboxCount(t, pool, "dispatch_status", 2)
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact current linger expiry: %v", err)
 	}
@@ -437,7 +437,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and payload->>'kind' = 'hand-over'`).Scan(&handedOver); err != nil || handedOver != 0 {
 		t.Fatalf("hand-over writes = %d, %v; want none: the close waited until no child was running", handedOver, err)
 	}
-	assertOutboxCount(t, pool, "dispatch_status", 4)
+	assertOutboxCount(t, pool, "dispatch_status", 2)
 	var other int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = 'workspace_remove' or (kind = 'supervise' and payload->>'op' = 'tree_close'))
 		and payload->>'linger' is distinct from '7'`).Scan(&other); err != nil || other != 0 {

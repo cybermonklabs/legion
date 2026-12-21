@@ -728,7 +728,7 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 	if got := rig.issue(waitRoot); got.NextChange != 0 {
 		t.Fatalf("the passing read left change %d open in %s, want the change ended", got.NextChange, got.Phase)
 	}
-	holdsItsWait(t, rig, waitRoot, "retro")
+	holdsItsWait(t, rig, waitRoot, "testing")
 	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
 		t.Fatalf("the stored wait's end = %+v, want change %d ended without a pull request", ended, changeGeneration)
 	}

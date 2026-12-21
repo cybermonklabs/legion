@@ -52,9 +52,8 @@ func writesVerifyingStatus(decision coreworkflow.ParentStatusDecision) bool {
 
 func (e *Engine) applyVerifyingStatus(ctx context.Context, tx pgx.Tx, issue *record.Issue, decision coreworkflow.ParentStatusDecision, reason string) error {
 	if !writesVerifyingStatus(decision) {
-		if issue.DispatchStatus != "" {
-			issue.Status = issue.DispatchStatus
-		}
+		// A preceding status write can be queued or already on Dispatch with its echo still in
+		// flight. Keep the status that write chose so later rows follow the same order.
 		return nil
 	}
 	status := PhaseStatus(phase.Verifying)

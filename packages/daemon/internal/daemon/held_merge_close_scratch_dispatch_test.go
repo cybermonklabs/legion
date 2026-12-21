@@ -23,12 +23,9 @@ import (
 )
 
 // The owning architect's done on a child held with its task stopped, whose own pull request merged,
-// stands the child in verifying, and Dispatch ends at the child's testing once the status writes the
-// daemon queued for it have run, also where an event that moves no status lands on the issue between
-// a write's read and its request, as the upload of the child's close-wait.md that the same move
-// queues can: the write reads the issue again and lands. Dispatch must not be left at the done
-// while the record holds the child in verifying, since the status repair passes over an issue
-// Dispatch shows out of the workflow.
+// stands the child in verifying. Once a counted read allows testing, that write must land even
+// where a comment or an upload of close-wait.md moves the issue's sequence between its read and
+// request. Status repair passes over the done while Dispatch shows the child out of the workflow.
 //
 // The fault it catches is a set-back no write of which survives a refused request: the move's
 // testing queued as an ordinary status row observed at the done, whose retry after Dispatch's
@@ -62,8 +59,18 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		StatusChanged: true}, engine); err != nil {
 		t.Fatalf("apply the architect's done: %v", err)
 	}
-	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying {
-		t.Fatalf("after the architect's done %s stands in %s, want verifying", child, got.Phase)
+	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying || got.Status != "done" {
+		t.Fatalf("after the architect's done %s stands in %s at %s, want verifying at the shown done before the read", child, got.Phase, got.Status)
+	}
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: "5555555555555555555555555555555555555555"}},
+		PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+	}}}}
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", "counted-child-read", intake.CloseChecksRead{
+		Issue: child, Generation: 1, ReadAt: time.Now().Add(time.Second), Answer: &answer,
+	}, engine); err != nil {
+		t.Fatalf("apply the counted read of %s: %v", child, err)
 	}
 
 	// A comment lands on the child while the first status row is between its read and its request.
@@ -110,7 +117,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		}
 	}
 	if ran == 0 {
-		t.Fatalf("the architect's done queued no status write of %s", child)
+		t.Fatalf("the counted read queued no status write of %s", child)
 	}
 	if !client.done {
 		t.Fatal("the comment was never made, so nothing overtook the row's read")

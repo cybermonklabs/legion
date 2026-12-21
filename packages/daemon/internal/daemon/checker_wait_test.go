@@ -309,7 +309,7 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	}
 	r.board.unreadChecks[issue.key] = standing == "verifying"
 	r.board.mu.Unlock()
-	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, linger_until = $4 where key = $1`, issue.key, string(at), status, until); err != nil {
+	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, dispatch_status = $3, linger_until = $4 where key = $1`, issue.key, string(at), status, until); err != nil {
 		t.Fatal(err)
 	}
 	if until != nil {

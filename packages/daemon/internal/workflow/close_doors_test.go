@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +264,21 @@ func TestCloseRootRefusesARootWhosePullRequestMerged(t *testing.T) {
 // never done.
 func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
 	t.Parallel()
+	t.Run("unknown graph does not replace a workflow status with a stale observation", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Verifying, "retro")
+		stored := rig.issue(waitRoot)
+		stored.DispatchStatus = "in_progress"
+		seedIssue(t, rig.pool, stored)
+		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return rig.engine.correctStatuses(ctx, tx, []record.Issue{stored}, nil, "test")
+		})
+		rig.stands(waitRoot, phase.Verifying, "retro")
+		if got := rig.statusWrites(waitRoot, "testing"); got != 0 {
+			t.Fatalf("the repair's testing writes before a counted read = %d, want none", got)
+		}
+	})
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()

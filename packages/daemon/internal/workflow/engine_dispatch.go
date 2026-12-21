@@ -503,6 +503,7 @@ func (e *Engine) observeVerifyingStatus(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil {
 		return "", err
 	}
+	// Only the newer status event, not the cached DispatchStatus, can replace the workflow status.
 	issue.Status = fact.Status
 	if status != "" {
 		issue.Status = status

@@ -826,10 +826,10 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 	r.waitPhaseOf(child, phase.Verifying)
 	ended := r.restartStateOf(child)
 	endedStarts := r.stepStartsOfGeneration(child, 2)
-	if ended.issue.Generation != 2 || ended.issue.NextChange != 0 || ended.issue.Status != "testing" || ended.pull != nil ||
+	if ended.issue.Generation != 2 || ended.issue.NextChange != 0 || ended.issue.Status != "in_progress" || ended.pull != nil ||
 		ended.issue.Merge != before.issue.Merge || !reflect.DeepEqual(endedStarts, []string{fmt.Sprintf("%s step 1 starts 1 run ended", task)}) ||
 		len(ended.plan.Tasks) != 1 || ended.plan.Tasks[0].Task != task || ended.plan.Tasks[0].Counts.Pass != pass || ended.plan.Tasks[0].State != record.TaskDone {
-		t.Fatalf("the fresh read's final transition = %+v, task %+v, pull %+v, starts %v; want verifying at generation 2 with no change or new pull request, "+
+		t.Fatalf("the fresh read's final transition = %+v, task %+v, pull %+v, starts %v; want verifying at generation 2 at in_progress with no change or new pull request, "+
 			"task %s done at pass %d, its one start ended and no new pull request", ended.issue, ended.plan.Tasks, ended.pull, endedStarts, task, pass)
 	}
 }

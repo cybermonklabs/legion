@@ -206,7 +206,7 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 
 		rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 
-		rig.stands(waitRoot, phase.Verifying, "retro")
+		rig.stands(waitRoot, phase.Verifying, "todo")
 		if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 {
 			t.Fatalf("%s after the read stands at generation %d with change %d open, want %d with none", waitRoot, got.Generation, got.NextChange, changeGeneration)
 		}

@@ -80,13 +80,6 @@ func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	if got.Phase != phase.Verifying {
 		t.Fatalf("after %s %s stands in %s at %s, want verifying", after, key, got.Phase, got.Status)
 	}
-	wait, err := storedWaitOf(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !wait.GraphKnown && got.DispatchStatus != "" && got.Status != got.DispatchStatus {
-		t.Fatalf("after %s %s has status %s before a counted read, want the shown %s", after, key, got.Status, got.DispatchStatus)
-	}
 	for _, write := range statusWrites(t, pool, key) {
 		if write.Status == "done" {
 			t.Fatalf("after %s %s's status writes hold done (%+v), want none before the read of its checks", after, key, write)

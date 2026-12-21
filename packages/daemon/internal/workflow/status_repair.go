@@ -124,12 +124,6 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 			if err != nil {
 				return err
 			}
-			if want == "" && issue.DispatchStatus != "" && issue.Status != issue.DispatchStatus {
-				issue.Status = issue.DispatchStatus
-				if err := e.WriteIssue(ctx, tx, issue); err != nil {
-					return err
-				}
-			}
 		}
 		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) || issue.DispatchStatus == want {
 			continue
