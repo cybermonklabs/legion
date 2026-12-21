@@ -119,7 +119,7 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			reads(p)
 		}
 		for _, f := range faults {
-			if f.violates == p.name && f.stage != "simulate" &&
+			if f.violates == p.name && len(f.tests) == 0 && f.stage != "simulate" &&
 				(!decided || f.stage == "exhaustive" || p.kind == "witness") {
 				runs = append(runs, tlcRun{"fault", f.timeout})
 				transpiles++
@@ -162,7 +162,7 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 		})
 		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
 		faults := array(model, "faults", func(f object) fault {
-			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
+			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout"), tests: texts(f, "tests")}
 		})
 		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
 	}
@@ -277,7 +277,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 				requiredBy = append(requiredBy, fmt.Sprintf("properties[%d].temporal", i))
 			}
 			for j, f := range facts.faults {
-				if f.violates != p.name {
+				if f.violates != p.name || len(f.tests) != 0 {
 					continue
 				}
 				if f.stage != "" && !d.has(f.stage) {
@@ -336,7 +336,7 @@ func (v validator) faultModule(value any, facts modelFacts, depth, field string)
 	faultOf := map[string]string{}
 	for j, f := range facts.faults {
 		p := facts.props[slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })].routing()
-		if !p.ChecksAt(depth) || !SimulatesFault(p, Fault{Name: f.name, Violates: f.violates, Stage: f.stage}) {
+		if !p.ChecksAt(depth) || !SimulatesFault(p, Fault{Name: f.name, Violates: f.violates, Stage: f.stage, Tests: f.tests}) {
 			continue
 		}
 		if !p.ChecksAt("deep") {

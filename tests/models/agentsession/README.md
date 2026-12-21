@@ -52,7 +52,8 @@ Random simulation did not find this trace, before or after the fix's fault was p
 | Patch | Change | Refutes |
 | --- | --- | --- |
 | `start-without-fenced-write` | The executor writes `tool_started` without the lease fence. | `NoStartAfterNewerReconcile` |
-| `start-without-log-refusals` | The fenced `tool_started` write no longer refuses a call whose `tool_started` or result the log holds. | `NoSecondStart`, in `runAfterResultRefusedTest` (not a manifest fault; see below) |
+| `start-despite-refused-write` | The executor releases the tool although its fenced `tool_started` write was refused. | `NoSecondStart`, in `staleRunStartsNothingTest` (a test-stage fault) |
+| `start-without-log-refusals` | The fenced `tool_started` write no longer refuses a call whose `tool_started` or result the log holds. | `NoSecondStart`, in `runAfterResultRefusedTest` (a test-stage fault) |
 | `reconcile-during-run` | The executor answers a newer epoch's `Reconcile` between a `Run`'s fenced write and the tool's release. | `NoStartAfterNewerReconcile` |
 | `ack-before-commit` | The gateway acknowledges an input before it commits it. | `NoLostInput` |
 | `reply-unfenced` | A driver saves a model reply without the lease fence. | `FencedWrites` |
@@ -63,7 +64,9 @@ Random simulation did not find this trace, before or after the fix's fault was p
 | `kill-running-as-not-started` | `Kill` records a call whose tool was released as not started. | `NotStartedOnlyWithoutStart` |
 | `mark-may-have-run-after-result` | A driver marks may-have-run every call its `Reconcile` answered missing, also one whose result is in the log and whose record the executor deleted. | `OneResultPerCall` |
 
-`start-without-log-refusals` has no entry in `tests/models/manifest.json`. The runner decides a `ci` fault only by simulation, which misses it (above), and `validate` refuses a fault bound to the `exhaustive` stage while `depths.ci` has no exhaustive bounds. Its control is the scripted run: with the patch applied, `quint test` fails `runAfterResultRefusedTest`, and on the model as committed it passes, in the `ci` leg's `test` stage. The patch that once ran as `start-without-fenced-write-runs-twice` refuted `NoSecondStart` only through this same missing refusal; with the refusal in the model it no longer does, so that entry is gone.
+The two faults on `NoSecondStart` are test-stage faults (`tests` in `tests/models/manifest.json`): the runner applies each patch and reruns the named scripted run, which must fail. Random simulation misses both (above, and below), and `validate` refuses a fault bound to the `exhaustive` stage while `depths.ci` has no exhaustive bounds.
+
+`start-despite-refused-write` is the `c-model` check's two-runs control ("Let the executor start a tool without checking the token: Quint must report a trace with two runs of one call"). On the patched model this trace runs one call twice: acquire d1, `clientSend` u1, `gwCommit` u1, `startTurn` d1, `replyWith(d1, {c1})`, `sendRun(d1, c1)`, `pause` d1, acquire d2, d1's `exRun` of c1 at epoch 1 (its write refused, the tool released), `exStart`, `machineLost`, `sendRun(d2, c1)`, d2's `exRun` at epoch 2, `exStart`: two starts of c1, and `NoSecondStart` false. A committed scripted run cannot reach the second start, because on the correct model the refused `Run` starts nothing; the check CI runs is `staleRunStartsNothingTest` failing on the patched model. Random simulation missed it (10,000 samples of 40 steps at seed 0x51a7): the record `ErrHasRecord` checks holds d2's `Run` back until a machine loss takes it. The patch that once ran as `start-without-fenced-write-runs-twice` refuted `NoSecondStart` only through the missing log refusals; with them in the model it no longer does, so that entry is gone.
 
 ## Rules the implementation must keep
 
