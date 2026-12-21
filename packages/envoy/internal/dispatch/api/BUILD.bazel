@@ -1,5 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load(":counted-walk.bzl", "counted_walk_binary")  # keep
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
@@ -978,12 +980,21 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
+# test binary (spec_form_terms_counted_test.go, countedWalkBinary): they run in
+# api_norace_counted_test, in the sandbox, in the binary :counted_walk_binary builds.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
+]
+
+# The packages the counted test binary counts the statements of (go test -coverpkg): the same list
+# as countedWalkPackages in spec_form_terms_counted_test.go, which a counted test compares with the
+# DISPATCH_COUNTED_WALK_COVERPKG api_norace_counted_test gives it, so the two cannot drift apart.
+COUNTED_WALK_PACKAGES = [
+    "github.com/sjawhar/envoy/internal/dispatch/api",
+    "slices",
+    "sort",
+    "maps",
 ]
 
 # The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
@@ -1515,8 +1526,12 @@ go_test_part(
 )
 
 # The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each builds a counted test binary with the declared go and module proxy
-# (spec_form_terms_counted_test.go) in the tree of the module's files (source_tree).
+# Postgres: each runs the counted test binary :counted_walk_binary builds
+# (DISPATCH_COUNTED_WALK_BINARY, spec_form_terms_counted_test.go) in the tree of the module's files
+# (source_tree), and builds none: a build from the test's empty Go cache takes most of the
+# deadline. With no build of its own, its process tree (the test binary, the counted runs it
+# starts, and its Postgres server and backends, about half of it) measured at most 974 MB, so it
+# reserves 1,200 MB; :counted_walk_binary's build reserves its own (counted-walk.bzl).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -1525,15 +1540,39 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = ["//packages/envoy:tree"],
-    deadline = 480,
-    shared = True,
-    # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
-    tags = ["resources:memory:7500"],
-    tools = [
-        "go",
-        "source_tree",
+    data = [
+        ":counted_walk_binary",
+        "//packages/envoy:tree",
     ],
+    deadline = 480,
+    env = _API_ENV | {
+        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :counted_walk_binary)",
+        "DISPATCH_COUNTED_WALK_COVERPKG": ",".join(COUNTED_WALK_PACKAGES),
+    },
+    shared = True,
+    tags = ["resources:memory:1200"],
+    tools = ["source_tree"],
+)
+
+# The sources of api_test and of every package of this repository it imports, which
+# :counted_walk_binary's go reads.
+# keep
+go_srcs(
+    name = "counted_walk_go_srcs",
+    testonly = True,
+    deps = [":api_test"],
+)
+
+# The counted test binary api_norace_counted_test runs (counted-walk.bzl): this package's test
+# binary with coverage counters in COUNTED_WALK_PACKAGES, built once by an action Bazel caches.
+counted_walk_binary(
+    name = "counted_walk_binary",
+    testonly = True,
+    srcs = [
+        ":counted_walk_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = COUNTED_WALK_PACKAGES,
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,

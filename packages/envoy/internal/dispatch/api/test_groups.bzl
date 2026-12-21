@@ -270,6 +270,7 @@ NO_DATABASE = [
     "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites",
     "TestTheContractRequiresTheRoleAndTheSessionOfEachHolder",
     "TestTheCountLabelGuardSeesALabelOutOfPlace",
+    "TestTheCountedTestsRunTheBinaryTheirTargetDeclaresAndBuildNone",
     "TestTheDeploymentsReferencesClosureAllowanceIsTheDocumentedBound",
     "TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound",
     "TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds",
