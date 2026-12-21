@@ -10392,13 +10392,16 @@ type identifierMixedBuildRecord struct {
 }
 
 // identifierMixedBuildRow is one row of one side's prior state: its table, the SHA-256 of its key,
-// the side that holds it (B-own or B-shared), its class where it pairs with none of the other's,
-// and why the prior-state check held it (famMiscSelection).
+// the side that holds it (B-own or B-shared), its class where it pairs with none of the other's
+// with the writer that class names and its xmin, and why the prior-state check held it
+// (famMiscSelection).
 type identifierMixedBuildRow struct {
 	Table     string   `json:"table"`
 	KeySHA256 string   `json:"key_sha256"`
 	Side      string   `json:"side"`
 	Class     string   `json:"class,omitempty"`
+	Writer    string   `json:"writer,omitempty"`
+	XMin      string   `json:"xmin,omitempty"`
 	Reasons   []string `json:"reasons,omitempty"`
 }
 
