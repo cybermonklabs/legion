@@ -40,24 +40,24 @@
 // file, and otherwise parses each one with libpg_query (eventidtest.Analyze), which reads SQL text
 // as PostgreSQL does under its default settings. It walks each statement's tree, with the bodies
 // of SQL and PL/pgSQL routines and DO blocks (each PL/pgSQL expression read as SQL), constant
-// EXECUTE strings, the statement a PL/pgSQL EXECUTE's integer format() call (defined below) runs,
-// read with 0 in each %s and '0' in each %L, and the constant query of a direct ts_stat or
-// ts_rewrite call. Here a name is a String node of that tree, compared whole: a part of a name
-// list (a type, operator, collation or column reference, or an object that a CREATE FUNCTION,
-// DROP, COMMENT or other statement names by a name list), an enum label of a CREATE TYPE ... AS
-// ENUM, or an option's value written as a word or a string. A called function's name is not a
-// name: the rules below match a call by the last part of its name, and read the rest only where
-// they say so. A relation held in a RangeVar node (the table of a CREATE TABLE, CREATE VIEW,
-// CREATE SEQUENCE, ALTER TABLE, INSERT or FROM, say; a DROP names its objects by name lists), a
-// column definition's or index's name, an INSERT or UPDATE target column, a select-list alias, a
-// CREATE EXTENSION's name and an option's name are plain fields of their nodes, not names. A
-// string constant is an A_Const string, searched as text; a routine or DO block body is parsed
-// and read as code, not searched. ALTER TABLE below means every statement libpg_query parses as
-// one: ALTER FOREIGN TABLE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE
-// ... OWNER TO among them. Each comparison a refusal below rests on ignores case, but for
-// extension names and a double-quoted part of a sequence name, which are compared as written; the
-// exempt spellings below must match exactly. White space is a tab, newline, form feed, carriage
-// return or space. It refuses:
+// EXECUTE strings, the statement an EXECUTE's integer format() call (defined below) runs, read
+// with 0 in each %s and '0' in each %L, and the constant query of a direct ts_stat or ts_rewrite
+// call. Here a name is a String node of that tree, compared whole: a part of a name list (a type,
+// operator, collation or column reference, or an object that a CREATE FUNCTION, DROP, COMMENT or
+// other statement names by a name list), an enum label of a CREATE TYPE ... AS ENUM, or an
+// option's value written as a word or a string. A called function's name is not a name: the rules
+// below match a call by the last part of its name, and read the rest only where they say so. A
+// relation held in a RangeVar node (the table of a CREATE TABLE, CREATE VIEW, CREATE SEQUENCE,
+// ALTER TABLE, INSERT or FROM, say; a DROP names its objects by name lists), a column definition's
+// or index's name, an INSERT or UPDATE target column, a select-list alias, a CREATE EXTENSION's
+// name and an option's name are plain fields of their nodes, not names. A string constant is an
+// A_Const string, searched as text; a routine or DO block body is parsed and read as code, not
+// searched. ALTER TABLE below means every statement libpg_query parses as one: ALTER FOREIGN
+// TABLE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE ... OWNER TO among
+// them. Each comparison a refusal below rests on ignores case, but for extension names and a
+// double-quoted part of a sequence name, which are compared as written; the exempt spellings below
+// must match exactly. White space is a tab, newline, form feed, carriage return or space. It
+// refuses:
 //   - a call of nextval or setval unless it is spelled bare or as pg_catalog's (what a bare name
 //     resolves to is the catalog guard's check) and its first argument is one string constant,
 //     with no cast, holding a sequence name with or without its schema, each part a plain
@@ -68,6 +68,9 @@
 //     character, and events_id_seq in any schema are refused; and a call of currval other than
 //     pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'));
 //   - nextval or setval as a name, or anywhere in a string constant;
+//   - a routine a statement creates or renames under the name format, in any schema: a CREATE
+//     FUNCTION, CREATE PROCEDURE or CREATE AGGREGATE of that name, or an ALTER FUNCTION,
+//     PROCEDURE, ROUTINE or AGGREGATE ... RENAME TO format;
 //   - an ALTER SEQUENCE, an ALTER TABLE, a rename or a SET SCHEMA whose relation is named
 //     events_id_seq, in any schema; an ALTER TABLE of events (no schema, or public) that sets or
 //     drops column id's default or identity; and every TRUNCATE ... RESTART IDENTITY;
@@ -96,14 +99,22 @@
 //     string constant, that is, with no ASCII letter, digit or _ on either side; ts_stat and
 //     ts_rewrite the same, except that a direct call's query is parsed and read when it is one
 //     string constant with no cast (ts_rewrite's three-tsquery form runs none and passes); a
-//     PL/pgSQL EXECUTE, FOR ... IN EXECUTE, OPEN ... FOR EXECUTE or RETURN QUERY EXECUTE whose
-//     query is neither one string constant with no cast nor an integer format() call: a plain call
-//     of format, spelled bare or as pg_catalog's, whose first argument is one string constant with
-//     no cast, its template, and whose every other argument is an integer literal or a variable
-//     every declaration of which in that routine is of type smallint, integer, bigint, int, int2,
-//     int4 or int8, as written; whose template holds no $, backslash, -- or /*, and no % but as
-//     many %s and %L as there are other arguments, each outside every quote with only the
-//     template's edge, white space, a parenthesis or a comma on either side; COPY with PROGRAM;
+//     PL/pgSQL FOR ... IN EXECUTE, OPEN ... FOR EXECUTE or RETURN QUERY EXECUTE whose query is not
+//     one string constant with no cast, and an EXECUTE whose query is neither that nor an integer
+//     format() call, a query being read as either only where it is the one target of a SELECT
+//     with nothing else (no FROM, WHERE, GROUP BY, HAVING, WINDOW, ORDER BY, LIMIT, OFFSET,
+//     DISTINCT, locking clause or set operation). An integer format() call calls format, spelled
+//     bare or as pg_catalog's, with no VARIADIC and no aggregate or window clause (ORDER BY,
+//     FILTER, WITHIN GROUP, OVER, DISTINCT); its first argument is one string constant with no
+//     cast, its template, and it has at least one other, each an integer literal or a variable
+//     named by one bare name, where every variable of that name in the routine is declared in a
+//     DECLARE section as smallint, integer, bigint or int, keywords the grammar maps to
+//     pg_catalog's types on any search path (a variable PL/pgSQL declares itself, such as a
+//     parameter or a FOR loop's, is not), and the routine's body holds no word alias; its
+//     template holds no $, backslash, -- or /*, and no % but one %s or %L for each other
+//     argument, each outside every quote, with the template's edge, white space, ( or , before it
+//     and the template's edge, white space, ) or , after it (what a bare format resolves to is
+//     kept pg_catalog's by the routine rule above and by the catalog guard); COPY with PROGRAM;
 //     and a CREATE EXTENSION of anything but btree_gin, pg_textsearch and vector;
 //   - a routine or DO block in a language other than sql or plpgsql, a routine with a
 //     SQL-standard body in a language other than sql, or a routine or DO block whose body the
@@ -126,9 +137,9 @@
 // nextval('public.events_id_seq'::regclass); public.events has no child or partition and is a
 // plain table; events_id_seq has CACHE 1, INCREMENT 1 and NO CYCLE; no function but Postgres's
 // own has the name, oid or C function of currval, nextval, setval, lastval or
-// pg_get_serial_sequence, or the name or C function of set_config, pg_reload_conf or lo_export;
-// no function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
-// language other than sql or plpgsql was made by initdb or belongs to an extension.
+// pg_get_serial_sequence, or the name or C function of set_config, pg_reload_conf, lo_export or
+// format; no function's SET clause sets one of eventidtest.TextReadingSettings; and each function
+// in a language other than sql or plpgsql was made by initdb or belongs to an extension.
 //
 // Three writers set event ids on purpose, outside these checks. The offline seed copies events
 // with explicit ids and setvals events_id_seq past them

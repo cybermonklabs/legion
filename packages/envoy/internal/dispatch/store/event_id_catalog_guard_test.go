@@ -32,14 +32,17 @@ import (
 // with libpg_query's fixed ones, cannot have read what runs. So is a function of the name of
 // set_config, pg_reload_conf or lo_export, or with one of their C functions as its source, that is
 // not Postgres's own (pg_proc.dat: set_config 2078, pg_reload_conf 2621, lo_export 765): each
-// changes a setting by a name, or a file, that no text shows. And so is a function in a language
-// other than sql and plpgsql (internal, c, plpython3u, plperlu) that neither initdb made (an oid
-// below 16384, FirstNormalObjectId) nor an extension owns, in pg_catalog too: the migration guard
-// reads no such body, which can run SQL it computes. It answers one row per offence, and a row
-// also when events.id has no nextval('events_id_seq') default, since the read would then see
-// nothing. It names events and events_id_seq in public and runs under
-// readEventIDCatalogOffences's fixed search path, where pg_get_expr prints the sequence's name
-// with its schema.
+// changes a setting by a name, or a file, that no text shows. So is a function of format's name, or
+// with one of its C functions as its source, that is not Postgres's own (pg_proc.dat: format 3539
+// and 3540): the migration guard reads a bare format() call an EXECUTE runs as Postgres's, and a
+// format(text, integer) of any schema would run in its place for an integer argument. And so is a
+// function in a language other than sql and plpgsql (internal, c, plpython3u, plperlu) that
+// neither initdb made (an oid below 16384, FirstNormalObjectId) nor an extension owns, in
+// pg_catalog too: the migration guard reads no such body, which can run SQL it computes. It
+// answers one row per offence, and a row also when events.id has no nextval('events_id_seq')
+// default, since the read would then see nothing. It names events and events_id_seq in public and
+// runs under readEventIDCatalogOffences's fixed search path, where pg_get_expr prints the
+// sequence's name with its schema.
 const eventIDCatalogOffences = `
 	with own as (
 		select ad.oid from pg_attrdef ad join pg_attribute a on a.attrelid = ad.adrelid and a.attnum = ad.adnum
@@ -95,6 +98,13 @@ const eventIDCatalogOffences = `
 			and (p.proname, p.oid) in (values ('set_config'::name, 2078::oid), ('pg_reload_conf', 2621), ('lo_export', 765)))
 	union all
 	select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+		|| ' is a function of format''s name or code that is not Postgres''s own'
+	from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+	where (p.proname = 'format' or (p.prolang in (12, 13) and p.prosrc in ('text_format', 'text_format_nv')))
+		and not (n.nspname = 'pg_catalog' and p.prolang = 12
+			and (p.proname, p.oid) in (values ('format'::name, 3539::oid), ('format', 3540)))
+	union all
+	select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
 		|| ' is in language ' || l.lanname || ', whose body the migration guard does not read'
 	from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
 	where l.lanname not in ('sql', 'plpgsql') and p.oid >= 16384
@@ -148,10 +158,9 @@ func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db *Pool) []s
 // nextval($1::regclass)), and a call elsewhere resolves to it, bare or, for one a superuser made in
 // pg_catalog or put in place of Postgres's own, as pg_catalog's (store.LatestEventID names
 // pg_catalog's). The other rows name what the migration guard cannot have read: a function whose
-// SET clause changes how its body reads, one that imitates set_config, pg_reload_conf or
-// lo_export, and one in a language other than sql or plpgsql that no extension owns. Each is
-// removed, not excused: the SET clause dropped, the imitation renamed, the body rewritten in sql
-// or plpgsql.
+// SET clause changes how its body reads, one that imitates set_config, pg_reload_conf, lo_export or
+// format, and one in a language other than sql or plpgsql that no extension owns. Each is removed,
+// not excused: the SET clause dropped, the imitation renamed, the body rewritten in sql or plpgsql.
 func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -163,7 +172,7 @@ func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 			"function the migration guard cannot have read:\n\t%s\nLet only events.id's default draw from "+
 			"events_id_seq, keep events_id_seq at CACHE 1, INCREMENT 1 and NO CYCLE and events a plain table "+
 			"with no child or partition, and define no function of a sequence function's, set_config's, "+
-			"pg_reload_conf's or lo_export's name or code but Postgres's own. Give no function a SET clause "+
+			"pg_reload_conf's, lo_export's or format's name or code but Postgres's own. Give no function a SET clause "+
 			"of %s, and write "+
 			"each function that no extension owns in sql or plpgsql: the safe horizon dates a writer by the "+
 			"RowExclusiveLock its insert takes on events (events/horizon.go), and the migration guard reads "+

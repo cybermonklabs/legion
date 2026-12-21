@@ -265,11 +265,17 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 				w.readAlterSequence(body, "sequence")
 			case "TruncateStmt":
 				w.readTruncate(body)
-			case "RenameStmt", "AlterObjectSchemaStmt":
+			case "RenameStmt":
 				w.readAlterSequence(body, "relation")
+				w.readFormatRoutine(kind, body)
+			case "AlterObjectSchemaStmt":
+				w.readAlterSequence(body, "relation")
+			case "DefineStmt":
+				w.readFormatRoutine(kind, body)
 			case "DoStmt":
 				err = w.readRoutine(body, true)
 			case "CreateFunctionStmt":
+				w.readFormatRoutine(kind, body)
 				err = w.readRoutine(body, false)
 			}
 			if err != nil {
@@ -365,6 +371,37 @@ func (w *sqlWalker) readName(raw json.RawMessage) {
 		}
 	}
 	w.readSettingAndSQLTextNames(name, false, "a "+w.statementKind)
+}
+
+// formatRoutine is the name readFormatRoutine refuses a migration's routine: formatOfIntegers reads
+// a bare format() call as pg_catalog's, and PostgreSQL runs in its place a routine of that name
+// whose arguments match better, such as a format(text, integer) for an integer argument, on any
+// search path.
+const formatRoutine = "format"
+
+// readFormatRoutine refuses a routine a statement creates, or renames, under the name format, in
+// any schema, case ignored: a CREATE FUNCTION or CREATE PROCEDURE, OR REPLACE included (kind
+// CreateFunctionStmt), a CREATE AGGREGATE (DefineStmt), and an ALTER FUNCTION, PROCEDURE, ROUTINE
+// or AGGREGATE ... RENAME TO (RenameStmt).
+func (w *sqlWalker) readFormatRoutine(kind string, body json.RawMessage) {
+	fields, _ := objectFields(body)
+	var name string
+	switch kind {
+	case "CreateFunctionStmt":
+		name, _ = functionName(fields["funcname"])
+	case "DefineStmt":
+		if rawString(fields["kind"]) == "OBJECT_AGGREGATE" {
+			name, _ = functionName(fields["defnames"])
+		}
+	case "RenameStmt":
+		switch rawString(fields["renameType"]) {
+		case "OBJECT_FUNCTION", "OBJECT_PROCEDURE", "OBJECT_ROUTINE", "OBJECT_AGGREGATE":
+			name = rawString(fields["newname"])
+		}
+	}
+	if strings.EqualFold(name, formatRoutine) {
+		w.add(DynamicSQL, "format as the name of a routine, which a bare format() call can run, in a "+w.statementKind)
+	}
 }
 
 // readStringConstant refuses a string constant that holds the name nextval or setval anywhere in
@@ -972,12 +1009,23 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
 		return nil
 	}
-	if err := w.readRecordDefaults(tree, body); err != nil {
+	var functions []struct {
+		Function plpgsqlFunction `json:"PLpgSQL_function"`
+	}
+	if err := json.Unmarshal([]byte(tree), &functions); err != nil {
+		return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
+	}
+	var lines []int
+	vars := map[string]bool{}
+	for _, function := range functions {
+		lines = append(lines, function.Function.recordLines()...)
+		function.Function.integerVariables(vars)
+	}
+	if err := w.readRecordDefaults(lines, body); err != nil {
 		return err
 	}
-	vars, err := integerVariables(tree)
-	if err != nil {
-		return err
+	if holdsWholeName(strings.ToLower(body), "alias") {
+		vars = nil
 	}
 	outer := w.integerVars
 	w.integerVars = vars
@@ -985,61 +1033,62 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	return w.walkPLValue(json.RawMessage(tree))
 }
 
-// integerVariables answers each name a datum of a parsed PL/pgSQL routine holds, true where every
-// datum of that name, in any of its blocks, is a variable of an integer type (integerTypes), false
-// where one is of another type or is a record or a row.
-func integerVariables(tree string) (map[string]bool, error) {
-	var functions []struct {
-		Function struct {
-			Datums []map[string]struct {
-				Refname  string `json:"refname"`
-				Datatype *struct {
-					Type struct {
-						Typname string `json:"typname"`
-					} `json:"PLpgSQL_type"`
-				} `json:"datatype"`
-			} `json:"datums"`
-		} `json:"PLpgSQL_function"`
-	}
-	if err := json.Unmarshal([]byte(tree), &functions); err != nil {
-		return nil, fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
-	}
-	vars := map[string]bool{}
-	for _, function := range functions {
-		for _, datum := range function.Function.Datums {
-			for kind, fields := range datum {
-				if fields.Refname == "" {
-					continue
-				}
-				integer := kind == "PLpgSQL_var" && fields.Datatype != nil &&
-					integerTypes[strings.ToLower(strings.TrimSpace(fields.Datatype.Type.Typname))]
-				if previous, declared := vars[fields.Refname]; declared {
-					integer = integer && previous
-				}
-				vars[fields.Refname] = integer
-			}
-		}
-	}
-	return vars, nil
+// plpgsqlFunction is what the guard reads of one routine of a parsed PL/pgSQL tree: its datums,
+// each under its node name (PLpgSQL_var, PLpgSQL_rec, PLpgSQL_row and the others), and its action.
+// An ALIAS FOR binds a name to another datum and adds none, so a routine whose body names alias is
+// given no integer variables (readPLpgSQL): its names cannot be read from its datums.
+type plpgsqlFunction struct {
+	Datums []map[string]plpgsqlDatum `json:"datums"`
+	Action json.RawMessage           `json:"action"`
 }
 
-// readRecordDefaults refuses a routine that gives one of its record variables a default.
-// libpg_query's JSON writes a scalar variable's default (default_val) but not a record's, so the
-// walk of the tree never reads that expression. libpg_query takes for a record every variable
-// whose type text it reads as RECORD, any prefix of the word among them (a domain named rec), so
-// the records come from the tree's own PLpgSQL_rec entries, whatever their type's spelling. Their
-// declarations are read with libpg_query's scanner, which reads comments, quoted names and
-// strings as PostgreSQL does. A record's lineno is the line of its name, counted from the body's
-// first line, as the scanner's offsets are; NEW and OLD, which no DECLARE section holds, have
-// none. A declaration ends at the first ';' token after its name, so it lies within the tokens of
-// that line and, where the line does not end with ';', the tokens up to the next ';'. A ':=', '='
-// or DEFAULT among them refuses the routine, even one that belongs to another declaration on the
-// same line, since the guard refuses what it cannot show to be no default.
-func (w *sqlWalker) readRecordDefaults(tree, body string) error {
-	lines, err := recordLines(tree)
-	if err != nil {
-		return err
+// plpgsqlDatum is the part of a datum the guard reads: its name, a record's line and number, and a
+// variable's type as written.
+type plpgsqlDatum struct {
+	Refname  string `json:"refname"`
+	Lineno   int    `json:"lineno"`
+	Dno      int    `json:"dno"`
+	Datatype *struct {
+		Type struct {
+			Typname string `json:"typname"`
+		} `json:"PLpgSQL_type"`
+	} `json:"datatype"`
+}
+
+// integerVariables records in vars each name a datum of the routine holds, true where every datum
+// of that name, in any of its blocks and in any routine already recorded, is a variable of an
+// integer type (integerTypes), false where one is of another type, a record or a row, or a
+// variable PL/pgSQL declared itself, whose type the tree writes with its schema.
+func (f plpgsqlFunction) integerVariables(vars map[string]bool) {
+	for _, datum := range f.Datums {
+		for kind, fields := range datum {
+			if fields.Refname == "" {
+				continue
+			}
+			integer := kind == "PLpgSQL_var" && fields.Datatype != nil &&
+				integerTypes[strings.ToLower(strings.TrimSpace(fields.Datatype.Type.Typname))]
+			if previous, declared := vars[fields.Refname]; declared {
+				integer = integer && previous
+			}
+			vars[fields.Refname] = integer
+		}
 	}
+}
+
+// readRecordDefaults refuses a routine that gives one of its record variables, on lines (the
+// routine's recordLines), a default. libpg_query's JSON writes a scalar variable's default
+// (default_val) but not a record's, so the walk of the tree never reads that expression.
+// libpg_query takes for a record every variable whose type text it reads as RECORD, any prefix of
+// the word among them (a domain named rec), so the records come from the tree's own PLpgSQL_rec
+// entries, whatever their type's spelling. Their declarations are read with libpg_query's scanner,
+// which reads comments, quoted names and strings as PostgreSQL does. A record's lineno is the line
+// of its name, counted from the body's first line, as the scanner's offsets are; NEW and OLD,
+// which no DECLARE section holds, have none. A declaration ends at the first ';' token after its
+// name, so it lies within the tokens of that line and, where the line does not end with ';', the
+// tokens up to the next ';'. A ':=', '=' or DEFAULT among them refuses the routine, even one that
+// belongs to another declaration on the same line, since the guard refuses what it cannot show to
+// be no default.
+func (w *sqlWalker) readRecordDefaults(lines []int, body string) error {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -1114,35 +1163,19 @@ func declaresDefault(tokens []lineToken, line int) bool {
 	return false
 }
 
-// recordLines answers the line of each record variable a DECLARE section of a parsed PL/pgSQL
-// routine can hold: every PLpgSQL_rec with a line, but a cursor FOR loop's variable, which PL/pgSQL
-// declares itself, inside the loop and with no default.
-func recordLines(tree string) ([]int, error) {
-	var functions []struct {
-		Function struct {
-			Datums []struct {
-				Record *struct {
-					Lineno int `json:"lineno"`
-					Dno    int `json:"dno"`
-				} `json:"PLpgSQL_rec"`
-			} `json:"datums"`
-			Action json.RawMessage `json:"action"`
-		} `json:"PLpgSQL_function"`
-	}
-	if err := json.Unmarshal([]byte(tree), &functions); err != nil {
-		return nil, fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
-	}
+// recordLines answers the line of each record variable a DECLARE section of the routine can hold:
+// every PLpgSQL_rec with a line, but a cursor FOR loop's variable, which PL/pgSQL declares itself,
+// inside the loop and with no default.
+func (f plpgsqlFunction) recordLines() []int {
+	loops := map[int]bool{}
+	cursorLoopRecords(f.Action, loops)
 	var lines []int
-	for _, function := range functions {
-		loops := map[int]bool{}
-		cursorLoopRecords(function.Function.Action, loops)
-		for _, datum := range function.Function.Datums {
-			if record := datum.Record; record != nil && record.Lineno > 0 && !loops[record.Dno] {
-				lines = append(lines, record.Lineno)
-			}
+	for _, datum := range f.Datums {
+		if record, ok := datum["PLpgSQL_rec"]; ok && record.Lineno > 0 && !loops[record.Dno] {
+			lines = append(lines, record.Lineno)
 		}
 	}
-	return lines, nil
+	return lines
 }
 
 // cursorLoopRecords adds to records the dno of the variable of each cursor FOR loop under raw.
@@ -1184,9 +1217,9 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 			case "PLpgSQL_stmt_dynexecute":
 				err = w.readDynamicExecution(body)
 			case "PLpgSQL_stmt_dynfors":
-				err = w.readDynamicField(body, "query", false)
+				err = w.readDynamicField(body, "query", false, false)
 			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-				err = w.readDynamicField(body, "dynquery", false)
+				err = w.readDynamicField(body, "dynquery", false, false)
 			case "PLpgSQL_expr":
 				err = w.readPLExpression(body)
 			default:
@@ -1208,15 +1241,18 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 	return nil
 }
 
+// readDynamicExecution reads a PL/pgSQL EXECUTE, the one statement whose query the guard also reads
+// as an integer format() call (formatOfIntegers).
 func (w *sqlWalker) readDynamicExecution(raw json.RawMessage) error {
-	return w.readDynamicField(raw, "query", true)
+	return w.readDynamicField(raw, "query", true, true)
 }
 
-// readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs. A
-// RETURN QUERY or an OPEN of a static query carries no dynquery: its query is an ordinary
-// expression, which the walk of the statement's other fields reads, so an optional field that is
-// absent is no dynamic SQL. An EXECUTE requires its query field.
-func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, required bool) error {
+// readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs, and
+// as an integer format() call where formatRead is set. A RETURN QUERY or an OPEN of a static query
+// carries no dynquery: its query is an ordinary expression, which the walk of the statement's
+// other fields reads, so an optional field that is absent is no dynamic SQL. An EXECUTE requires
+// its query field.
+func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, required, formatRead bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
 		w.add(DynamicSQL, "unreadable execute")
@@ -1224,7 +1260,7 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, required 
 	}
 	value, present := fields[name]
 	if required || (present && string(value) != "null") {
-		if err := w.readDynamicExpression(value); err != nil {
+		if err := w.readDynamicExpression(value, formatRead); err != nil {
 			return err
 		}
 	}
@@ -1238,7 +1274,12 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, required 
 	return nil
 }
 
-func (w *sqlWalker) readDynamicExpression(raw json.RawMessage) error {
+// readDynamicExpression reads the expression a dynamic statement runs as SQL text: the statement a
+// string constant holds, or, where formatRead is set, the one an integer format() call runs
+// (formatOfIntegers). PostgreSQL evaluates the expression as a whole SELECT, so either is read only
+// where that SELECT holds nothing but its one target (selectedValue); anything else is SQL the
+// guard cannot read.
+func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, formatRead bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
 		w.add(DynamicSQL, "unreadable execute")
@@ -1249,21 +1290,19 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage) error {
 		w.add(DynamicSQL, "unreadable execute")
 		return nil
 	}
-	query := rawString(fields["query"])
-	constant, ok, err := constantSQL(query)
+	value, ok, err := selectedValue(rawString(fields["query"]))
 	if err != nil {
 		return err
 	}
-	if !ok {
-		if constant, ok, err = w.formatOfIntegers(query); err != nil {
-			return err
-		}
+	statement, readable := plainStringConstant(value)
+	if ok && !readable && formatRead {
+		statement, readable = w.formatOfIntegers(value)
 	}
-	if !ok {
+	if !ok || !readable {
 		w.add(DynamicSQL, "execute")
 		return nil
 	}
-	return w.readNestedSQLOrFlag(constant, "unreadable execute")
+	return w.readNestedSQLOrFlag(statement, "unreadable execute")
 }
 
 // readPLExpression reads a PL/pgSQL expression. An assignment's text (parseMode 3 to 5, PostgreSQL's
@@ -1361,17 +1400,10 @@ func routineParts(raw json.RawMessage) (language string, bodies []string, asLoca
 	return language, bodies, asLocation, len(bodies) > 0
 }
 
-func constantSQL(expression string) (string, bool, error) {
-	value, ok, err := selectedValue(expression)
-	if err != nil || !ok {
-		return "", false, err
-	}
-	text, ok := plainStringConstant(value)
-	return text, ok, nil
-}
-
-// selectedValue is the parse tree of expression as the one value of a SELECT, false where it is
-// not one expression.
+// selectedValue is the parse tree of expression as the one target of a SELECT that holds nothing
+// else, false where it is not: another target, or any FROM, WHERE, GROUP BY, HAVING, WINDOW, ORDER
+// BY, LIMIT, OFFSET, DISTINCT, locking clause or set operation, each of which PostgreSQL runs with
+// the expression and none of which the guard reads.
 func selectedValue(expression string) (json.RawMessage, bool, error) {
 	statements, err := parseStatements("/* event-id guard */ select " + expression)
 	if isFatalParserError(err) {
@@ -1388,6 +1420,15 @@ func selectedValue(expression string) (json.RawMessage, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
+	for field, value := range selectFields {
+		switch {
+		case field == "targetList":
+		case field == "limitOption" && rawString(value) == "LIMIT_OPTION_DEFAULT":
+		case field == "op" && rawString(value) == "SETOP_NONE":
+		default:
+			return nil, false, nil
+		}
+	}
 	targets, ok := rawList(selectFields["targetList"])
 	if !ok || len(targets) != 1 {
 		return nil, false, nil
@@ -1403,58 +1444,54 @@ func selectedValue(expression string) (json.RawMessage, bool, error) {
 	return targetFields["val"], true, nil
 }
 
-// integerTypes are the spellings of PostgreSQL's integer types a PL/pgSQL declaration can write,
-// as libpg_query's tree keeps them: as written, since it reads no catalog.
-var integerTypes = map[string]bool{
-	"smallint": true, "integer": true, "bigint": true,
-	"int": true, "int2": true, "int4": true, "int8": true,
-}
+// integerTypes are the keyword spellings of PostgreSQL's integer types a PL/pgSQL declaration can
+// write, as libpg_query's tree keeps them: as written, since it reads no catalog. The grammar maps
+// each keyword to pg_catalog's type on any search path; int2, int4 and int8 are ordinary names a
+// migration's domain can take, so they are not read as integers.
+var integerTypes = map[string]bool{"smallint": true, "integer": true, "bigint": true, "int": true}
 
-// formatOfIntegers reads expression, the text an EXECUTE runs, as format() of a constant template
-// whose every other argument is an integer literal or a variable the routine declares with an
-// integer type (integerVars), and answers the statement it runs for zeros (formatWithZeros). Any
-// other expression, template or argument answers false: another specifier (%I, %%, a position or
-// a width), a specifier the statement could read otherwise for another value, a count of
+// formatOfIntegers reads value, the expression an EXECUTE runs (selectedValue), as format() of a
+// constant template whose every other argument is an integer literal or a variable the routine
+// declares with an integer type (integerVars), and answers the statement it runs for zeros
+// (formatWithZeros). Any other expression, template or argument answers false: a call with
+// VARIADIC or an aggregate or window clause, another specifier (%I, %%, a position or a width), a
+// specifier the statement could read otherwise for another value, no specifier, a count of
 // specifiers that is not the count of arguments, or a variable any declaration of which is not an
 // integer.
-func (w *sqlWalker) formatOfIntegers(expression string) (string, bool, error) {
-	value, ok, err := selectedValue(expression)
-	if err != nil || !ok {
-		return "", false, err
-	}
+func (w *sqlWalker) formatOfIntegers(value json.RawMessage) (string, bool) {
 	call, ok := namedNode(value, "FuncCall")
 	if !ok {
-		return "", false, nil
+		return "", false
 	}
 	fields, ok := objectFields(call)
 	if !ok || !(functionIs(fields["funcname"], "format") || functionIs(fields["funcname"], "pg_catalog", "format")) {
-		return "", false, nil
+		return "", false
 	}
 	for field := range fields {
 		switch field {
 		case "funcname", "args", "funcformat", "location":
 		default:
-			return "", false, nil
+			return "", false
 		}
 	}
 	args, ok := rawList(fields["args"])
 	if !ok || len(args) < 2 {
-		return "", false, nil
+		return "", false
 	}
 	template, ok := plainStringConstant(args[0])
 	if !ok {
-		return "", false, nil
+		return "", false
 	}
 	for _, arg := range args[1:] {
 		if !w.integerArgument(arg) {
-			return "", false, nil
+			return "", false
 		}
 	}
 	statement, specifiers, ok := formatWithZeros(template)
 	if !ok || specifiers != len(args)-1 {
-		return "", false, nil
+		return "", false
 	}
-	return statement, true, nil
+	return statement, true
 }
 
 // integerArgument reports an integer literal, or a bare name of a variable every declaration of
