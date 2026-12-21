@@ -547,20 +547,21 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 
 // judgeMarks fails t where a site's mark of start or after-readiness differs from what the run
 // shows: a site marked start that opens a store outside R's start set; a store outside the set
-// requested while the process served, with a site of the process on it not marked after-readiness;
-// and a store requested before the serving point whose every site of the process is marked
-// after-readiness.
+// requested while the process served, with an open site of the process on it not marked
+// after-readiness; and a store requested before the serving point whose every open site of the
+// process is marked after-readiness. A probe is outside these marks: a probed store is never in
+// R's start set, and the process may probe it at any time (dispatch://INFRA-9444/spec, R2).
 func judgeMarks(t *testing.T, at string, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, res *result, w *ownHubWatch) {
 	t.Helper()
 	startSet := release.StartSet(p.Name, run)
-	marks := map[string][]string{}
+	opens := map[string][]string{}
 	for _, site := range list.Sites {
 		for _, r := range reachesOf(site, p.Name, run) {
-			if r.Use != storesites.UseOpen && r.Use != storesites.UseProbe {
+			if r.Use != storesites.UseOpen {
 				continue
 			}
-			marks[site.Store] = append(marks[site.Store], r.When)
-			if r.Use == storesites.UseOpen && r.When == storesites.WhenStart && res.reached[site.SiteKey] && !slices.Contains(startSet, site.Store) {
+			opens[site.Store] = append(opens[site.Store], r.When)
+			if r.When == storesites.WhenStart && res.reached[site.SiteKey] && !slices.Contains(startSet, site.Store) {
 				t.Errorf("%s reached %s, a site marked start that opens %s, which is outside R's start set %v", at, site.SiteKey, site.Store, startSet)
 			}
 		}
@@ -582,13 +583,13 @@ func judgeMarks(t *testing.T, at string, list storesites.List, release storesite
 		if slices.Contains(startSet, store) {
 			continue
 		}
-		if slices.ContainsFunc(marks[store], func(when string) bool { return when != storesites.WhenAfterReadiness }) {
-			t.Errorf("%s requested %s while it served, a store outside R's start set, and the register marks a site of it on that store %v, not each after-readiness", at, store, marks[store])
+		if slices.ContainsFunc(opens[store], func(when string) bool { return when != storesites.WhenAfterReadiness }) {
+			t.Errorf("%s requested %s while it served, a store outside R's start set, and the register marks an open site of it on that store %v, not each after-readiness", at, store, opens[store])
 		}
 	}
 	for _, store := range slices.Sorted(maps.Keys(before)) {
-		if len(marks[store]) > 0 && !slices.ContainsFunc(marks[store], func(when string) bool { return when != storesites.WhenAfterReadiness }) {
-			t.Errorf("%s requested %s before its serving point, and the register marks each site of it on that store after-readiness", at, store)
+		if len(opens[store]) > 0 && !slices.ContainsFunc(opens[store], func(when string) bool { return when != storesites.WhenAfterReadiness }) {
+			t.Errorf("%s requested %s before its serving point, and the register marks each open site of it on that store after-readiness", at, store)
 		}
 	}
 }
