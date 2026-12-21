@@ -20,17 +20,15 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
 	var (
-		body   []byte
-		plan   *goingplan.Plan
-		person model.Actor
+		body []byte
+		plan *goingplan.Plan
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, refused
 		}
-		person = caller.actor
-		login := model.CanonicalLogin(person.ID)
+		login := model.CanonicalLogin(caller.actor.ID)
 		run, err := goingrun.Read(ctx, tx, request.Run, login)
 		if err != nil {
 			return 0, err
@@ -51,9 +49,13 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		}
 		return 0, nil
 	}, func(tx pgx.Tx) error {
-		// The append can wait. Re-resolve the viewer before releasing evidence,
-		// but never rebuild the saved rows or change their arguments.
-		reader, err := a.s.goingPlanReader(ctx, tx, person)
+		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
+		if refused != nil {
+			return refused
+		}
+		// The append and membership confirmation can both wait. Re-read
+		// visibility after them without rebuilding the saved rows or arguments.
+		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
 		if err != nil {
 			return err
 		}
@@ -61,13 +63,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			return err
 		}
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
-		if err != nil {
-			return err
-		}
-		if _, refused := a.authorizeCallOn(ctx, tx, request, true); refused != nil {
-			return refused
-		}
-		return nil
+		return err
 	})
 	if err != nil {
 		var refused *agentwire.Error
