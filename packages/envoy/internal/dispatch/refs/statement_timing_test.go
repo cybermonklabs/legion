@@ -95,8 +95,9 @@ import (
 //   - The four loaders an earlier change keyed and this change rewrites again, loadCommentNodes,
 //     loadAskNodes, loadMessageNodes and loadBlockNodes, are bounded pairs (PairWithin): main's
 //     statement at 18d523222b3c, which main 4032c7a72b41, this branch's merge base, sends letter
-//     for letter, held in graph_test.go and bound as that build binds it (mainLoaderStatement),
-//     against the head's, recorded as the loader sent it for the same ids (timedLoader.statement).
+//     for letter, and which refstest.Main2847aebbClosure holds letter for letter as main
+//     2847aebb64af sent it, bound as that build binds it (main2847aebbLoaderStatement), against
+//     the head's, recorded as the loader sent it for the same ids (timedLoader.statement).
 //     Their before text is current main's, and not the b459fa923705 text the edges pairs measure
 //     against, because that build's loaders read no row of graph_nodes: a pair against them
 //     charged this build the visibility every build has read since, and the block loader at 256
@@ -525,20 +526,19 @@ func recordGraphRead(t *testing.T, runner *benchtime.Runner, name string, query 
 }
 
 // timedLoader is one of the four loaders the change keys: its name; the node kind resolveNodes
-// calls it for; the function; main's statement, held in graph_test.go; and the table, with the
-// loader's id as an expression over it, that fills the loader's list of 256 ids.
+// calls it for, by which main2847aebbLoaderStatement picks main's statement; the function; and the
+// table, with the loader's id as an expression over it, that fills the loader's list of 256 ids.
 type timedLoader struct {
 	name, kind string
 	load       nodeLoader
-	main       string
 	table, id  string
 }
 
 var (
-	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, mainLoadCommentNodes, "comments", "id::text"}
-	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, mainLoadAskNodes, "asks", "id::text"}
-	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, mainLoadMessageNodes, "messages", "id::text"}
-	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, mainLoadBlockNodes, "document_blocks", "node_id"}
+	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, "comments", "id::text"}
+	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, "asks", "id::text"}
+	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, "messages", "id::text"}
+	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, "document_blocks", "node_id"}
 )
 
 // statement is the one statement loader sends for ids, as somebody who proves no author reads
@@ -673,7 +673,7 @@ func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string,
 		t.Fatalf("%s: the list is empty, so %s's pair would measure a read of nothing", name, list.loader.name)
 	}
 	head := list.loader.statement(t, runner, ids)
-	mainSQL, mainArgs := mainLoaderStatement(t, list.loader.kind, list.loader.main, ids)
+	mainSQL, mainArgs := main2847aebbLoaderStatement(refstest.Main2847aebbClosure(t), list.loader.kind, model.Actor{}, ids)
 	runner.PairWithin(t, name,
 		[]benchtime.Statement{{SQL: mainSQL, Args: mainArgs}},
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})

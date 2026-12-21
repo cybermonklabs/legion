@@ -113,7 +113,7 @@ func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 
 // The graph read's in read of an issue (refs.Edges, which the route GET /api/v1/references?to=
 // reads through) names its blocks through main 2847aebb64af's block loader as through this
-// build's: for every reader of closureReaders, the edge rows of MOV-1 (seedMovedDocument), whose
+// build's: for every reader of edgeReaders, the edge rows of MOV-1 (seedMovedDocument), whose
 // links come from the blocks of a document that moved and of one that did not, resolve to the
 // same nodes, compared as JSON, through nodeRegistry and through nodeRegistry with main's block
 // loader in place of this build's (main2847aebbBlocks, which sends main's frozen block statements,
@@ -136,10 +136,10 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 		return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
 	}
 	mainsRegistry[BlockNodeKind] = blocks
-	for _, who := range closureReaders {
+	for _, who := range edgeReaders {
 		rows, err := readEdgeRows(ctx, database.Pool, who, Query{Direction: "in", Kind: "issue", ID: "MOV-1"})
 		if err != nil {
-			t.Fatalf("read MOV-1's edges for %s: %v", closureReaderName(who), err)
+			t.Fatalf("read MOV-1's edges for %s: %v", edgeReaderName(who), err)
 		}
 		named := map[string]bool{}
 		for _, row := range rows {
@@ -148,24 +148,24 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 			}
 		}
 		if !named["MOV-1/moved#b1"] || !named["MOV-1/stays#b1"] {
-			t.Fatalf("MOV-1's edge rows for %s name the blocks %v, not a block of each document, so the read holds no block of a moved document to resolve", closureReaderName(who), named)
+			t.Fatalf("MOV-1's edge rows for %s name the blocks %v, not a block of each document, so the read holds no block of a moved document to resolve", edgeReaderName(who), named)
 		}
 		head, err := resolveNodes(ctx, database.Pool, who, false, rows)
 		if err != nil {
-			t.Fatalf("resolve MOV-1's edges for %s: %v", closureReaderName(who), err)
+			t.Fatalf("resolve MOV-1's edges for %s: %v", edgeReaderName(who), err)
 		}
 		mains, err := resolveNodesWith(ctx, database.Pool, who, false, rows, mainsRegistry)
 		if err != nil {
-			t.Fatalf("resolve MOV-1's edges for %s through main's loaders: %v", closureReaderName(who), err)
+			t.Fatalf("resolve MOV-1's edges for %s through main's loaders: %v", edgeReaderName(who), err)
 		}
 		if _, found := mains[[2]string{BlockNodeKind, "MOV-1/moved#b1"}]; found {
-			t.Fatalf("main's block loader answers a block of the moved document for %s, so this read cannot tell the two loaders apart", closureReaderName(who))
+			t.Fatalf("main's block loader answers a block of the moved document for %s, so this read cannot tell the two loaders apart", edgeReaderName(who))
 		}
 		if _, found := mains[[2]string{BlockNodeKind, "MOV-1/stays#b1"}]; !found {
-			t.Fatalf("main's block loader answers no block of the document that stayed for %s, so the comparison holds no block", closureReaderName(who))
+			t.Fatalf("main's block loader answers no block of the document that stayed for %s, so the comparison holds no block", edgeReaderName(who))
 		}
 		if got, want := resolvedNodesJSON(t, head), resolvedNodesJSON(t, mains); got != want {
-			t.Errorf("MOV-1's edges for %s name other nodes than main's loaders name:\nthis build: %s\nmain:       %s", closureReaderName(who), got, want)
+			t.Errorf("MOV-1's edges for %s name other nodes than main's loaders name:\nthis build: %s\nmain:       %s", edgeReaderName(who), got, want)
 		}
 	}
 }

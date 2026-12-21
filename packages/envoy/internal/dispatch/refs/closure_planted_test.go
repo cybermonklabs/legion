@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// otherAuthor is the author of the nodes referencesPlantsSQL reserves, whom no reader of
-// closureReaders is: so none of them may read a link from those nodes, and otherAuthor, the
-// plants' control, reads every one.
-var otherAuthor = model.Actor{Kind: "user", ID: "other-author"}
-
 // referencesPlantsSQL plants links into the issue {key} and its own content from nodes some
-// readers may not read, beside the reader matrix's membership (closureReaders). It needs the shape
+// readers may not read, beside the reader matrix's membership (edgeReaders). It needs the shape
 // of {key} written first (referencesShapeSQL), whose near issues NEAR-1 to NEAR-3 and own document
 // d1 and own comment 1 the links name.
 //
@@ -89,7 +84,7 @@ insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by
 `
 
 // referencesPlants is the sources of the links seedReferencesPlants planted, each as the node a
-// linked-from row names: the reserved ones, which no reader of closureReaders may read, and the
+// linked-from row names: the reserved ones, which no reader of edgeReaders may read, and the
 // private project's.
 type referencesPlants struct {
 	reserved, private []plantedSource
@@ -106,22 +101,7 @@ type plantedSource struct {
 func seedReferencesPlants(t *testing.T, pool *store.Pool, key string) referencesPlants {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the plants of %s: %v", key, err)
-	}
-	defer tx.Rollback(ctx)
-	for statement := range strings.SplitSeq(strings.ReplaceAll(referencesPlantsSQL, "{key}", key), ";\n") {
-		if strings.TrimSpace(statement) == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("plant the links into %s: %v\n%s", key, err, statement)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the plants of %s: %v", key, err)
-	}
+	seedInOneTransaction(t, ctx, pool, "plants of "+key, scriptSteps("plant the links into "+key, strings.ReplaceAll(referencesPlantsSQL, "{key}", key)))
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the plants of %s: %v", key, err)
 	}
@@ -172,21 +152,21 @@ func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[st
 	for _, who := range readers {
 		main, err := main2847aebbClosure(t, ctx, database.Pool, who, "SHAPE-1", closureOrigins)
 		if err != nil {
-			t.Fatalf("main's read for %s: %v", closureReaderName(who), err)
+			t.Fatalf("main's read for %s: %v", edgeReaderName(who), err)
 		}
 		head, err := Closure(ctx, database.Pool, who, "SHAPE-1", closureOrigins)
 		if err != nil {
-			t.Fatalf("the read for %s: %v", closureReaderName(who), err)
+			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}
 		if marshalReferences(t, head) != marshalReferences(t, main) {
-			t.Errorf("the references of SHAPE-1 with links planted into it, for %s, differ from main's:\n%s", closureReaderName(who), referencesDiff(t, head, main))
+			t.Errorf("the references of SHAPE-1 with links planted into it, for %s, differ from main's:\n%s", edgeReaderName(who), referencesDiff(t, head, main))
 		}
-		reads[closureReaderName(who)] = [2]References{main, head}
+		reads[edgeReaderName(who)] = [2]References{main, head}
 	}
 	return plants, reads
 }
 
-// No reader of the matrix (closureReaders) reads a link from a node reserved for another author,
+// No reader of the matrix (edgeReaders) reads a link from a node reserved for another author,
 // in the read (Closure) or in main 2847aebb's (main2847aebbClosure), and the two answer alike:
 // referencesPlantsSQL plants four such links into SHAPE-1's content, from a reserved comment, a
 // reserved document, and a reserved block of a public comment and of a public document, whose
@@ -197,16 +177,16 @@ func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[st
 // sources in both reads, so a plant that put no link in the read's way fails here.
 func TestNoReaderOfTheMatrixReadsALinkFromANodeReservedForAnotherAuthor(t *testing.T) {
 	t.Parallel()
-	plants, reads := plantedReads(t, append(slices.Clone(closureReaders), otherAuthor))
-	for _, who := range closureReaders {
-		for side, references := range reads[closureReaderName(who)] {
+	plants, reads := plantedReads(t, append(slices.Clone(edgeReaders), edgePlantAuthor))
+	for _, who := range edgeReaders {
+		for side, references := range reads[edgeReaderName(who)] {
 			for _, source := range linkedFrom(references, plants.reserved) {
 				t.Errorf("%s's read of SHAPE-1 (%s) answers a linked_from row for %s (%s %s)",
-					[2]string{"main 2847aebb", "this build"}[side], closureReaderName(who), source.what, source.kind, source.id)
+					[2]string{"main 2847aebb", "this build"}[side], edgeReaderName(who), source.what, source.kind, source.id)
 			}
 		}
 	}
-	for side, references := range reads[closureReaderName(otherAuthor)] {
+	for side, references := range reads[edgeReaderName(edgePlantAuthor)] {
 		if named := linkedFrom(references, plants.reserved); len(named) != len(plants.reserved) {
 			t.Errorf("%s's read of SHAPE-1 for other-author, the author of the reserved nodes, names %d of the %d planted sources, so a plant holds no link the read must hide",
 				[2]string{"main 2847aebb", "this build"}[side], len(named), len(plants.reserved))
@@ -215,7 +195,7 @@ func TestNoReaderOfTheMatrixReadsALinkFromANodeReservedForAnotherAuthor(t *testi
 }
 
 // A link from a node of a private project reaches, in the read (Closure), exactly the readers of
-// the matrix (closureReaders) it reaches in main 2847aebb's read (main2847aebbClosure): this
+// the matrix (edgeReaders) it reaches in main 2847aebb's read (main2847aebbClosure): this
 // change keeps the read's answer, and hides nothing the read answered before it. Neither read holds
 // a row to the projects its reader may see today: the api passes refs the reader as a model.Actor
 // alone (api/references_budget.go:69, from issue_references.go:92); refs' visibility is the author
@@ -232,20 +212,20 @@ func TestNoReaderOfTheMatrixReadsALinkFromANodeReservedForAnotherAuthor(t *testi
 // It is not vacuous: alice, HIDE's owner, reads both sources in both reads.
 func TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntilAProjectFilterOrRowSecurityHidesThem(t *testing.T) {
 	t.Parallel()
-	plants, reads := plantedReads(t, closureReaders)
-	for _, who := range closureReaders {
-		main, head := reads[closureReaderName(who)][0], reads[closureReaderName(who)][1]
+	plants, reads := plantedReads(t, edgeReaders)
+	for _, who := range edgeReaders {
+		main, head := reads[edgeReaderName(who)][0], reads[edgeReaderName(who)][1]
 		mainNames, headNames := linkedFrom(main, plants.private), linkedFrom(head, plants.private)
 		if len(mainNames) != len(headNames) {
-			t.Errorf("the private project's links reach %s in %d rows of this build's read and %d of main's", closureReaderName(who), len(headNames), len(mainNames))
+			t.Errorf("the private project's links reach %s in %d rows of this build's read and %d of main's", edgeReaderName(who), len(headNames), len(mainNames))
 		}
 		if len(mainNames) != len(plants.private) {
 			t.Errorf("main 2847aebb's read reaches %s with %d of the private project's %d planted sources, not every one, as this test's comment says it does today",
-				closureReaderName(who), len(mainNames), len(plants.private))
+				edgeReaderName(who), len(mainNames), len(plants.private))
 		}
-		t.Logf("the private project's links reach %s in %d of %d rows, in main's read and in this build's", closureReaderName(who), len(mainNames), len(plants.private))
+		t.Logf("the private project's links reach %s in %d of %d rows, in main's read and in this build's", edgeReaderName(who), len(mainNames), len(plants.private))
 	}
-	for side, references := range reads[closureReaderName(model.Actor{Kind: "user", ID: "alice"})] {
+	for side, references := range reads[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})] {
 		if named := linkedFrom(references, plants.private); len(named) != len(plants.private) {
 			t.Errorf("%s's read of SHAPE-1 for alice, the private project's owner, names %d of its %d planted sources",
 				[2]string{"main 2847aebb", "this build"}[side], len(named), len(plants.private))

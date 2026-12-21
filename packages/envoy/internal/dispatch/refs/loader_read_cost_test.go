@@ -172,7 +172,7 @@ const storedUnlikeAbsentIndex = "graph_nodes_unlike_absent"
 //   - under the plan made for the values, for a list of comments or asks of one document, the
 //     scans of artifacts run at most twice: a generic plan, which reckons on a few comments, probes
 //     the document for each, as main b459fa92's statement did, which joined the document the same
-//     way (graph_test.go's mainLoadCommentNodes);
+//     way (refstest.Main2847aebbClosure's Comment, load-comment.sql);
 //   - no index scan of document_blocks reads more rows than the list holds ids. A sequential scan
 //     is the planner's choice on a table as small as the fixture's, 31,900 blocks, where an index
 //     reads more pages than the table holds.

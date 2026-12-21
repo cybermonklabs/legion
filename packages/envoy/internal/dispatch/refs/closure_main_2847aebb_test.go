@@ -332,19 +332,37 @@ func main2847aebbMessages(ctx context.Context, q store.Queryer, statement string
 	return rows.Err()
 }
 
-// main2847aebbBlocks is loadBlockNodes at main 2847aebb64af: the statement and the arguments that
-// build's blockNodesAddressed chose by the number of blocks - one block by its node id, two to
-// blockNodesKeptPlan with each array read once before the read, and more under
-// QueryExecModeDescribeExec, the two array forms holding the blocks to the documents their ids
-// name - and its scan of the rows, which this build's keeps letter for letter.
-func main2847aebbBlocks(ctx context.Context, q store.Queryer, frozen refstest.Main2847aebbClosureStatements, who model.Actor, ids []string, nodes map[[2]string]resolvedNode) error {
-	statement, args := frozen.BlockKept, []any{ids, VisibilityArg(who), blockDocuments(ids)}
-	switch {
-	case len(ids) == 1:
-		statement, args = frozen.BlockOne, []any{ids[0], VisibilityArg(who)}
-	case len(ids) > blockNodesKeptPlan:
-		statement, args = frozen.BlockDescribed, []any{pgx.QueryExecModeDescribeExec, ids, VisibilityArg(who), blockDocuments(ids)}
+// main2847aebbLoaderStatement is the statement main 2847aebb64af's loader of kind, a comment's,
+// an ask's, a message's or a block's, sent for ids, as frozen holds it, and what that build bound
+// for them: the ids and who's credential, except for a block, where its blockNodesAddressed chose
+// by the number of blocks - one block by its node id, two to blockNodesKeptPlan with each array
+// read once before the read, and more under QueryExecModeDescribeExec, the two array forms holding
+// the blocks to the documents their ids name.
+func main2847aebbLoaderStatement(frozen refstest.Main2847aebbClosureStatements, kind string, who model.Actor, ids []string) (string, []any) {
+	switch kind {
+	case "comment":
+		return frozen.Comment, []any{ids, VisibilityArg(who)}
+	case "ask":
+		return frozen.Ask, []any{ids, VisibilityArg(who)}
+	case "message":
+		return frozen.Message, []any{ids, VisibilityArg(who)}
+	case BlockNodeKind:
+		switch {
+		case len(ids) == 1:
+			return frozen.BlockOne, []any{ids[0], VisibilityArg(who)}
+		case len(ids) > blockNodesKeptPlan:
+			return frozen.BlockDescribed, []any{pgx.QueryExecModeDescribeExec, ids, VisibilityArg(who), blockDocuments(ids)}
+		}
+		return frozen.BlockKept, []any{ids, VisibilityArg(who), blockDocuments(ids)}
 	}
+	panic("main 2847aebb64af's frozen statements hold no loader of kind " + kind)
+}
+
+// main2847aebbBlocks is loadBlockNodes at main 2847aebb64af: the statement and the arguments that
+// build chose (main2847aebbLoaderStatement), and its scan of the rows, which this build's keeps
+// letter for letter.
+func main2847aebbBlocks(ctx context.Context, q store.Queryer, frozen refstest.Main2847aebbClosureStatements, who model.Actor, ids []string, nodes map[[2]string]resolvedNode) error {
+	statement, args := main2847aebbLoaderStatement(frozen, BlockNodeKind, who, ids)
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("load block nodes: %w", err)

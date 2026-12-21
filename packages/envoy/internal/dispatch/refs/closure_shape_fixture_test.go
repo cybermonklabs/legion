@@ -232,25 +232,22 @@ func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int,
 		"{citers}", strconv.Itoa(shape.citingComments), "{citedocs}", strconv.Itoa(shape.citingDocuments),
 		"{citeblocks}", strconv.Itoa(shape.citingDocumentBlocks),
 	).Replace(referencesShapeSQL)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed of %s: %v", shape.name, err)
-	}
-	defer tx.Rollback(ctx)
-	for statement := range strings.SplitSeq(sql, ";\n") {
-		if strings.TrimSpace(statement) == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed %s: %v\n%s", shape.name, err, statement)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed of %s: %v", shape.name, err)
-	}
+	seedInOneTransaction(t, ctx, pool, "seed of "+shape.name, scriptSteps("seed "+shape.name, sql))
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the seed of %s: %v", shape.name, err)
 	}
+}
+
+// scriptSteps is script's statements, split at each ";\n", as seedInOneTransaction's steps, each
+// named by what and its own text, so a failure prints the statement that failed.
+func scriptSteps(what, script string) []struct{ what, statement string } {
+	var steps []struct{ what, statement string }
+	for statement := range strings.SplitSeq(script, ";\n") {
+		if strings.TrimSpace(statement) != "" {
+			steps = append(steps, struct{ what, statement string }{what + "\n" + statement, statement})
+		}
+	}
+	return steps
 }
 
 // linksIntoOwnContent is how many rows of the five link tables end at the issue key or its own

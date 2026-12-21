@@ -20,13 +20,14 @@ const (
 	blockRefProbeKindTest    = "projected.kind = edge.stated and "
 )
 
-// edgeReaders is the reader matrix the inbound edge read is held over, six readers: no
-// credential, which proves no author, as the deployment's shared bearer; alice, who owns the
-// private project HIDE; bob, a full member HIDE does not list; carol, a full member HIDE's access
-// list names; frank, a restricted (limited) member, whom no project lists; and a session the
-// broker proved. The read holds a node to its author alone, so the persons differ in what they
-// read by the reserved nodes only; their membership is written so that a read that holds rows to
-// projects is held over the same matrix.
+// edgeReaders is the reader matrix the inbound edge read and the references read are held over,
+// six readers: no credential, which proves no author, as the deployment's shared bearer; alice,
+// who owns the private project HIDE and for whom the references shapes reserve nodes
+// (seedReferencesShape); bob, a full member HIDE does not list, whom those shapes refuse alice's
+// nodes; carol, a full member HIDE's access list names; frank, a restricted (limited) member,
+// whom no project lists; and a session the broker proved. The read holds a node to its author
+// alone, so the persons differ in what they read by the reserved nodes only; their membership is
+// written so that a read that holds rows to projects is held over the same matrix.
 var edgeReaders = []model.Actor{
 	{},
 	{Kind: "user", ID: "alice"},
@@ -36,8 +37,9 @@ var edgeReaders = []model.Actor{
 	{Kind: "session", ID: "session-edges", Proven: true},
 }
 
-// edgePlantAuthor wrote the nodes the six-reader fixture reserves (seedEdgeReaders), and is no
-// reader of edgeReaders: the reserved plants' control.
+// edgePlantAuthor wrote the nodes the six-reader fixture (seedEdgeReaders) and the references
+// read's plants (referencesPlantsSQL) reserve, and is no reader of edgeReaders: the reserved
+// plants' control.
 var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
 
 // edgeReaderName names who in a failure.

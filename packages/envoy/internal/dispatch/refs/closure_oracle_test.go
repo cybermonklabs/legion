@@ -15,32 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// closureReaders is the reader matrix the oracle compares the read for, six readers:
-//   - no credential at all, which proves no author, as the deployment's shared bearer;
-//   - alice, whom the shapes reserve nodes for (seedReferencesShape) and who owns the private
-//     project HIDE (referencesPlantsSQL);
-//   - bob, a full member HIDE does not list, whom the shapes refuse alice's nodes;
-//   - carol, a full member HIDE's access list names;
-//   - frank, a restricted (limited) member, whom no project lists;
-//   - a session the broker proved.
-//
-// The read holds a node to its author alone, so the four persons differ in what they read only by
-// the nodes the shapes reserve; their membership is written so that a read that holds rows to
-// projects is held over the same matrix (TestAPrivateProjectsLinksReachWhomMainsReadAnswersUntil...).
-var closureReaders = []model.Actor{
-	{},
-	{Kind: "user", ID: "alice"},
-	{Kind: "user", ID: "bob"},
-	{Kind: "user", ID: "carol"},
-	{Kind: "user", ID: "frank"},
-	{Kind: "session", ID: "session-oracle", Proven: true},
-}
-
 // closureOrigins are the origins the oracle names the nodes under, so a dashboard URL is a
 // reference a name is cut around (resolvedNode.name).
 var closureOrigins = text.NewOrigins("https://dispatch.example")
 
-// The references read (Closure) answers, for every reader of closureReaders, what main 2847aebb's
+// The references read (Closure) answers, for every reader of edgeReaders, what main 2847aebb's
 // read answers (main2847aebbClosure): its out and in statements and its loaders, frozen as that
 // build rendered them and assembled as it assembled them. The answers are compared as the JSON
 // the routes write of them, byte for byte: the members, the links and the linked-from rows, each
@@ -75,14 +54,14 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 			seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
 			seedReferencesPlants(t, database.Pool, "SHAPE-1")
 			answers := map[string]string{}
-			for _, who := range closureReaders {
-				answers[closureReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
+			for _, who := range edgeReaders {
+				answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
 			}
-			if answers[closureReaderName(model.Actor{Kind: "user", ID: "alice"})] == answers[closureReaderName(model.Actor{Kind: "user", ID: "bob"})] {
+			if answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})] == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
 				t.Errorf("alice and bob read the same references of %s, so the comparison holds no node reserved for an author", shape.name)
 			}
 			var references References
-			if err := json.Unmarshal([]byte(answers[closureReaderName(model.Actor{Kind: "user", ID: "alice"})]), &references); err != nil {
+			if err := json.Unmarshal([]byte(answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]), &references); err != nil {
 				t.Fatal(err)
 			}
 			requireEveryListHolds(t, shape.name, references)
@@ -95,12 +74,12 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 			}
 			control.In = strings.ReplaceAll(control.In, cut, "")
 			differs := false
-			for _, who := range closureReaders {
+			for _, who := range edgeReaders {
 				cutAnswer, err := frozenClosure(ctx, database.Pool, who, "SHAPE-1", closureOrigins, control)
 				if err != nil {
-					t.Fatalf("the control's read for %s: %v", closureReaderName(who), err)
+					t.Fatalf("the control's read for %s: %v", edgeReaderName(who), err)
 				}
-				if marshalReferences(t, cutAnswer) != answers[closureReaderName(who)] {
+				if marshalReferences(t, cutAnswer) != answers[edgeReaderName(who)] {
 					differs = true
 				}
 			}
@@ -135,28 +114,28 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 			{BlockNodeKind, "MOV-1/moved#b1", "a block whose document moved"},
 			{BlockNodeKind, "MOV-2/outside#b1", "a block whose document stayed"},
 		}
-		for _, who := range closureReaders {
+		for _, who := range edgeReaders {
 			want, err := main2847aebbClosure(t, ctx, database.Pool, who, "MOV-1", closureOrigins)
 			if err != nil {
-				t.Fatalf("main's read for %s: %v", closureReaderName(who), err)
+				t.Fatalf("main's read for %s: %v", edgeReaderName(who), err)
 			}
 			named := linkedFrom(want, sources)
 			if len(named) != 1 || named[0].id != "MOV-2/outside#b1" {
-				t.Fatalf("main's read for %s names %v; want only the outside block, so the comparison exercises the moved block", closureReaderName(who), named)
+				t.Fatalf("main's read for %s names %v; want only the outside block, so the comparison exercises the moved block", edgeReaderName(who), named)
 			}
 			got, err := Closure(ctx, database.Pool, who, "MOV-1", closureOrigins)
 			if err != nil {
-				t.Fatalf("the read for %s: %v", closureReaderName(who), err)
+				t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 			}
 			if marshalReferences(t, got) != marshalReferences(t, want) {
-				t.Errorf("the references of MOV-1 for %s differ from main's:\n%s", closureReaderName(who), referencesDiff(t, got, want))
+				t.Errorf("the references of MOV-1 for %s differ from main's:\n%s", edgeReaderName(who), referencesDiff(t, got, want))
 			}
 		}
 	})
 	t.Run("the one-hop fixture", func(t *testing.T) {
 		t.Parallel()
 		fixture := newOneHopFixture(t)
-		for _, who := range closureReaders {
+		for _, who := range edgeReaders {
 			requireMainsAnswer(t, ctx, fixture.database.Pool, who, fixture.issue)
 		}
 	})
@@ -175,15 +154,15 @@ func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who 
 	t.Helper()
 	want, err := main2847aebbClosure(t, ctx, q, who, issueKey, closureOrigins)
 	if err != nil {
-		t.Fatalf("main's read of %s for %s: %v", issueKey, closureReaderName(who), err)
+		t.Fatalf("main's read of %s for %s: %v", issueKey, edgeReaderName(who), err)
 	}
 	got, err := Closure(ctx, q, who, issueKey, closureOrigins)
 	if err != nil {
-		t.Fatalf("the read of %s for %s: %v", issueKey, closureReaderName(who), err)
+		t.Fatalf("the read of %s for %s: %v", issueKey, edgeReaderName(who), err)
 	}
 	wantJSON, gotJSON := marshalReferences(t, want), marshalReferences(t, got)
 	if gotJSON != wantJSON {
-		t.Errorf("the references of %s for %s differ from main's:\n%s", issueKey, closureReaderName(who), referencesDiff(t, got, want))
+		t.Errorf("the references of %s for %s differ from main's:\n%s", issueKey, edgeReaderName(who), referencesDiff(t, got, want))
 	}
 	return wantJSON
 }
@@ -205,14 +184,6 @@ func requireEveryListHolds(t *testing.T, name string, references References) {
 			t.Errorf("no node of kind %s links into %s, so the comparison reads none of its loader's rows", kind, name)
 		}
 	}
-}
-
-// closureReaderName names who in a failure.
-func closureReaderName(who model.Actor) string {
-	if who.Kind == "" {
-		return "no reader"
-	}
-	return who.Kind + " " + who.ID
 }
 
 // marshalReferences is references as the routes write it.
