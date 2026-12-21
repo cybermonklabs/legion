@@ -183,8 +183,10 @@ func newHeldAttestationGraph(held AttestationStanding) *heldAttestationGraph {
 
 // findNewlyReached compares the roots each compared check's task reaches in the version with the
 // roots the same task reached in the plan in force, which must hold that task. found receives the
-// last root in roots order that the check newly reaches and accept, when not nil, allows.
-func findNewlyReached(current attestationMasks, previous *heldAttestationGraph, tasks []Task, roots, compare []int, checks []attestationCheck, accept func(check, root int) bool, found func(check, root int)) {
+// last root in roots order that the check newly reaches among the roots of each batch that allowed,
+// when not nil, returns for it.
+func findNewlyReached(current attestationMasks, previous *heldAttestationGraph, tasks []Task, roots, compare []int, checks []attestationCheck, allowed func(batch []int) func(check int) uint64, found func(check, root int)) {
+	allowAll := func(int) uint64 { return ^uint64(0) }
 	// A bit names the same root in both versions. Compare newest witnesses first so a refusal
 	// names the last reachable target in plan order, as the walk would.
 	const batchSize = 64
@@ -202,20 +204,18 @@ func findNewlyReached(current attestationMasks, previous *heldAttestationGraph, 
 		}
 		current.spread()
 		previous.masks.spread()
+		allow := allowAll
+		if allowed != nil {
+			allow = allowed(batch)
+		}
 		remaining := compare[:0]
-	compared:
 		for _, i := range compare {
 			task := checks[i].task
-			added := current.at(task) &^ previous.masks.at(previous.at[tasks[task].ID])
-			for added != 0 {
-				bit := bits.Len64(added) - 1
-				added &^= uint64(1) << bit
-				if accept == nil || accept(i, batch[bit]) {
-					found(i, batch[bit])
-					continue compared
-				}
+			if added := (current.at(task) &^ previous.masks.at(previous.at[tasks[task].ID])) & allow(i); added != 0 {
+				found(i, batch[bits.Len64(added)-1])
+			} else {
+				remaining = append(remaining, i)
 			}
-			remaining = append(remaining, i)
 		}
 		compare = remaining
 	}
@@ -305,6 +305,7 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 	byKey, carriedByKey := map[string][]int{}, map[string][]int{}
 	changeableMakers := map[string][]int{}
 	var doneChecks, keyedTasks, carriedKeyChecks, heldMakers []int
+	heldKeysOf := map[int][]string{}
 	var previous *heldAttestationGraph
 	heldGraph := func() *heldAttestationGraph {
 		if previous == nil {
@@ -348,6 +349,7 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 					for _, j := range makers[step.Key] {
 						if held.Unchangeable[tasks[j].ID] {
 							heldMakers = append(heldMakers, j)
+							heldKeysOf[j] = append(heldKeysOf[j], step.Key)
 						} else {
 							changeable = append(changeable, j)
 						}
@@ -411,9 +413,21 @@ func AttestationRefusals(tasks []Task, effective map[string][]AttestationStep, h
 			slices.Sort(heldMakers)
 			heldMakers = slices.Compact(heldMakers)
 			compare := slices.DeleteFunc(carriedKeyChecks, func(i int) bool { return checks[i].sharedKey })
-			findNewlyReached(masks, heldGraph(), tasks, heldMakers, compare, checks, func(i, root int) bool {
-				_, shared := slices.BinarySearch(makers[effective[tasks[checks[i].task].ID][checks[i].place].Key], root)
-				return shared
+			keyOf := make([]string, len(checks))
+			for _, i := range compare {
+				keyOf[i] = effective[tasks[checks[i].task].ID][checks[i].place].Key
+			}
+			// Each tester tests a batch's new inputs against its key with one mask, not one
+			// lookup per input.
+			rootsOfKey := map[string]uint64{}
+			findNewlyReached(masks, heldGraph(), tasks, heldMakers, compare, checks, func(batch []int) func(int) uint64 {
+				clear(rootsOfKey)
+				for bit, root := range batch {
+					for _, key := range heldKeysOf[root] {
+						rootsOfKey[key] |= uint64(1) << bit
+					}
+				}
+				return func(i int) uint64 { return rootsOfKey[keyOf[i]] }
 			}, func(i, root int) { checks[i].keyTarget = tasks[root].ID })
 		}
 	}
