@@ -26,7 +26,7 @@ type OpenRun struct {
 }
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
-// (EventSettle), in order: the attestation settle, whose rounds end with the owner's sign-offs
+// (EventSettle), in order: the attestation settle, whose rounds begin with the owner's sign-offs
 // (settleAttestations), the end of the issue's own runs that are over, the release of its own retro
 // held for its children, the join of its own tasks whose join wait a re-admission carried, and the
 // return of each task whose own head's read lacks an input (returnLacking). The engine's settle of a
@@ -117,7 +117,7 @@ func (st *stepping) returnLacking() {
 // writes the task's passed and joined heads and holds a task that merges at the merge's gate, where
 // it waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the
 // core takes the sign-off's move on every plan). A hold refuses every sign-off, and a task that
-// stands anywhere else is left. Each round of the attestation settle ends with this pass
+// stands anywhere else is left. Each round of the attestation settle begins with this pass
 // (settleAttestations).
 //
 // Obligations (C5): those of the moves it makes: a move opens what the entry of the task's next
