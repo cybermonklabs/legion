@@ -460,9 +460,7 @@ func TestMarkersUnresolvedRunsAndCompletedJobsAreOwedTheirReads(t *testing.T) {
 	w.run(runRow{ID: 501, HeadSHA: sha, BodyOmitted: true, FirstDeliveryAt: new(mins(10)), LastDeliveryAt: new(mins(10))})
 	w.suite(suiteSeed{id: 550, sha: sha, status: "in_progress", updatedAt: mins(10), firstStored: mins(10), firstDelivery: new(mins(10)),
 		lastDeliv: new(mins(10)), bodyOmitted: true})
-	w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
-		last_message_at, stream_seq, stream_epoch, delivery) values ($1, $2, $3, 'ci/marked', true, $4, $4, $4, 1, $5, 'marker')`,
-		testRepo, testRepoID, sha, mins(10), testEpoch)
+	w.statusMarker(sha, "ci/marked", mins(10))
 	w.run(runRow{ID: 502, HeadSHA: sha, runState: runState{AppID: testApp, CheckSuiteID: 551, Status: "completed", Conclusion: "failure"},
 		FirstDeliveryAt: new(mins(0)), LastDeliveryAt: new(mins(10)), Unresolved: true, UnresolvedAt: new(mins(10))})
 	w.job(503, 650, 1, sha, "completed", mins(10))
@@ -470,6 +468,27 @@ func TestMarkersUnresolvedRunsAndCompletedJobsAreOwedTheirReads(t *testing.T) {
 	w.wantDue(mins(10), "check_run 501 need 5", "check_suite 550 need 5", "status 0 ci/marked need 5", "check_run 502 need 4")
 	w.wantDue(mins(12), "check_run 501 need 5", "check_suite 550 need 5", "status 0 ci/marked need 5", "check_run 502 need 4",
 		"check_run 503 need 6")
+}
+
+// A status context is keyed by its repository, commit and context: every status object's id is 0,
+// so the same context marked at two heads of one repository is two objects, and one pass reads
+// both. Mutant: the commit left out of a status's key (one read; fails).
+func TestOneContextMarkedAtTwoHeadsIsReadAtBoth(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for _, n := range []int{51, 52} {
+		w.openHead(testRepo, n, headSHA(n))
+		w.statusMarker(headSHA(n), "ci/marked", mins(10))
+	}
+	w.wantDue(mins(10), "status 0 ci/marked need 5", "status 0 ci/marked need 5")
+}
+
+// statusMarker seeds context at sha stored from a marker at at, with no status.
+func (w *world) statusMarker(sha, context string, at time.Time) {
+	w.t.Helper()
+	w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
+		last_message_at, stream_seq, stream_epoch, delivery) values ($1, $2, $3, $4, true, $5, $5, $5, 1, $6, 'marker')`,
+		testRepo, testRepoID, sha, context, at, testEpoch)
 }
 
 // An object owed under two needs is read once a pass, under its earliest due need. Mutant: one read
