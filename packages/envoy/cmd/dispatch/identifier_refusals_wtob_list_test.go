@@ -324,6 +324,9 @@ type identifierWToBFixture struct {
 	// DefinitionSeed is, on a step of a reply case that answers a definition, the definition the
 	// case's seed created on B, which WB-52 and WB-53 are built from; nil on every other case.
 	DefinitionSeed *identifierWToBDefinitionSeed
+	// RewriteRun is, on a case that starts an ask's rewrite, the run the case's model stand-in
+	// scripts, which WB-52's ask_rewrites rule is built from; nil on every other case.
+	RewriteRun *identifierWToBRewriteRun
 }
 
 // identifierWToBIssueRoot is a root a case posted on an issue: the login of the person it was sent
@@ -349,6 +352,12 @@ type identifierWToBKeptReply struct {
 type identifierWToBDefinitionSeed struct {
 	Span          identifierTimeWindow
 	ModelEndpoint string
+}
+
+// identifierWToBRewriteRun is an ask's rewrite run as the case scripts it: Outcome is the
+// ask_rewrites state the stand-in's scripted reply leaves the run in, "failed" or "rewritten".
+type identifierWToBRewriteRun struct {
+	Outcome string
 }
 
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,

@@ -388,6 +388,69 @@ func wtobV3TestWB52(t *testing.T) {
 	}
 }
 
+// wtobV3TestWB52Rewrite holds WB-52's ask_rewrites rule to a rewrite run's row as the case's
+// stand-in scripts it (identifierWToBFixture.RewriteRun): a failed run leaves first_text_at and
+// refined_at null; a rewritten one stamps first_text_at with its finished_at inside the request's
+// window and refined_at no earlier, inside it. Each near miss fails by the entry's name, and the
+// same rules in B-to-H and no rule fail.
+func wtobV3TestWB52Rewrite(t *testing.T) {
+	r := wtobTestUnkeyed(http.MethodPost, "/api/v1/asks/{id}/rewrites", "/api/v1/asks/a-1/rewrites")
+	in := func(d time.Duration) string {
+		return wtobTestWindows[1].Start.Add(d).Format("2006-01-02T15:04:05.999999-07:00")
+	}
+	row := func(state, finished string, extra map[string]any) map[string]any {
+		image := map[string]any{"ask_id": "a-1", "run": json.Number("1"), "state": state, "finished_at": finished}
+		maps.Copy(image, extra)
+		return image
+	}
+	build := func(outcome string, wImage, bImage map[string]any) identifierWToBCase {
+		side := func(i int, image map[string]any) identifierObservedAnswer {
+			a := wtobTestAnswer(i, http.StatusOK, `{"id":"a-1","started":true}`+"\n", nil)
+			a.RequestEffects = wtobFxDelta(wtobTestWindows[i], map[string][]r4TableRow{"ask_rewrites": {wtobFxRow("ask_id=a-1", "added", nil, image)}}, nil, nil)
+			return a
+		}
+		return wtobTestCase(r, side(0, wImage), side(1, bImage), identifierWToBFixture{RewriteRun: &identifierWToBRewriteRun{Outcome: outcome}})
+	}
+	stamps := func(first, refined any) map[string]any {
+		return map[string]any{"first_text_at": first, "refined_at": refined}
+	}
+	finished, refined := in(time.Second), in(1500*time.Millisecond)
+
+	failed := build("failed", row("failed", finished, nil), row("failed", finished, stamps(nil, nil)))
+	wtobFxExpect(t, "a failed run's empty times", true, wtobFxAnswers(compareWToB, failed, wtobWB52Answer))
+	written := build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(finished, refined)))
+	wtobFxExpect(t, "a rewritten run's times", true, wtobFxAnswers(compareWToB, written, wtobWB52Answer))
+	unrefined := build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(finished, nil)))
+	wtobFxExpect(t, "a rewritten run with no refine", true, wtobFxAnswers(compareWToB, unrefined, wtobWB52Answer))
+
+	expect := func(name, want string, c identifierWToBCase) {
+		t.Helper()
+		wtobV3ExpectNamed(t, name, want, wtobFxAnswers(compareWToB, c, wtobWB52Answer))
+	}
+	expect("a state other than the scripted run's", `B's ask_rewrites row is "rewritten", where the case's stand-in scripts the run failed`,
+		build("failed", row("rewritten", finished, nil), row("rewritten", finished, stamps(finished, nil))))
+	expect("a failed run that holds a time", "B's ask_rewrites row of a failed run holds first_text_at",
+		build("failed", row("failed", finished, nil), row("failed", finished, stamps(finished, nil))))
+	late := in(3 * time.Second)
+	expect("a time outside the request's window", "B's ask_rewrites first_text_at "+wtobTestWindows[1].Start.Add(3*time.Second).Format(time.RFC3339Nano)+" is outside the request's window",
+		build("rewritten", row("rewritten", late, nil), row("rewritten", late, stamps(late, nil))))
+	expect("refined_at before first_text_at", "is before its first_text_at",
+		build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(finished, in(500*time.Millisecond)))))
+	expect("first_text_at that is not finished_at", "is not the run's finished_at",
+		build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(refined, nil))))
+	expect("either column on W", "W's ask_rewrites row holds first_text_at, a column W's schema lacks",
+		build("failed", row("failed", finished, stamps(nil, nil)), row("failed", finished, stamps(nil, nil))))
+	extra := stamps(nil, nil)
+	extra["extra_at"] = nil
+	expect("another new column", "extra_at unexpected member on right", build("failed", row("failed", finished, nil), row("failed", finished, extra)))
+
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, failed, wtobWB52Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, failed))
+	unscripted := failed
+	unscripted.Fixture = identifierWToBFixture{}
+	wtobFxExpect(t, "a rewrite no case scripts", false, wtobFxAnswers(compareWToB, unscripted, wtobWB52Answer))
+}
+
 // wtobV3TestWB53 holds WB-53 to the definition branch of reply-controls/reply-message-v1 as the
 // focused run at 2ab3577f recorded it: the case's stacks run Define's model group at a refused
 // endpoint, so W tries its define call once and records no attempts, and B tries it three times
