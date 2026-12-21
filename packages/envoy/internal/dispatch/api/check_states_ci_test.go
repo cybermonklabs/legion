@@ -2902,6 +2902,7 @@ func TestAReadWithoutAnAppKeepsTheWebhookRunApp(t *testing.T) {
 		t.Fatalf("the verify read left check %+v, want run 902 from App %d", got, ciRecordAppID)
 	}
 	rig.awaitSettlement(t, 70, 2)
+	rig.awaitSettled(t, 70, eachHeadH1)
 	wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
 		stateWant{"k3", eachHeadH1, "no", "fail"})
 }

@@ -1707,6 +1707,19 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	name := observation.CheckName
 	current := st.Checks[name]
 	id := checkRunID(observation.CheckRunID)
+	// A null App in a later observation does not erase the publisher of the same run.
+	if observation.AppID == "" && id != 0 {
+		if current.CheckRunID == id {
+			observation.AppID = current.AppID
+		} else {
+			for app, run := range st.ChecksByApp[name] {
+				if run.CheckRunID == id {
+					observation.AppID = app
+					break
+				}
+			}
+		}
+	}
 	marked := current.MergeWindow || current.MergeBot
 	ownApp := s.ownCheckApp(name)
 	if ownApp == "" && marked {
