@@ -734,7 +734,9 @@ marked with tags or annotations:
   logs at ERROR that the login needs a new sign-in. A refresh whose request may have reached Slack
   and got no answer logs that Slack may have rotated the login's tokens. The refresh follows no
   redirect, and it ends halfway between its start and the end of the release's work, so the write
-  of Slack's answer keeps the other half. A refresh Slack answered whose new pair the broker could
+  of Slack's answer keeps the other half; a release that comes to the chain with less than 10
+  seconds of its work left sends Slack nothing and serves the stored access token while it has not
+  expired, logging at WARN. A refresh Slack answered whose new pair the broker could
   not store loses it: that release is answered `MINT_FAILED` naming the case, and the next release
   refreshes once more with the refresh token Slack replaced, which Slack takes only within a grace
   period whose length it does not publish; past it, the login needs a new sign-in.

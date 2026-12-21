@@ -814,6 +814,60 @@ func (c *deadlineChains) WithSlackLoginChain(ctx context.Context, source, chain 
 	return c.memoryChains.WithSlackLoginChain(ctx, source, chain, seed, decide)
 }
 
+// TestASlackLoginReleaseWithTooLittleTimeLeftAsksSlackNothing: a release whose turn at the chain
+// comes with less of its work left than two attempts' timeouts sends Slack nothing: its refresh,
+// which has half of what is left, could not hold a whole attempt, and an attempt its own deadline
+// cuts may have reached Slack and rotated the chain while its answer is lost. It serves the stored
+// access token while that has not expired, with one WARN line naming the secret and the token's
+// expiry, and once it has expired fails as the upstream's, naming the time that was left.
+func TestASlackLoginReleaseWithTooLittleTimeLeftAsksSlackNothing(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		lasts  time.Duration
+		served bool
+	}{
+		{"a stored token that has not expired", 30 * time.Minute, true},
+		{"a stored token that has expired", -time.Minute, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var refreshes int
+				client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					refreshes++
+					body := rotated("access-2", "refresh-2").body
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})}
+				// The caller's deadline is a second away, so the work ends wire.RequestWriteMargin
+				// past it, and the wait for the chain leaves it a second short of two attempts'
+				// timeouts.
+				chains := &slowChains{lockWait: time.Second + wire.RequestWriteMargin - (2*secrets.MintAttemptTimeoutForTest - time.Second)}
+				var logged logtest.Buffer
+				expires := slackNow.Add(row.lasts)
+				minter := &secrets.SlackLogin{Chains: chains, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				minted, err := minter.Mint(ctx, slackRequest(slackValue(t, map[string]any{"expires_at": expires.Format(time.RFC3339)})))
+				if refreshes != 0 {
+					t.Fatalf("the release sent Slack %d refreshes; want none", refreshes)
+				}
+				if !row.served {
+					if minted.Value != "" || secrets.MintErrorClass(err) != "upstream" || !strings.Contains(err.Error(), "too little to refresh this Slack login") {
+						t.Fatalf("Mint = %+v, %v (class %s); want upstream naming too little time, with no value", minted, err, secrets.MintErrorClass(err))
+					}
+					return
+				}
+				if err != nil || minted.Value != slackSeedAccess || !minted.Expires.Equal(expires) {
+					t.Fatalf("Mint = %+v, %v; want the stored token and its expiry", minted, err)
+				}
+				want := `level=WARN msg="broker: a Slack login's release had too little time left for a refresh and the broker served its stored access token, which has not expired" name=SLACK_LOGIN source=SLACK_LOGIN expires_at=` + expires.Format(time.RFC3339) + ` error=`
+				if lines := logged.String(); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, want) {
+					t.Fatalf("the release logged:\n%s\nwant one line holding %s", lines, want)
+				}
+			})
+		})
+	}
+}
+
 // TestASlackLoginsWorkEndsWithinTheBrokersWriteMargin: the chain's work outlives its caller's
 // deadline by the margin the broker gives a write it began (wire.RequestWriteMargin), and no more,
 // so it stays inside the server's write timeout and its stop budget; under a caller with no
@@ -884,7 +938,7 @@ func waitOrEnd(ctx context.Context, d time.Duration) error {
 }
 
 // TestASlackLoginKeepsTimeToStoreWhatSlackAnswersLast: a release whose turn at the chain's row
-// comes with three seconds of its work left, and whose refresh Slack answers at the last moment the
+// comes with twelve seconds of its work left, and whose refresh Slack answers at the last moment the
 // refresh lets it, still stores Slack's pair and serves it, since the refresh ends early enough to
 // leave the write of Slack's answer its time; the next release serves the stored token with no
 // refresh of its own.
@@ -909,8 +963,8 @@ func TestASlackLoginKeepsTimeToStoreWhatSlackAnswersLast(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 		})}
 		// The caller's deadline is a second away, so the work ends wire.RequestWriteMargin past it,
-		// and the wait for the chain's row leaves it three seconds.
-		chains := &slowChains{lockWait: time.Second + wire.RequestWriteMargin - 3*time.Second, write: 100 * time.Millisecond}
+		// and the wait for the chain's row leaves it twelve seconds, more than a refresh needs.
+		chains := &slowChains{lockWait: time.Second + wire.RequestWriteMargin - 12*time.Second, write: 100 * time.Millisecond}
 		minter := &secrets.SlackLogin{Chains: chains, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }}
 		value := slackValue(t, map[string]any{"expires_at": slackNow.Format(time.RFC3339)})
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

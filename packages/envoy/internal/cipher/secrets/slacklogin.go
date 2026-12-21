@@ -66,6 +66,13 @@ const SlackLoginServedStoredMessage = "broker: a Slack login's refresh failed an
 // source= and expires_at=, the stored token's expiry; never a token.
 const SlackLoginRefreshElsewhereMessage = "broker: a Slack login's refresh that another release began may still be at Slack, so the broker sent none"
 
+// SlackLoginNoTimeToRefreshMessage is logged, at WARN, by a release that serves a Slack login's
+// stored access token, which has not expired, in place of a refresh that was due, because it came to
+// the chain with less of its work left than a refresh needs (slackRefreshLeast). It is followed by
+// name=, source=, expires_at=, the stored token's expiry, and error=, the time that was left; never
+// a token. Once the stored token has expired, such a release fails as upstream instead.
+const SlackLoginNoTimeToRefreshMessage = "broker: a Slack login's release had too little time left for a refresh and the broker served its stored access token, which has not expired"
+
 // SlackLoginNoNewRefreshMessage is logged, at ERROR, by a release whose refresh Slack answered with
 // an access token and no new refresh token, followed by name= and source=; never a token. Slack's
 // rotation contract (https://docs.slack.dev/authentication/using-token-rotation) gives a new
@@ -241,10 +248,11 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	// refreshed whether that chain also holds a new access token the release serves, kept whether
 	// Slack's answer named no new refresh token, and elsewhere whether the release found another
 	// release's refresh still at Slack. failure is the failure of a refresh in place of which the
-	// release serves the stored access token, and unserved that of an answer that rotated the chain
-	// and named no token to serve.
+	// release serves the stored access token, short why it served that token with too little time
+	// left for a refresh, and unserved the failure of an answer that rotated the chain and named no
+	// token to serve.
 	rotated, refreshed, kept, elsewhere := false, false, false, false
-	var failure, unserved error
+	var failure, short, unserved error
 	err = m.Chains.WithSlackLoginChain(work, req.Source, keys.chain, seed, func(sealed []byte, refreshElsewhere bool) (func(context.Context) ([]byte, error), error) {
 		if sealed == nil {
 			return nil, fmt.Errorf("%w: the broker retired this Slack login's chain, which no secret had used for a day, so the login needs a new sign-in", ErrMintRefused)
@@ -263,6 +271,14 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 			if !current.unexpired(m.now()) {
 				return nil, errSlackRefreshElsewhere
 			}
+			return nil, nil
+		}
+		if left := time.Until(end); left < slackRefreshLeast {
+			err := fmt.Errorf("%w: %s of this release's work was left, too little to refresh this Slack login, which needs %s", ErrMintUpstream, max(left, 0).Round(time.Millisecond), slackRefreshLeast)
+			if !current.unexpired(m.now()) {
+				return nil, err
+			}
+			served, short = current, err
 			return nil, nil
 		}
 		// orStored serves the stored access token in place of a refresh that failed with err, for
@@ -317,6 +333,9 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	}
 	if kept {
 		m.logger().Error(SlackLoginNoNewRefreshMessage, "name", req.Name, "source", req.Source)
+	}
+	if short != nil {
+		m.logger().Warn(SlackLoginNoTimeToRefreshMessage, "name", req.Name, "source", req.Source, "expires_at", served.Expires.UTC().Format(time.RFC3339), "error", short)
 	}
 	if failure != nil {
 		m.logger().Warn(SlackLoginServedStoredMessage, "name", req.Name, "source", req.Source, "expires_at", served.Expires.UTC().Format(time.RFC3339), "error", failure)
@@ -416,6 +435,13 @@ func readSlackRefresh(payload []byte, current slackChain, asked time.Time) (slac
 // broker pod's row lock, the read, the refresh and the write. The refresh's own attempts are
 // bounded (mintAttemptTimeout, mintWaitBudget).
 const slackWorkBound = time.Minute
+
+// slackRefreshLeast is the least of a release's work, left when it decides at the chain, with which
+// it refreshes the chain: the refresh, which has half of what is left, then holds one whole attempt
+// (mintAttemptTimeout), and the write of Slack's answer keeps the other half, as long. With less,
+// the refresh would send an attempt its own deadline cuts, which may have reached Slack and rotated
+// the chain all the same, and whose answer would then be lost.
+const slackRefreshLeast = 2 * mintAttemptTimeout
 
 func (m *SlackLogin) now() time.Time {
 	if m.Now != nil {

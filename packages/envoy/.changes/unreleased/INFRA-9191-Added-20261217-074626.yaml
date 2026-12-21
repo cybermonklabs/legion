@@ -32,9 +32,13 @@ body: |-
   needs a new sign-in`. A refresh whose request may have reached Slack and got no answer is logged
   at WARN `broker: a Slack login's refresh may have reached Slack and its answer was lost, so Slack
   may have rotated its tokens`. The refresh follows no redirect, and ends halfway between its start
-  and the end of the release's work, so the write of Slack's answer keeps the other half. Each
-  stored refresh is logged `broker: a Slack login was refreshed`. The chain's transactions name
-  READ COMMITTED and are ended by the database after 75 seconds idle. A new sign-in starts a chain
+  and the end of the release's work, so the write of Slack's answer keeps the other half; a release
+  that comes to the chain with less than 10 seconds of its work left sends Slack nothing and serves
+  the stored access token while it has not expired, logged at WARN `broker: a Slack login's release
+  had too little time left for a refresh and the broker served its stored access token, which has
+  not expired`. Each stored refresh is logged `broker: a Slack login was refreshed`. The chain's
+  transactions name READ COMMITTED and are ended by the database after 75 seconds idle. A new
+  sign-in starts a chain
   of its own; a use of a secret takes the secret off the other chains it used that nothing has
   seeded or refreshed for a day (`slack_login_chain_sources`), and a chain no secret is left on is
   retired: its sign-in is refused from then on as a login that needs a new sign-in, with no call to
