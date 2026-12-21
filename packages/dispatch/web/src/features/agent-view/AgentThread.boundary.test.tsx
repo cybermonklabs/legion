@@ -450,7 +450,7 @@ test("reasoning whose turn leaves the band around the reader is held again at th
       .getByTestId("agent-reasoning")
       .querySelector<HTMLElement>("[data-markdown-held]");
     expect(held?.textContent).toBe("Weighing **both** paths.");
-    expect(held?.style.getPropertyValue("contain-intrinsic-block-size")).toBe("auto 240px");
+    expect(held?.style.getPropertyValue("--held-height")).toBe("240px");
 
     act(() => viewport.show(turn));
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));

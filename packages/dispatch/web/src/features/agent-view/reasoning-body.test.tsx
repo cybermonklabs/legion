@@ -265,18 +265,23 @@ test("a held block's estimate wraps each line at as many characters as its colum
   expect(heldLines("x".repeat(200), DESKTOP_COLUMN)).toBe(3);
 });
 
-/** Each element of `root` whose layout waits until it nears the screen, with the size it takes
- *  meanwhile. */
+/** Each element of `root` whose layout waits until it nears the screen, with the height its box
+ *  holds whatever its words draw to (`--held-height`): none where its words are not clipped to
+ *  that height. */
 function skippedLayouts(root: HTMLElement): { text: string; size: string }[] {
   return Array.from(root.querySelectorAll<HTMLElement>("*"))
     .filter((element) => element.style.getPropertyValue("content-visibility") === "auto")
     .map((element) => ({
-      size: element.style.getPropertyValue("contain-intrinsic-block-size"),
+      size:
+        element.classList.contains("h-(--held-height)") &&
+        element.classList.contains("overflow-hidden")
+          ? element.style.getPropertyValue("--held-height")
+          : "none",
       text: element.textContent ?? "",
     }));
 }
 
-test("only a held block's layout waits until it nears the screen, sized by its estimate", async () => {
+test("only a held block's layout waits until it nears the screen, its box the estimate's height with its words clipped to it, so laying them out moves nothing", async () => {
   const worker = installFakeParseWorker();
   const { cards, comeNear } = nearCards();
   const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
@@ -284,7 +289,7 @@ test("only a held block's layout waits until it nears the screen, sized by its e
   try {
     await act(() => worker.waitForRequests(1));
     expect(skippedLayouts(view.container)).toEqual([
-      { size: `auto ${heldLines(HELD, null)}lh`, text: HELD },
+      { size: `${heldLines(HELD, null)}lh`, text: HELD },
     ]);
 
     act(() => comeNear("held"));
@@ -309,11 +314,11 @@ test("a held block's estimate wraps at the width of the column the thread measur
     await act(() => worker.waitForRequests(1));
     // The first line wraps in a phone's column.
     const desktop = heldLines(HELD, DESKTOP_COLUMN);
-    expect(size()).toEqual([`auto ${desktop + 1}lh`]);
+    expect(size()).toEqual([`${desktop + 1}lh`]);
 
     width = DESKTOP_COLUMN;
     sizes.resize(column);
-    expect(size()).toEqual([`auto ${desktop}lh`]);
+    expect(size()).toEqual([`${desktop}lh`]);
   } finally {
     view.unmount();
     sizes.restore();
@@ -340,15 +345,15 @@ test("a part held again takes the height its body drew while the column keeps th
     block.getBoundingClientRect = () => new DOMRect(0, 0, DESKTOP_COLUMN, 240);
 
     act(() => goFar("held"));
-    expect(size()).toEqual(["auto 240px"]);
+    expect(size()).toEqual(["240px"]);
 
     width = PHONE_COLUMN;
     sizes.resize(column);
-    expect(size()).toEqual([`auto ${heldLines(HELD, PHONE_COLUMN)}lh`]);
+    expect(size()).toEqual([`${heldLines(HELD, PHONE_COLUMN)}lh`]);
 
     width = DESKTOP_COLUMN;
     sizes.resize(column);
-    expect(size()).toEqual(["auto 240px"]);
+    expect(size()).toEqual(["240px"]);
   } finally {
     view.unmount();
     sizes.restore();

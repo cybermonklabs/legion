@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   createContext,
   type ReactNode,
   useCallback,
@@ -89,10 +90,10 @@ const REASONING_TEXT_PX = 12;
  *  commit before the thread's column is drawn. */
 const UNMEASURED_LINE_CHARS = 95;
 
-/** How many lines a held block takes in a column `width` px wide while the browser skips its
- *  layout (`content-visibility: auto`); a final line break draws no line of its own. A block far
- *  from the screen then costs no layout of its words, and the transcript's height stays near what
- *  drawing them would give. */
+/** How many lines a held block's words take in a column `width` px wide; a final line break draws
+ *  no line of its own. The block holds this height whatever its words draw to, and the browser
+ *  skips their layout far from the screen, so a block far from the reader costs no layout of
+ *  its words, and the transcript's height stays near what drawing them would give. */
 export function heldLines(text: string, width: number | null): number {
   const lineChars =
     width === null ? UNMEASURED_LINE_CHARS : width / (INTER_CHARACTER_EM * REASONING_TEXT_PX);
@@ -117,19 +118,20 @@ interface DrawnBody {
  * as plain text, line breaks kept, in a block that says its formatting is owed
  * (`data-markdown-pending`, `data-markdown-held`), until its turn comes near the reader
  * (`useCardNear`) or is one of the newest screenful, where the view places a reader who follows;
- * only then does it mount its Markdown body. The browser lays a held block's words out only as
- * it nears the screen (`content-visibility`, at `heldLines`' estimate until it has drawn it), so
- * the commit that draws a page of earlier turns lays out none of their text. A part whose turn
- * leaves the band around the reader is held again, its block at the height its body drew while
- * the text and the column's width are the ones it drew at, so the swap moves nothing and a
- * transcript the reader has scrolled through whole keeps only the parts near them formatted; a
- * part still being written stays formatted. A landing puts many held parts on screen at once,
- * and their bodies grow or shrink as they format, so the reader's place across that has one
- * keeper: the part takes a hold on the reader's line as its turn comes near (`useCardNear`'s
- * `comingNear`), before the body replaces the text, and lets go at the body's first formatted
- * paint, as it is held again, or as it leaves the page, a fold included (`ReadersLine`). The
- * follow hook keeps what is under the middle of the viewport where it stood meanwhile, and a
- * body that formats under the hold keeps no place of its own (`keepsPlace`).
+ * only then does it mount its Markdown body. A held block has a fixed height, its words clipped
+ * to it: `heldLines`' estimate, or the height its body drew where the part was formatted before
+ * at the same text and column width. The browser lays its words out only as it nears the screen
+ * (`content-visibility`), so the commit that draws a page of earlier turns lays out none of their
+ * text, and laying them out on a jump moves nothing, however far the estimate is from their own
+ * height. A part whose turn leaves the band around the reader is held again, so the swap moves
+ * nothing and a transcript the reader has scrolled through whole keeps only the parts near them
+ * formatted; a part still being written stays formatted. A landing puts many held parts on
+ * screen at once, and their bodies grow or shrink as they format, so the reader's place across
+ * that has one keeper: the part takes a hold on the reader's line as its turn comes near
+ * (`useCardNear`'s `comingNear`), before the body replaces the text, and lets go at the body's
+ * first formatted paint, as it is held again, or as it leaves the page, a fold included
+ * (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where it stood
+ * meanwhile, and a body that formats under the hold keeps no place of its own (`keepsPlace`).
  */
 export function ReasoningBody({ text }: { text: string }): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
@@ -175,12 +177,12 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
         : `${heldLines(markdown, width)}lh`;
     return (
       <div
-        className={`${markdownClassName} max-w-none whitespace-pre-wrap`}
+        className={`${markdownClassName} h-(--held-height) max-w-none overflow-hidden whitespace-pre-wrap`}
         data-markdown-held="true"
         data-markdown-pending="true"
         {...{ elementtiming: elementTiming }}
         ref={block}
-        style={{ containIntrinsicBlockSize: `auto ${size}`, contentVisibility: "auto" }}
+        style={{ "--held-height": size, contentVisibility: "auto" } as CSSProperties}
       >
         {markdown}
       </div>
@@ -188,8 +190,8 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   }
   return (
     // A body that shows its own text, as while the worker parses it, keeps its line breaks as
-    // the held block did, so a part the browser has drawn reflows once, when the parse lands; one
-    // it has not drawn yet first moves from its estimated height to its text's.
+    // the held block did, so it moves from the held block's height to its text's, and once more
+    // as the parse lands, both under the hold.
     <div className="[&>[data-markdown-source]]:whitespace-pre-wrap" ref={block}>
       <MarkdownBody
         taskComments={WHOLE_TEXT}
