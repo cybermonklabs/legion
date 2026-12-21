@@ -1629,6 +1629,50 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	}
 }
 
+// GitHub's flag that it forced a push rides on the push envelope as "true" or "false" (the Envoy
+// listener's githubPayload), and the push decodes with it: the BasePush of a base and the Push of an
+// issue's or a task's branch alike, since a task's branch is the base of the pull request of each task
+// that needs it. A forced push is no fast-forward, so the workflow takes back at once what a read found
+// the branch holds (workflow's baseAncestryOnPush). A push that says "false", and one from a listener
+// that sends no flag, decode as a push GitHub did not force. The fact is read through its JSON, so the
+// test compiles at a release whose facts carry no flag, and fails there.
+func TestDecodeAPushSaysWhetherGitHubForcedIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, ref, forced string
+		want              bool
+	}{
+		{name: "a forced push of a base", ref: "refs/heads/main", forced: "true", want: true},
+		{name: "a forced push of a task's branch", ref: "refs/heads/legion/LEGION-208.b", forced: "true", want: true},
+		{name: "control: a push of a base GitHub did not force", ref: "refs/heads/main", forced: "false"},
+		{name: "control: a push from a listener that sends no flag", ref: "refs/heads/main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fields := map[string]string{"ref": tc.ref}
+			if tc.forced != "" {
+				fields["forced"] = tc.forced
+			}
+			decoded, err := decodeMessage("notifications.github.sjawhar.legion.push.branch.x", "CAPTURE", capturedRepositories, nil,
+				githubEvent(t, "push.json", "forced-push", fields), nil)
+			if err != nil || decoded.Fact == nil {
+				t.Fatalf("decode the push of %s = %#v, %v; want a fact", tc.ref, decoded.Fact, err)
+			}
+			encoded, err := json.Marshal(decoded.Fact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var read struct{ Forced bool }
+			if err := json.Unmarshal(encoded, &read); err != nil {
+				t.Fatal(err)
+			}
+			if read.Forced != tc.want {
+				t.Fatalf("the push of %s decodes to %T %s, forced %t; want forced %t", tc.ref, decoded.Fact, encoded, read.Forced, tc.want)
+			}
+		})
+	}
+}
+
 func TestConsumeDeduplicatesOneEventAcrossDeliveries(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
