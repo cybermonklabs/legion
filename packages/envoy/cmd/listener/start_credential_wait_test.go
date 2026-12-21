@@ -1383,8 +1383,9 @@ func TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits(t *testing.T) {
 		t.Fatalf("calls of newNATSStart outside tests: %s; want main's one, passing listenerCredentialWait", describeCalls(starts))
 	}
 	// main's one Phase 5 step hands a start that fails to the log package's logger and
-	// os.Exit (openListenerBus): the line the first row reads is the process's last, and the
-	// process exits 1 at it.
+	// os.Exit (openListenerBus): the line the first row of
+	// TestTheListenerStartEndsAtTheCredentialBound reads is the process's last, and the process
+	// exits 1 at it.
 	steps := callsTo(sources, "openListenerBus")
 	if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !packageArgument(steps[0].call, 6, "os", "Exit") {
 		t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))

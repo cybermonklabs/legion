@@ -940,6 +940,8 @@ go_test_part(
 # WALK, on listener_test's race binary (shared), with every Go file of packages/envoy: its go_tree,
 # and packages/envoy/infra's tree, a module of its own below it that the walk reads too. It is the
 # one listener target a change to any of them reruns.
+# It reads no database, so it starts none of listener_test's servers, and its empty tags keep
+# listener_test's reservation, measured over that target's whole race run, off it.
 # keep
 go_test_part(
     name = "listener_walk_test",
@@ -953,7 +955,9 @@ go_test_part(
         "//packages/envoy/infra:tree",
     ],
     deadline = 600,
+    services = [],
     shared = True,
+    tags = [],
 )
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
