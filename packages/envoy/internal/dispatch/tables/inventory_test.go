@@ -108,8 +108,8 @@ func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// go list takes most of this subtest's time, so it runs beside the reads below, which
-	// change nothing in the checkout; its assertions wait for the subtest's end.
+	// go list takes most of this test's time, so it runs beside the reads below, which change
+	// nothing in the checkout; its assertions wait for the test's end.
 	eachPatternLoads := startEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
 	lint := readLintLists(t, root)
 	for _, list := range []struct {

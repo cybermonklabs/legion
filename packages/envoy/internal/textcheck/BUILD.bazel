@@ -73,9 +73,9 @@ go_test_part(
 )
 
 # The test support rules over fixture modules in temporary directories, and the agent-secrets
-# client's environment reads, which runs go list -deps ./cmd/cipher from packages/envoy and reads
-# each listed package's non-test Go files and pi-legion's inventory of those reads, with the
-# declared go and module proxy in the tree of the files declared here (source_tree): the command's
+# client's environment reads, which runs go list -deps ./cmd/cipher with the declared go and
+# module proxy in packages/envoy of its runfiles (../.. from the test's directory) and reads each
+# listed package's non-test Go files and pi-legion's inventory of those reads: the command's
 # sources and those of every package of this repository it imports (cipher_go_srcs) and that
 # inventory.
 # keep
@@ -92,10 +92,7 @@ go_test_part(
     ],
     deadline = 900,
     tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    tools = ["go"],
 )
 
 # What go list -deps ./cmd/cipher reads: the command's sources and those of every package of this
