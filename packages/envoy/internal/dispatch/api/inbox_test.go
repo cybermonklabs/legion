@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,6 +12,98 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestInboxCarriesTheIssueStatus(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "TEST", "Inbox issue status", "A spec")
+	issueAsk := createAnswerListAsk(t, handler, issue.Key, "Which release?")
+	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		"question": "Is the runbook current?", "actor": sessionActor(),
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create project-document ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	documentAsk := decodeBody[model.Ask](t, created)
+
+	const target = "/api/v1/inbox"
+	for _, status := range []string{"todo", "in_progress"} {
+		t.Run(status, func(t *testing.T) {
+			setIssueStatusForInboxRead(t, handler, issue.Key, status)
+			response := countedGet(t, handler, target)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+			}
+			// One list query, seven batched ask-detail and gate statements, and
+			// four thread reads. Status must ride on the list query.
+			requireInboxReadStatements(t, counter, target, 12)
+			rows := decodeBody[[]struct {
+				ID    string          `json:"id"`
+				Issue json.RawMessage `json:"issue"`
+			}](t, response)
+			issues := make(map[string]json.RawMessage, len(rows))
+			for _, row := range rows {
+				issues[row.ID] = row.Issue
+			}
+			requireInboxRowIssue(t, issues, issueAsk.ID, issue.Key, status)
+			requireInboxRowIssue(t, issues, documentAsk.ID, "", "")
+		})
+	}
+}
+
+func setIssueStatusForInboxRead(t *testing.T, handler http.Handler, key, status string) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": status}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("set %s to %s: status=%d body=%s", key, status, response.Code, response.Body.String())
+	}
+}
+
+func requireInboxRowIssue(t *testing.T, issues map[string]json.RawMessage, id, key, status string) {
+	t.Helper()
+	raw, found := issues[id]
+	if !found {
+		t.Errorf("response omitted row %s", id)
+		return
+	}
+	if key == "" {
+		if len(raw) != 0 {
+			t.Errorf("project-document row %s carries issue %s, want the field omitted", id, raw)
+		}
+		return
+	}
+	var issue struct {
+		Key    string  `json:"key"`
+		Status *string `json:"status"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &issue) != nil || issue.Key != key {
+		t.Errorf("row %s carries issue %s, want issue %s", id, raw, key)
+		return
+	}
+	if issue.Status == nil {
+		t.Errorf("row %s for issue %s has no issue.status, want %q", id, key, status)
+	} else if *issue.Status != status {
+		t.Errorf("row %s for issue %s has issue.status %q, want %q", id, key, *issue.Status, status)
+	}
+}
+
+func requireInboxReadStatements(t *testing.T, counter *roundTrips, target string, want int) {
+	t.Helper()
+	trips, batched := counter.takeBatched()
+	statements := len(batched)
+	for _, trip := range trips {
+		if !strings.HasPrefix(trip, "batch of ") {
+			statements++
+		}
+	}
+	t.Logf("GET %s: %d PostgreSQL statements in %d round trips", target, statements, len(trips))
+	if statements != want {
+		t.Errorf("GET %s sent %d PostgreSQL statements, want %d: trips=%q batched=%q", target, statements, want, trips, batched)
+	}
+}
 
 func TestInboxCarriesDocumentForDocumentAsks(t *testing.T) {
 	t.Parallel()

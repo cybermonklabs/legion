@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -75,6 +77,132 @@ func countEvents(t *testing.T, database *store.Store, eventType string) int {
 		t.Fatalf("count %s events: %v", eventType, err)
 	}
 	return count
+}
+
+const inboxRepliesStatusTestTarget = "/api/v1/me/replies?state=inbox"
+
+func TestMyRepliesCarryTheIssueStatus(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "TEST", "Reply issue status", "A spec")
+	issueRoot := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Which release?"}, "alice")
+	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Friday.", "reply_to": issueRoot.ID})
+
+	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
+	documentPath := "/api/v1/artifacts/" + document.ID + "/comments"
+	created := dispatchRequest(t, handler, http.MethodPost, documentPath, map[string]any{"body": "Is the runbook current?"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create project-document comment: status=%d body=%s", created.Code, created.Body.String())
+	}
+	documentRoot := decodeBody[model.Comment](t, created)
+	sessionComment(t, handler, documentPath, map[string]any{"body": "Yes.", "reply_to": documentRoot.ID})
+
+	for _, status := range []string{"todo", "in_progress"} {
+		t.Run(status, func(t *testing.T) {
+			setIssueStatusForInboxRead(t, handler, issue.Key, status)
+			response := countedGet(t, handler, inboxRepliesStatusTestTarget)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", inboxRepliesStatusTestTarget, response.Code, response.Body.String())
+			}
+			// Begin, snapshot time, page, three batched gate statements, commit.
+			requireInboxReadStatements(t, counter, inboxRepliesStatusTestTarget, 7)
+			page := decodeBody[struct {
+				Rows []struct {
+					ThreadID string          `json:"thread_id"`
+					Issue    json.RawMessage `json:"issue"`
+				} `json:"rows"`
+			}](t, response)
+			issues := make(map[string]json.RawMessage, len(page.Rows))
+			for _, row := range page.Rows {
+				issues[row.ThreadID] = row.Issue
+			}
+			requireInboxRowIssue(t, issues, issueRoot.ID, issue.Key, status)
+			requireInboxRowIssue(t, issues, documentRoot.ID, "", "")
+		})
+	}
+}
+
+func TestMyRepliesCarryTheFirstLineTree(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "TEST", "Reply first-line trees", "A spec")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Should we ship?"}, "alice")
+	const commentLine = "Ship **Friday**. " + bodyTreeFooter
+	reply := sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": commentLine + "\n\nDetails that must not appear in the excerpt.", "reply_to": root.ID,
+	})
+
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which region?", "options": []map[string]string{{"label": "Europe"}},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, created)
+	const answerText = "It is **closest**. " + bodyTreeFooter
+	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+		"selected": []string{"Europe"}, "text": answerText + "\n\nFurther reasons.",
+	}, "bob")
+	if answered.Code != http.StatusOK {
+		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
+	}
+
+	countedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), countedRead{}, true)))
+	})
+	type excerpt struct {
+		ID            string          `json:"id"`
+		FirstLine     string          `json:"first_line"`
+		FirstLineTree json.RawMessage `json:"first_line_tree"`
+	}
+	for _, trees := range []bool{false, true} {
+		response := treesRequest(t, countedHandler, inboxRepliesStatusTestTarget, trees)
+		// The answer adds one batched-by-ID read to the page's seven statements.
+		// Building excerpt trees must not add a database read.
+		requireInboxReadStatements(t, counter, inboxRepliesStatusTestTarget, 8)
+		page := decodeBody[struct {
+			Rows []struct {
+				ThreadID string  `json:"thread_id"`
+				Reply    excerpt `json:"reply"`
+			} `json:"rows"`
+		}](t, response)
+		byThread := make(map[string]excerpt, len(page.Rows))
+		for _, row := range page.Rows {
+			byThread[row.ThreadID] = row.Reply
+		}
+		for _, want := range []struct {
+			threadID, replyID, line string
+			mode                    pmdoc.DisplayMode
+		}{
+			{root.ID, reply.ID, commentLine, pmdoc.DisplayBody},
+			{ask.ID, ask.ID, "Europe - " + answerText, pmdoc.DisplayLatest},
+		} {
+			got, found := byThread[want.threadID]
+			if !found || got.ID != want.replyID || got.FirstLine != want.line {
+				t.Errorf("thread %s (trees=%t): got reply %s with first line %q, want %s with %q",
+					want.threadID, trees, got.ID, got.FirstLine, want.replyID, want.line)
+				continue
+			}
+			if !trees {
+				if len(got.FirstLineTree) != 0 {
+					t.Errorf("reply %s without Dispatch-Trees carries first_line_tree: %s", got.ID, got.FirstLineTree)
+				}
+				continue
+			}
+			if len(got.FirstLineTree) == 0 {
+				t.Errorf("reply %s with Dispatch-Trees: 1 has no first_line_tree", got.ID)
+				continue
+			}
+			expected := sameShape(t, pmdoc.DisplayJSON(want.line, want.mode))
+			if actual := sameShape(t, got.FirstLineTree); !bytes.Equal(actual, expected) {
+				t.Errorf("reply %s first_line_tree = %s, want %s", got.ID, actual, expected)
+			}
+		}
+	}
 }
 
 // A comment thread Alice wrote in reaches her Replies page once a session replies there: one row
