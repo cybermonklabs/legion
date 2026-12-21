@@ -1,12 +1,14 @@
 /**
- * The reading of a `--manifest` build that `today-chunks.ts` and `bundle-budget.ts` share: the
- * manifest's chunks and their imports (`<outDir>/.vite/manifest.json`), the modules each chunk's
- * source map lists (`<outDir>/source-maps/<chunk>.js.map`), and which chunk holds each route's
- * page. A minified chunk keeps no module's name, so a chunk's modules come from its map's
- * `sources`, and a chunk is found by the manifest's keys and entry flags, never by a hashed name.
+ * The reading of a `--manifest` build that `today-chunks.ts`, `bundle-budget.ts` and
+ * `page-weight-readings.ts` share: the manifest's chunks and their imports
+ * (`<outDir>/.vite/manifest.json`), the modules each chunk's source map lists
+ * (`<outDir>/source-maps/<chunk>.js.map`), which chunk holds each route's page and what each route
+ * loads with it, and every JavaScript file the build wrote. A minified chunk keeps no module's
+ * name, so a chunk's modules come from its map's `sources`, and a chunk is found by the manifest's
+ * keys and entry flags, never by a hashed name.
  */
-import { readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import type { RouteEntry } from "../src/route-data";
 
 /** Vite's root, which a relative `--outDir` is below. */
@@ -164,4 +166,34 @@ export function routePageChunks(
     if (key !== undefined) pages.set(id, key);
   }
   return { staticKeys, pages };
+}
+
+/** For each route of `pages`, the keys of its page chunk and of every chunk that chunk imports
+ *  statically, transitively, leaving out the entry chunk's static closure (`staticKeys`), which a
+ *  cold load has fetched before the route: the chunks Vite preloads with the page. */
+export function routeClosures(
+  manifest: ReadonlyMap<string, ManifestChunk>,
+  staticKeys: readonly string[],
+  pages: ReadonlyMap<string, string>
+): Map<string, string[]> {
+  const loaded = new Set(staticKeys);
+  return new Map(
+    [...pages].map(([id, page]) => [
+      id,
+      closure(manifest, [page], (entry) => entry.imports, loaded),
+    ])
+  );
+}
+
+/** Every JavaScript file the build wrote under `assets/`, whether or not the manifest names it,
+ *  by its path below `outDir`, with its raw bytes. */
+export function writtenScripts(outDir: string): Map<string, number> {
+  return new Map(
+    readdirSync(join(outDir, "assets"), { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".js"))
+      .map((name) => {
+        const file = `assets/${name.split(sep).join("/")}`;
+        return [file, statSync(join(outDir, file)).size] as const;
+      })
+  );
 }

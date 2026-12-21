@@ -54,7 +54,7 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 			source.Tags[policy.TagScopes] = c.sourceScopes
 			fixtureStore(machine).Put(source)
-			machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), policytest.ProfilesFile(c.profiles), fixtureService)
+			machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, policytest.ProfilesFile(c.profiles), fixtureService)
 			var mu sync.Mutex
 			var asked [][]string
 			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,13 +73,13 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 				BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
 				Accounts: map[string]string{"GCP_FLEET": account},
 			}
-			machine.Minters = map[string]Minter{policy.TypeGoogleServiceAccount: minter.Mint}
+			machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}}
 			hour := 3600
 			compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: c.asked, Actions: []string{"inject"}}}, "read the bucket", "", &hour, time.Now())
 			if err != nil {
 				t.Fatalf("record.Sign: %v", err)
 			}
-			request, err := machine.Create(t.Context(), enrollmentID, compact, "")
+			request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), compact, "")
 			if err != nil || request.GrantID == nil {
 				t.Fatalf("Create(%s) = %+v, %v; want a grant", c.asked, request, err)
 			}

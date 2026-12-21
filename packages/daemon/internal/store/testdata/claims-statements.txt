@@ -8,17 +8,16 @@
 # the named issues' claims), issue-architects (claims_issue, that issue's claims, and
 # claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
 # tree-live and live (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and
-# claims_tree, with indexed roots), project (claims_project, boot only), boot-database (one
-# statement over the table, boot census only), migration (the send of a migrations.Migration's SQL,
+# claims_tree, with indexed roots), project (claims_project, boot only), launch-replay (the boot's
+# replay of unapplied launches: claims_live, the project's live claims, and claims_pkey, each claim
+# an open run of the project's issues names), migration (the send of a migrations.Migration's SQL,
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
 # time and its tests prove it), and index-build (the daemon's build of an index of claims while it
 # serves, store.Store.BuildClaimIndexes: one create index concurrently, drop index concurrently or
 # reindex index concurrently of an index of claims; no read with a plan, so no
 # plan row holds it, and its own tests prove it). The plan rows of internal/store and
 # internal/record hold each of their lines except those of the kinds migration and index-build to
-# its index and bound. The internal/daemon line is the boot's replay of unapplied launches, which
-# runs once a boot, and no plan row holds it.
-internal/daemon workflowRuntime.replayLaunches 1 boot-database
+# its index and bound.
 internal/record Postgres.AgentWaiters 1 token
 internal/record Postgres.AncestorsOf 1 token
 internal/record Postgres.ArchitectIssueOfSession 1 session
@@ -40,6 +39,7 @@ internal/record Postgres.LiveIssues 1 token
 internal/record Postgres.Plan 1 token
 internal/record Postgres.PlansOf 1 token
 internal/record Postgres.ProjectClaims 1 issues
+internal/record Postgres.PublicationIssues 1 token
 internal/record Postgres.QueuedRootsUnder 1 token
 internal/record Postgres.RecentClaimIssues 1 shown
 internal/record Postgres.RecordLiveStartFailure 1 token
@@ -81,9 +81,8 @@ internal/store Store.ClaimStep 1 token
 internal/store Store.ClaimUnretired 1 token
 internal/store Store.ConfirmPodRelease 1 issue
 internal/store Store.EndLivePausePodHold 1 issue
-internal/store Store.EveryClaimOfProjectTx 1 project
 internal/store Store.GrantClaim 1 issue
-internal/store Store.HasLegacySandboxClaims 1 boot-database
+internal/store Store.HasLegacySandboxClaims 1 live
 internal/store Store.HoldPodReplacement 1 token
 internal/store Store.IdlePods 1 live
 internal/store Store.IssueClaimsTx 1 issue
@@ -95,6 +94,7 @@ internal/store Store.IssuesClaimsTx 1 issues
 internal/store Store.LeftPodTurned 1 issue
 internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
+internal/store Store.LongClaimIssues 1 shown
 internal/store Store.MergedHeads 1 issue
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 token
 internal/store Store.PausePodHoldOf 1 issue
@@ -117,6 +117,7 @@ internal/store Store.UnownedPods 1 issue-probe
 internal/store Store.apply 1 migration
 internal/store Store.issueRelease 1 issue
 internal/store Store.issueRelease 2 issue
+internal/store UnappliedLaunchesTx 1 launch-replay
 internal/store advancePhaseWork 1 token
 internal/store advancePhaseWork 2 token
 internal/store confirmationHolds 1 issue

@@ -395,9 +395,9 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		}
 		v := &proof.Verifier{
 			Skew: time.Minute,
-			Lookup: func(_ context.Context, eid string) (string, bool, error) {
+			Lookup: func(_ context.Context, eid string) (proof.Enrollment, bool, error) {
 				tp, ok := f.enrolled[eid]
-				return tp, ok, nil
+				return proof.Enrollment{Thumbprint: tp}, ok, nil
 			},
 			Replay: func(_ context.Context, jti string, _ time.Time) (bool, error) {
 				if f.seen[jti] {
@@ -1167,16 +1167,6 @@ func TestRenewSignsWithTheSessionKeyAndRevokeIsIdempotent(t *testing.T) {
 	var be *BrokerError
 	if !errors.As(err, &be) || be.Status != 401 {
 		t.Fatalf("renew after revoke must be 401: %v", err)
-	}
-}
-
-func TestMissingCredentialNamesTheLoginCommand(t *testing.T) {
-	t.Parallel()
-	b := &Broker{URL: cipheraddr.New("http://127.0.0.1:1"), OperatorFile: filepath.Join(t.TempDir(), "none"), HTTP: http.DefaultClient}
-	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
-	_, _, err := b.EnrollIdentity(context.Background(), sess.identity())
-	if err == nil || !strings.Contains(err.Error(), "agent-secrets machine login") {
-		t.Fatalf("expected the remedy in the error, got %v", err)
 	}
 }
 

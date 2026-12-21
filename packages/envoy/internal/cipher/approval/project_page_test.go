@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -76,7 +77,12 @@ func (r *rig) requestSignedElsewhere(t *testing.T, enrollmentID string, key *ecd
 	}
 	current := r.machine.Audience
 	r.machine.Audience = elsewhere
-	created, err := r.machine.Create(t.Context(), enrollmentID, compact, "")
+	subject, live, err := r.enrollments.Lookup(t.Context(), enrollmentID)
+	if err != nil || !live {
+		t.Fatalf("read the requesting enrollment: live %t, %v", live, err)
+	}
+	principal := r.machine.ProvedSession(proof.Subject{EnrollmentID: enrollmentID, Enrollment: subject})
+	created, err := r.machine.Create(t.Context(), principal, compact, "")
 	r.machine.Audience = current
 	if err != nil || created.RecordID == nil || created.State != "pending" {
 		t.Fatalf("Create under %s = %+v, %v; want a pending request on a record", elsewhere, created, err)
@@ -343,9 +349,9 @@ func TestADispatchOutageShowsOnlyItsRequestAsUnavailable(t *testing.T) {
 // TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest: ben's page prints his
 // request for PRIV_SHARED, from a session naming PRIV, beside his request for the untagged
 // SHARED_SECRET while Dispatch answers. Dispatch's project routes then go down, its person route
-// still answering ben a full member, and he approves all he was shown. The profile check of the
-// approval (approval.Page.profilesMoved) reads each record's names and profiles without asking
-// Dispatch, so the POST answers 303: the untagged request is granted, and the PRIV_SHARED one is
+// still answering ben a full member, and he approves all he was shown. Each record's
+// transaction checks its own shown scope and project access, so the POST answers 303:
+// the untagged request is granted, and the PRIV_SHARED one is
 // decided by nobody and stays pending, its outcome saying only that it is unavailable, as
 // TestADispatchOutageShowsOnlyItsRequestAsUnavailable's request naming an issue does. An outage
 // is no error of the broker's, so no line of the POST is an error line. An outage of the person

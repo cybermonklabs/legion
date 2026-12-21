@@ -1,0 +1,297 @@
+{
+  "Issue": "LEGION-208",
+  "Tree": "LEGION-208",
+  "Generation": 7,
+  "Owner": "legion-legion-legion-208-architect",
+  "Lingers": false,
+  "MergerOwed": false,
+  "Receipts": null,
+  "Attests": true,
+  "Evidence": null,
+  "Told": null,
+  "PullRequest": {
+    "State": "",
+    "Head": "",
+    "Draft": false,
+    "Repo": "",
+    "Number": 0,
+    "Task": "",
+    "Branch": "",
+    "MergedIntoIssueBase": false,
+    "WorkingCopy": "",
+    "MergeForward": {
+      "Head": "",
+      "Base": "",
+      "Role": "",
+      "Phase": "",
+      "Own": false,
+      "Landed": "",
+      "Earlier": null,
+      "Withdrawn": false
+    },
+    "Pushes": null,
+    "MergeState": "",
+    "Mergeability": "",
+    "HeadChecks": "",
+    "Checks": "",
+    "ReviewRequests": 0,
+    "ReviewRequestsRead": false,
+    "NullMergeableReads": 0,
+    "NullMergeableSince": 0,
+    "StateReadAt": 0,
+    "EvidenceReadAt": 0,
+    "ConflictRead": "",
+    "ConflictingHead": "",
+    "Decision": {
+      "State": "",
+      "Head": "",
+      "Body": "",
+      "Person": false,
+      "Refused": "",
+      "Deferred": {
+        "Repo": "",
+        "Number": 0,
+        "Head": "",
+        "Record": "",
+        "Version": 0
+      },
+      "ToldHead": "",
+      "ToldState": "",
+      "Told": null
+    }
+  },
+  "Implementer": "legion-legion-legion-208-implementer",
+  "MovedAt": 1797765875357,
+  "Tasks": [
+    {
+      "ID": "a",
+      "Line": [
+        {
+          "Phase": "implementing",
+          "Role": "implementer",
+          "Claim": "legion-legion-legion-208-implementer",
+          "Implements": true,
+          "Attests": false,
+          "Type": "implementation",
+          "Owner": false,
+          "Agent": "implementer",
+          "ClaimAgent": "implementer"
+        }
+      ],
+      "At": 1,
+      "State": "running",
+      "Pass": 0,
+      "OwnersRetro": false,
+      "RetroHeldTold": null,
+      "Needs": null,
+      "PassedHead": "ha",
+      "JoinedHead": "ha",
+      "JoinedInputs": [
+        {
+          "Key": "head:a",
+          "Head": "ha"
+        },
+        {
+          "Key": "read:a",
+          "Head": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        }
+      ],
+      "JoinAttempt": 0,
+      "Wait": "attestation",
+      "JoinBlocked": false,
+      "JoinUnqueued": false,
+      "PullState": "",
+      "PullHead": "",
+      "PullMergeForward": {
+        "Head": "",
+        "Base": "",
+        "Role": "",
+        "Phase": "",
+        "Own": false,
+        "Landed": "",
+        "Earlier": null,
+        "Withdrawn": false
+      },
+      "PullMergedIntoIssueBase": false,
+      "AgentHeldByChildren": false,
+      "PassedHeadOnMain": false,
+      "ReadCompared": null,
+      "ReadComparedKnown": true,
+      "PullRepo": "",
+      "PullNumber": 0
+    },
+    {
+      "ID": "b",
+      "Line": [
+        {
+          "Phase": "implementing",
+          "Role": "implementer",
+          "Claim": "legion-legion-legion-208-implementer-2",
+          "Implements": true,
+          "Attests": false,
+          "Type": "implementation",
+          "Owner": false,
+          "Agent": "implementer-2",
+          "ClaimAgent": "implementer-2"
+        },
+        {
+          "Phase": "merging",
+          "Role": "merger",
+          "Claim": "legion-legion-legion-208-merger",
+          "Implements": false,
+          "Attests": false,
+          "Type": "",
+          "Owner": false,
+          "Agent": "merger",
+          "ClaimAgent": "merger"
+        }
+      ],
+      "At": 1,
+      "State": "running",
+      "Pass": 0,
+      "OwnersRetro": false,
+      "RetroHeldTold": null,
+      "Needs": ["a"],
+      "PassedHead": "hb",
+      "JoinedHead": "hb",
+      "JoinedInputs": [
+        {
+          "Key": "a",
+          "Head": "ha"
+        },
+        {
+          "Key": "head:b",
+          "Head": "hb"
+        },
+        {
+          "Key": "read:b",
+          "Head": "1e532017cdd902948609912e66562f20c2cde0de3af18c2d89ec58c58d76d416"
+        }
+      ],
+      "JoinAttempt": 0,
+      "Wait": "attestation",
+      "JoinBlocked": false,
+      "JoinUnqueued": false,
+      "PullState": "",
+      "PullHead": "",
+      "PullMergeForward": {
+        "Head": "",
+        "Base": "",
+        "Role": "",
+        "Phase": "",
+        "Own": false,
+        "Landed": "",
+        "Earlier": null,
+        "Withdrawn": false
+      },
+      "PullMergedIntoIssueBase": false,
+      "AgentHeldByChildren": false,
+      "PassedHeadOnMain": false,
+      "ReadCompared": null,
+      "ReadComparedKnown": false,
+      "PullRepo": "",
+      "PullNumber": 0
+    }
+  ],
+  "Runs": null,
+  "Rows": [
+    {
+      "Task": "a",
+      "Place": 1,
+      "Role": "implementer",
+      "Claim": "",
+      "Commit": "ha",
+      "Verdict": "",
+      "Summary": "",
+      "Record": "",
+      "Version": 0,
+      "Report": "",
+      "Session": "",
+      "Completed": 1811838600000,
+      "FailedTasks": null,
+      "Decision": {
+        "State": "",
+        "Head": "",
+        "Body": "",
+        "Person": false,
+        "Refused": "",
+        "Deferred": {
+          "Repo": "",
+          "Number": 0,
+          "Head": "",
+          "Record": "",
+          "Version": 0
+        },
+        "ToldHead": "",
+        "ToldState": "",
+        "Told": null
+      },
+      "Rating": 0,
+      "Reason": "",
+      "ReviewedHead": "",
+      "Reviews": null
+    },
+    {
+      "Task": "b",
+      "Place": 1,
+      "Role": "implementer",
+      "Claim": "",
+      "Commit": "hb",
+      "Verdict": "",
+      "Summary": "",
+      "Record": "",
+      "Version": 0,
+      "Report": "",
+      "Session": "",
+      "Completed": 1811838600000,
+      "FailedTasks": null,
+      "Decision": {
+        "State": "",
+        "Head": "",
+        "Body": "",
+        "Person": false,
+        "Refused": "",
+        "Deferred": {
+          "Repo": "",
+          "Number": 0,
+          "Head": "",
+          "Record": "",
+          "Version": 0
+        },
+        "ToldHead": "",
+        "ToldState": "",
+        "Told": null
+      },
+      "Rating": 0,
+      "Reason": "",
+      "ReviewedHead": "",
+      "Reviews": null
+    }
+  ],
+  "Applied": null,
+  "Owed": null,
+  "LastEffect": 0,
+  "PlanRoles": null,
+  "OutOfWorkflow": false,
+  "OwnArchitect": "legion-legion-legion-208-architect",
+  "ChildrenWait": {
+    "Owner": "",
+    "Start": "",
+    "Reason": "",
+    "Since": 0,
+    "Children": null
+  },
+  "ChildrenWaitedAt": 0,
+  "OpenChildren": null,
+  "Beneath": null,
+  "Resting": null,
+  "Linked": null,
+  "CloseHeld": false,
+  "Entries": null,
+  "AgentWaiters": null,
+  "RunningAgentsKnown": true,
+  "RunningAgents": null,
+  "OpenRuns": null,
+  "TreeWaits": true,
+  "MergeCannotLand": true
+}

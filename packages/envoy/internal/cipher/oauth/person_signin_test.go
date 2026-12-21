@@ -3,6 +3,8 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -236,7 +239,7 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1"), key)
 
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -519,6 +522,38 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 	}
 }
 
+// TestAnES384DPoPProofIsRefusedAtTheTokenEndpoint: the token endpoint takes a DPoP proof signed
+// ES256 alone, the one algorithm both Cipher clients sign with and the one the broker's reread of
+// a trade's proof verifies (proofKey). A sign-in trade, whose credential records the proof's key
+// through that reread, proved by an ES384 proof of a P-384 key is refused 400 invalid_dpop_proof
+// by the library's own proof check, mints nothing and records no sign-in; the same trade proved
+// ES256 is answered a token.
+//
+// Control: New without its DPoPAllowedJWSAlgorithms, and the library takes the ES384 proof and
+// the reread refuses it, 500 server_error: the row fails naming it.
+func TestAnES384DPoPProofIsRefusedAtTheTokenEndpoint(t *testing.T) {
+	t.Parallel()
+	f := newSignInFixture(t)
+	form := func() url.Values {
+		return signInForm(f.personToken(t, person, deviceAudience, true, signInDomain),
+			f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.tokenRows(t)
+	status, body := f.postWithHeaders(t, form(), http.Header{"DPoP": {signedProofWith(t, jose.ES384, p384, http.MethodPost, f.url+"/token")}})
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_dpop_proof", "unexpected signature algorithm 'ES384'")
+	if after := f.tokenRows(t); after != before {
+		t.Errorf("the refused trade left %d access tokens, want the %d there were", after, before)
+	}
+	if got := f.signIns(); len(got) != 0 {
+		t.Errorf("the refused trade recorded %+v, want nothing", got)
+	}
+	f.exchanged(t, form(), newKey(t))
+}
+
 // TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType: with
 // BROKER_SIGNIN_DEVICE_AUDIENCE unset, neither the person's subject type nor the machine's actor
 // type is registered, so the library refuses both by name before any handler of the broker's
@@ -569,16 +604,25 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 }
 
 // realSignIns is oauth.ExchangeConfig.PersonSignIns over the broker's own person_signins table, as
-// cmd/cipherd wires it where BROKER_PROJECT_ACCESS_URL is set (enroll.PersonSignIns(true)): the
-// sign-in recorded in the exchange's transaction, which holds the sign-in's row locked until the
-// trade commits.
-var realSignIns = enroll.PersonSignIns(true)
+// cmd/cipherd wires it where BROKER_PROJECT_ACCESS_URL is set (enroll.Service.PersonSignIns(true)):
+// the sign-in recorded in the exchange's transaction, which holds the sign-in's row locked until
+// the trade commits. Its enrollment service holds no store, since a sign-in is recorded, and what
+// it ends ended, in that transaction alone; what it ends cancels pending requests through the
+// requests package's PendingEnder.
+func realSignIns(t testing.TB) oauth.PersonSignIns {
+	t.Helper()
+	enrollments, err := enroll.New(&enroll.Service{}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	return enrollments.PersonSignIns(true)
+}
 
 const approveBoxSession = "box-approve"
 
 func newApproveSignInFixture(t *testing.T) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+	return newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
 }
 
 func (f *signInFixture) approveTrade(t *testing.T, box *ecdsa.PrivateKey, ask bool) (int, map[string]any) {
@@ -830,7 +874,7 @@ func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
 func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(c *oauth.Config) {
-		c.Exchange.PersonSignIns = realSignIns
+		c.Exchange.PersonSignIns = realSignIns(t)
 		c.Approve = approveSettings()
 	})
 	for _, row := range []struct {
@@ -888,7 +932,7 @@ func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.PersonSignIns = realSignIns
+		c.Exchange.PersonSignIns = realSignIns(t)
 		c.VerificationURL = ""
 	})
 	status, body := f.approveTrade(t, newKey(t), true)
@@ -972,10 +1016,10 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 	}
 }
 
-// enrollments is the enrollment service over f's database, which ends a sign-in and a credential
-// as the broker's routes do.
+// enrollments is the enrollment service over f's database (fixture.enrolled), which ends a sign-in
+// and a credential as the broker's routes do.
 func (f *fixture) enrollments() *enroll.Service {
-	return &enroll.Service{Store: &store.Store{Pool: f.pool}}
+	return f.enrolled
 }
 
 // revokeSignIn revokes the sign-in of person on box as the sign-ins route does
@@ -992,7 +1036,13 @@ func (f *signInFixture) revokeSignIn(t *testing.T, box *ecdsa.PrivateKey) {
 // signedProof is an RFC 9449 proof of key for htm on htu, as a DPoP-Holder header carries one.
 func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 	t.Helper()
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
+	return signedProofWith(t, jose.ES256, key, htm, htu)
+}
+
+// signedProofWith is signedProof signed with alg, which key's curve must fit.
+func signedProofWith(t *testing.T, alg jose.SignatureAlgorithm, key *ecdsa.PrivateKey, htm, htu string) string {
+	t.Helper()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key},
 		(&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
 	if err != nil {
 		t.Fatal(err)
@@ -1209,7 +1259,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 	})
 	t.Run("a machine login's, once its credential is ended", func(t *testing.T) {
 		token, credential, _ := machineRead(t)
-		inTx(t, func(tx pgx.Tx) error { return enroll.RevokeReusedCredential(ctx, tx, credential) })
+		inTx(t, func(tx pgx.Tx) error { return f.enrollments().RevokeReusedCredential(ctx, tx, credential) })
 		notLive(t, token, "its credential was revoked")
 	})
 	t.Run("a machine login's, once its subject expires", func(t *testing.T) {
@@ -1232,7 +1282,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 		notLive(t, token, "its sign-in was revoked")
 	})
 	t.Run("a person's, whose trade commits while the revoke waits on the sign-in's row", func(t *testing.T) {
-		g := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+		g := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
 		box := newKey(t)
 		g.exchanged(t, g.personTrade(t, narrowedBoxSession), box)
 		var signIn string
@@ -1336,7 +1386,6 @@ func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.Exc
 	}
 	adjust(&cfg)
 	_, err = oauth.New(oauth.Config{
-		Secret:          make([]byte, 32),
 		DeviceLifetime:  time.Minute,
 		AccessLifetime:  time.Minute,
 		RefreshLifetime: time.Minute,

@@ -108,7 +108,7 @@ func (b *StubBroker) SaysRaw(token, body string) {
 // Answers makes the broker answer token with what write writes: its status, its headers and its
 // body, an answer that is no introspection's, such as the broker's own 503 with Retry-After when
 // it could not check its caller's token (internal/cipher/api/unreadablekeysettest, whose
-// Answer.Write replays it).
+// Answer.Write replays it). A nil write has the broker answer token as Says or SaysRaw said again.
 func (b *StubBroker) Answers(token string, write func(http.ResponseWriter)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

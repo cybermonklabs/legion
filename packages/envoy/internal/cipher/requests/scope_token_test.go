@@ -178,13 +178,13 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 	app := secrets.GitHubApp{Base: service.URL()}
 	f.Machine = &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, f.store, scopeProfiles),
+		Policy:     policytest.BoundProfiled(t, f.store, st, scopeProfiles),
 		Secrets:    f.store,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
 		ScopeTokenCheck: func(ctx context.Context, token string) (bool, error) {
 			f.confirms.Add(1)
@@ -212,7 +212,7 @@ func (f *scopeFixture) grant(t *testing.T, name, target string) (grantID, enroll
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := f.Create(t.Context(), enrollmentID, signed, "")
+	request, err := f.Create(t.Context(), fixturePrincipal(t, f.Machine, enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s, %s) = %+v, %v; want a grant at once", name, target, request, err)
 	}
@@ -412,10 +412,12 @@ func TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails(t *testing.T) {
 // TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid: a session's release of a scope
 // whose token the broker holds mints nothing, and answers what the release that minted the token
 // answered: the one value slot, which it hands a placeholder for and never the token, and the
-// entry the cut of the profile's permissions left out. A release of the same scope's value outside
-// the airlock, which hands the session the token itself, mints a token of its own. Nothing is given
-// back to GitHub: the airlock releases' token is the scope's, which other releases hold, and the
-// session holds the other.
+// entry the cut of the profile's permissions left out. Each is a release of a profile for a
+// repository, whose provider check mints (secrets.Metadata.CheckMints); a release whose check its
+// metadata answers mints nothing at all. A release of the same scope's value outside the airlock,
+// which hands the session the token itself, mints a token of its own. Nothing is given back to
+// GitHub: the airlock releases' token is the scope's, which other releases hold, and the session
+// holds the other.
 //
 // The named revert: mint for every release, and the second release mints; serve a release outside
 // the airlock from the scope's token, and the session is handed the token the proxy swaps in.
@@ -426,7 +428,7 @@ func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.
 	var placeholders []string
 	var lastGrant string
 	for i := range 2 {
-		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget)
+		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget+"/"+standInRepository)
 		release, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
 		if err != nil {
 			t.Fatalf("release %d: %v", i+1, err)
@@ -470,6 +472,30 @@ func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.
 	}
 }
 
+// onScopeClock sets clk as f's clock and gives f a policy of the fixture's profiles on the same
+// clock, with a chain verifier that reads it, as cmd/cipherd gives the machine and its Current one
+// clock: a release's age bound (requests.PolicyAgeLimit) reads the policy's full validation on clk.
+// The new policy's first load finds the fixture's revision unchanged and only validates it, at
+// clk's time.
+func (f *scopeFixture) onScopeClock(t *testing.T, clk *clocktest.Fake) {
+	t.Helper()
+	f.Clock = clk
+	loader := policytest.Loader(f.store)
+	loader.Profiles = policytest.Profiles(t, scopeProfiles)
+	f.Policy = policytest.Bound(t, loader, f.Store, clk)
+	f.Chain = requests.NewChainVerifier(f.Store, checkAudience, time.Minute, f.Policy)
+}
+
+// revalidate has f's policy load again on its clock, as the broker's background reload does, so a
+// release after a move of the clock past requests.PolicyAgeLimit rests on a validation younger
+// than that bound.
+func (f *scopeFixture) revalidate(t *testing.T) {
+	t.Helper()
+	if err := f.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("policy refresh: %v", err)
+	}
+}
+
 // TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds: the scope's token is served while at
 // least five minutes of it are left, the margin within which the proxy reads a grant again, and
 // minted again once less is left, once for all the grants whose releases want it then: five
@@ -482,7 +508,7 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
 	clock := clocktest.New(time.Now())
-	f.Clock = clock
+	f.onScopeClock(t, clock)
 	grants := make([]string, 5)
 	for i := range grants {
 		grants[i], _ = f.grant(t, "GITHUB_READ", scopeTarget)
@@ -497,6 +523,7 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 
 	clock.Set(ends.Add(-5*time.Minute - time.Second))
+	f.revalidate(t)
 	if token := f.token(t, grants[1], "GITHUB_READ"); token != first || f.mints() != 1 {
 		t.Fatalf("a release five minutes and a second before the token ends was served another token, or minted (%d mints); want the scope's token", f.mints())
 	}
@@ -532,18 +559,20 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 }
 
-// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name starts its
-// scope's mint, and a reread drops the name while GitHub is still answering. The token that mint
-// answers may be of the value as it stood before the reread, so it is not held for the scope, and
-// nobody else holds it: the session is handed placeholders, and the token is given back to GitHub
-// as any value a release minted and handed to nobody. The next release of the scope mints anew.
+// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name whose provider
+// check mints (a profile for a repository) starts its scope's mint, and a reread drops the name
+// while GitHub is still answering. The token that mint answers may be of the value as it stood
+// before the reread, so it is not held for the scope, and nobody else holds it: the session is
+// handed placeholders, no pod's proxy takes the check's token, and the token is given back to
+// GitHub as any value a release minted and handed to nobody. The next release of the scope mints
+// anew.
 //
 // The named revert: mark every token a release minted for its scope as one other releases hold,
 // and the dropped mint's token is never revoked.
 func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
-	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget)
+	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget+"/"+standInRepository)
 	gate := f.holdTokens()
 	released := make(chan error, 1)
 	go func() {

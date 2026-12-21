@@ -52,7 +52,7 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	for i := range rows {
 		operator := fmt.Sprintf("op%02d@example.com", i)
 		enr, key := newEnrollment(t, m.Store, "session", fmt.Sprintf("box-slow-%02d", i), new(operator), nil)
-		if req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
+		if req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
 			t.Fatalf("Create = %+v, %v; want it pending", req, err)
 		}
 	}
@@ -140,7 +140,7 @@ func (f failForPerson) States(ctx context.Context, projects []string) (map[strin
 func strandedRow(t *testing.T) (*Machine, string) {
 	t.Helper()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 	if err != nil || req.RecordID == nil || req.State != "pending" {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 	}
@@ -310,14 +310,14 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	served[wikiProject] = publicTeam
 	answerFrom(t, m, served)
 	mine, mineKey := newEnrollment(t, m.Store, "session", "box-own-row", new(insider), nil)
-	own, err := m.Create(t.Context(), mine, signRequest(t, m, mineKey, wikiProject+"-3: rotate the wiki key", "SHARED_KEY"), "")
+	own, err := m.Create(t.Context(), fixturePrincipal(t, m, mine), signRequest(t, m, mineKey, wikiProject+"-3: rotate the wiki key", "SHARED_KEY"), "")
 	if err != nil || own.RecordID == nil {
 		t.Fatalf("Create(own) = %+v, %v; want it pending", own, err)
 	}
 	var others []string
 	for i := range 20 {
 		enr, key := newEnrollment(t, m.Store, "session", fmt.Sprintf("box-other-%02d", i), new(fmt.Sprintf("op%02d@example.com", i)), nil)
-		req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create = %+v, %v; want it pending", req, err)
 		}
@@ -412,7 +412,7 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 func TestTheReadersMaySeeIsReadFirst(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 	if err != nil || req.RecordID == nil || req.State != "pending" {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 	}
@@ -448,7 +448,7 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	t.Run("an outsider's request naming a private project's issue", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		out, outKey := newEnrollment(t, m.Store, "session", "box-r-outsider", new(outsider), nil)
-		req, err := m.Create(t.Context(), out, signRequest(t, m, outKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, out), signRequest(t, m, outKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -456,7 +456,7 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	})
 	t.Run("a project that turns private under its responsible person", func(t *testing.T) {
 		m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-		req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -466,7 +466,7 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	})
 	t.Run("a responsible person on the private project (control)", func(t *testing.T) {
 		m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-		req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
 		if err != nil || req.RecordID == nil || req.State != "pending" {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -474,17 +474,16 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	})
 }
 
-// TestTheJudgesRefusalReadsNothingOfDispatch: the model judge's refusal of a request it holds is
-// final whatever project the request belongs to, and asks Dispatch nothing, since a refusal grants
-// nothing (applyDecisionAttempt). A request whose reason names a private project's issue is
-// refused (the run's policy and withheld checks refuse before its project check), and so is one
-// whose reason names a public project's issue while Dispatch does not answer. Control: the judge's
-// grant of the private project's request is refused, record.ErrNotApprover, since a grant asks
-// Dispatch again.
+// TestTheJudgesRefusalReadsNothingOfDispatch: the model's refusal of a request the judge holds
+// (DeniedByVerdict) is final whatever project the request belongs to, and asks Dispatch nothing
+// for a request of no tagged secret, since a refusal grants nothing (applyDecisionAttempt). A
+// request whose reason names a private project's issue is refused, and so is one whose reason
+// names a public project's issue while Dispatch does not answer. Control: the judge's grant of the
+// private project's request is refused, record.ErrNotApprover, since a grant asks Dispatch again.
 func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Parallel()
 	rules := bound(rule("SHARED_KEY", "example"))
-	const why = "the model judge refused this request: SHARED_KEY is withheld from this session. This request will not be granted. Tell whoever gave you this work."
+	const why = "the model judge refused this request: the reason names no rotation the key's owner approved. This request will not be granted. Tell whoever gave you this work."
 	held := func(t *testing.T, reason string) (*Machine, Request) {
 		t.Helper()
 		m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
@@ -507,7 +506,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 			m, req := held(t, c.reason)
 			dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 			dispatch.SetDown(c.down)
-			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why)
+			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why, m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
 			if err != nil || dec.State != "denied" {
 				t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
 			}
@@ -519,7 +518,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Run("the judge's grant of a private project's request (control)", func(t *testing.T) {
 		m, req := held(t, "PRIV-12: rotate the deploy key")
 		answerFrom(t, m, dispatchRows(publicTeam))
-		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 		if !errors.Is(err, record.ErrNotApprover) {
 			t.Fatalf("ApplyJudgeDecision = %+v, %v; want record.ErrNotApprover", dec, err)
 		}
