@@ -974,21 +974,21 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
   return (st.s, st.effects)
 
 /-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
-door), free or busy. Its guard is unchanged: the start's task runs at its place and the step there is
-the start's Role, Phase and Claim; where a valid core-owned wait of that task, place and Generation
-stands, nothing changes. Where the core already owes a start of that task at that place and role on
-that claim, nothing changes either: that owe is the live start, and judging it again would send the
-same work twice. Otherwise the core decides as a move's entry decides (`enter`): where no claim of
-the agent holds it and no earlier waiter does (`agentBusy`), it owes the start at once, as the
-release of its wait owes it (`agentAvailable`: `enterReady` with `fromAgentWait`); else it waits for
-the agent as before. -/
+door), free or busy. Its guard: the start's task runs at its place and does not wait for its attestation,
+which its own step no longer runs for, and the step there is the start's Role, Phase and Claim; where a
+valid core-owned wait of that task, place and Generation stands, nothing changes. Where the core already
+owes a start of that task at that place and role on that claim, nothing changes either: that owe is the
+live start, and judging it again would send the same work twice. Otherwise the core decides as a move's
+entry decides (`enter`): where no claim of the agent holds it and no earlier waiter does (`agentBusy`), it
+owes the start at once, as the release of its wait owes it (`agentAvailable`: `enterReady` with
+`fromAgentWait`); else it waits for the agent as before. -/
 def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
   let (ti, ok) := taskIndex s.tasks start.task
   if !ok then return (s, [])
   let t := s.tasks.getD ti default
   let (step, ok) := stepAt t start.place
-  if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
-      claimOf s t start.place != start.claim then
+  if !ok || t.«at» != start.place || t.state != TaskRunning || t.wait == WaitAttestation || step.role != start.role ||
+      step.phase != start.phase || claimOf s t start.place != start.claim then
     return (s, [])
   let mut since := at_
   for w in s.agentWaiters do
