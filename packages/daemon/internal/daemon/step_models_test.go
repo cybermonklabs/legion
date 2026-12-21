@@ -7,11 +7,12 @@
 // those counts. A walk reads each record back from Dispatch, and each read a step used from the
 // daemon's own log.
 //
-// Three walks run their reads on a held clock (heldClock), whose bounds fire only when the walk
+// Four walks run their reads on a held clock (heldClock), whose bounds fire only when the walk
 // fires them. In TestAStepRecordCountsTheCallsOfItsAgent, a planner's completion arms its bound and
-// stops it. In TestAStepRecordSaysWhenItDoesNotKnow, a read of an agent that answers no read fails
-// at the bound. In TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld, a read behind a held
-// writer fails at the bound.
+// stops it. In TestAStepRecordSaysWhenItDoesNotKnow, a read of a disconnected agent fails at once,
+// and a read of an agent that answers no read fails at the bound. In
+// TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld, a read behind a held writer fails at the
+// bound.
 package daemon
 
 import (
@@ -75,6 +76,14 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 		}
 		twoModelsCounted(r, planner, "passed", "agent")
 	})
+	// The planner makes the same calls, and a person closes the issue while the planner is
+	// connected. The close's own fact reads the planner's calls and ends planning stopped.
+	t.Run("a person's close counts the calls of the agent whose step it ends", func(t *testing.T) {
+		r := newStepRecordsRig(t, 1)
+		planner := twoModelsAnswer(r)
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "done"}, http.StatusOK, nil)
+		twoModelsCounted(r, planner, "stopped", "DispatchIssue")
+	})
 	// The implementer's first run counts each call of its launch. Its second run counts from the
 	// read its start used, two calls past the five of the first run.
 	t.Run("a second run counts from the read its start used", func(t *testing.T) {
@@ -136,6 +145,24 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		implementer.take()
 		r.finish(implementer, "implement", implementedRound, phase.Testing)
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
+	})
+	// The implementer's shim loses its connection in the second run while its process lives on.
+	// A person's close then reads no totals of it, at once, with no bound fired. The close is taken
+	// although no bound ever fires on the held clock, and no bound stays armed after it.
+	t.Run("an agent with no connection when a person's close ends its step", func(t *testing.T) {
+		r := rig(t)
+		clock := holdReadClock(r)
+		implementer := implementAgain(r)
+		implementer.take()
+		implementer.disconnect()
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "done"}, http.StatusOK, nil)
+		if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
+			t.Fatalf("%d bounds of a read stay armed after the close, want none: a read of %s with no connection waits on no bound", readBoundsArmed(clock), implementer.token)
+		}
+		if read := r.waitEmptyRead(implementer.token, "no connection"); read.Waited != 0 {
+			t.Fatalf("the read of %s with no connection waited %s on the read's own held clock, want 0", implementer.token, read.Waited)
+		}
+		r.waitModels(r.key, 2, 2, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
 	// The implementer answers no read of its calls, and completes in its second run. The completion
 	// waits for its read until the walk fires the read's bound on the held clock.
