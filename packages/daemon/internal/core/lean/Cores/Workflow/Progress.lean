@@ -193,8 +193,8 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | acceptance : Idle t → phaseAt t = Accepting →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
   /-- R13: the implementer completed at a commit its own pull request is not at, and the owner is told
-  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:812-813`, and `pullRequestEvent`,
-  `Step.lean:633-634`). -/
+  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:903-904`, and `pullRequestEvent`,
+  `Step.lean:707-708`). -/
   | pullRequestElsewhere : Idle t → phaseAt t = Implementing → ReportTaken s t →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
   /-- R24: the task stands at its merge and its own pull request merged into another issue's branch, which is no merge
