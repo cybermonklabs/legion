@@ -125,7 +125,9 @@ type actorReplySeed struct {
 // stack's observation of the earlier step whose idempotency key the step sends again
 // (actorRepeatedStep), nil where the step's key is its own: the stack answers such a step from the
 // row it stored for that earlier step. root is the direct message the step replies to, as the
-// stack's seed sent it (actorReplySeed.directRoot), which WB-1's read (2) is built from.
+// stack's seed sent it (actorReplySeed.directRoot), which WB-1's read (2) is built from. rereads is,
+// on a repeat compared W-to-B, the keyed routes B's route table names as re-reading their post
+// (actorRereadRoutes), which WB-4b's replay rule reads.
 type actorReplyObs struct {
 	req      identifierBuiltRequest
 	ans      httpAnswer
@@ -133,6 +135,7 @@ type actorReplyObs struct {
 	observed identifierObservedAnswer
 	repeats  *actorReplyObs
 	root     *identifierWToBDirectRoot
+	rereads  map[identifierWToBRouteKey]bool
 }
 
 // actorSendObserved sends req, a step whose answers two builds are compared at, on stack in a
@@ -195,6 +198,9 @@ func actorCompareBuilds(t *testing.T, h *identifierRefusalsHarness, mode identif
 	}
 	bindWriteRecipientRows(&built, left, right, lo.ans, ro.ans, lo.win, ro.win, binder)
 	bindFixtureTokenRows(t, left, right, binder)
+	if mode == compareWToB && ro.repeats != nil {
+		ro.rereads = actorRereadRoutes(t, h)
+	}
 	res := actorCompareStep(mode, caseID, lo, ro, built, binder, h.effectConfig(t, ro.req), h.ByID)
 	if mode == compareBToH {
 		if !res.Equal {
@@ -233,7 +239,9 @@ func actorCompareStep(mode identifierComparisonMode, caseID string, lo, ro actor
 func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro actorReplyObs, built identifierBuiltRequest, loneCR []string, binder *identifierIDBinder, effects identifierEffectConfig) identifierComparisonResult {
 	request := identifierRefusalBuildWToBRequest(ro.req, ro.observed.Sent, loneCR)
 	request.Replay, request.KeyOrigin = wtobReplayBCreated, wtobReplayBCreated
-	c := &identifierWToBCase{CaseID: caseID, Request: request, Fixture: identifierWToBFixture{DirectRoot: ro.root}}
+	c := &identifierWToBCase{CaseID: caseID, Request: request, Fixture: identifierWToBFixture{
+		DirectRoot: ro.root, RereadRoutes: ro.rereads, StoredHeaders: actorStoredHeaders(*ro.repeats),
+	}}
 	audience, err := actorStoredAudience(*ro.repeats)
 	if err == nil {
 		c.Fixture.Recipients = &audience
@@ -246,6 +254,51 @@ func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro act
 		cfg.CompatErrors = append(cfg.CompatErrors, "compat list fixture: the audience B's write of the step whose key this step repeats stored: "+err.Error())
 	}
 	return compareIdentifierAnswers(lo.observed, ro.observed, cfg)
+}
+
+// actorRereadRouteSets is, by B's source tree, the keyed routes whose replay re-reads its post as
+// that tree declares them (identifierKeyedRereadRoutes), read once per tree.
+var actorRereadRouteSets sync.Map
+
+// actorRereadRoutes is the keyed routes B's own route table names as re-reading their post on a
+// replay, read from B's source tree; a tree the reader cannot read fails the test.
+func actorRereadRoutes(t *testing.T, h *identifierRefusalsHarness) map[identifierWToBRouteKey]bool {
+	t.Helper()
+	dir := h.Inputs.Base.SourceTree.Dir
+	if routes, ok := actorRereadRouteSets.Load(dir); ok {
+		return routes.(map[identifierWToBRouteKey]bool)
+	}
+	routes, err := identifierKeyedRereadRoutes(dir)
+	if err != nil {
+		t.Fatalf("read B's keyed reread routes from %s: %v", dir, err)
+	}
+	actorRereadRouteSets.Store(dir, routes)
+	return routes
+}
+
+// actorStoredHeaders is the headers B's request_keys row stored when first, the step whose key a
+// repeat sends again, wrote its key: B's own row in first's capture. nil where the capture holds
+// no such row.
+func actorStoredHeaders(first actorReplyObs) http.Header {
+	key := ""
+	if first.observed.Sent != nil {
+		key = first.observed.Sent.IdempotencyKey
+	}
+	_, row, ok := wtobKeyRow(first.observed.RequestEffects, key)
+	if !ok {
+		return nil
+	}
+	stored, _ := row["headers"].(map[string]any)
+	headers := http.Header{}
+	for name, values := range stored {
+		lines, _ := values.([]any)
+		for _, line := range lines {
+			if text, isText := line.(string); isText {
+				headers.Add(name, text)
+			}
+		}
+	}
+	return headers
 }
 
 // actorStoredAudience is the audience B's write of first stored: the write_recipients value of the

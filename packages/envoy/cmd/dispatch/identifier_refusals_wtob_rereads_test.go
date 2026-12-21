@@ -1,0 +1,215 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// identifierKeyedRereadsAPI is where a build's tree holds its api package, which declares the keyed
+// routes whose replay re-reads its post.
+const identifierKeyedRereadsAPI = "packages/envoy/internal/dispatch/api"
+
+// wtobWB4bReplayVary is the Vary WB-4b holds B's keyed answer to: the merged line, except on a
+// B-created replay of a route B's own route table names as re-reading its post
+// (identifierWToBFixture.RereadRoutes), whose Vary is the lines B's key row stored for the first
+// request (StoredHeaders), as stored. Such a replay without the stored headers is an error.
+func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
+	route := identifierWToBRouteKey{strings.ToUpper(c.Request.Method), c.Request.Pattern}
+	if c.Origin != wtobReplayBCreated || !c.Fixture.RereadRoutes[route] {
+		return wtobVaryMerged, nil
+	}
+	stored := c.Fixture.StoredHeaders.Values("Vary")
+	if len(stored) == 0 {
+		return nil, fmt.Errorf("WB-4b: a replay of %s %s re-reads its post and sends the Vary its key's row stored, which the case does not give", route.Method, route.Pattern)
+	}
+	return stored, nil
+}
+
+// identifierKeyedRereadRoutes is every keyed route whose replay re-reads its post, as the build
+// whose tree is dir declares them (keyedRereads, api/request_keys.go:277-286 at B 58d974a3): each
+// key of its keyedRereads table, an /api/v1 method and pattern that v1Route copies onto the route
+// (api/routes_versions.go:652), and each routeRow of a route file that names its own Reread, which
+// that build mounts under /api/v2 alone (Versions: onlyV2). A row naming other versions, or a key
+// or row the reader cannot read as a method and a pattern, is an error naming it, never skipped.
+func identifierKeyedRereadRoutes(dir string) (map[identifierWToBRouteKey]bool, error) {
+	api := filepath.Join(dir, identifierKeyedRereadsAPI)
+	routes := map[identifierWToBRouteKey]bool{}
+	fset := token.NewFileSet()
+	keys, err := parser.ParseFile(fset, filepath.Join(api, "request_keys.go"), nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	table := identifierKeyedRereadsTable(keys)
+	if table == nil {
+		return nil, fmt.Errorf("%s declares no keyedRereads table", filepath.Join(api, "request_keys.go"))
+	}
+	for _, elt := range table.Elts {
+		kv, _ := elt.(*ast.KeyValueExpr)
+		bin, _ := kv.Key.(*ast.BinaryExpr)
+		if kv == nil || bin == nil || bin.Op != token.ADD {
+			return nil, fmt.Errorf("keyedRereads key at %s is no method plus pattern", fset.Position(elt.Pos()))
+		}
+		method, ok := identifierHTTPMethod(bin.X)
+		pattern, isString := identifierStringLit(bin.Y)
+		if !ok || !isString {
+			return nil, fmt.Errorf("keyedRereads key at %s is no method plus pattern", fset.Position(elt.Pos()))
+		}
+		routes[identifierWToBRouteKey{method, strings.TrimSpace(pattern)}] = true
+	}
+	files, err := filepath.Glob(filepath.Join(api, "route_*.go"))
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		var rowErr error
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, _ := n.(*ast.CompositeLit)
+			if lit == nil || rowErr != nil {
+				return rowErr == nil
+			}
+			if typ, _ := lit.Type.(*ast.Ident); typ == nil || typ.Name != "routeRow" {
+				return true
+			}
+			fields := map[string]ast.Expr{}
+			for _, elt := range lit.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					if key, ok := kv.Key.(*ast.Ident); ok {
+						fields[key.Name] = kv.Value
+					}
+				}
+			}
+			if _, rereads := fields["Reread"]; !rereads {
+				return true
+			}
+			method, ok := identifierHTTPMethod(fields["Method"])
+			pattern, isString := identifierStringLit(fields["Pattern"])
+			versions, _ := fields["Versions"].(*ast.Ident)
+			switch {
+			case !ok || !isString:
+				rowErr = fmt.Errorf("routeRow at %s names a Reread but no method and pattern the reader reads", fset.Position(lit.Pos()))
+			case versions == nil || versions.Name != "onlyV2":
+				rowErr = fmt.Errorf("routeRow at %s names a Reread under versions other than onlyV2", fset.Position(lit.Pos()))
+			default:
+				routes[identifierWToBRouteKey{method, "/api/v2" + pattern}] = true
+			}
+			return false
+		})
+		if rowErr != nil {
+			return nil, rowErr
+		}
+	}
+	return routes, nil
+}
+
+// identifierKeyedRereadsTable is the composite literal of file's var keyedRereads, nil where it
+// declares none.
+func identifierKeyedRereadsTable(file *ast.File) *ast.CompositeLit {
+	for _, decl := range file.Decls {
+		gen, _ := decl.(*ast.GenDecl)
+		if gen == nil || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, _ := spec.(*ast.ValueSpec)
+			if vs == nil || len(vs.Names) != 1 || vs.Names[0].Name != "keyedRereads" || len(vs.Values) != 1 {
+				continue
+			}
+			lit, _ := vs.Values[0].(*ast.CompositeLit)
+			return lit
+		}
+	}
+	return nil
+}
+
+// identifierHTTPMethod is the method e names as net/http's constant (http.MethodPost is POST).
+func identifierHTTPMethod(e ast.Expr) (string, bool) {
+	sel, _ := e.(*ast.SelectorExpr)
+	if sel == nil {
+		return "", false
+	}
+	if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "http" || !strings.HasPrefix(sel.Sel.Name, "Method") {
+		return "", false
+	}
+	return strings.ToUpper(strings.TrimPrefix(sel.Sel.Name, "Method")), true
+}
+
+func identifierStringLit(e ast.Expr) (string, bool) {
+	lit, _ := e.(*ast.BasicLit)
+	if lit == nil || lit.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(lit.Value)
+	return value, err == nil
+}
+
+// TestIdentifierKeyedRereadRoutesReadsTheBuildsRouteTable holds the reader to a tree laid out as
+// B's: the table's /api/v1 keys and the /api/v2 rows that name a Reread, and an error naming a row
+// it cannot read rather than a route left out.
+func TestIdentifierKeyedRereadRoutesReadsTheBuildsRouteTable(t *testing.T) {
+	t.Parallel()
+	tree := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		api := filepath.Join(dir, identifierKeyedRereadsAPI)
+		if err := os.MkdirAll(api, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(api, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	keys := `package api
+var keyedRereads = map[string]keyedReread{
+	http.MethodPatch + " /api/v1/comments/{id}":      (*server).rereadComment,
+	http.MethodPost + " /api/v1/messages/{id}/reply": (*server).rereadMessageReply,
+}
+`
+	replies := `package api
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/messages/{id}/replies", Versions: onlyV2, Reread: (*server).rereadMessageReply}
+})
+`
+	plain := `package api
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/messages", Versions: onlyV2}
+})
+`
+	got, err := identifierKeyedRereadRoutes(tree(t, map[string]string{"request_keys.go": keys, "route_a.go": replies, "route_b.go": plain}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []identifierWToBRouteKey{
+		{"PATCH", "/api/v1/comments/{id}"}, {"POST", "/api/v1/messages/{id}/reply"}, {"POST", "/api/v2/messages/{id}/replies"},
+	}
+	if sorted := slices.SortedFunc(maps.Keys(got), func(a, b identifierWToBRouteKey) int { return strings.Compare(a.Method+a.Pattern, b.Method+b.Pattern) }); !slices.Equal(sorted, want) {
+		t.Fatalf("routes %v, want %v", sorted, want)
+	}
+	for name, files := range map[string]map[string]string{
+		"no table":                             {"request_keys.go": "package api\n", "route_a.go": replies},
+		"a row under both versions":            {"request_keys.go": keys, "route_a.go": strings.Replace(replies, "onlyV2", "bothVersions", 1)},
+		"a key that is no method plus pattern": {"request_keys.go": strings.Replace(keys, `http.MethodPatch + " /api/v1/comments/{id}"`, `patchComment`, 1)},
+	} {
+		if _, err := identifierKeyedRereadRoutes(tree(t, files)); err == nil {
+			t.Errorf("%s: the reader must fail naming it", name)
+		}
+	}
+}
