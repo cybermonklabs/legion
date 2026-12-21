@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/steprecord"
@@ -341,7 +342,8 @@ func ChangedTasks(held, next Plan) []string {
 	return changed
 }
 
-// ChangedAndReplacedTasks also identifies the slugs that still exist but name new blocks.
+// ChangedAndReplacedTasks also identifies the slugs that still exist but name new blocks, whose runs
+// began after the version held holds (Task.Replaces).
 func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
 	before := make(map[string]Task, len(held.Tasks))
 	for _, task := range held.Tasks {
@@ -354,7 +356,7 @@ func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
 	for _, task := range next.Tasks {
 		after[task.ID] = true
 		was, ok := before[task.ID]
-		if task.Replaces(was) {
+		if task.Replaces(was, held.Version) {
 			if replaced == nil {
 				replaced = make(map[string]bool)
 			}
@@ -453,10 +455,19 @@ func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
 
-// Replaces reports a new occurrence of the same slug. A plan recorded before Dispatch supplied
-// block identities does not prove that an occurrence changed.
-func (t Task) Replaces(held Task) bool {
-	return t.ID == held.ID && t.BlockID != "" && held.BlockID != "" && t.BlockID != held.BlockID
+// Replaces reports a new occurrence of the same slug: t names another block than held, and the
+// unbroken run of versions it names began after heldVersion, the version Legion holds. A run that
+// began at or before heldVersion is one Legion already took, whatever block ID it holds for it. A
+// block ID ends in `@` and the version its run began at (Dispatch's docs.AddVersionTaskIdentities);
+// an ID with no such version, or a plan recorded before Dispatch supplied block identities, does
+// not prove that an occurrence changed.
+func (t Task) Replaces(held Task, heldVersion int) bool {
+	if t.ID != held.ID || t.BlockID == "" || held.BlockID == "" || t.BlockID == held.BlockID {
+		return false
+	}
+	at := strings.LastIndex(t.BlockID, "@")
+	began, err := strconv.Atoi(t.BlockID[at+1:])
+	return at >= 0 && err == nil && began > heldVersion
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same

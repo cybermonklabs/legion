@@ -44,7 +44,7 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 
 func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 	t.Parallel()
-	const version = 20261221105704
+	const version = AttestationBlockIdentityVersion
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 	execAll(t, st,

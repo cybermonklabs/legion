@@ -398,19 +398,23 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	return nil, nil
 }
 
-// keepHeldBlocks is next with the held block ID on each task that Dispatch dates from a new block
-// but that the plan in force cannot let go: a version removes only a removable task
+// keepHeldBlocks is next with the held block ID on each task whose block ID differs from the held
+// one but that is not a new task. A run Dispatch dates from at or before the version Legion holds
+// is one Legion already took (plan.Task.Replaces). A run that began later is a new task only where
+// the plan in force could let the held one go: a version removes only a removable task
 // (record.TaskState.Removable), so a block the owner restores after Legion refused its removal
-// continues the task Legion holds. A removable task's new block stays a new task.
+// continues the task Legion holds, at that version and every later one.
 func keepHeldBlocks(stored *record.StoredPlan, held, next plan.Plan) plan.Plan {
 	cloned := false
 	for i, task := range next.Tasks {
 		at := slices.IndexFunc(held.Tasks, func(h plan.Task) bool { return h.ID == task.ID })
-		if at < 0 || !task.Replaces(held.Tasks[at]) {
+		if at < 0 || task.BlockID == "" || held.Tasks[at].BlockID == "" || task.BlockID == held.Tasks[at].BlockID {
 			continue
 		}
-		if row, ok := stored.TaskOf(task.ID); !ok || row.State.Removable() {
-			continue
+		if task.Replaces(held.Tasks[at], held.Version) {
+			if row, ok := stored.TaskOf(task.ID); !ok || row.State.Removable() {
+				continue
+			}
 		}
 		if !cloned {
 			next.Tasks, cloned = slices.Clone(next.Tasks), true

@@ -119,8 +119,8 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 // (plan.Task.Replaces). A task Legion refuses to remove, a running or a done one, is never freed:
 // when the owner restores its block after the refused removal, Dispatch dates the block from the
 // restore, and the daemon takes the restored version with the task, its block ID, its attempt and
-// its pass unchanged (keepHeldBlocks). A text edit of the attested task before any of this keeps
-// its block, its pass and its attempt.
+// its pass unchanged (keepHeldBlocks), and keeps them at a later version once the task is stopped.
+// A text edit of the attested task before any of this keeps its block, its pass and its attempt.
 //
 // The step records differ because a place's count of starts only rises, across every generation
 // and every incarnation of its task (record's StartRun), and StepID hashes that count. Its control:
@@ -129,10 +129,11 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]recreation{
-		"removed in a version the daemon took":           {state: record.TaskStopped, removedFirst: true},
-		"recreated in the next version the daemon took":  {state: record.TaskStopped},
-		"restored after a refused removal while it runs": {state: record.TaskRunning, removedFirst: true},
-		"restored after a refused removal once done":     {state: record.TaskDone, removedFirst: true},
+		"removed in a version the daemon took":                     {state: record.TaskStopped, removedFirst: true},
+		"recreated in the next version the daemon took":            {state: record.TaskStopped},
+		"restored after a refused removal while it runs":           {state: record.TaskRunning, removedFirst: true},
+		"restored after a refused removal once done":               {state: record.TaskDone, removedFirst: true},
+		"restored while it runs, then stopped and another changed": {state: record.TaskRunning, removedFirst: true, stoppedAfter: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -142,11 +143,15 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 }
 
 // recreation is one case of TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver: the state
-// the attesting task c stands in when the owner removes it, and whether the daemon is given the
-// version that removes it before the version that adds its block back.
+// the attesting task c stands in when the owner removes it, whether the daemon is given the version
+// that removes it before the version that adds its block back, and whether c, kept on its held
+// block, is then stopped before a later version that changes only another task: the block Dispatch
+// dates from the restore began at or before the version Legion then holds, so c stays the task
+// Legion holds though it is now removable.
 type recreation struct {
 	state        record.TaskState
 	removedFirst bool
+	stoppedAfter bool
 }
 
 func recreateTask(t *testing.T, c recreation) {
@@ -243,6 +248,15 @@ func recreateTask(t *testing.T, c recreation) {
 		held("after the restore")
 		if task := stored(); task.State != c.state {
 			t.Fatalf("the restore moved task c to %s, want it %s", task.State, c.state)
+		}
+		if c.stoppedAfter {
+			stopTasks(t, pool, root.Key, root.Generation, "c")
+			a.Text = "The attested task, changed once more."
+			mustTake(t, "a later version that changes only task a", give(5, a, restored, d))
+			held("after the stop and a later version")
+			if task := stored(); task.State != record.TaskStopped {
+				t.Fatalf("the later version moved task c to %s, want it stopped", task.State)
+			}
 		}
 		return
 	}
