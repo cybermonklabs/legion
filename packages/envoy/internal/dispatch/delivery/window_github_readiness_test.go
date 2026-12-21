@@ -512,6 +512,9 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 	for n := 8; n <= 107; n++ {
 		p := readinessTestPull("UNKNOWN", "base")
 		p["number"], p["headRefOid"], p["reviewDecision"] = n, fmt.Sprintf("head-%d", n), "REVIEW_REQUIRED"
+		if n <= 26 {
+			p["reviewDecision"] = "APPROVED"
+		}
 		fake.pulls = append(fake.pulls, p)
 	}
 	if err := r.sweepGitHubReadiness(ctx); err == nil {
