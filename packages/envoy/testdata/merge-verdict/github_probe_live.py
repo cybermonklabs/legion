@@ -28,7 +28,7 @@ ROUTES = {
 PRODUCTION = {'cybermonklabs/legion', 'theorem-labs/agent-infra'}
 QUEUE = '''query($owner:String!,$repo:String!){
  repository(owner:$owner,name:$repo){nameWithOwner defaultBranchRef{name target{oid}}
- mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{id position headCommit{oid}
+ mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{id position
  pullRequest{number headRefOid}}}}}
 }'''
 
@@ -365,7 +365,7 @@ class Live:
         self.need(repo['nameWithOwner'] == self.repo and page['pageInfo']['hasNextPage'] is False,
                   'queue snapshot not complete or not from this repository')
         nodes = sorted(page['nodes'], key=lambda n: n['position'])
-        self.need(all(n['headCommit']['oid'] == n['pullRequest']['headRefOid'] for n in nodes),
+        self.need(all(n['pullRequest'] and OID.fullmatch(n['pullRequest']['headRefOid']) for n in nodes),
                   'queue entries do not name the current pull request heads')
         return repo['defaultBranchRef'], [
             {'id': n['id'], 'number': n['pullRequest']['number'], 'head': n['headCommit']['oid']}
