@@ -4745,6 +4745,98 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 	}
 }
 
+// r4OutputsDecidePasses is how many fallback passes over its decide copy each side's fallback window
+// holds: the copy fails each pass and waits retry.Delay of its new attempt count, 1 s doubled per
+// attempt, so its fifth pass comes about 15 s after its first and its sixth 16 s after that, far
+// past the window's end.
+const r4OutputsDecidePasses = 5
+
+// r4OutputsDecideLine is the line the outbox logs for each fallback pass whose decide step fails
+// over a copy (outbox/mentions.go publishFallbackCopies).
+const r4OutputsDecideLine = "dispatch outbox: decide fallback copy"
+
+// r4OutputsWindowAttempts is the attempt_count delta's after image holds for the fallback copy of
+// comment to destination, and whether delta holds that copy.
+func r4OutputsWindowAttempts(delta *identifierRequestEffectDelta, comment, destination string) (int, bool) {
+	if delta == nil {
+		return 0, false
+	}
+	for _, row := range delta.Tables["comment_fallback_copies"] {
+		after, _ := row.Columns["after"].(map[string]any)
+		if after["comment_id"] != comment || after["destination"] != destination {
+			continue
+		}
+		text, _ := jsonScalarString(after["attempt_count"])
+		n, err := strconv.Atoi(text)
+		return n, err == nil
+	}
+	return 0, false
+}
+
+// r4OutputsDecidePassesLogged is nil where lines, a side's process output over its fallback window,
+// hold exactly r4OutputsDecidePasses decide failures of comment's copy, and names the count where
+// they hold another.
+func r4OutputsDecidePassesLogged(lines []string, comment string) error {
+	n := 0
+	for _, line := range lines {
+		if strings.Contains(line, r4OutputsDecideLine) && strings.Contains(line, comment) {
+			n++
+		}
+	}
+	if n != r4OutputsDecidePasses {
+		return fmt.Errorf("the fallback window logged %d decide failures of the copy, want %d", n, r4OutputsDecidePasses)
+	}
+	return nil
+}
+
+// TestIdentifierR4OutputsDecidePassesCountEachLine holds the fallback window's count of decide
+// passes (r4OutputsDecidePassesLogged) to exactly r4OutputsDecidePasses lines of the copy's own
+// comment: one pass more or less fails, naming the count, and another comment's line counts none.
+func TestIdentifierR4OutputsDecidePassesCountEachLine(t *testing.T) {
+	t.Parallel()
+	const comment = "0195d1a0-3242-7000-8000-00000000d30d"
+	line := `level=ERROR msg="` + r4OutputsDecideLine + `" comment_id=` + comment + ` error="validate envelope: issued_at must be set"`
+	other := strings.Replace(line, comment, "0195d1a0-3242-7000-8000-00000000d30e", 1)
+	passes := func(n int) []string {
+		out := []string{"level=INFO msg=\"dispatch outbox: fallback copy refused\" comment_id=" + comment, other}
+		for range n {
+			out = append(out, line)
+		}
+		return out
+	}
+	if err := r4OutputsDecidePassesLogged(passes(r4OutputsDecidePasses), comment); err != nil {
+		t.Fatalf("exactly %d passes must hold: %v", r4OutputsDecidePasses, err)
+	}
+	for _, n := range []int{r4OutputsDecidePasses - 1, r4OutputsDecidePasses + 1} {
+		if err := r4OutputsDecidePassesLogged(passes(n), comment); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("logged %d decide failures", n)) {
+			t.Errorf("%d passes must fail naming the count: %v", n, err)
+		}
+	}
+}
+
+// TestIdentifierR4OutputsWindowAttemptsReadsTheCopysRow holds the fallback window's end check
+// (r4OutputsWindowAttempts) to the attempt count of the decide copy's own row in the window's after
+// image: another destination's row of the same comment is not it, and a window without the row
+// reports none, so a sixth pass before the window ends fails the case by its count.
+func TestIdentifierR4OutputsWindowAttemptsReadsTheCopysRow(t *testing.T) {
+	t.Parallel()
+	const comment, dest = "0195d1a0-3242-7000-8000-00000000d30d", "notifications.agent.FBCTRL..decide"
+	row := func(destination, attempts string) r4TableRow {
+		return r4TableRow{Columns: map[string]any{"operation": "added", "after": map[string]any{
+			"comment_id": comment, "destination": destination, "attempt_count": json.Number(attempts),
+		}}}
+	}
+	delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{
+		"comment_fallback_copies": {row(dest+".dead", "10"), row(dest, "6")},
+	}}
+	if got, ok := r4OutputsWindowAttempts(delta, comment, dest); !ok || got != 6 {
+		t.Errorf("the decide copy's row holds 6 attempts, read %d (found=%t)", got, ok)
+	}
+	if got, ok := r4OutputsWindowAttempts(&identifierRequestEffectDelta{}, comment, dest); ok {
+		t.Errorf("a window without the copy's row must report none, read %d", got)
+	}
+}
+
 func r4NativeCaseOutputsFallback(t *testing.T, h *identifierRefusalsHarness) {
 	for _, form := range r4NativeOutputForms("FBCTRL..", "FBCOPYAA\rFBCOPYBB") {
 		t.Run(form.name, func(t *testing.T) { r4NativeOutputsFallbackForm(t, h, form) })
@@ -4827,9 +4919,11 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
 		// The pass's writes, from the copies the case seeds to the records the pass makes, are the
-		// case's effects. The decide copy fails each pass and backs off by retry.Delay, so the
-		// window holds several of its passes; its next_attempt_at, and the dead-letter copy's, bind
-		// through the back-off of each row's own attempt count (bindBackoff).
+		// case's effects. The decide copy fails each pass and backs off by retry.Delay of its new
+		// attempt count, so the window ends once that copy holds r4OutputsDecidePasses attempts,
+		// with its next pass 16 s away: every side's window holds the same passes. Its
+		// next_attempt_at, and the dead-letter copy's, bind through the back-off of each row's own
+		// attempt count (bindBackoff).
 		window := beginR4Window(t, s.Pool, s.Role+" D30 fallback pass")
 		release()
 		if _, err := s.Pool.Exec(context.Background(), `
@@ -4873,14 +4967,17 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		})
 		var decideAttempts int
 		var decideUnsettled, decidePublished, decideRetry bool
-		r4NativeWaitUntil(t, 10*time.Second, s.Role+" D30 decide failure is retryable", func() bool {
+		r4NativeWaitUntil(t, 40*time.Second, fmt.Sprintf("%s D30 decide copy holds %d failed attempts", s.Role, r4OutputsDecidePasses), func() bool {
 			return s.Pool.QueryRow(context.Background(), `
 				SELECT attempt_count, settled_at IS NULL, published, next_attempt_at > clock_timestamp()
 				FROM comment_fallback_copies WHERE comment_id = $1 AND destination = $2`,
 				decideComment.ID, badDest+".decide").Scan(&decideAttempts, &decideUnsettled, &decidePublished, &decideRetry) == nil &&
-				decideAttempts > 0 && decideUnsettled && !decidePublished && decideRetry
+				decideAttempts >= r4OutputsDecidePasses && decideUnsettled && !decidePublished && decideRetry
 		})
 		effects := window.end(t)
+		if got, ok := r4OutputsWindowAttempts(effects, decideComment.ID, badDest+".decide"); !ok || got != r4OutputsDecidePasses {
+			t.Fatalf("%s D30 the decide copy's window ended at attempt_count %d (found=%t), want %d", s.Role, got, ok, r4OutputsDecidePasses)
+		}
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var refusedLine, withdrawnLine string
@@ -4895,7 +4992,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			if strings.Contains(line, "dispatch outbox: fallback copy reached dead-letter threshold") && strings.Contains(line, cOut.ID) {
 				deadLetterLine = line
 			}
-			if strings.Contains(line, "dispatch outbox: decide fallback copy") && strings.Contains(line, decideComment.ID) {
+			if strings.Contains(line, r4OutputsDecideLine) && strings.Contains(line, decideComment.ID) {
 				decideLine = line
 			}
 		}
@@ -4907,6 +5004,9 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		}
 		if decideLine == "" || parseSlogTextLine(decideLine)["error"] != "validate envelope: issued_at must be set" {
 			t.Fatalf("%s D30 missing native decide/validation failure", s.Role)
+		}
+		if err := r4OutputsDecidePassesLogged(lines, decideComment.ID); err != nil {
+			t.Fatalf("%s D30 %v", s.Role, err)
 		}
 		win := identifierTimeWindow{Start: start, End: time.Now().UTC()}
 		obs := r4Observation{
