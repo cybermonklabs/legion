@@ -1135,9 +1135,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(ctx, w, d, record, item, body.IdempotencyKey != "") {
-			return
-		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
 			return
@@ -1908,9 +1905,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(ctx, w, d, record, item, request.IdempotencyKey != "") {
-			return
-		}
 		// Every topic that would deliver to no session is refused by name: a session reads
 		// only what its own consumer holds, so such a publish would reach nobody, now or later;
 		// nothing retries into success, so it is the 400 the refusals above answer rather than a
