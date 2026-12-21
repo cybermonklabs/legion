@@ -299,6 +299,31 @@ func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
 	return slices.Clone(gh.trace)
 }
 
+// r4NativeStandInAnswers is a row of each exchange of gh whose path answered names, in the order
+// the stand-in received them: its method, target and status, and the exact bytes the stand-in
+// answered, which a text of the side's quotes as GitHub's body. A row is keyed by its method and
+// target, with an ordinal for each later row of the same key.
+func r4NativeStandInAnswers(gh *r4NativeGitHubStandIn, answered func(path string) bool) []r4TableRow {
+	calls := gh.exchanges()
+	slices.SortStableFunc(calls, func(a, b r4NativeGitHubExchange) int { return cmp.Compare(a.receipt.Mono, b.receipt.Mono) })
+	var rows []r4TableRow
+	ordinals := map[string]int{}
+	for _, call := range calls {
+		if path, _, _ := strings.Cut(call.target, "?"); !answered(path) {
+			continue
+		}
+		key := call.method + " " + call.target
+		ordinals[key]++
+		if n := ordinals[key]; n > 1 {
+			key += "#" + strconv.Itoa(n)
+		}
+		rows = append(rows, r4TableRow{Key: key, Columns: map[string]any{
+			"method": call.method, "target": call.target, "status": float64(call.status), "answer": string(call.body),
+		}})
+	}
+	return rows
+}
+
 // r4NativeGitHubWireRows is a table row of every exchange gh received, and the keys of the rows
 // whose exchange record's pass sent (identifierStandInLaunches), none where record is nil. A row
 // holds the request whole as the stand-in read it, its credential named by the kind the stand-in
@@ -4178,7 +4203,11 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		pass     *identifierPassRecord
 		fixtures map[string]time.Time
 		logs     map[string][]r4LogEntry
+		// answers are the stand-in's answers that the case's own handler gave (r4NativeStandInAnswers).
+		answers []r4TableRow
 	}
+	pr404Path, noInstPath := fmt.Sprintf("/repos/%s/pulls/%d", repo, prNum404), "/repos/"+deletedRepo+"/installation"
+	handled := func(path string) bool { return path == pr404Path || path == noInstPath }
 
 	observe := func(t *testing.T, role string, input identifierRoleInput) prUnfObs {
 		t.Helper()
@@ -4201,13 +4230,13 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		}
 
 		gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path == fmt.Sprintf("/repos/%s/pulls/%d", repo, prNum404) {
+			if r.URL.Path == pr404Path {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"message":"PR gone"}`)
 				return true
 			}
-			if r.URL.Path == "/repos/"+deletedRepo+"/installation" {
+			if r.URL.Path == noInstPath {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -4300,6 +4329,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 			t.Errorf("H timeline API UnfetchableReason did not match stored delivery_pull_requests.unfetchable_reason")
 		}
 		out.fixtures = gh.fixtureTimes()
+		out.answers = r4NativeStandInAnswers(gh, handled)
 		out.window = identifierTimeWindow{Start: start, End: time.Now()}
 		return out
 	}
@@ -4328,6 +4358,7 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 					{Key: "pr=404", Columns: map[string]any{"db_reason": o.reason404}},
 					{Key: "pr=no_inst", Columns: map[string]any{"db_reason": o.reasonNoInst}},
 				},
+				"github_answers": o.answers,
 			},
 			Logs: maps.Clone(o.logs),
 		}

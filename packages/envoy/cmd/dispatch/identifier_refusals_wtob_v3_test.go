@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // ---- WB-9d: the agreements read answers where W had no route ----
@@ -965,13 +966,27 @@ func wtobFxMemberAt(v any, path string) any {
 // wtobWB36Answer permits B's words for a failed runs-listing page where W's text at the same place
 // has W's: in a delivery read's last_error and freshness members, in the healthz read's delivery
 // reconcile cause, and in the delivery_settings last_error, github_read_attempts cause and
-// delivery_runs jobs_unfetchable_reason a window wrote or found.
+// delivery_runs jobs_unfetchable_reason a window wrote or found. In an R4 observation whose own
+// tables record B's GitHub answers, it permits B's words for a pull request GitHub answered gone
+// (wtobWB36PRGone) in the timeline read's prs and in the delivery_pull_requests unfetchable_reason
+// a window wrote or found.
 func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b := identifierDecodedBody(c.W), identifierDecodedBody(c.B)
 	for _, at := range []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error", "$.github.delivery_reconcile.cause"} {
 		if wtobWB36Holds(wtobFxMemberAt(w, at), wtobFxMemberAt(b, at)) {
 			out.Paths = append(out.Paths, wtobFxPath("WB-36", at, wtobFxPageError))
 		}
+	}
+	answers := wtobWB36PRAnswers(c.BTables)
+	prsHold := func(body any, side int) bool {
+		prs, _ := wtobFxMemberAt(body, "$.prs").([]any)
+		return slices.ContainsFunc(prs, func(pr any) bool {
+			text, _ := wtobFxMemberAt(pr, "$.unfetchable_reason").(string)
+			return wtobWB36PRNames(text, side)
+		})
+	}
+	if len(answers) > 0 && prsHold(w, 0) && prsHold(b, 1) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-36", "$.prs[*].unfetchable_reason", wtobWB36PRGone(answers)))
 	}
 	wd, bd, ok := wtobFxObserved(c)
 	if !ok {
@@ -990,6 +1005,17 @@ func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			}
 		}
 	}
+	for _, image := range []string{"before", "after"} {
+		holds := func(d *identifierRequestEffectDelta, side int) bool {
+			return slices.ContainsFunc(d.Tables["delivery_pull_requests"], func(row r4TableRow) bool {
+				text, _ := wtobFxImage(row, image)["unfetchable_reason"].(string)
+				return wtobWB36PRNames(text, side)
+			})
+		}
+		if len(answers) > 0 && holds(wd, 0) && holds(bd, 1) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:delivery_pull_requests[*]."+image+".unfetchable_reason", wtobWB36PRGone(answers)))
+		}
+	}
 	return nil
 }
 
@@ -1006,7 +1032,9 @@ var wtobWB36Columns = map[string]string{
 var wtobWB36Streams = []string{"error-log", "pass-log", "backfill-log"}
 
 // wtobWB36Observation permits the same words in the column of wtobWB36Columns of an R4
-// observation's own rows, and in the error attribute of the lines of its wtobWB36Streams.
+// observation's own rows, and in the error attribute of the lines of its wtobWB36Streams, and B's
+// words for a pull request GitHub answered gone (wtobWB36PRGone) in the db_reason of its own
+// delivery_pull_requests rows.
 func wtobWB36Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	base := func(name string) string { return name[strings.LastIndex(name, "|")+1:] }
 	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
@@ -1033,7 +1061,88 @@ func wtobWB36Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 			out.Paths = append(out.Paths, wtobFxPath("WB-36", "log:"+stream+"[*].error", wtobFxPageError))
 		}
 	}
+	answers := wtobWB36PRAnswers(c.B.Tables)
+	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
+		holds := func(rows []r4TableRow, side int) bool {
+			return slices.ContainsFunc(rows, func(row r4TableRow) bool {
+				text, _ := row.Columns["db_reason"].(string)
+				return wtobWB36PRNames(text, side)
+			})
+		}
+		if base(name) == "delivery_pull_requests" && len(answers) > 0 && holds(c.W.Tables[name], 0) && holds(c.B.Tables[name], 1) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+name+"[*].db_reason", wtobWB36PRGone(answers)))
+		}
+	}
 	return nil
+}
+
+// wtobWB36PRGoneW is W's text of a pull request GitHub answered gone, naming its repository, its
+// number and the status (fetchPullRequestPayload, delivery/github_prs.go:180 at W);
+// wtobWB36PRGoneB is the start of B's, up to the status (delivery/github_prs.go:193 at B,
+// 8d66fe9856, #9311).
+var (
+	wtobWB36PRGoneW = regexp.MustCompile(`^fetch (\S+) PR #(\d+): pull request not found or gone \(status (\d+)\)$`)
+	wtobWB36PRGoneB = regexp.MustCompile(`^fetch \S+ PR #\d+: pull request not found or gone: status \d+`)
+)
+
+// wtobWB36PRNames reports whether text is W's text of a pull request GitHub answered gone, side 0,
+// or starts as B's, side 1.
+func wtobWB36PRNames(text string, side int) bool {
+	if side == 0 {
+		return wtobWB36PRGoneW.MatchString(text)
+	}
+	return wtobWB36PRGoneB.MatchString(text)
+}
+
+// wtobWB36PRAnswers are the rows of tables, a side's own R4 observation tables, that record what
+// its GitHub stand-in answered (r4NativeStandInAnswers).
+func wtobWB36PRAnswers(tables map[string][]r4TableRow) []r4TableRow {
+	var out []r4TableRow
+	for _, name := range slices.Sorted(maps.Keys(tables)) {
+		if name[strings.LastIndex(name, "|")+1:] == "github_answers" {
+			out = append(out, tables[name]...)
+		}
+	}
+	return out
+}
+
+// wtobWB36PRGone permits B's text of a pull request GitHub answered gone where it is the text B
+// writes for W's: B wraps its not-found error around a StatusError of the status and the body
+// GitHub answered, whose text shows the body as githubapp.StatusText does (githubapp/deliveries.go:648
+// at B, the same code at H; WB-36's rule test holds its cut to B's). The body is the one answer
+// that answers, B's own recorded GitHub answers, hold for GET of that pull request at that status;
+// none, or two that differ, fails, as does any other B text.
+func wtobWB36PRGone(answers []r4TableRow) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(string)
+		r, rok := right.(string)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		m := wtobWB36PRGoneW.FindStringSubmatch(l)
+		if m == nil {
+			return nil, nil, false, errors.New("W's text is not W's words for a pull request GitHub answered gone")
+		}
+		repo, number, status := m[1], m[2], m[3]
+		target := "/repos/" + repo + "/pulls/" + number
+		var bodies []string
+		for _, row := range answers {
+			if row.Columns["method"] != http.MethodGet || row.Columns["target"] != target || fmt.Sprint(row.Columns["status"]) != status {
+				continue
+			}
+			if body, _ := row.Columns["answer"].(string); !slices.Contains(bodies, body) {
+				bodies = append(bodies, body)
+			}
+		}
+		if len(bodies) != 1 {
+			return nil, nil, false, fmt.Errorf("B's GitHub stand-in recorded %d answers to GET %s at status %s, where the entry reads one", len(bodies), target, status)
+		}
+		code, _ := strconv.Atoi(status)
+		if r != "fetch "+repo+" PR #"+number+": pull request not found or gone: "+githubapp.StatusText(code, bodies[0]) {
+			return nil, nil, false, fmt.Errorf("B's text of GET %s is not W's in B's words with the %d-byte answer B's stand-in recorded", target, len(bodies[0]))
+		}
+		return l, l, false, nil
+	}
 }
 
 // ---- WB-37: B's held-delivery warning names the role the send was kept for ----
