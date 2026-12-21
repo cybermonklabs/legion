@@ -46,7 +46,7 @@ instance (inputs : List String) (row : Row) (r : Report) : Decidable (FailedHold
 /-- doc.go line 505: `r.Read` read a head, and of another task, place, entry, attempt, head or inputs. -/
 def StaleRead (t : Task) (entry : Run) (r : Report) (expected : List Input) : Prop :=
   r.read.head ≠ "" ∧
-    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨ r.read.entry ≠ r.entry ∨
+    (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨
       r.read.attempt ≠ t.joinAttempt ∨ r.read.head ≠ r.commit ∨ r.read.inputs ≠ expected)
 
 instance (t : Task) (entry : Run) (r : Report) (expected : List Input) : Decidable (StaleRead t entry r expected) := by
@@ -515,8 +515,8 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
   · rw [ite_t (show (!ready) = true by simp [hRd]), ite_t hRd]
   rw [ite_f (show ¬ ((!ready) = true) by simpa using hRd), ite_f hRd]
   have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != t.«at» || r.read.entry != entry.entry ||
-      r.read.entry != r.entry || r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
-      r.read.inputs != expected)) = true ↔ StaleRead t entry r expected := by
+      r.read.attempt != t.joinAttempt || r.read.head != r.commit || r.read.inputs != expected)) = true ↔
+      StaleRead t entry r expected := by
     unfold StaleRead
     simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, or_assoc]
   by_cases hSt : StaleRead t entry r expected

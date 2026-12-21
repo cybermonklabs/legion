@@ -151,7 +151,7 @@ def mReport : Report :=
   { (default : Report) with
     key := "m-pass", claim := "LEG-7/tester", role := Tester, task := "m", generation := 3, serving := 3, entry := 1,
     commit := "m1", verdict := VerdictPass, summary := "tests pass", body := "{\"head\":\"h2\",\"verdict\":\"pass\"}",
-    write := WriteWritten, record := "rec-m", version := 1, session := "s-tester",
+    record := "rec-m", version := 1, session := "s-tester",
     read := { task := "m", position := 2, head := "m1", entry := 1, attempt := 0, inputs := [{ key := "m", head := "m1" }] } }
 
 /-- `m`'s record: the answer of the read of `m1` (`head:m`), and beside it the digest of the inputs it compared. -/
@@ -357,7 +357,7 @@ def tFails : Report :=
   { (default : Report) with
     key := "t-fail", claim := "LEG-7/tester", role := Tester, task := "t", generation := 3, serving := 3, entry := 1,
     commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"head\":\"h2\",\"verdict\":\"fail\"}",
-    write := WriteWritten, record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a", "c"],
+    record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a", "c"],
     read := { task := "t", position := 1, entry := 1, attempt := 1, head := "t1",
               inputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] } }
 
@@ -378,17 +378,41 @@ theorem unmerged_input_told :
     (openInputOut.2.getD 1 default).owe.task = "a" ∧ (openInputOut.2.getD 3 default).owe.task = "c" := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.inputs_changed_is_read_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.inputs_changed_is_read_again' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms inputs_changed_is_read_again
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.attestation_added_is_read_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.attestation_added_is_read_again' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms attestation_added_is_read_again
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.inputs_unchanged_read_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.inputs_unchanged_read_stands' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms inputs_unchanged_read_stands
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.read_digest_is_no_input' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.read_digest_is_no_input' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms read_digest_is_no_input
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms gate_attester_no_run_rejoins
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.gate_attester_run_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.gate_attester_run_waits' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms gate_attester_run_waits
 /--
 info: 'ProgressLine.Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits' depends on axioms: [propext,
@@ -402,19 +426,47 @@ info: 'ProgressLine.Workflow.Witnesses.Main9982.no_run_transitive_input_done_ret
  Quot.sound]
 -/
 #guard_msgs in #print axioms no_run_transitive_input_done_returns
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.lacking_start_names_inputs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.lacking_start_names_inputs' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms lacking_start_names_inputs
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.unread_start_says_no_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.unread_start_says_no_run' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms unread_start_says_no_run
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_gate_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_gate_asks_no_read' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_gate_asks_no_read
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_gate_moves_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_gate_moves_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_gate_moves_false
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.open_gate_asks_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.open_gate_asks_read' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms open_gate_asks_read
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_input_told_to_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.merged_input_told_to_nobody' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_input_told_to_nobody
-/-- info: 'ProgressLine.Workflow.Witnesses.Main9982.unmerged_input_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.Main9982.unmerged_input_told' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms unmerged_input_told
 
 end Workflow.Witnesses.Main9982
