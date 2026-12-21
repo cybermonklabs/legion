@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -14,9 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// promptInput is the input a prompt's content blocks commit as: one user message. An image
-// becomes an input_image, an embedded text resource its text, an embedded blob an input_file and a
-// resource link a line of text naming it; audio, which initialize does not offer, is refused.
+// Convert every block before committing so an unsupported attachment cannot enter model history.
 func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, source string) (event.Input, error) {
 	in := event.Input{DeliveryID: deliveryID, Source: event.SourceACP, Wake: wake == nil || *wake}
 	switch event.Source(source) {
@@ -46,11 +43,10 @@ func promptPart(b acp.ContentBlock) (event.Part, error) {
 	case b.Text != nil:
 		return event.Part{Type: "input_text", Text: b.Text.Text}, nil
 	case b.Image != nil:
-		url := "data:" + b.Image.MimeType + ";base64," + b.Image.Data
-		if b.Image.Data == "" && b.Image.Uri != nil {
-			url = *b.Image.Uri
+		if b.Image.Data == "" {
+			return event.Part{}, fmt.Errorf("images must include inline base64 data; a URI alone is not supported")
 		}
-		return event.Part{Type: "input_image", ImageURL: url}, nil
+		return event.Part{Type: "input_image", ImageURL: "data:" + b.Image.MimeType + ";base64," + b.Image.Data}, nil
 	case b.ResourceLink != nil:
 		text := b.ResourceLink.Uri
 		if name := b.ResourceLink.Name; name != "" && name != text {
@@ -60,12 +56,7 @@ func promptPart(b acp.ContentBlock) (event.Part, error) {
 	case b.Resource != nil && b.Resource.Resource.TextResourceContents != nil:
 		return event.Part{Type: "input_text", Text: b.Resource.Resource.TextResourceContents.Text}, nil
 	case b.Resource != nil && b.Resource.Resource.BlobResourceContents != nil:
-		blob := b.Resource.Resource.BlobResourceContents
-		mime := "application/octet-stream"
-		if blob.MimeType != nil {
-			mime = *blob.MimeType
-		}
-		return event.Part{Type: "input_file", FileData: "data:" + mime + ";base64," + blob.Blob, Filename: path.Base(blob.Uri)}, nil
+		return event.Part{}, fmt.Errorf("embedded binary resources are not supported")
 	case b.Audio != nil:
 		return event.Part{}, fmt.Errorf("this agent takes no audio")
 	}

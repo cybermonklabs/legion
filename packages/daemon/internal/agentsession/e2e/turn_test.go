@@ -1,12 +1,14 @@
 package e2e
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -139,6 +141,46 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 		}
 		if got := r.model.forRule(t, "dup"); len(got) != 2 {
 			t.Errorf("the model was called %d times for the delivery, want 2 (the call, then the answer)", len(got))
+		}
+	})
+}
+
+func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.startAll()
+		c := r.dial()
+		uri := "https://example.invalid/image.png"
+		for _, tc := range []struct {
+			name  string
+			block acp.ContentBlock
+		}{
+			{"embedded blob", acp.ResourceBlock(acp.EmbeddedResourceResource{
+				BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///sample.bin", Blob: "AAE="},
+			})},
+			{"URI image", acp.ContentBlock{Image: &acp.ContentBlockImage{
+				Type: "image", Uri: &uri, MimeType: "image/png",
+			}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sid := r.session(c)
+				_, err := c.conn.Prompt(r.ctx, acp.PromptRequest{
+					SessionId: acp.SessionId(sid.String()),
+					Prompt:    []acp.ContentBlock{acp.TextBlock("Consider this attachment."), tc.block},
+				})
+				var refusal *acp.RequestError
+				if !errors.As(err, &refusal) || refusal.Code != -32602 {
+					t.Errorf("prompt answered %v, want an invalid params refusal", err)
+				}
+				if n := len(ofKind(r.events(sid), event.KindInput)); n != 0 {
+					t.Errorf("unsupported prompt committed %d inputs, want none", n)
+				}
+
+				end := c.prompt(sid, "An ordinary follow-up prompt.", "").wait(t, time.Minute)
+				if end.Code != string(event.CodeDone) || end.Turn != 1 {
+					t.Errorf("follow-up prompt ended %s on turn %d, want done on turn 1", end.Code, end.Turn)
+				}
+			})
 		}
 	})
 }
