@@ -67,7 +67,7 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
   --image-evidence <signature and provenance record> \
   --selection-record <the record that selected the image> \
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>] \
-  --head-commit <40-hex> [--role recovery|rehearsal] \
+  --head-commit <40-hex> [--role recovery|rehearsal] [--fill-pass natural|forced|negative-control] \
   [--base-commit <40-hex> --enforcement-commit <40-hex> --target-commit <40-hex> --p-commit <40-hex> \
    [--rehearsal-parts all|inventory]] \
   --namespace <namespace> --node-selector <key=value>[,<key=value>...] \
@@ -1371,7 +1371,7 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
   Each first object answer of `H`, and of the image, holds exactly the members its stored rows give it: an issue create's answer also holds `needs` and `rank_revision` (the issue's delivery-rank revision, 0 for an issue with no revision row), which `W`'s does not.
   The finished status change's table guard spans the request and the settle after it, and leaves out, beside the tables the case compares, those an accepted status change writes (`recoveryStatusChangeWrites`): its route's, and those of the system comments it leaves, their references, nodes and tuples included.
 
-- Before `H` stops, and before every window of `H` and of the image opens (`recoveryOpenWindow`), the test waits, up to 155 s, until no loop that runs under no lease the test holds owes work a later pass of it would take up (`recoveryOwedWork`): no document edit notice due, no event past the suggestion outcome cursor and no suggestion not swept, no registry row that the prune would delete within a minute, no meaning-vector owner repair queued, no comment or message delivery attempt still pending, no event, observation or delivery change past the Legion facts cursors, no check state mark due (`check_states_owed`, which only `H`'s check states settler deletes), and no row of `doc_compaction_owed`, `reference_excerpt_owed`, `reference_excerpt_backoff`, the `refs_*_forms_owed` queues or `delivery_changes_pending`.
+- Before `H` stops, and before every window of `H` and of the image opens (`recoveryOpenWindow`), the test waits, up to 155 s, until no loop that runs under no lease the test holds owes work a later pass of it would take up (`recoveryOwedWork`): no document edit notice due, no event past the suggestion outcome cursor and no suggestion not swept, no registry row that the prune would delete within a minute, no meaning-vector owner repair queued, no comment or message delivery attempt still pending, no event, observation or delivery change past the Legion facts cursors, no check state mark due (`check_states_owed`, which only `H`'s check states settler deletes), no row of `doc_compaction_owed`, `reference_excerpt_owed`, `reference_excerpt_backoff`, the `refs_*_forms_owed` queues or `delivery_changes_pending`, and no pass of the display tree fill at `H`'s display tree version left to run ([The display tree fill](#the-display-tree-fill)).
   The bound covers an edit notice's 30 s quiet and the suggestion outcome sweep, which judges an event or a suggestion only once it is a minute old, in passes at least a minute apart; a timeout names each work and how many rows it still owes, and fails the window before its request.
   So no such pass can write inside a window, or at the image's startup, for work an earlier request left.
   Before `H` stops, its background passes then settle.
@@ -1419,12 +1419,42 @@ Against the recovery image the test asserts:
   They reject a moved Legion facts position, roll moment or events `at`, an observations-ahead `at` moved backward or past the second reading, a stamp before the first reading, a keyword fill `event_id`, `event_at`, `rules` or `token` changed, a `reach` within a second of the second reading or moved backward, a `holder` other than the fill hold's, and any change to `suggestion_outcome_cursor` or `write_suggestions`.
   The waits' controls name each work that still owes rows, with how many, and each registry row still live, and name nothing for a drained database or for a row that last beat 15 s ago.
   A window opened with a suggestion still owed is refused naming it, before its capture and its request, and opens once the suggestion is swept.
+  The fill's controls refuse a period record that lacks either row, holds another boundary or period, or holds a row of another period, and a removal after which no pass was logged; they read a pass from its log line and no skipped pass; the negative control waits on every owed work but the fill's; and its judgement names the trees and the cursor a startup added at version 10, and nothing for a startup that added none or added trees of another version.
+  `TestIdentifierRecoveryFillPassAgainstARealFill` holds them to a pass of the head's own fill on a database of its own: the fill is owed until that pass has run, a removal binds the rows to the pass's line and then refuses a removal with no pass since and a row that differs, keeping both rows, a forced pass writes nothing in the fill, and a process that starts while the lease is held runs no pass.
 
 The test holds the idle-duty leases (`identifierIdleDuties`, through `holdIdleDuties`) for the whole run, so `W`, `H` and the recovery image skip those background passes, all but the reference forms drain (`recoveryDrivenDuties`).
 That drain stays free because the test waits for its queues to empty before each window, and the startup judge allows its passes as it allows those of any lease the test does not hold.
 Before each effect snapshot it gives every project its meaning vector partition, where the database has `meaning_vectors`, and waits for live-document settlements to finish (`quiesce`).
 Other background writers are not held: the leased fills, the parent-status fix, window reconcile, the merge window, the request key sweep, and any duty a later recovery image adds.
 A write by one of them inside a snapshot window fails the run; it cannot pass one.
+
+### The display tree fill
+
+The display tree fill (`internal/dispatch/texttreefill`) runs one pass each aligned hour under its lease `text-tree-fill`, across every process that serves the database, and a pass at a display tree version reads every stored text with no tree at that version until the pass of that version is done.
+`W` stores trees at version 8, and `H` and the image at version 10.
+So `W`'s pass leaves `W`'s texts with no tree at version 10, and its record of the hour it ran in, the rows `text-tree-fill` and `text-tree-fill/3600000000000` of `duty_passes`, makes each tick of `H` in that hour skip its pass.
+A real `H` runs that pass by its next hour at the latest, and leaves nothing of it to the image.
+The test holds no lease of the fill while `W` runs, so `W`'s pass runs and leaves `W`'s trees of version 8, as production does.
+Once `W` stops and before `H` starts, the test removes those two rows, so `H`'s first tick, which comes as `H` starts, runs that pass.
+Before `H` stops, `recoveryOwedWork` holds the test until `H`'s pass is done: it names the fill of version 10 unfinished, and the rows of texts with no tree at version 10 that the pass reads, counted with the fill's own queries (`recoveryFillOwedRows`).
+The image's startup check adds no allowance for the fill: its pass may change no row of `text_trees` or `text_tree_rebuild`, and only the allowances every startup has cover the rows of `duty_passes` that record the pass and the builds its retention records in `text_tree_builds`.
+
+A removal takes the period from the last `dispatch duty: leased pass ran` line of `text-tree-fill` that a `W` or `H` process logged after the previous removal, in the process logs of the evidence directory.
+It removes the two rows only where they are exactly the rows that pass recorded: both keys, each at the fill's period and that period's boundary, and no other row of the lease.
+Otherwise it removes nothing and fails the run, naming each row that differs or is missing, or that no pass was logged after the previous removal.
+
+`--fill-pass` (`IDENTIFIER_REFUSALS_RECOVERY_FILL_PASS` in the test) chooses what the image's first pass of the fill finds:
+
+- `natural`, the default: the record of `H`'s last hour stays, so the image runs a pass only where it starts in a later hour than `H`'s last pass.
+
+- `forced`: once `H` stops, the test removes the record of `H`'s last pass the same way, so the image's first tick runs a pass in any hour.
+  That pass finds version 10 done and may change no row of `text_trees` or `text_tree_rebuild`.
+
+- `negative-control`: the test holds the fill's lease while `H` runs, so each tick of `H` skips its pass, leaves the fill out of `H`'s waits, and removes the record of `W`'s pass before the image starts.
+  The test then fails on the trees the image's pass adds, naming how many it added at version 10 and the first, and the startup check fails naming them as well; the test fails too where the image adds none.
+  The harness exits 1 even where the test passes, and every line of the launcher, its last line included, carries `NEGATIVE CONTROL, NEVER A PROOF`.
+
+The proof is a `natural` run and a `forced` run at one head: together they cover an image that starts in `H`'s last hour and one that starts in any later hour.
 
 ### Image identity
 
@@ -1516,10 +1546,14 @@ It holds the inputs, image record, selection record and index membership, source
 `recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
 `recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.
 `recovery-startup-state.json` keeps both readings around the image's startup, its expectation, the migrations it applied, the tables only its schema holds and each change found; the report binds its digest.
+`recovery-fill-pass.json` keeps the run's `--fill-pass`, the commits and selection record that bind it to the run, and each step the test took on the display tree fill: its label, `removed` or `held`, the database's `now()`, and for a removal the period, the log lines of the passes it binds the rows to and the rows it removed; the report binds its digest (`fill_pass_sha256`).
 The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status with the running `imageID`, the followed harness log and the Job's final conditions.
 It follows the harness log again from the last line's timestamp when the stream ends while the harness still runs, and keeps its record in its scratch directory, naming that directory, when the upload fails.
 Neither upload replaces an object.
 The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings, full state evidence and the startup state validate, the Job completes, the running image is bound, and both uploads succeed.
+It also needs `recovery-fill-pass.json` to bind the run and to hold exactly the removals of its `--fill-pass`, each of two rows at the period of a logged pass: the one before `H` starts, and with `forced` the one before the image starts.
+A `negative-control` run never passes.
+The last line names the run's `fill_pass`.
 With `--role rehearsal` it also needs `TestIdentifierRefusalsRehearsalLive` and its controls to print `--- PASS` with no `FAIL` or `SKIP`, `rehearsal-report.json` to bind the run's image, history and every inventory refusal row with no problem, each image process to have run the image's executable, and the `rehearsal` container's `imageID` to bind.
 The record's kept-code census must also name the commits it searched (`B`, the enforcement commit and the image's source), the search it ran and a non-zero count of files it read in each tree, so an empty list of kept calls, which `B`'s own image standing in gives, still shows a census that ran; `lib/rehearsal-judge.ts` judges the record, and `lib/rehearsal-judge.test.ts` holds it to refuse an empty list without that proof.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
@@ -1542,6 +1576,7 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
 ```
 
 The same command without `--dry-run` submits the run.
+The proof submits it twice at one head, once as it stands and once with `--fill-pass forced`; `--fill-pass negative-control` submits the negative control.
 
 A rehearsal before any `T` exists stands in `B`'s own signed release image for the rehearsal image, `B` for `T` and the image's source, and the pushed head for the enforcement commit and `P`; `--rehearsal-parts inventory` makes it a non-proof run of the inventory drive:
 

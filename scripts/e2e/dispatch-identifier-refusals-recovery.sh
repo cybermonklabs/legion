@@ -10,7 +10,7 @@ usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
   --image-evidence <signature and provenance record, JSON>
   --selection-record <the record that selected the image, JSON>
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>]
-  --head-commit <40-hex> [--role recovery|rehearsal]
+  --head-commit <40-hex> [--role recovery|rehearsal] [--fill-pass natural|forced|negative-control]
   [--base-commit <40-hex> --enforcement-commit <40-hex> --target-commit <40-hex> --p-commit <40-hex>
    [--rehearsal-parts all|inventory]]   (with --role rehearsal, and only with it)
   --namespace <namespace> --node-selector <key=value>[,<key=value>...]
@@ -25,6 +25,8 @@ Runs TestIdentifierRefusalsRecoveryLive from the head checkout against the unmod
 image's /usr/local/bin/envoy-dispatch, and fails unless every assertion, the running
 image binding and both evidence uploads pass. With --role rehearsal it also runs
 TestIdentifierRefusalsRehearsalLive inside a container of the image itself.
+--fill-pass forced makes the image's first pass of the display tree fill run in any hour;
+--fill-pass negative-control leaves that fill owed by H, and always fails.
 USAGE
 }
 
@@ -138,11 +140,15 @@ harness_main() {
   export IDENTIFIER_REFUSALS_RECOVERY_COMMIT=$RECOVERY_COMMIT IDENTIFIER_REFUSALS_RECOVERY_ROLE=$RECOVERY_ROLE
   export IDENTIFIER_REFUSALS_RECOVERY_IMAGE=$RECOVERY_IMAGE IDENTIFIER_REFUSALS_RECOVERY_INDEX_DIGEST=$RECOVERY_INDEX_DIGEST
   export IDENTIFIER_REFUSALS_RECOVERY_EVIDENCE_DIR=/work/out/go IDENTIFIER_REFUSALS_RECOVERY_SELECTION_RECORD=/work/out/selection-record.json
+  export IDENTIFIER_REFUSALS_RECOVERY_FILL_PASS=$FILL_PASS
   say "running recovery exercise and oracle controls"
   go -C /work/head/packages/envoy test -tags e2e ./cmd/dispatch/ \
     -run '^(TestIdentifierRefusalsRecoveryLive|TestIdentifierRecoveryOraclesRejectCorruption)$' -count=1 -v -timeout=60m 2>&1 |
     tee /work/out/go-test.log | while IFS= read -r line; do say "$line"; done || test_rc=$?
   [ "$test_rc" -eq 0 ] || { say "go test exited $test_rc"; exit "$test_rc"; }
+  # The negative control's test fails on the display trees the image adds, so a pass of it shows
+  # that the control did not hold; either way the run is no proof.
+  [ "$FILL_PASS" != negative-control ] || { say "the negative control's test passed, so it did not fail on the trees the image added"; exit 1; }
   missing=$(go_tests_passed /work/out/go-test.log TestIdentifierRefusalsRecoveryLive TestIdentifierRecoveryOraclesRejectCorruption) ||
     { say "no --- PASS line for $missing"; exit 1; }
   if grep -Eq -- '^[[:space:]]*--- (FAIL|SKIP):|^FAIL([[:space:]]|$)' /work/out/go-test.log; then
@@ -207,6 +213,17 @@ harness_main() {
         JSON.stringify(applied.map(migration => migration.name)) !== JSON.stringify(report.startup_migrations) ||
         JSON.stringify(applied.map(migration => migration.name).sort()) !== JSON.stringify([...expected].sort())) {
       throw new Error("the startup applied other migrations than its expectation names");
+    }
+    const fillBytes = Buffer.from(await Bun.file(`${root}/recovery-fill-pass.json`).arrayBuffer());
+    const fill = JSON.parse(fillBytes.toString("utf8"));
+    const removals = {natural: ["after W stops, before H starts"], forced: ["after W stops, before H starts", `after H stops, before ${report.target_label} starts`]}[process.env.FILL_PASS];
+    if (digest(fillBytes) !== report.fill_pass_sha256 || report.fill_pass !== process.env.FILL_PASS || fill.fill_pass !== process.env.FILL_PASS ||
+        fill.head_commit !== process.env.HEAD_COMMIT || fill.warning_commit !== process.env.WARNING_COMMIT ||
+        fill.recovery_commit !== process.env.RECOVERY_COMMIT || fill.selection_record_sha256 !== process.env.SELECTION_RECORD_SHA256 ||
+        !removals || JSON.stringify((fill.steps ?? []).map(step => step.label)) !== JSON.stringify(removals) ||
+        !fill.steps.every(step => step.action === "removed" && step.rows?.length === 2 && step.pass_lines?.length > 0 &&
+          step.rows.every(row => Date.parse(row.boundary) === Date.parse(step.boundary)))) {
+      throw new Error("the display tree fill record does not bind, or does not hold the removals its fill pass makes");
     }
   '
   say "every recovery assertion passed"
@@ -286,7 +303,7 @@ rehearse() {
 
 recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
 selection_record='' selection_record_sha256=''
-head_commit='' role=recovery namespace='' kubeconfig='' worker_kubeconfig='' node_selector='' out=''
+head_commit='' role=recovery fill_pass=natural namespace='' kubeconfig='' worker_kubeconfig='' node_selector='' out=''
 base_commit='' enforcement_commit='' target_commit='' p_commit='' rehearsal_parts=''
 prestage_commit=02efb736c39624d5fc8333c724dfe20a36082655
 harness_image='ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d'
@@ -317,6 +334,7 @@ while [ "$#" -gt 0 ]; do
     --rehearsal-parts) rehearsal_parts=$val ;;
     --p-commit) p_commit=$val ;;
     --role) role=$val ;;
+    --fill-pass) fill_pass=$val ;;
     --namespace) namespace=$val ;;
     --kubeconfig) kubeconfig=$val ;;
     --worker-kubeconfig) worker_kubeconfig=$val ;;
@@ -347,6 +365,11 @@ case "$role" in
     esac
     ;;
   *) refuse "--role must be recovery or rehearsal" ;;
+esac
+case "$fill_pass" in
+  natural | forced) ;;
+  negative-control) notice="${notice:+$notice; }NEGATIVE CONTROL, NEVER A PROOF: H leaves the display tree fill owed and the image's pass of it is forced" ;;
+  *) refuse "--fill-pass must be natural, forced or negative-control" ;;
 esac
 set -e
 set -o pipefail
@@ -426,8 +449,8 @@ cleanup() {
     rm -rf "$work" "$work.tar.gz"
   fi
   run_verdict "$rc" \
-    "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; selection_record_sha256=$selection_record_sha256; evidence=$out_uri" \
-    "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass${selection_record_sha256:+; selection_record_sha256=$selection_record_sha256}; evidence=$out_uri"
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; fill_pass=$fill_pass; selection_record_sha256=$selection_record_sha256; evidence=$out_uri" \
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass; fill_pass=$fill_pass${selection_record_sha256:+; selection_record_sha256=$selection_record_sha256}; evidence=$out_uri"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -563,7 +586,7 @@ PY
 fi
 
 export RECOVERY_IMAGE=$recovery_image RECOVERY_COMMIT=$recovery_commit RECOVERY_INDEX_DIGEST=$recovery_index_digest
-export RECOVERY_ROLE=$role HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice BANNER=$banner SELECTION_RECORD_SHA256=$selection_record_sha256
+export RECOVERY_ROLE=$role FILL_PASS=$fill_pass HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice BANNER=$banner SELECTION_RECORD_SHA256=$selection_record_sha256
 export RUN_ID=$run_id OUT_URI=$out_uri JOB_NAMESPACE=$namespace NODE_SELECTOR=$node_selector DEADLINE=$deadline
 export HARNESS_IMAGE=$harness_image GO_IMAGE=$go_image POSTGRES_IMAGE=$postgres_image POSTGRES_COMMAND=$postgres_command
 export BASE_COMMIT=$base_commit ENFORCEMENT_COMMIT=$enforcement_commit TARGET_COMMIT=$target_commit PRESTAGE_COMMIT=$prestage_commit P_COMMIT=$p_commit
@@ -661,7 +684,7 @@ while [ ! -f /coord/done ]; do sleep 1; done
 stop_server
 idle
 '''
-inputs = {k.lower(): e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST',
+inputs = {k.lower(): e[k] for k in ('RECOVERY_ROLE', 'FILL_PASS', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST',
                                     'SELECTION_RECORD_SHA256', 'HEAD_COMMIT', 'WARNING_COMMIT', 'RUN_ID', 'OUT_URI', 'NOTICE',
                                     'HARNESS_IMAGE', 'GO_IMAGE', 'POSTGRES_IMAGE', 'POSTGRES_COMMAND')}
 inputs['derived_migrations'] = json.loads((p / 'derived-migrations.json').read_text())
@@ -670,7 +693,7 @@ if rehearsal:
     inputs.update({k.lower(): e[k] for k in ('BASE_COMMIT', 'ENFORCEMENT_COMMIT', 'TARGET_COMMIT', 'PRESTAGE_COMMIT',
                                              'P_COMMIT', 'REHEARSAL_PARTS', 'REHEARSAL_HISTORY_SHA256')})
 (p / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
-env = {k: e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
+env = {k: e[k] for k in ('RECOVERY_ROLE', 'FILL_PASS', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
                          'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'BANNER', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256')}
 # The record's exact bytes, so that the test's digest of the file it reads is the one recorded here.
 env.update({'SELECTION_RECORD': (p / 'selection-record.json').read_bytes().decode('utf-8'),
