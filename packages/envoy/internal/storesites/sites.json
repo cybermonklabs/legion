@@ -206,6 +206,10 @@
           "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
         },
         {
+          "setting": "HOME",
+          "reason": "a directory of the test's: the command loads its envoy config from the home directory, which a Job's container sets"
+        },
+        {
           "setting": "NATS_SERVICE_TOKEN_FILE",
           "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
         },
