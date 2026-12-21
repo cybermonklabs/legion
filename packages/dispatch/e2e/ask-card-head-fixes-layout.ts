@@ -257,8 +257,8 @@ async function readKindOnce(page: Page, surface: Surface, seed: Seed, word: stri
   await expect(kind, `${named}: one kind mark`).toHaveCount(1);
   await expect(kind, `${named}: kind mark visible`).toBeVisible();
   await expect(kind, `${named}: the ask's own kind`).toContainText(word);
-  const line = current.locator("[data-ask-card-asked]").first();
-  const firstRow = current.locator("[data-ask-card-end]").first();
+  const line = current.locator("[data-ask-byline]").first();
+  const firstRow = line;
   await expect(firstRow, `${named}: the first line`).toBeVisible();
   await expect(line.locator("time"), `${named}: time`).toBeVisible();
   const headText = await h.innerText();
@@ -277,6 +277,12 @@ async function readKindOnce(page: Page, surface: Surface, seed: Seed, word: stri
   await expect(line.locator("[data-ask-asker-name]").first(), `${named}: the asker`).toBeVisible();
   if (word === "Approval request") {
     expect(allText.toLowerCase(), `${named}: no extra question label`).not.toContain("question");
+    if (surface === "inbox" && width === 390) {
+      const strip = readingView(page).locator("[data-inbox-reading-bar]");
+      await expect(strip.locator("[data-issue-unit]"), `${named}: issue in strip`).toHaveCount(1);
+      await expect(h.locator("[data-issue-unit]"), `${named}: no repeated issue`).toHaveCount(0);
+      await expect(strip.locator("[data-inbox-approval-state], [data-approval-state]"), `${named}: no approval chip in strip`).toHaveCount(0);
+    }
   }
   const first = await box(line, `${named}: byline`);
   const question = await box(current.locator("[data-ask-question]").first(), `${named}: question`);

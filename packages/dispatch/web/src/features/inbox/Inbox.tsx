@@ -212,7 +212,7 @@ import {
 } from "./own-send-landing";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PhoneReadingView } from "./PhoneReadingView";
 import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
@@ -1347,8 +1347,6 @@ function InboxBody({
     setAddressSearch(filter.q);
     if ((filter.q ?? "") !== "") setPhoneSearching(true);
   }
-  // The phone reading view's More, which a key that reaches one of the head's controls shows.
-  const phoneMore = useRef<PhoneMore | null>(null);
   // One inbox query, which only this page and its drawer read; the list below is a client-side
   // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
@@ -1543,13 +1541,6 @@ function InboxBody({
   const openPhoneSearch = () => {
     flushSync(() => setPhoneSearching(true));
     searchRef.current?.focus();
-  };
-  /** Acts on `element` once the reader can see it: on a phone the head's controls are under the
-   *  reading view's More, which shows them first (`PhoneMore.reach`). */
-  const reach = (element: HTMLElement, act: (element: HTMLElement) => void) => {
-    const more = phoneMore.current;
-    if (more === null) act(element);
-    else more.reach(element, act);
   };
   const agentText = useAgentText(filter.agent);
   // Every row's snooze write, held by ask around this list (`Inbox`) rather than by the control
@@ -3014,7 +3005,7 @@ function InboxBody({
           return;
         }
         const copy = inHand(COPY_REF_SELECTOR);
-        if (copy !== null) reach(copy, (control) => control.click());
+        copy?.click();
       },
       when: () =>
         inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
@@ -3238,7 +3229,7 @@ function InboxBody({
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
         const snooze = inHand(ROW_SNOOZE_SELECTOR);
-        if (snooze !== null) reach(snooze, (control) => control.focus());
+        snooze?.focus();
       },
       // The selection's key works from wherever marking leaves the reader - a row, the checkbox
       // they just ticked, the bar - but not from inside an ask they are answering: an option
@@ -4509,7 +4500,6 @@ function InboxBody({
                       phonePage ? (
                         <PhoneReadingView
                           itemControlsHost={phoneItemControlsHost}
-                          more={phoneMore}
                           onBack={paneSelection.close}
                           row={subject}
                           selectionShown={bulkBarShown}

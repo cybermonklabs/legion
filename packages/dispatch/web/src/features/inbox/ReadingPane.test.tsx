@@ -329,29 +329,9 @@ function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
   return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
 }
 
-/** Portal targets for the phone's strip and More, kept outside the pane as in the reading view. */
-function PhoneSlots({
-  children,
-  slots,
-}: {
-  children: ReactNode;
-  slots: { mark: HTMLElement; menu: HTMLElement };
-}) {
-  const { mark, menu } = slots;
-  useEffect(() => {
-    globalThis.document.body.append(mark, menu);
-    return () => {
-      mark.remove();
-      menu.remove();
-    };
-  }, [mark, menu]);
-  return (
-    <ReadingViewSlotsContext
-      value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
-    >
-      {children}
-    </ReadingViewSlotsContext>
-  );
+/** A phone reading view supplies its issue in the strip outside this pane. */
+function PhoneSlots({ children }: { children: ReactNode }) {
+  return <ReadingViewSlotsContext value={true}>{children}</ReadingViewSlotsContext>;
 }
 
 function renderPane({
@@ -391,12 +371,6 @@ function renderPane({
   const recordHandOnsOut = (out: ReadonlySet<string>) => {
     handOnsOut.push([...out]);
   };
-  const targets = slots
-    ? {
-        mark: globalThis.document.createElement("span"),
-        menu: globalThis.document.createElement("div"),
-      }
-    : undefined;
   const tree = (row: InboxRow) => {
     const pane = (
       <ReadingPane
@@ -415,11 +389,7 @@ function renderPane({
                   <SnoozeWrites onOut={recordOut}>
                     {/* The head reads the Inbox's Assign to me state for the ask. */}
                     <AskAssignWritesProvider>
-                      {targets === undefined ? (
-                        pane
-                      ) : (
-                        <PhoneSlots slots={targets}>{pane}</PhoneSlots>
-                      )}
+                      {!slots ? pane : <PhoneSlots>{pane}</PhoneSlots>}
                     </AskAssignWritesProvider>
                   </SnoozeWrites>
                 </HandOnWrites>
@@ -439,7 +409,6 @@ function renderPane({
     rerender: (row: InboxRow) => view.rerender(tree(row)),
     runtime: fake,
     snoozesOut,
-    targets,
     view,
   };
 }
@@ -482,6 +451,13 @@ const EARLIER_APPROVAL = {
   version: 3,
 } satisfies NonNullable<NonNullable<InboxRow["approval"]>["approved"]>;
 
+/** Opens the current card's More without toggling it closed on a repeated read. */
+function openHeadMore(): void {
+  const button = screen.getByTestId("inbox-pane").querySelector<HTMLButtonElement>("[data-ask-more]");
+  if (button === null) throw new Error("the card has no More control");
+  if (button.getAttribute("aria-expanded") !== "true") fireEvent.click(button);
+}
+
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({
     ask: decisionAsk(),
@@ -495,7 +471,83 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
     // What `surface="pane"` means where the editor is built: no presence, and no edits.
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
+    openHeadMore();
     expect(await screen.findByRole("button", { name: "Skip to the answer" })).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a decision document is hosted by one issue-first ask card with its page in More", async () => {
+  const { runtime, view } = renderPane({
+    ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const card = await screen.findByRole("article", { name: "Urgency: Medium" });
+    const head = card.querySelector("[data-ask-card-head]");
+    expect(head).not.toBeNull();
+    expect(within(card).getByRole("link", { name: "CORE-1 Fix the thing" })).toBeInTheDocument();
+    expect(head?.querySelector("[data-ask-kind]")).toHaveAttribute("data-ask-kind", "decision");
+    await drawnAt(runtime, "ship_it");
+    const more = within(card).getByRole("button", { name: /More for/ });
+    await userEvent.setup().click(more);
+    expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/spec#b-rollout"
+    );
+    await userEvent.setup().click(
+      within(card).getByRole("button", { name: "Skip to the answer" })
+    );
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(card.querySelectorAll("[data-ask-card]")).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval uses the shared card head without moving the exchange below its document", async () => {
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    seed: (client) =>
+      seedDocument(client, phoneSpec("awaiting"), { 4: "# Spec\n\nThe spec.\n" }),
+  });
+  try {
+    const card = await screen.findByRole("article", { name: "Urgency: Medium" });
+    const head = card.querySelector("[data-ask-card-head]");
+    expect(head).not.toBeNull();
+    expect(within(card).getByRole("link", { name: "CORE-1 Fix the thing" })).toBeInTheDocument();
+    expect(head?.querySelector("[data-ask-kind]")).toHaveAttribute("data-ask-kind", "approval");
+    const question = await within(card).findByTestId("pane-approval-question");
+    expect(question).toHaveAttribute("data-ask-question");
+    const thread = await within(card).findByTestId("thread-ask-a");
+    const version = await within(card).findByLabelText("Document version 4");
+    expect(
+      question.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeGreaterThan(0);
+    expect(
+      thread.compareDocumentPosition(version) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeGreaterThan(0);
+    expect(within(thread).getByRole("textbox", { name: "Reply" })).toBeInTheDocument();
+    expect(within(card).getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  { ask: decisionAsk(), kind: "decision" },
+  { ask: approvalAsk(), kind: "approval" },
+])("the phone $kind card leaves its issue to the reading strip", ({ ask, kind }) => {
+  const { view } = renderPane({ ask, slots: true });
+  try {
+    const card = screen.getByRole("article", { name: "Urgency: Medium" });
+    const head = card.querySelector("[data-ask-card-head]");
+    expect(head).not.toBeNull();
+    expect(head?.querySelector("[data-ask-head-issue]")).toBeNull();
+    expect(head?.querySelector("[data-ask-kind]")).toHaveAttribute("data-ask-kind", kind);
+    expect(within(card).getByRole("button", { name: /Snooze/ })).toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -609,6 +661,7 @@ test("an approval marks the version against a baseline answered with no reading"
     expect(marks.text.length).toBeGreaterThan(0);
     expect(drawn[0]).toEqual(marks);
     // The marked blocks are what the head offers to step through.
+    openHeadMore();
     expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
@@ -637,6 +690,7 @@ test("an approval of a document nobody has approved marks nothing and offers no 
     expect(await screen.findByLabelText("Document version 4")).toBeDefined();
     await waitFor(() => expect(screen.queryByText("Loading version…")).not.toBeInTheDocument());
     expect(drawn).toEqual([]);
+    openHeadMore();
     expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -668,7 +722,50 @@ test("an approval whose version drew marks offers Next change", async () => {
   });
 
   try {
+    openHeadMore();
     expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Next change in the shared head moves the reading column to the marked block", async () => {
+  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const drawn: ChangeDecorations[] = [];
+  const { view } = renderPane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    createEditor: recordMarks(latest, drawn, { paintMarks: true }),
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          versions: [version(3), version(4)],
+        }),
+        { 3: baseline, 4: latest }
+      ),
+  });
+  try {
+    openHeadMore();
+    const next = await screen.findByRole("button", { name: "Next change" });
+    const column = screen.getByTestId("inbox-pane-scroller");
+    const block = column.querySelector(`.${CHANGED_BLOCK_CLASS}`);
+    if (block === null) throw new Error("the marked block was not drawn");
+    const columnRect = spyOn(column, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 20, 100, 100)
+    );
+    const blockRect = spyOn(block, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 120, 100, 20)
+    );
+    try {
+      column.scrollTop = 10;
+      fireEvent.click(next);
+      expect(column.scrollTop).toBe(110);
+    } finally {
+      blockRect.mockRestore();
+      columnRect.mockRestore();
+    }
   } finally {
     view.unmount();
   }
@@ -698,6 +795,7 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
     expect(await screen.findByLabelText("Document version 4")).toBeDefined();
     await waitFor(() => expect(drawn).toHaveLength(1));
     expect(drawn[0]?.text.length).toBeGreaterThan(0);
+    openHeadMore();
     expect(screen.queryByRole("button", { name: "Next change" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -799,8 +897,11 @@ function seedTwoDocuments(client: QueryClient, specVersion = 4): void {
 
 function renderPhonePane(options: Omit<Parameters<typeof renderPane>[0], "slots">) {
   const pane = renderPane({ ...options, slots: true });
-  if (pane.targets === undefined) throw new Error("the phone slots were not created");
-  return { ...pane, ...pane.targets };
+  const paneElement = screen.getByTestId("inbox-pane");
+  const controls = paneElement.querySelector<HTMLElement>("[data-inbox-approval-controls]");
+  const head = paneElement.querySelector<HTMLElement>("[data-ask-card-head]");
+  if (controls === null || head === null) throw new Error("the approval card is incomplete");
+  return { ...pane, controls, head };
 }
 
 function phoneSpec(state: "approved" | "awaiting"): Artifact {
@@ -817,12 +918,12 @@ function seedPhoneSpec(client: QueryClient, state: "approved" | "awaiting"): voi
   seedDocument(client, phoneSpec(state), { 3: "# Earlier spec\n", 4: "# Spec\n" });
 }
 
-function expectMore(
-  menu: HTMLElement,
+function expectApprovalControls(
+  controls: HTMLElement,
   { approve, earlier }: { approve: boolean; earlier: boolean }
 ) {
-  expect(within(menu).queryAllByRole("button", { name: "Approve" })).toHaveLength(approve ? 1 : 0);
-  expect(within(menu).queryAllByText(/^Approved at version 3 on/)).toHaveLength(earlier ? 1 : 0);
+  expect(within(controls).queryAllByRole("button", { name: "Approve" })).toHaveLength(approve ? 1 : 0);
+  expect(within(controls).queryAllByText(/^Approved at version 3 on/)).toHaveLength(earlier ? 1 : 0);
 }
 
 function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
@@ -831,7 +932,7 @@ function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
 }
 
 /** The box under the request's question and its replies that holds the request's state and the
- *  document (`FloorHeld`, `[data-approval-held]`). */
+ *  document (`ApprovalDocumentFloor`, `[data-approval-held]`). */
 function approvalItem(): HTMLElement {
   const item = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-approval-held]");
   if (item === null) throw new Error("the question has no box under it");
@@ -852,8 +953,8 @@ function expectWaitingState(item: HTMLElement, label: string, readOut = label): 
   return pill;
 }
 
-function expectUnknownSecondDocument(menu: HTMLElement): void {
-  const list = within(menu).getByRole("list", { name: "Documents of this request" });
+function expectUnknownSecondDocument(controls: HTMLElement): void {
+  const list = within(controls).getByRole("list", { name: "Documents of this request" });
   expect(
     within(list)
       .getAllByRole("listitem")
@@ -864,7 +965,7 @@ function expectUnknownSecondDocument(menu: HTMLElement): void {
 test("on a phone the item shows no approval state until its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
   getArtifact.mockReturnValue(read.promise);
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
       client.setQueryData(["artifact", "artifact-1", "version", 3], versionText(3, "# Earlier"));
@@ -875,13 +976,14 @@ test("on a phone the item shows no approval state until its document is read", a
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     const item = approvalItem();
     expectNoApprovalState(item);
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: false, earlier: false });
-    expect(within(menu).queryByRole("list", { name: "Documents of this request" })).toBeNull();
-    expect(menu.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: false, earlier: false });
+    expect(within(controls).queryByRole("list", { name: "Documents of this request" })).toBeNull();
+    expect(controls.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+    expect(head.querySelector("[data-ask-head-issue]")).toBeNull();
     await act(async () => read.resolve(phoneSpec("approved")));
     await within(item).findByRole("button", { name: "Approved v4" });
-    expectNoApprovalState(mark);
+    expectNoApprovalState(head);
   } finally {
     view.unmount();
     read.resolve(phoneSpec("approved"));
@@ -889,7 +991,7 @@ test("on a phone the item shows no approval state until its document is read", a
 });
 
 test("on a phone the item of a one-document request shows a chip that opens the document's reviews", async () => {
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
       seedPhoneSpec(client, "awaiting");
@@ -897,8 +999,8 @@ test("on a phone the item of a one-document request shows a chip that opens the 
     },
   });
   try {
-    expectMore(menu, { approve: true, earlier: false });
-    const headerChip = within(menu).getByRole("button", { name: "Awaiting approval" });
+    expectApprovalControls(controls, { approve: true, earlier: false });
+    const headerChip = within(controls).getByRole("button", { name: "Awaiting approval" });
     expect(headerChip).toHaveAttribute("aria-haspopup", "dialog");
     expect(headerChip).not.toHaveAttribute("title");
     const item = approvalItem();
@@ -906,7 +1008,7 @@ test("on a phone the item of a one-document request shows a chip that opens the 
     expect(chip).toHaveAttribute("aria-haspopup", "dialog");
     expect(chip).not.toHaveAttribute("title");
     expect(item.querySelector("[data-request-awaits]")).toBeNull();
-    expectNoApprovalState(mark);
+    expectNoApprovalState(head);
     await userEvent.setup().click(chip);
     expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
   } finally {
@@ -915,7 +1017,7 @@ test("on a phone the item of a one-document request shows a chip that opens the 
 });
 
 test("on a phone the item of an approved one-document request shows its chip", async () => {
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
@@ -923,8 +1025,8 @@ test("on a phone the item of an approved one-document request shows its chip", a
     const item = approvalItem();
     await within(item).findByRole("button", { name: "Approved v4" });
     expectApprovedSpecChip(item);
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: false, earlier: true });
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: false, earlier: true });
   } finally {
     view.unmount();
   }
@@ -937,7 +1039,7 @@ test("on a phone the item shows no approval state while the second document is s
     versions: [version(2)],
   });
   getArtifact.mockReturnValue(read.promise);
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
@@ -945,17 +1047,17 @@ test("on a phone the item shows no approval state while the second document is s
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
     const item = approvalItem();
     await within(item).findByLabelText("Document version 4");
-    expectUnknownSecondDocument(menu);
+    expectUnknownSecondDocument(controls);
     expectNoApprovalState(item);
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: false, earlier: false });
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: false, earlier: false });
 
     await act(async () => read.resolve(verification));
     await within(item).findByText("Verification v2");
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: true, earlier: false });
-    expectApprovedSpecChip(menu);
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: true, earlier: false });
+    expectApprovedSpecChip(controls);
   } finally {
     view.unmount();
     read.resolve(verification);
@@ -965,7 +1067,7 @@ test("on a phone the item shows no approval state while the second document is s
 test("on a phone the item names the waiting lead document while the second is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
   getArtifact.mockReturnValue(read.promise);
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
   });
@@ -974,8 +1076,8 @@ test("on a phone the item names the waiting lead document while the second is st
     const item = approvalItem();
     await within(item).findByText("Spec v4");
     expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: true, earlier: false });
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: true, earlier: false });
   } finally {
     view.unmount();
     read.resolve(verificationDocument());
@@ -983,7 +1085,7 @@ test("on a phone the item names the waiting lead document while the second is st
 });
 
 test("on a phone the item shows Verification v2, not Approved, when the spec is approved at v1", async () => {
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(undefined, 1),
     seed: (client) => seedTwoDocuments(client, 1),
   });
@@ -998,16 +1100,16 @@ test("on a phone the item shows Verification v2, not Approved, when the spec is 
       0
     );
     expect(item).not.toHaveTextContent("Approved");
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: true, earlier: false });
-    expectApprovedSpecChip(menu, 1);
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: true, earlier: false });
+    expectApprovedSpecChip(controls, 1);
   } finally {
     view.unmount();
   }
 });
 
 test("on a phone the item counts the documents that wait", async () => {
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => {
       seedTwoDocuments(client);
@@ -1018,15 +1120,15 @@ test("on a phone the item counts the documents that wait", async () => {
     const item = approvalItem();
     await within(item).findByText("2 await you");
     expectWaitingState(item, "2 await you");
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: true, earlier: false });
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: true, earlier: false });
   } finally {
     view.unmount();
   }
 });
 
 test("on a phone the item shows the lead chip when all documents are approved", async () => {
-  const { mark, menu, view } = renderPhonePane({
+  const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => {
       seedPhoneSpec(client, "approved");
@@ -1043,17 +1145,17 @@ test("on a phone the item shows the lead chip when all documents are approved", 
     await within(item).findByRole("button", { name: "Approved v4" });
     expectApprovedSpecChip(item);
     expect(item.querySelector("[data-request-awaits]")).toBeNull();
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: false, earlier: true });
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: false, earlier: true });
   } finally {
     view.unmount();
   }
 });
 
-test("on a phone the item shows no approval state when the second read fails, but More offers Approve", async () => {
+test("on a phone the item shows no approval state when the second read fails, but the card offers Approve", async () => {
   const quiet = quietConsoleError();
   getArtifact.mockRejectedValue(new Error("Verification could not be read"));
-  const { client, mark, menu, view } = renderPhonePane({
+  const { client, controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
@@ -1061,14 +1163,14 @@ test("on a phone the item shows no approval state when the second read fails, bu
     await waitFor(() =>
       expect(client.getQueryState(["artifact", "artifact-v"])?.status).toBe("error")
     );
-    expectUnknownSecondDocument(menu);
+    expectUnknownSecondDocument(controls);
     const item = approvalItem();
     await within(item).findByLabelText("Document version 4");
     expectNoApprovalState(item);
     expect(item).not.toHaveTextContent("Approved");
-    expectNoApprovalState(mark);
-    await within(menu).findByRole("button", { name: "Approve" });
-    expectMore(menu, { approve: true, earlier: false });
+    expectNoApprovalState(head);
+    await within(controls).findByRole("button", { name: "Approve" });
+    expectApprovalControls(controls, { approve: true, earlier: false });
   } finally {
     view.unmount();
     quiet.mockRestore();
@@ -1086,7 +1188,7 @@ test("on a phone the item keeps its waiting state while an edited approval is re
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
     versionText(4, "# Spec")
   );
-  const { client, mark, menu, view } = renderPhonePane({
+  const { client, controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(),
     seed: seedTwoDocuments,
   });
@@ -1094,14 +1196,14 @@ test("on a phone the item keeps its waiting state while an edited approval is re
     const item = approvalItem();
     await within(item).findByText("Verification v2");
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: true, earlier: false });
-    await userEvent.setup().click(within(menu).getByRole("button", { name: "Approve" }));
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: true, earlier: false });
+    await userEvent.setup().click(within(controls).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
       refusal.reject(new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" }));
     });
-    const alert = await within(menu).findByRole("alert");
+    const alert = await within(controls).findByRole("alert");
     expect(alert).toHaveTextContent(
       "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again."
     );
@@ -1110,8 +1212,8 @@ test("on a phone the item keeps its waiting state while an edited approval is re
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
-    expectNoApprovalState(mark);
-    expectMore(menu, { approve: true, earlier: false });
+    expectNoApprovalState(head);
+    expectApprovalControls(controls, { approve: true, earlier: false });
   } finally {
     view.unmount();
     spec.resolve(phoneSpec("approved"));
@@ -1556,6 +1658,26 @@ test("an approval that falls back to the card draws the question once, as the ca
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
     expect(screen.queryByTestId("pane-approval-question")).not.toBeInTheDocument();
     expect(screen.getAllByText("Approve spec.md at version 4?")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a failed document refresh keeps the loaded request's approval control on the fallback card", async () => {
+  const { client, view } = renderPane({
+    ask: approvalAsk(),
+    seed: (cache) => seedPhoneSpec(cache, "awaiting"),
+  });
+  try {
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    getArtifact.mockRejectedValue(new Error("refresh failed"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["artifact", "artifact-1"], exact: true });
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("pane-approval-question")).not.toBeInTheDocument()
+    );
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -2276,14 +2398,14 @@ test("a project document's head names the project and the document, and opens it
   });
 
   try {
-    expect(await screen.findByText("CORE · Design notes")).toBeDefined();
+    expect(await screen.findByRole("link", { name: "CORE Design notes · Project document" })).toBeDefined();
     // Neither applies to a project document: it has no priority and nobody is assigned to it.
     expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
     await waitFor(() =>
-      expect(screen.getByRole("link", { name: "Open page" })).toHaveAttribute(
+      expect(openPage()).toHaveAttribute(
         "href",
         "/projects/CORE/documents/design-notes#b-rollout"
       )
@@ -2298,9 +2420,13 @@ test("a project document's head names the project and the document, and opens it
 // each kind of Reply thread.
 // ---------------------------------------------------------------------------------------------
 
-/** The head's **Open page**, in the column. */
+/** The head's **Open page**, reached through More when the card owns it. */
 function openPage(): HTMLElement {
-  return within(screen.getByTestId("inbox-pane")).getByRole("link", { name: "Open page" });
+  const pane = screen.getByTestId("inbox-pane");
+  const visible = within(pane).queryByRole("link", { name: "Open page" });
+  if (visible !== null) return visible;
+  openHeadMore();
+  return within(pane).getByRole("link", { name: "Open page" });
 }
 
 /** `talk.md` as an ask row names the document its quote or its approval is of. */
@@ -2871,7 +2997,7 @@ test("a document that cannot be read falls back to the card, with Open page at t
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "Open page" })).toBeDefined();
+    expect(openPage()).toBeDefined();
     // Never the document page's own repair or rebuild prompt: the column opened no document.
     expect(opened).toEqual([]);
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
@@ -2897,7 +3023,7 @@ test("a document the editor is refused admission to leaves the column on the car
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "Open page" })).toBeDefined();
+    expect(openPage()).toBeDefined();
     expect(
       screen.queryByText(/Upload markdown to replace and repair this document/)
     ).not.toBeInTheDocument();
@@ -3038,7 +3164,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
     // The head names the owner and opens the thread's own page.
     const pane = screen.getByTestId("inbox-pane");
     expect(within(pane).getByText("CORE-1")).toBeTruthy();
-    expect(within(pane).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(openPage()).toHaveAttribute(
       "href",
       "/issues/CORE-1?comment=comment-1"
     );
@@ -3114,7 +3240,7 @@ test("an Agent row shows the session's name and reads that session's messages", 
     expect(within(pane).getByText("Planner")).toBeTruthy();
     // An Agent row has no reference, so the head draws no copy control at all.
     expect(pane.querySelector("[data-copy-ref]")).toBeNull();
-    expect(within(pane).getByRole("link", { name: "Open page" })).toHaveAttribute(
+    expect(openPage()).toHaveAttribute(
       "href",
       "/agents/planner/live"
     );

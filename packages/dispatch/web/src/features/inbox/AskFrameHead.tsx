@@ -11,7 +11,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import type { Ask, InboxRow, InboxThreadType } from "../../api/types";
+import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -40,6 +40,7 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { AskAssignWritesContext, useAskAssign } from "./AssignToMe";
 import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
+import { DismissControl } from "./DismissControl";
 import type { OwnedAsk } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { MarkCheckbox } from "./MarkCheckbox";
@@ -80,6 +81,9 @@ export interface AskCardHead {
     unassigned?: boolean;
     snoozes?: boolean;
     openPage?: string;
+    dismissThread?: MyReplyRow;
+    onNextChange?: () => void;
+    onSkipToAnswer?: () => void;
     oneQuestion?: boolean;
   };
   hostLead?: {
@@ -296,10 +300,12 @@ function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): React
 }
 
 /** More's menu accepts facts, never a host-rendered control. */
-export function AskMoreMenu({ assign, label, namesQuestion, openPage, reference, sessionAuthor }: {
+export function AskMoreMenu({ assign, label, namesQuestion, onNextChange, onSkipToAnswer, openPage, reference, sessionAuthor }: {
   assign?: AssignFacts;
   label: string;
   namesQuestion: boolean;
+  onNextChange?: () => void;
+  onSkipToAnswer?: () => void;
   openPage: string | undefined;
   reference: DispatchReferenceRoute | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
@@ -314,20 +320,22 @@ export function AskMoreMenu({ assign, label, namesQuestion, openPage, reference,
     const close = (event: PointerEvent) => {
       if (!(event.target instanceof Node) || !box.current?.contains(event.target)) setOpen(false);
     };
-    const escape = (event: KeyboardEvent) => {
+    const onEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.stopPropagation(); setOpen(false); }
     };
     document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", escape, true);
-    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", escape, true); };
+    document.addEventListener("keydown", onEscape, true);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", onEscape, true); };
   }, [open]);
-  if (assign === undefined && openPage === undefined && reference === undefined && sessionAuthor === undefined) return null;
+  if (assign === undefined && onNextChange === undefined && onSkipToAnswer === undefined && openPage === undefined && reference === undefined && sessionAuthor === undefined) return null;
   const name = namesQuestion ? `More for ${label}` : "More";
   return (
     <span className="relative inline-flex" ref={box}>
       <button aria-controls={panelId} aria-expanded={open} aria-label={name} className={dsGhostControl} data-ask-more="" onClick={() => setOpen((was) => !was)} title={tooltips ? name : undefined} type="button"><MoreIcon /></button>
       <span className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`} data-ask-more-menu="" hidden={!open} id={panelId}>
         {assign === undefined ? null : <span className="flex px-2"><HeadAssign {...assign} /></span>}
+        {onSkipToAnswer === undefined ? null : <button className="rounded-md px-2 py-1 text-left hover:underline" onClick={() => { setOpen(false); onSkipToAnswer(); }} type="button">Skip to the answer</button>}
+        {onNextChange === undefined ? null : <button className="rounded-md px-2 py-1 text-left hover:underline" onClick={() => { setOpen(false); onNextChange(); }} type="button">Next change</button>}
         {openPage === undefined ? null : <WorkspaceLink className="rounded-md px-2 py-1 hover:underline" data-inbox-owner="" to={openPage}>Open page</WorkspaceLink>}
         {reference === undefined ? null : <span className="flex items-center justify-between gap-2 px-2">Copy reference<CopyRefButton route={reference} statusIn={open ? undefined : statusHost} /></span>}
         {sessionAuthor === undefined ? null : <span className="flex flex-wrap items-center gap-2 px-2"><CopyButton look="row" value={sessionAuthor.id} what="session ID">Copy ID</CopyButton>{sessionAuthor.title === undefined ? null : <CopyButton look="row" value={sessionAuthor.title} what="session title">Copy title</CopyButton>}{sessionAuthor.tmux === undefined ? null : <CopyButton value={sessionAuthor.tmux} what="tmux target">{sessionAuthor.tmux}</CopyButton>}</span>}
@@ -355,10 +363,10 @@ export function AskFrameHead({ ask, head, owner, reference, snoozeState }: { ask
   )).data;
   const documentName = ask.document?.name ?? projectDocument?.name;
   const hasRowPriority = "priority" in row || "resolved_priority" in row;
-  const needsIssue = issueKey !== null && (head.priority === undefined && !hasRowPriority || (head.issue?.title === undefined && row.issue?.title === undefined) || (head.status?.issue === undefined && head.issue?.status === undefined && row.issue?.status === undefined));
+  const needsIssue = issueKey !== null && (head.priority === undefined && !hasRowPriority || (head.issue?.title === undefined && row.issue?.title === undefined) || (head.status?.issue === undefined && head.issue?.status === undefined));
   const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
   const issueTitle = head.issue?.title ?? row.issue?.title ?? issue?.title;
-  const issueStatus = head.status?.issue ?? head.issue?.status ?? issue?.status ?? row.issue?.status;
+  const issueStatus = head.status?.issue ?? head.issue?.status ?? issue?.status;
   const facts = head.priority ?? (hasRowPriority ? row : issue);
   const priority = issueKey === null || facts === undefined ? undefined : issuePriority(facts);
   const kind = head.kindMark?.kind ?? askKind(ask);
@@ -447,7 +455,8 @@ export function AskFrameHead({ ask, head, owner, reference, snoozeState }: { ask
               )}
             </span>
           ) : null}
-          <AskMoreMenu assign={assignInMenu ? assign : undefined} label={label} namesQuestion={actions?.oneQuestion !== true} openPage={actions?.openPage} reference={reference} sessionAuthor={sessionHandles(head.who?.author ?? ask.author)} />
+          {actions?.dismissThread === undefined ? null : <DismissControl shown thread={actions.dismissThread} />}
+          <AskMoreMenu assign={assignInMenu ? assign : undefined} label={label} namesQuestion={actions?.oneQuestion !== true} onNextChange={actions?.onNextChange} onSkipToAnswer={actions?.onSkipToAnswer} openPage={actions?.openPage} reference={reference} sessionAuthor={sessionHandles(head.who?.author ?? ask.author)} />
           {head.hostTrail === undefined ? null : <PinButton label={head.hostTrail.pinned ? "Unpin" : "Pin"} onClick={head.hostTrail.onToggle} pinned={head.hostTrail.pinned} quiet />}
         </span>
         <span className={showIssue ? "justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1" : "justify-self-end"}><KindLabel compact={compactKind} kind={kind} /></span>

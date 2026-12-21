@@ -82,12 +82,13 @@ import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardHead } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadDocument, threadOwner } from "./list-row";
+import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
 import { replyDraft } from "./reply-drafts";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
@@ -672,9 +673,11 @@ function MessageThreadBody({
  *  down: without it the card would fold by count alone and hide replies this mark then reads. */
 function AskThreadBody({
   artifactId,
+  head,
   thread,
 }: {
   artifactId: string | undefined;
+  head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
   const issueKey = thread.issue?.key;
@@ -704,7 +707,9 @@ function AskThreadBody({
           this one's refusal. Its answer, question back, reply, decline and hand-on are the
           Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
+        approvalState={head === undefined ? undefined : <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
         ask={read.data.ask}
+        head={head}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={threadDocument(thread)}
@@ -875,6 +880,8 @@ function AgentThreadBody({
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
+  /** Named card-head facts for an ask thread opened in the reading pane. */
+  askHead?: AskCardHead;
   /** Whether the thread scrolls its first unread message into view when it opens: the reading
    *  pane's own thread body and its fall-backs under **Oldest first**, never a thread drawn
    *  inside a document the pane has placed, and never a card. */
@@ -887,6 +894,7 @@ export interface ThreadBodyProps {
 
 /** A Reply or an Agent row's thread, whichever shape it is. */
 export function ThreadBody({
+  askHead,
   openAtFirstUnread = false,
   quote = false,
   thread,
@@ -911,7 +919,7 @@ export function ThreadBody({
       return <AgentThreadBody openAtFirstUnread={openAtFirstUnread} thread={row} />;
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} thread={row} />;
+      return <AskThreadBody artifactId={artifactId} head={askHead} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {
@@ -941,7 +949,7 @@ export function ThreadBody({
   };
   return (
     <div
-      className={`border-t pt-2 ${borderDefault}`}
+      className={row.kind === "ask" && askHead !== undefined ? "" : `border-t pt-2 ${borderDefault}`}
       data-inbox-thread-body={thread.kind}
       data-testid={`inbox-thread-${thread.kind}`}
     >

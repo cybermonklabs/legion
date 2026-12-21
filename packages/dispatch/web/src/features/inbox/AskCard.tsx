@@ -77,6 +77,8 @@ export interface AskCardProps {
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
+  /** An approval reading owns its question, exchange, document and review controls. */
+  documentReading?: { content: ReactNode };
   questionTestId?: string;
   /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
@@ -136,6 +138,7 @@ export function AskCard({
   approvalState,
   approvalAwaits,
   documentPanel,
+  documentReading,
   questionTestId,
   getAskThread: getThread = getAskThread,
   initialThread,
@@ -166,7 +169,7 @@ export function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen,
+    readThread: nearScreen && documentReading === undefined,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -348,6 +351,7 @@ export function AskCard({
       approvalState={approvalState}
       bylineIn={bylineIn}
       documentPanel={documentPanel}
+      documentReading={documentReading}
       documentLink={documentLink}
       form={form}
       frame={frame}
@@ -374,7 +378,7 @@ export function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  const content = (
+  const content = documentReading !== undefined ? body : (
     <>
       {questionReads}
       {body}

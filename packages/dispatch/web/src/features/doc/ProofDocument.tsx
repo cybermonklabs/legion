@@ -274,6 +274,8 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  /** A block whose question and answer are already drawn by the enclosing card. */
+  hostedBlockId?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
   insertMenus?: boolean;
   isClosed: boolean;
@@ -397,6 +399,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -1778,6 +1781,7 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}

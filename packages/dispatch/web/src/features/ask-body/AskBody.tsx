@@ -324,6 +324,8 @@ export interface AskBodyProps {
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
+  /** An approval reading supplies its own question, conversation, document and controls. */
+  documentReading?: { content: ReactNode };
   /** A card head already supplies kind and state. */
   framed?: boolean;
   questionTestId?: string;
@@ -470,6 +472,7 @@ export function AskBody({
   ask,
   bylineIn,
   documentPanel,
+  documentReading,
 
   documentLink,
   form,
@@ -912,6 +915,16 @@ export function AskBody({
       )}
     </div>
   ) : null;
+  if (documentReading !== undefined) {
+    return (
+      <div className="@container/ask-body" data-ask-answering="" data-ask-body="" ref={setRoot} tabIndex={root !== null && keyRoot === root ? -1 : undefined}>
+        {snoozeLine}
+        {byline}
+        {documentReading.content}
+      </div>
+    );
+  }
+
 
   if (completed !== null) {
     return (

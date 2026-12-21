@@ -14,6 +14,7 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
+import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
@@ -73,6 +74,8 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
+  queryClient.setQueryData(["issue", "CORE-1"], { ...issueDetails(), key: "CORE-1" });
+  queryClient.setQueryData(["subscribers", "CORE-1"], []);
   const { view } = renderCard(node, queryClient);
   return view;
 }

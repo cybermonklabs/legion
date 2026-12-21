@@ -261,7 +261,7 @@
       "file": "features/inbox/Inbox.tsx",
       "parts": ["priority", "urgency", "age", "controls", "list-frame", "inbox-row-frame"]
     },
-    { "file": "features/inbox/ReadingPaneHead.tsx", "parts": ["priority"] },
+    { "file": "features/inbox/AskFrameHead.tsx", "parts": ["priority", "urgency"] },
     { "file": "features/inbox/ThreadRowCard.tsx", "parts": ["priority", "age"] },
     { "file": "features/ask-body/AskHeader.tsx", "parts": ["urgency", "age"] },
     { "file": "features/inbox/AskCard.tsx", "parts": ["urgency"] },

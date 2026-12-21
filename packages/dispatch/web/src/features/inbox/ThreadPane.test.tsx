@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -12,6 +12,9 @@ import type { IssueDetails, IssueReferenceSummary, MyReplyThreadRow } from "../.
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { plannerAgentRow } from "../threads/replies-fixture";
+import { RowDismissContext } from "./DismissControl";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
@@ -229,3 +232,161 @@ for (const reader of subjectReaders) {
     });
   }
 }
+
+test("an issue comment keeps its subject and quote under an issue-first card head", async () => {
+  getIssue.mockResolvedValue({ closed_at: "2026-10-12T00:00:00Z", status: "closed" } as IssueDetails);
+  const thread: MyReplyThreadRow = {
+    ...threadNamingNoBlock(true),
+    issue: { key: "CORE-1", title: "Retry budget" },
+    priority: 0,
+  };
+  const { view } = renderThread(<ThreadPane thread={thread} />);
+  try {
+    const pane = screen.getByTestId("inbox-pane");
+    const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the thread has no card head");
+    expect(head.closest("article")).not.toBeNull();
+    const owner = within(head).getByRole("link", { name: "CORE-1 Retry budget" });
+    const priority = within(head).getByRole("button", { name: /Priority of CORE-1/ });
+    const kind = within(head).getByText("Comment");
+    expect(owner.compareDocumentPosition(priority) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(priority.compareDocumentPosition(kind) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(priority).not.toHaveAttribute("aria-disabled", "true");
+    expect(pane.querySelector("[data-inbox-thread-subject]")).toHaveTextContent("The retry budget");
+    expect(pane.querySelector("[data-inbox-thread-quote]")).toHaveTextContent("three attempts");
+    fireEvent.click(within(head).getByRole("button", { name: "More" }));
+    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/comments/comment-1"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an issue message uses its own page and message kind in the card head", () => {
+  const thread: MyReplyThreadRow = {
+    ...threadNamingNoBlock(false),
+    anchor: undefined,
+    kind: "message",
+    ref: "/issues/CORE-1/messages/message-1",
+  };
+  const { view } = renderThread(<ThreadPane thread={thread} />);
+  try {
+    const pane = screen.getByTestId("inbox-pane");
+    const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the thread has no card head");
+    expect(within(head).getByText("Message")).toBeInTheDocument();
+    fireEvent.click(within(head).getByRole("button", { name: "More" }));
+    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/messages/message-1"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the thread head dismisses the exact row and version the reader saw", async () => {
+  const thread = threadNamingNoBlock(false);
+  const dismiss = jest.fn();
+  const { view } = renderThread(
+    <RowDismissContext.Provider value={{ dismiss, pending: new Set(), show: "inbox" }}>
+      <ThreadPane thread={thread} />
+    </RowDismissContext.Provider>
+  );
+  try {
+    const button = await screen.findByRole("button", { name: /Dismiss: The retry budget/ });
+    expect(button.closest("[data-ask-card-head]")).not.toBeNull();
+    fireEvent.click(button);
+    expect(dismiss).toHaveBeenCalledWith({ id: "reply:comment-1", seen: { version: 1 } });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an agent thread keeps its session name and live page in the card head", () => {
+  const { view } = renderThread(<ThreadPane thread={plannerAgentRow()} />);
+  try {
+    const pane = screen.getByTestId("inbox-pane");
+    const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the agent thread has no card head");
+    expect(within(head).getByRole("link", { name: "Planner" })).toHaveAttribute("href", "/agents/planner/live");
+    expect(within(head).getByText("Agent message")).toBeInTheDocument();
+    expect(within(head).queryByRole("button", { name: /Priority of/ })).toBeNull();
+    fireEvent.click(within(head).getByRole("button", { name: "More" }));
+    expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute("href", "/agents/planner/live");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a project-document comment names its document without inventing an issue", () => {
+  const thread: MyReplyThreadRow = {
+    ...threadNamingNoBlock(false),
+    anchor: undefined,
+    document: { name: "Release guide", project: "CORE", slug: "guide" },
+    issue: undefined,
+    ref: "/projects/CORE/documents/guide?comment=comment-1",
+  };
+  const { view } = renderThread(<ThreadPane thread={thread} />);
+  try {
+    const head = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the comment has no card head");
+    expect(within(head).getByRole("link", { name: /CORE Release guide · Project document/ })).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/guide"
+    );
+    expect(within(head).queryByRole("button", { name: /Priority of/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the phone reading view leaves the owner in its strip but keeps the thread controls", () => {
+  const { view } = renderThread(
+    <ReadingViewSlotsContext.Provider value={true}>
+      <ThreadPane thread={threadNamingNoBlock(false)} />
+    </ReadingViewSlotsContext.Provider>
+  );
+  try {
+    const head = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the comment has no card head");
+    expect(within(head).queryByRole("link", { name: /CORE-1/ })).toBeNull();
+    expect(within(head).getByRole("button", { name: /Priority of CORE-1/ })).toBeInTheDocument();
+    expect(within(head).getByRole("button", { name: "More" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a failed ask-thread read keeps its subject and head actions", async () => {
+  const read = spyOn(api, "getAsk").mockRejectedValue(new Error("unavailable"));
+  const thread: MyReplyThreadRow = {
+    ...threadNamingNoBlock(false),
+    anchor: undefined,
+    kind: "ask",
+    ref: "/issues/CORE-1/asks/ask-1",
+    thread_id: "ask-1",
+  };
+  const dismiss = jest.fn();
+  const { view } = renderThread(
+    <RowDismissContext.Provider value={{ dismiss, pending: new Set(), show: "inbox" }}>
+      <ThreadPane thread={thread} />
+    </RowDismissContext.Provider>
+  );
+  try {
+    const failure = await screen.findByText("Could not load this thread.");
+    const card = failure.closest("article");
+    if (card === null) throw new Error("the failed thread has no card");
+    expect(card.querySelector("[data-inbox-thread-subject]")).toHaveTextContent("The retry budget");
+    expect(within(card).getByRole("button", { name: /Dismiss:/ })).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "More" }));
+    expect(within(card).getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href", "/issues/CORE-1/asks/ask-1"
+    );
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
