@@ -21,12 +21,11 @@ import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
+import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   badgeLow,
@@ -471,7 +470,7 @@ function useSearchNarrowing({
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
   projects: UseQueryResult<Project[]>;
-}): ViewPanelProps {
+}): FilterTriggerProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
@@ -490,7 +489,6 @@ function useSearchNarrowing({
     }
   };
   return {
-    label: "Filter",
     onOpenChange: (next) => {
       // Shutting the panel is leaving the author box as much as moving off it is: a press
       // outside takes the box away with the panel, before it could lose focus on its own. An

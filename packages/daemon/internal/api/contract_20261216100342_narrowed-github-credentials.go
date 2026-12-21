@@ -17,6 +17,14 @@ package api
 // answer as before, so DaemonAPIFloor does not move.
 const narrowedGithubCredentialsContract = 20261216100342
 
+// DaemonAPINarrowedGitHub is the number this build gives the narrowed-github-credentials entry:
+// the first contract whose issue pods were made with a gh directory only for each owner of their
+// task's repositories. A pod's gh projection is fixed for its life, so a pod recorded from this
+// number up to DaemonAPIInstallationWideGitHub that lacks an owner its slot's App reaches drifts
+// on a kind that breaks (`runtime.DriftGhNarrowedOwner`, `sandbox.Contracts.NarrowedGitHub`), and
+// one update round replaces it.
+func DaemonAPINarrowedGitHub() int { return entryNumber(narrowedGithubCredentialsContract) }
+
 func init() {
 	registerEntry(contractEntry{id: narrowedGithubCredentialsContract, slug: "narrowed-github-credentials"})
 }

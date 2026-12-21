@@ -88,8 +88,8 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 }
 
 // The text routes serve the stored version when it matches the room and has no ask opener
-// (holdsAskOpener). A plan document's `:::plan_task{` opener contains `ask{` but is not an ask
-// opener. For a document with an ask block, the routes use the room's current rendering and
+// (pmdoc.HoldsWaitingOpener). A plan document's `:::plan_task{` opener contains `ask{` but is not
+// an ask opener. For a document with an ask block, the routes use the room's current rendering and
 // read its asks from the room's tree (textAsks). In both cases, both forms return the version's
 // markdown and the live document's token without rendering.
 func TestStoredTextReadServesAPlanDocumentToTheTextRoutesWithNoRender(t *testing.T) {

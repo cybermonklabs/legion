@@ -195,9 +195,10 @@ type awsSecret struct {
 func (a Store) listing(s awsSecret, keys *keyIdentifiers, opts secretstore.ReadOptions) secretstore.Listing {
 	version := currentVersion(s.versions)
 	tags := TagMap(s.tags)
+	keyID := aws.ToString(s.kmsKeyID)
 	ls := secretstore.Listing{
 		ID: aws.ToString(s.name), Source: aws.ToString(s.arn), Tags: tags,
-		OnKey: a.onKey(aws.ToString(s.kmsKeyID), keys), HasCurrentValue: version != "", Version: version,
+		KeyReference: keyID, OnKey: a.onKey(keyID, keys), HasCurrentValue: version != "", Version: version,
 		Created: aws.ToTime(s.created), Unfilled: unfilled(tags, s.versions),
 		LastChanged: aws.ToTime(s.lastChanged), Deleted: aws.ToTime(s.deleted),
 	}

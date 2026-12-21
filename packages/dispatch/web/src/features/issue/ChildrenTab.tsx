@@ -32,7 +32,13 @@ export function ChildrenTab({
   visible: boolean;
 }): ReactNode {
   if ((issue.children ?? []).length === 0) {
-    return <EmptyState label="Children empty state" message="No child issues" />;
+    return (
+      <EmptyState
+        elementTiming="issue-panel-empty"
+        label="Children empty state"
+        message="No child issues"
+      />
+    );
   }
 
   return (
@@ -43,13 +49,14 @@ export function ChildrenTab({
         </Suspense>
       ) : null}
       <ul className="space-y-2">
-        {(issue.children ?? []).map((child) => (
+        {(issue.children ?? []).map((child, index) => (
           <li className={`rounded-lg p-3 ${card}`} key={child.key}>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <Link
                 className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
                 to={buildIssuePath({ key: child.key, kind: "issue" })}
                 {...referenceTriggerProps({ key: child.key, kind: "issue" })}
+                {...{ elementtiming: index === 0 ? "issue-panel-content" : undefined }}
               >
                 {child.key} · {child.title}
               </Link>

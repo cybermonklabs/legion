@@ -2,14 +2,13 @@ package storetest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -104,8 +103,8 @@ func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []Chec
 		}
 		accepted := insertErr == nil
 		if !accepted {
-			var pgErr *pgconn.PgError
-			if !errors.As(insertErr, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != constraint {
+			state := store.ReadSQLState(insertErr)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != constraint {
 				t.Fatalf("check %s %s: unexpected insert error: %v", constraint, row.Name, insertErr)
 			}
 		}

@@ -138,9 +138,10 @@ func TestControllerTickOfABootedWorkflowNamesTheSilentWorker(t *testing.T) {
 }
 
 // The boot registers `worker_background_hours` beside the silence bound (openWorkflow, admit's
-// UseWorkerSilence), so the tick names a worker whose own report of background work has stood
-// past it. The worker here reports background work, which the silence rule reads as explaining
-// its quiet, so a boot that registered only the silence bound would name nothing.
+// UseWorkerSilence), so the tick names a worker whose own session has reported background work
+// running for longer than it. The worker here reports background work, which the silence rule
+// reads as explaining its quiet, so a boot that registered only the silence bound would name
+// nothing.
 func TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -148,15 +149,15 @@ func TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker(t *testi
 	w := bootedTickWorkflow(t, pool)
 	seedSilentPhaseWorker(t, pool, "CAPTURE-700", time.Now().Add(-6*time.Hour).UTC())
 	reported := time.Now().Add(-5 * time.Hour).UTC().Truncate(time.Microsecond)
-	if _, err := pool.Exec(ctx, `update claims set activity_at = $2, activity_background = true, activity_kinds = 'async-job'
-		where issue = $1`, "CAPTURE-700", reported); err != nil {
+	if _, err := pool.Exec(ctx, `update claims set activity_at = $2, activity_background = true,
+		activity_background_since = $2, activity_kinds = 'async-job' where issue = $1`, "CAPTURE-700", reported); err != nil {
 		t.Fatalf("record the background report of CAPTURE-700's implementer: %v", err)
 	}
 
 	w.applyControllerTick(ctx, time.Now())
 
 	if silent := queuedTickNotice(t, pool).Silent; len(silent) != 1 || !silent[0].BackgroundSince.Equal(reported) {
-		t.Fatalf("the tick names %#v as silent, want CAPTURE-700's implementer with its report of %s: it has stood past the bound the boot registered",
+		t.Fatalf("the tick names %#v as silent, want CAPTURE-700's implementer with its work running since %s: it has run past the bound the boot registered",
 			silent, reported)
 	}
 }

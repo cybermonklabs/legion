@@ -1,0 +1,11 @@
+{
+  "data": {
+    "buckets": [
+      { "by": { "@resource.url_path": "/assets/index-AbCdEfGh.js" }, "computes": { "c0": 30 } }
+    ]
+  },
+  "meta": {
+    "status": "done",
+    "warnings": [{ "code": "unknown", "detail": "some buckets were not returned" }]
+  }
+}

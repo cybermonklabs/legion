@@ -9,6 +9,7 @@ go_library(
         "launcher.go",
         "machine.go",
         "person.go",
+        "servicebindings.go",
         "settings.go",
         "settingsfields.go",
         "subject.go",

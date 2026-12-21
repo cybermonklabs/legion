@@ -142,7 +142,7 @@ test("project table filters narrow issues; documents stay scoped to the project"
     await expect(page.getByText("Backlog work", { exact: true })).toBeVisible();
     await expect(page.getByText("Child work", { exact: true })).toHaveCount(0);
     await search.clear();
-    // Needs you is one of the chips in the panel the row's one Filters trigger opens.
+    // Needs you is one of the chips in the panel the row's one Filter trigger opens.
     const flags = await openFilterPanel(page);
     await flags.getByRole("button", { name: "Needs you", exact: true }).click();
     await page.keyboard.press("Escape");

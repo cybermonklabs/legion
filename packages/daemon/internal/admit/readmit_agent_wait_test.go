@@ -34,7 +34,9 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child, repo, artifact = "LEGION-208", "LEGION-209", "acme/widgets", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 	const kept = "The widget builds at 5c0ffee5 and its unit tests pass; the tester should run the integration suite."
-	until := fixedNow.Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended: the linger's expiry writes it
+	// (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Minute)
 	parent := root
 	version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}

@@ -124,7 +124,7 @@ func TestIntrospectionAnswersTheAccountTheTokensCredentialRecords(t *testing.T) 
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			answer, err := f.provider.Introspect(context.Background(), c.token(t))
+			answer, err := f.provider.IntrospectAs(context.Background(), c.token(t), testReader)
 			if err != nil {
 				t.Fatalf("Introspect: %v", err)
 			}
@@ -179,7 +179,7 @@ func TestATokenRecordsWhenItsCredentialWasMade(t *testing.T) {
 		{"a dev box token", devToken, loginMade},
 		{"a machine's token naming its service", f.exchanged(t, machineForm(t, f, "fleet-made"), newKey(t)), 0},
 	} {
-		answer, err := f.provider.Introspect(ctx, c.token)
+		answer, err := f.provider.IntrospectAs(ctx, c.token, testReader)
 		if err != nil || !answer.Active {
 			t.Fatalf("%s introspects active=%t, %v; want live", c.name, answer.Active, err)
 		}
@@ -238,7 +238,7 @@ func TestAnExchangedTokenRecordsOnlyTheAccountItsOwnTradeNames(t *testing.T) {
 			'{session,extra,account_subject}', '"109carried"')
 		where request #>> '{session,extra,credential_id}' = $1`, credential)
 	exchanged := f.exchanged(t, exchangeForm(subjectToken, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox-carried"), key)
-	answer, err := f.provider.Introspect(context.Background(), exchanged)
+	answer, err := f.provider.IntrospectAs(context.Background(), exchanged, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}

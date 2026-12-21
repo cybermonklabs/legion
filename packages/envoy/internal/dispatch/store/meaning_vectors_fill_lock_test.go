@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,9 +40,8 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 	if !errors.Is(err, ErrMeaningVectorsFillPaused) {
 		t.Fatalf("locked later row: batch returned %v, want the retry sentinel", err)
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-		t.Fatalf("locked later row: batch returned %v, want immediate lock-not-available (55P03), not a wait on the writer", err)
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("locked later row: batch returned %v, want immediate lock-not-available (SQLSTATE %s), not a wait on the writer", err, pgerrcode.LockNotAvailable)
 	}
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -82,8 +81,7 @@ func TestMeaningVectorFillDoesNotLockOwner(t *testing.T) {
 	}
 	// The row is still locked here: the fill did not need it to be released.
 	_, err = db.Pool.Exec(ctx, `select 1 from issues where key = 'LABL-1' for update nowait`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("control: owner lock was not held after the fill: %v", err)
 	}
 }

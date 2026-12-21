@@ -412,7 +412,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
     await page.goto("/");
     await expect(inboxRow(page, seeded.ordinaryAsk)).toBeVisible();
-    const later = page.getByRole("button", { name: /^Later \(\d+\)$/ });
+    const later = page.getByRole("button", { name: /^Snoozed \(\d+\)$/ });
     await later.click();
     await expect(later).toHaveAttribute("aria-expanded", "true");
     await expect(inboxRow(page, seeded.deferredAsk)).toBeVisible();

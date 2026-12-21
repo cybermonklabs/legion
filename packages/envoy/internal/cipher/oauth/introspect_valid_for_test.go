@@ -65,7 +65,7 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 8: a hold revokes nothing", answer)
 	}
 	d.refuseAccount()
-	answer, err := f.provider.Introspect(context.Background(), machine)
+	answer, err := f.provider.IntrospectAs(context.Background(), machine, testReader)
 	var uncheckable *oauth.HoldUncheckableError
 	if !errors.As(err, &uncheckable) || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
 		t.Fatalf("an uncheckable hold = %+v, %v, want an empty answer and HoldUncheckableError", answer, err)

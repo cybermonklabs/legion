@@ -50,6 +50,7 @@ const (
 	// person, and no service, projects, cut or run (approveShapeOf). Unlike the ordinary
 	// person approve shape, a verifier accepts this token only under Options.ServesApproveOnly.
 	shapeApproveOnly
+	shapeDelegated
 )
 
 // shapeOf is the one rule that says what a read-only token, a results token, an approve-only
@@ -81,6 +82,9 @@ const (
 // and no cut, and each scope word is in oauthwire.ConsentableScopes. Its projects are read under
 // its person scope.
 //
+// A delegated token uses its distinct project scope even with an empty OAuth scope. It is
+// checked before every ordinary shape so an incomplete delegation cannot lose its narrowing.
+//
 // A token that names no person and is no read-only token — a job's, or an account entry's naming
 // no person — holds no OAuth scope at all, since the broker grants neither one, and no cut, since
 // the exchange narrows neither. A job's public shape is ProjectScopePublic beside a service, no
@@ -97,8 +101,14 @@ const (
 // slice built of them, because this runs on every request a verifier decides, an answer served
 // from the cache included.
 func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
-	// A run belongs to a results token alone: one rule, ahead of every shape, so no case below and
-	// no shape added later can take a token that carries a run as any other kind.
+	if answer.ProjectScope == ProjectScopeDelegated {
+		if delegatedToken(answer) {
+			return shapeDelegated, nil
+		}
+		return shapeNotASession, nil
+	}
+	// Keeping this outside the remaining shape cases prevents an ordinary token carrying a run
+	// from acquiring authority unrelated to that run.
 	if answer.CI != nil && answer.ProjectScope != ProjectScopeResults {
 		return shapeNotASession, nil
 	}

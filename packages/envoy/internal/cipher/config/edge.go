@@ -83,7 +83,7 @@ func loadEdge(cfg *Config) error {
 	if cfg.MachineLoginURL == "" {
 		return fmt.Errorf("BROKER_EDGE_LISTEN_ADDR needs BROKER_MACHINE_LOGIN_URL: the edge serves the device grant, which the broker composes only with a machine-login page")
 	}
-	if cfg.SignInOff {
+	if cfg.PolicyConfiguration.SignInOff {
 		return fmt.Errorf("BROKER_EDGE_LISTEN_ADDR needs BROKER_SIGNIN_DOMAIN: the edge refuses a machine login naming a person of the Workspace, and %s=%s names no Workspace", signInSwitchSetting, signInOffValue)
 	}
 	return nil

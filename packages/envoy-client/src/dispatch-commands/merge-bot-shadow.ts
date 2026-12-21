@@ -52,7 +52,9 @@ function runLines(run: MergeBotShadowRunV2): string[] {
     `  attempt: ${run.attempt ?? "unknown"}, started at ${run.started_at}`,
   ];
   if (run.members === null) {
-    lines.push("  members unknown: no queue read holds its merge group");
+    lines.push(
+      "  members unknown: no queue read holds its merge group, or the only reads that hold it have places that repeat or skip"
+    );
   } else {
     const members = run.members.map((member) => {
       const outcome = member.outcome === null ? "outcome not recorded" : member.outcome.kind;

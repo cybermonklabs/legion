@@ -126,9 +126,11 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the step records queued %d ends of task a's step 1, stopped, %v; want one", ended, err)
 	}
 
-	// Before the outbox runs the stop, the root finishes and lingers, and its hand-over at the
-	// linger's expiry carries the child into a tree of its own.
-	until := start.Add(time.Hour)
+	// Before the outbox runs the stop, the root finishes, its linger runs out, and its hand-over at
+	// the linger's expiry carries the child into a tree of its own. The hand-over row stands only
+	// once the linger has ended (workflow's lingerExpired), so the deadline is the outbox's clock at
+	// start, which the engine's wall clock has passed too.
+	until := start
 	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {

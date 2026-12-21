@@ -416,11 +416,11 @@ type failingTokens struct {
 	armed *armedFailure
 }
 
-func (s failingTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (s failingTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	if s.armed.fire() {
 		return appauth.Lease{}, mintTimedOut(role, owner)
 	}
-	return s.Tokens.Token(ctx, role, owner, []string{"legion"})
+	return s.Tokens.Token(ctx, role, owner)
 }
 
 // mintTimedOut is the error a mint of role's token for owner answers when GitHub does not answer

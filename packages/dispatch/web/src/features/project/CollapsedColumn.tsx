@@ -51,6 +51,8 @@ export function CollapsedColumn({
         <span
           className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
           style={{ writingMode: "vertical-rl" }}
+          // A Board of rails alone paints no card: a rail's label is its first screen then.
+          {...{ elementtiming: "board-empty" }}
         >
           {label}
         </span>

@@ -25,7 +25,7 @@ func TestAMintOnAPinnedInstallationTheListNamesOtherwiseMintsOnce(t *testing.T) 
 	_, key := testAppKey(t)
 	github := &keyModeGitHub{owners: []string{"acme", "globex"}, slug: "example-app"}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	server := github.serve(t)
 	tokens := New(config.GitHubApps{
@@ -39,7 +39,7 @@ func TestAMintOnAPinnedInstallationTheListNamesOtherwiseMintsOnce(t *testing.T) 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	lease, err := tokens.Token(ctx, Implement, "acme", []string{"legion"})
+	lease, err := tokens.Token(ctx, Implement, "acme")
 
 	if err != nil || lease.Installation != "102" {
 		t.Fatalf("Token on the pinned installation = %q, %v, want installation 102 and no error", lease.Installation, err)
@@ -50,7 +50,7 @@ func TestAMintOnAPinnedInstallationTheListNamesOtherwiseMintsOnce(t *testing.T) 
 	if _, err := tokens.ListInstallations(context.Background(), Implement); err != nil {
 		t.Fatalf("list the App's installations again: %v", err)
 	}
-	if next, err := tokens.Token(ctx, Implement, "acme", []string{"legion"}); err != nil || next.Token != lease.Token {
+	if next, err := tokens.Token(ctx, Implement, "acme"); err != nil || next.Token != lease.Token {
 		t.Errorf("Token after another list = %q, %v, want the lease the pin minted, kept", next.Installation, err)
 	}
 	if exchanges := len(github.exchanges()); exchanges != 1 {
@@ -82,7 +82,7 @@ func TestAMintStaleTwiceIsAskedAgainOnce(t *testing.T) {
 		case 2:
 			relist(t, "newlabs", "initech", "acme")
 		}
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, body.Repositories...)
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	server := github.serve(t)
 	app := config.GitHubApp{AppID: "12345", PrivateKey: key}
@@ -91,7 +91,7 @@ func TestAMintStaleTwiceIsAskedAgainOnce(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	lease, err := tokens.Token(ctx, Implement, "acme", []string{"legion"})
+	lease, err := tokens.Token(ctx, Implement, "acme")
 
 	if err != nil || lease.Installation != "102" {
 		t.Fatalf("Token = %q, %v, want the second mint's installation 102 and no error", lease.Installation, err)
@@ -99,7 +99,7 @@ func TestAMintStaleTwiceIsAskedAgainOnce(t *testing.T) {
 	if exchanges := len(github.exchanges()); exchanges != 2 {
 		t.Errorf("the mint made %d token exchanges, want two: the first and one more", exchanges)
 	}
-	if next, err := tokens.Token(ctx, Implement, "acme", []string{"legion"}); err != nil || next.Installation != "103" {
+	if next, err := tokens.Token(ctx, Implement, "acme"); err != nil || next.Installation != "103" {
 		t.Errorf("the next Token = %q, %v, want a mint on the installation held now, 103", next.Installation, err)
 	}
 }
@@ -135,7 +135,7 @@ printf '{"installations":{"acme":{"installation_id":%%s,"token":"ghs_acme_%%s","
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	lease, err := tokens.Token(ctx, Implement, "acme", []string{"legion"})
+	lease, err := tokens.Token(ctx, Implement, "acme")
 
 	if err != nil || lease.Installation != "200" {
 		t.Fatalf("Token after the reinstall = %q, %v, want the release's installation 200 and no error", lease.Installation, err)

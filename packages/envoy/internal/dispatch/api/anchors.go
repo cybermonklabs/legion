@@ -105,10 +105,14 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	return liveArtifact(s.readAnchorArtifact(ctx, tx, owner, artifactRef))
 }
 
-// readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them.
-func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+// readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them. It
+// takes any queryer, so the delegation gate can read the document's project before the write
+// takes owner's lock: a document's owner never changes. It refuses no deleted document; the
+// write does, under that lock (lockOwnerForWrite for a project document, loadAnchorArtifact for
+// any document).
+func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
-		return docs.ScanArtifact(tx.QueryRow(ctx, `
+		return docs.ScanArtifact(q.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
 			from artifacts`+docs.ArtifactDeletionJoin+`
 			where issue_key = $1 and (id::text = $2 or slug = $2)
@@ -117,7 +121,7 @@ func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	if owner.ArtifactID == nil {
 		return model.Artifact{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	artifact, err := docs.ScanArtifact(tx.QueryRow(ctx, `
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+`
 		where id = $1 and issue_key is null

@@ -615,6 +615,34 @@ func TestCompletedSampleUsesItsTimeInEveryOutput(t *testing.T) {
 	}
 }
 
+func TestSimulationUsesTheManifestTimeoutOrTheDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		timeout, want time.Duration
+		bounds        string
+	}{
+		{"default", 0, checker.Timeout, "samples=100 steps=12 threads=1 main="},
+		{"manifest", 30 * time.Minute, 30 * time.Minute, "samples=100 steps=12 threads=1 timeout=30m0s main="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
+			m.Depths["ci"].Simulate.SimulateTimeout = tc.timeout
+			var got []time.Duration
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if len(c.Args) > 1 && c.Args[1] == "run" {
+					got = append(got, c.Timeout)
+				}
+				return checker.Output{Text: simOK}
+			}
+			s.runSearchForTest(t, *m, []string{"simulate"})
+			if !slices.Equal(got, []time.Duration{tc.want}) || len(s.results.Rows) == 0 || !strings.Contains(s.results.Rows[0].Bounds, tc.bounds) {
+				t.Fatalf("simulator timeouts=%v rows=%+v, want [%s] and bounds %q", got, s.results.Rows, tc.want, tc.bounds)
+			}
+		})
+	}
+}
+
 func TestOnlySameEntrySimulationBacksTLC(t *testing.T) {
 	for _, tc := range []struct {
 		main, module string
