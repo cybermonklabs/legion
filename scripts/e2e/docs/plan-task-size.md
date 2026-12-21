@@ -42,7 +42,10 @@ A daemon package without it would fail the driver at its first daemon read of a 
 ## Builds
 
 Build outside the shared issue pod.
-Keep the source manifest unchanged. Use a Go overlay for each build to select its schema version and omit types and attributes it cannot read: a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`). Both builds use the checkout's migrations.
+Keep the source manifest unchanged.
+Use a Go overlay for each build to select its schema version and omit types and attributes it cannot read:
+a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`).
+Both builds use the checkout's migrations.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
 
@@ -77,8 +80,12 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATCH_CLI=<wrapper>` to the run, where `<wrapper>` is an executable script holding `exec bun <the release's dist/dispatch.js> "$@"`.
 
 The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
-It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 18; from then on every read and write goes through this source's builds.
-The driver then stops that process and starts the candidate on the same migrated database. It verifies that the candidate serves schema 19. Each build installs the store's schema up to the version that build can read. The driver does not change the store's schema rows.
+It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 18;
+from then on every read and write goes through this source's builds.
+The driver then stops that process and starts the candidate on the same migrated database.
+It verifies that the candidate serves schema 19.
+Each build installs the store's schema up to the version that build can read.
+The driver does not change the store's schema rows.
 No creation bypass, test-only production setting or mutation control is part of the driver.
 
 ## Observations
@@ -163,8 +170,10 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
-- Make size creatable at version 16, below the reader's 18: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
-  Keep the build versions at 18 and 19, as in the recipe. Neither build version comes from the mutated creation threshold.
+- Make size creatable at version 16, below the reader's 18:
+  set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+  Keep the build versions at 18 and 19, as in the recipe.
+  Neither build version comes from the mutated creation threshold.
   The reader then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
   The text of the reader's edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
 
