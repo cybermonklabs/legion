@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `GET /api/v1/agents/{session_id}/answers` reads what changed since an earlier read. A read of the
+  present that names no `max_chars` carries `cursor`, taken at the event log's horizon;
+  `?after=<cursor>` answers `{session_id, cursor, changed, removed}`: each item an event since the
+  cursor names that the session's list renders now, at its current words, and by kind and id each
+  such item the session reached that the list no longer renders. It reads the events after the
+  cursor along the primary key and renders the items they name by their ids, so its cost follows
+  what changed rather than the session's 72 hours. A cursor the log no longer holds, or one more
+  than 250 events behind the horizon, is `409 ANSWERS_CURSOR_STALE`; `after` beside `since`
+  or `max_chars` is `400 INVALID_QUERY`; at a cut an after read answers no change. A read with
+  `max_chars` answers as before.
+time: 2026-12-20T05:11:32Z
+custom:
+  Issue: INFRA-3663
