@@ -9,13 +9,16 @@
 # every job's `if:` with .github/scripts/workflow_expressions.py.
 #
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
-#   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
-#                 without the targets tagged slow or merge-group-placement. Every job starts.
+#   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base whose
+#                 timeout is short or moderate and that are not tagged external, and the reached
+#                 targets `build` builds. gate, pr-title and ci-ok start; targets, build and every
+#                 test job too unless the pull request is a draft, build and the test jobs only
+#                 where the gate decided check. The merge group or the train runs the rest.
 #   group         a merge_group event; a push of a refs/heads/automation/merge-bot/ branch, the
 #                 merge bot's staging, which ci.yaml's push trigger admits alone; or a
 #                 workflow_dispatch of a refs/heads/force-march/ ref that sjawhar or
 #                 sjawhar-agent[bot] started (the train); first attempt or re-run: every required
-#                 test, slow included, without the targets tagged merge-group-excluded; Bazel's test
+#                 test, without the targets tagged merge-group-excluded; Bazel's test
 #                 cache answers the tests the change did not touch (root R6). Every job starts. A
 #                 merge group's re-run attempt starts them too, as GitHub's retry; the bot's staging
 #                 re-run starts them, and ci-ok fails it: the bot reads attempt 1 alone.
@@ -25,8 +28,8 @@
 #   release       a workflow_dispatch off main naming two-builds-previous and no job (the dispatch
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.
-#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, slow
-#                 included, or only the tests its labels input names. `targets` and that job start.
+#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, or
+#                 only the tests its labels input names. `targets` and that job start.
 # Refused, with an ::error:: naming why, and exit 1:
 #   * an event ci.yaml does not run on, and a push of any branch but the merge bot's;
 #   * a job no route starts (only the work jobs below can be named);
