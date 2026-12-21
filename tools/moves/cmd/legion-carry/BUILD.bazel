@@ -91,7 +91,7 @@ step_test(
     # minute of at least 2040 seconds that also leaves 60 seconds plus 1.5 times the slowest
     # measured run of the scenario, so a runner half again slower still passes. That run is
     # 1,298.7 s, cold with no remote cache (run 50683450074): 60 + 1.5 * 1,298.7 = 2,008.05 s.
-    deadline = 2040,
+    deadline = 380,
     env_inherit = [
         "BAZELISK_HOME",
         "HOME",

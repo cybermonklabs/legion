@@ -1,0 +1,101 @@
+name: INFRA-8350 native clock deadline-path control
+# The deadline-path control of //tools/moves/cmd/legion-carry:native_clock_test, set up as ci.yaml's
+# test-arm64 legs set it up. This branch's commit is the head HEAD_SHA names plus a short `deadline`
+# on the target (tools/moves/cmd/legion-carry/BUILD.bazel) plus this file, so the scenario's own
+# Go -test.timeout, 60 seconds before that deadline, fires during its nested builds. The last steps
+# list what the run left and fail when the scratch, a nested output base beside the outer one, or
+# deadline.sh's KILL of the script remains in the evidence. Every other workflow of the head starts
+# on a push to main or automation/merge-bot/** alone, so this push starts no other run.
+on:
+  push:
+    branches:
+      - "legion/INFRA-8350.native-clock-*"
+permissions:
+  contents: read
+env:
+  HEAD_SHA: cefd89df581a48dd1468bf514bc4998ff8d71abf
+  TARGET: //tools/moves/cmd/legion-carry:native_clock_test
+jobs:
+  native-clock:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    # A push-triggered job would otherwise get cache write access; this one restores and saves none.
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: "true"
+          host-go: "true"
+      - name: Run the native clock test
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD^)" = "$HEAD_SHA" ]
+          grep -n 'deadline = ' tools/moves/cmd/legion-carry/BUILD.bazel | tee "$RUNNER_TEMP/deadline.txt"
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          bazel info --config=ci output_base > "$out/outer-output-base.txt"
+          cp "$RUNNER_TEMP/deadline.txt" "$out/deadline.txt"
+          # The machine's used memory every 2 seconds, from before the test to its end: the test is
+          # exclusive, so its peak less the baseline is the test's own peak.
+          ( while :; do
+              awk -v t="$(date +%s)" '/^MemTotal:/{m=$2} /^MemAvailable:/{a=$2} END{print t "\t" int((m-a)/1024)}' /proc/meminfo
+              sleep 2
+            done ) > "$out/memory-used-mib.tsv" &
+          sampler=$!
+          status=0
+          bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs --test_output=all \
+            --build_event_json_file="$out/bep.json" "$TARGET" || status=$?
+          echo "bazel test exit $status" | tee "$out/bazel-test-exit.txt"
+          kill "$sampler"
+          wait "$sampler" || true
+          { echo "baseline_mib $(head -1 "$out/memory-used-mib.tsv" | cut -f2)"
+            echo "peak_mib $(cut -f2 "$out/memory-used-mib.tsv" | sort -n | tail -1)"
+          } > "$out/memory-summary.txt"
+          cat "$out/memory-summary.txt"
+          # .bazelrc makes no bazel-* links in the checkout, so take the test's logs from bazel info.
+          cp -RL "$(bazel info --config=ci bazel-testlogs)/tools/moves/cmd/legion-carry/native_clock_test" "$out/testlogs"
+      - name: List what the run left in the Bazel roots and the temporary directory
+        if: always()
+        run: |
+          set -u
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          { date -u +%FT%TZ
+            echo '$ find ~/.cache/bazel -maxdepth 2'; find ~/.cache/bazel -maxdepth 2 2>&1
+            echo '$ find /tmp -maxdepth 1 -name carry-native-clock.*'; find /tmp -maxdepth 1 -name 'carry-native-clock.*' 2>&1
+            echo '$ ps -eo pid,pgid,etimes,args (lines naming carry-native-clock)'; ps -eo pid,pgid,etimes,args | awk '/carry-native-clock/ && !/awk/'
+          } > "$out/leftovers.txt"
+          cat "$out/leftovers.txt"
+      - name: Fail on what the deadline path left
+        if: always()
+        run: |
+          set -u
+          out=$RUNNER_TEMP/measure
+          outer=$(cat "$out/outer-output-base.txt")
+          failed=0
+          for path in /tmp/carry-native-clock.*; do
+            if [ -e "$path" ]; then echo "::error::the scratch $path remains"; failed=1; fi
+          done
+          for path in ~/.cache/bazel/_bazel_runner/*; do
+            if [ "$path" != "$outer" ] && [ "$path" != ~/.cache/bazel/_bazel_runner/install ]; then
+              echo "::error::$path is no outer output base"; failed=1
+            fi
+          done
+          if grep -n 'Killed' "$out/testlogs/test.log"; then echo "::error::deadline.sh KILLed the script"; failed=1; fi
+          grep -n -o '"Time":"[^"]*","Action":"output"[^}]*test timed out[^"]*' "$out/testlogs/test.outputs/native-clock/native-events.jsonl" || { echo "::error::the scenario's own Go timeout did not fire"; failed=1; }
+          jq -c 'select(.testResult) | .testResult | {status, testAttemptStartMillisEpoch, testAttemptDurationMillis}' "$out/bep.json"
+          exit "$failed"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-clock-deadline-${{ env.HEAD_SHA }}
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: error
