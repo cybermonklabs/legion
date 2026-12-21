@@ -382,6 +382,10 @@ export interface CatchupPassRecord {
   readonly predecessor_seq: number;
   readonly authority_index_seq: number;
   readonly projects: readonly CatchupPassProject[];
+  readonly control_stream_id: string;
+  readonly notifications_stream_id: string;
+  readonly covered_seq: number;
+  readonly covered_at: string;
 }
 
 export interface CatchupAuthorityIndexKey {

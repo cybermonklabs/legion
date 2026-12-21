@@ -1,18 +1,22 @@
 {
-  "description": "An authority pass record: the sequence in ENVOY_NOTIFICATIONS of the message stored just before it on the pass subject, a pass record or a validation record, 0 where the subject held none; the sequence of the authority index stored before it; then each project of the pass once, in order, with how its read ended, for a failed read the newest pass record in which it succeeded, and its visibility, public or private, as Dispatch's project record gave it in that pass, or none where that read failed.",
+  "description": "An authority pass record: the sequence of the message stored just before it on its pass subject, a pass record or a validation record, 0 where the subject held none; the sequence of the authority index stored before it; then each project of the pass once, in order, with how its read ended, for a failed read the newest pass record in which it succeeded, and its visibility, public or private, as Dispatch's project record gave it in that pass, or none where that read failed; then the identities of ENVOY_CONTROL and ENVOY_NOTIFICATIONS the pass was computed under, and the sequence and stored time of ENVOY_NOTIFICATIONS' newest message, read before the pass's reads.",
   "type": "CatchupPassRecord",
   "valid": [
     {
       "name": "three projects",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a pass of no project, the first message on its subject",
-      "value": "{\"protocol\":3,\"predecessor_seq\":0,\"authority_index_seq\":411,\"projects\":[]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":0,\"authority_index_seq\":411,\"projects\":[],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":1,\"covered_at\":\"2026-12-21T09:30:00Z\"}"
     },
     {
       "name": "each project's visibility, or none where its read failed",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812,\"visibility\":\"private\"},{\"project\":\"OPS\",\"outcome\":\"succeeded\"},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812,\"visibility\":\"private\"},{\"project\":\"OPS\",\"outcome\":\"succeeded\"},{\"project\":\"WEB\",\"outcome\":\"failed\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "identities at their longest and a covered sequence at the JSON sequence bound",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[],\"control_stream_id\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"notifications_stream_id\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"covered_seq\":9007199254740991,\"covered_at\":\"2026-12-21T09:30:00.123456789Z\"}"
     }
   ],
   "refused": [
@@ -22,51 +26,51 @@
     },
     {
       "name": "a visibility outside the list",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"internal\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"internal\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a visibility of unknown",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"unknown\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"unknown\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a visibility of null",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":null}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":null}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "no protocol",
-      "value": "{\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
-      "name": "protocol 4",
-      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "name": "protocol 5",
+      "value": "{\"protocol\":5,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
-      "name": "protocol \"3\"",
-      "value": "{\"protocol\":\"3\",\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "name": "protocol \"4\"",
+      "value": "{\"protocol\":\"4\",\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a field the decoder does not know",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}],\"later\":1}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\",\"later\":1}"
     },
     {
       "name": "a succeeded read naming an earlier pass",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"last_succeeded_seq\":3}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"last_succeeded_seq\":3}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "projects out of order",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"LEGION\",\"outcome\":\"failed\"},{\"project\":\"INFRA\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"LEGION\",\"outcome\":\"failed\"},{\"project\":\"INFRA\",\"outcome\":\"failed\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a project twice",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"failed\"},{\"project\":\"INFRA\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"failed\"},{\"project\":\"INFRA\",\"outcome\":\"failed\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "an unknown outcome",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"late\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"late\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a project line with a field it does not know",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"failed\",\"later\":1}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"failed\",\"later\":1}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "protocol 1, the form before the index",
@@ -74,35 +78,95 @@
     },
     {
       "name": "no authority_index_seq",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "an authority_index_seq of 0",
-      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":0,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":0,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "protocol 2, the form before predecessor_seq",
       "value": "{\"protocol\":2,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
     },
     {
+      "name": "protocol 3, the form before the identities and the covered pair",
+      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+    },
+    {
+      "name": "the form of protocol 4 under protocol 3",
+      "value": "{\"protocol\":3,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
       "name": "no predecessor_seq",
-      "value": "{\"protocol\":3,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a negative predecessor_seq",
-      "value": "{\"protocol\":3,\"predecessor_seq\":-1,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":-1,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a fractional predecessor_seq",
-      "value": "{\"protocol\":3,\"predecessor_seq\":4.5,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":4.5,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a predecessor_seq past the JSON sequence bound",
-      "value": "{\"protocol\":3,\"predecessor_seq\":9007199254740992,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":9007199254740992,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
     },
     {
       "name": "a predecessor_seq of \"4\"",
-      "value": "{\"protocol\":3,\"predecessor_seq\":\"4\",\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"},{\"project\":\"LEGION\",\"outcome\":\"failed\",\"last_succeeded_seq\":812},{\"project\":\"WEB\",\"outcome\":\"failed\"}]}"
+      "value": "{\"protocol\":4,\"predecessor_seq\":\"4\",\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "no control_stream_id",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "an empty control_stream_id",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "a control_stream_id with a space",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "a control_stream_id one byte past its bound",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "no notifications_stream_id",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "a notifications_stream_id of null",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":null,\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "no covered_seq",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "a covered_seq of 0",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":0,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "a covered_seq past the JSON sequence bound",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":9007199254740992,\"covered_at\":\"2026-12-21T09:30:00.5Z\"}"
+    },
+    {
+      "name": "no covered_at",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409}"
+    },
+    {
+      "name": "a covered_at with an offset from UTC",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T10:30:00.5+01:00\"}"
+    },
+    {
+      "name": "a covered_at whose fraction ends in 0",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"2026-12-21T09:30:00.50Z\"}"
+    },
+    {
+      "name": "a covered_at of Go's zero time",
+      "value": "{\"protocol\":4,\"predecessor_seq\":398,\"authority_index_seq\":411,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":409,\"covered_at\":\"0001-01-01T00:00:00Z\"}"
     }
   ]
 }

@@ -1535,8 +1535,8 @@ export const CATCHUP_SHAPES = {
   },
   CatchupPassRecord: {
     kind: "record",
-    protocol: 3,
-    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq; protocol 3 added predecessor_seq.",
+    protocol: 4,
+    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass, and its leading copy on notifications.envoy.control.fanout.pass in ENVOY_CONTROL, stored first with the same fields but predecessor_seq, which there names the message before it on that subject of ENVOY_CONTROL. Protocol 2 added authority_index_seq; protocol 3 added predecessor_seq; protocol 4 added control_stream_id, notifications_stream_id, covered_seq and covered_at.",
     fields: [
       {
         name: "predecessor_seq",
@@ -1563,6 +1563,30 @@ export const CATCHUP_SHAPES = {
           by: "project",
         },
         doc: "Each project of the pass once, in ascending order of project: at most CatchupAuthorityProjectsMax, the bound of an authority record's projects.",
+      },
+      {
+        name: "control_stream_id",
+        go: "ControlStreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_CONTROL the pass was computed under, read from its stream metadata at its leader.",
+      },
+      {
+        name: "notifications_stream_id",
+        go: "NotificationsStreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_NOTIFICATIONS the pass was computed under, read from its stream metadata at its leader.",
+      },
+      {
+        name: "covered_seq",
+        go: "CoveredSeq",
+        type: seq(1),
+        doc: "The sequence of ENVOY_NOTIFICATIONS' newest message, read at its leader before the pass's reads of Cipher started.",
+      },
+      {
+        name: "covered_at",
+        go: "CoveredAt",
+        type: { of: "time" },
+        doc: "The time ENVOY_NOTIFICATIONS stored the message at covered_seq.",
       },
     ],
   },

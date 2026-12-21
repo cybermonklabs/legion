@@ -1308,10 +1308,11 @@ func sharedKeyNames(n int) []string {
 // the largest legal index, CatchupAuthorityIndexKeysMax keys of 140 bytes with sequences at
 // native.JSONSequenceMax, in 69,623, each below that floor, and each is read back; one repository,
 // project or key more is refused, and so are repositories of two keys. A pass record with both
-// sequences at native.JSONSequenceMax encodes in 102 bytes with no project, and each longest
-// project line adds 104 bytes and a comma between lines; the pass states no count of projects, so
-// no largest pass exists to measure. A validation record's header line at the largest sequence it
-// can name, one below the largest sequence, is 50 bytes.
+// sequences and its covered sequence at native.JSONSequenceMax, both identities at
+// native.StreamIDMaxBytes and a covered time with nine fraction digits encodes in 359 bytes with
+// no project, and each longest project line adds 104 bytes and a comma between lines, so the
+// largest legal pass encodes in 27,238 bytes. A validation record's header line at the largest
+// sequence it can name, one below the largest sequence, is 50 bytes.
 func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *testing.T) {
 	t.Parallel()
 	owner := strings.Repeat("o", 39)
@@ -1378,13 +1379,17 @@ func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *test
 			listenerwire.CatchupAuthorityRepositoriesMax, listenerwire.CatchupAuthorityProjectsMax, listenerwire.CatchupAuthorityIndexKeysMax, native.NotificationsSourceLimitMinBytes)
 	}
 	pass := func(n int) listenerwire.CatchupPassRecord {
-		r := listenerwire.CatchupPassRecord{PredecessorSeq: maximalSeq, AuthorityIndexSeq: maximalSeq, Projects: []listenerwire.CatchupPassProject{}}
+		r := listenerwire.CatchupPassRecord{
+			PredecessorSeq: maximalSeq, AuthorityIndexSeq: maximalSeq, Projects: []listenerwire.CatchupPassProject{},
+			ControlStreamID: strings.Repeat("c", native.StreamIDMaxBytes), NotificationsStreamID: strings.Repeat("n", native.StreamIDMaxBytes),
+			CoveredSeq: maximalSeq, CoveredAt: time.Date(2026, 12, 21, 9, 30, 0, 123456789, time.UTC),
+		}
 		for _, project := range longestProjects(n) {
 			r.Projects = append(r.Projects, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &maximalSeq, Visibility: native.ProjectVisibilityPrivate})
 		}
 		return r
 	}
-	for _, row := range []struct{ n, bytes int }{{0, 102}, {1, 206}, {2, 311}, {listenerwire.CatchupAuthorityProjectsMax, 26981}} {
+	for _, row := range []struct{ n, bytes int }{{0, 359}, {1, 463}, {2, 568}, {listenerwire.CatchupAuthorityProjectsMax, 27238}} {
 		value := pass(row.n)
 		encoded, err := listenerwire.EncodeCatchup(value)
 		if err != nil {
@@ -1403,7 +1408,9 @@ func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *test
 	}
 	over := pass(listenerwire.CatchupAuthorityProjectsMax + 1)
 	body, err := json.Marshal(map[string]any{
-		"protocol": 3, "predecessor_seq": over.PredecessorSeq, "authority_index_seq": over.AuthorityIndexSeq, "projects": over.Projects,
+		"protocol": 4, "predecessor_seq": over.PredecessorSeq, "authority_index_seq": over.AuthorityIndexSeq, "projects": over.Projects,
+		"control_stream_id": over.ControlStreamID, "notifications_stream_id": over.NotificationsStreamID,
+		"covered_seq": over.CoveredSeq, "covered_at": over.CoveredAt,
 	})
 	if err != nil {
 		t.Fatalf("encode a pass of %d project lines by hand: %v", listenerwire.CatchupAuthorityProjectsMax+1, err)

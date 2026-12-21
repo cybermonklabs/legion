@@ -771,13 +771,20 @@ func (w *Writer) AuthorityIndex(x listenerwire.CatchupAuthorityIndex) uint64 {
 	return w.store(&natsgo.Msg{Subject: authorityIndexSubject, Data: data})
 }
 
+// ControlIdentity is the identity of ENVOY_CONTROL a pass record PassRecord stores names where its
+// caller names none: the rig holds no ENVOY_CONTROL, and no catch-up read weighs the identity.
+const ControlIdentity = "control-test"
+
 // PassRecord stores r on native.AuthorityPassSubject, as fan-out's owner of partition 0 stores the
 // record of one authority pass, and returns the sequence the stream stored it at, which a later
 // pass names as a project's last success. It is a test-written record of fan-out's format, as
 // AuthorityRecord's is. A record that names no authority index names the one the writer stored
 // last, and fan-out's order holds: before the first pass record, and before the first after an
 // authority record, the writer stores the index of each key whose newest record it stored lists a
-// repository.
+// repository. A record that names no identity of ENVOY_NOTIFICATIONS names its identity now
+// (NotificationsIdentity), one that names none of ENVOY_CONTROL names ControlIdentity, and one that
+// names no covered sequence covers ENVOY_NOTIFICATIONS' newest message just before the record's
+// store, with that message's stored time.
 func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 	w.t.Helper()
 	if r.AuthorityIndexSeq == 0 {
@@ -791,6 +798,12 @@ func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 		}
 		r.AuthorityIndexSeq = w.index
 		w.mu.Unlock()
+	}
+	r.ControlStreamID = cmp.Or(r.ControlStreamID, ControlIdentity)
+	r.NotificationsStreamID = cmp.Or(r.NotificationsStreamID, w.NotificationsIdentity())
+	if r.CoveredSeq == 0 {
+		state := w.notifications().State
+		r.CoveredSeq, r.CoveredAt = state.LastSeq, state.LastTime
 	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
