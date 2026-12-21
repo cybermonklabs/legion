@@ -1945,10 +1945,11 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 	r4NativeWorkflowViewControls(t, "r4/github/workflow/backfill", wfCR, repo, false,
 		left.obs.Tables["backfill_log"][0].Columns["error"].(string))
 	// The warning's window bounds are the window the pass stopped at, from the progress row it
-	// left (identifierBackfillBoundBinding).
+	// left (identifierBackfillBoundBinding), and its time is inside the window the case observed.
 	bounds := func(left, right *identifierPassRecord) map[string]identifierTimestampBinding {
 		lp, rp := left.pass(), right.pass()
 		return map[string]identifierTimestampBinding{
+			"table:backfill_log[line=window].time":         {},
 			"table:backfill_log[line=window].window_start": identifierBackfillBoundBinding(lp, rp, "backfill/runs/deploy", false),
 			"table:backfill_log[line=window].window_end":   identifierBackfillBoundBinding(lp, rp, "backfill/runs/deploy", true),
 		}
@@ -1982,14 +1983,30 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		[]identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}, nil)
 }
 
-// r4NativeBackfillLogRow is line, the backfill window warning a pass logged, as the backfill case's
-// row holds it, each text named as front names its side's GitHub front.
+// r4NativeBackfillLogRow is line, the backfill window warning a pass logged, whole as the backfill
+// case's row holds it, with each text named as front names its side's GitHub front.
 func r4NativeBackfillLogRow(line string, front func(text string) string) r4TableRow {
-	warn := parseSlogTextLine(line)
-	return r4TableRow{Key: "line=window", Columns: map[string]any{
-		"msg": warn["msg"], "step": warn["step"], "error": front(warn["error"]),
-		"window_start": warn["window_start"], "window_end": warn["window_end"],
-	}}
+	return r4TableRow{Key: "line=window", Columns: parseR4LogEntries([]string{front(line)}, identifierTimeWindow{})[0].Attrs}
+}
+
+// TestIdentifierR4NativeBackfillRowReportsAnExtraAttribute holds the backfill case's row of its
+// warning line (r4NativeBackfillLogRow) to the whole line: an attribute one side's line carries and
+// the other's does not is a difference.
+func TestIdentifierR4NativeBackfillRowReportsAnExtraAttribute(t *testing.T) {
+	t.Parallel()
+	const line = `time=2026-12-20T12:00:01Z level=WARN msg="dispatch delivery: backfill runs: window" step=backfill/runs/deploy ` +
+		`error="list deploy workflow runs: page 1: status 404" window_start=2026-11-20T00:00:00Z window_end=2026-12-20T00:00:00Z`
+	observe := func(role, line string) r4Observation {
+		return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{"backfill_log": {r4NativeBackfillLogRow(line, func(text string) string { return text })}}}
+	}
+	if res := compareR4BToH(observe("B", line), observe("H", line), r4ComparisonConfig{}); !res.Equal {
+		t.Fatalf("one warning line on both sides compared unequal, so this test controls nothing: %s", strings.Join(res.Differences, "; "))
+	}
+	res := compareR4BToH(observe("B", line), observe("H", line+" attempt=2"), r4ComparisonConfig{})
+	if res.Equal || !slices.ContainsFunc(res.Differences, func(difference string) bool { return strings.Contains(difference, ".attempt") }) {
+		t.Errorf("an attribute only H's warning line carries was not reported: %s", strings.Join(res.Differences, "; "))
+	}
 }
 
 func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefusalsHarness) {
