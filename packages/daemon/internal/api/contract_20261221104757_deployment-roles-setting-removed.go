@@ -1,6 +1,6 @@
 package api
 
-// 20261217170432 deployment-roles-setting-removed: `GET /legion/v1/state` serves `settings` with
+// 20261221104757 deployment-roles-setting-removed: `GET /legion/v1/state` serves `settings` with
 // no `roles` key, since the daemon reads no `roles` setting: a role comes from the plan of an
 // issue (its plan_role blocks) and a repository's role files (.legion/roles/<role>.md), and the
 // loader refuses a legion.yaml that still sets `roles`, naming what replaced it. The key was
@@ -45,7 +45,7 @@ package api
 // before. A project's `default_steps` naming a role none of Legion's is refused at load with `…
 // which is none of the roles of Legion's a project's default steps may name (planner, implementer,
 // tester, reviewer, acceptance).`.
-const deploymentRolesSettingRemovedContract = 20261217170432
+const deploymentRolesSettingRemovedContract = 20261221104757
 
 func init() {
 	registerEntry(contractEntry{id: deploymentRolesSettingRemovedContract, slug: "deployment-roles-setting-removed"})

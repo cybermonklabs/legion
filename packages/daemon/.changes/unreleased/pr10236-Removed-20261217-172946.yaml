@@ -31,7 +31,7 @@ body: |-
     branch's head of no model or a model the deployment lists, with its type and any model its file
     names.
     `GET /legion/v1/state` serves `settings` with no `roles` key (daemon API contract entry
-    20261217170432).
+    20261221104757).
 time: 2026-12-17T17:29:46Z
 custom:
     Issue: pr10236
