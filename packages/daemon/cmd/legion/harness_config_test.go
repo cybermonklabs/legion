@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -36,6 +40,45 @@ func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
 		if code != 1 || !strings.Contains(stderr, "field dir not found") {
 			t.Errorf("harness.executor.dir: exit %d, stderr %q; want unknown key", code, stderr)
 		}
+	}
+}
+
+// Control: without the capability check the executor serves instead of rejecting nobody.
+func TestHarnessToolUserChecksAtStart(t *testing.T) {
+	t.Parallel()
+	r := newHarnessDirsRig(t)
+	const missingUser = "legion-test-no-such-tool-user-a15b"
+	for _, command := range []struct {
+		name, listen string
+		flags        []string
+	}{
+		{"run", "--listen", r.runFlags},
+		{"executor", "--executor-listen", []string{"--executor-id", "tool-user-check", "--executor-token-file", r.tokenFile}},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			for _, tc := range []struct{ name, user, reason string }{
+				{"unknown user", missingUser, "unknown user"},
+				{"cannot switch Unix user", "nobody", "CAP_SETUID"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if tc.user == "nobody" && os.Geteuid() == 0 {
+						t.Skip("root can switch Unix users")
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+					defer cancel()
+					args := []string{"harness", command.name, command.listen, "127.0.0.1:0", "--postgres-dsn-file", r.dsnFile,
+						"--toolwrap", r.toolwrap, "--tool-user", tc.user}
+					cmd := exec.CommandContext(ctx, legionCopy(t), append(args, command.flags...)...)
+					cmd.Env = append(os.Environ(), testMainEnv+"=1", "XDG_CACHE_HOME="+r.cache)
+					out, err := cmd.CombinedOutput()
+					text := string(out)
+					if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(text, "--tool-user") ||
+						!strings.Contains(text, tc.user) || !strings.Contains(text, tc.reason) {
+						t.Fatalf("harness %s: %v, %s; want exit 1 naming --tool-user %s and %s", command.name, err, out, tc.user, tc.reason)
+					}
+				})
+			}
+		})
 	}
 }
 

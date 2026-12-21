@@ -155,7 +155,7 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.outputDir, "output-dir", "", "the executor's exclusive tool-output directory, on disk because output may exceed memory; "+cachePath+"/output when empty, whatever --record-dir names")
 	cmd.Flags().StringVar(&f.workdir, "workdir", "", "the directory each tool process starts in; the current directory when empty")
 	cmd.Flags().StringVar(&f.toolwrap, "toolwrap", "", "the legion-toolwrap binary each tool runs under; the one beside this executable when empty")
-	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files; the process's own user when empty")
+	cmd.Flags().StringVar(&f.toolUser, "tool-user", "", "the Unix user that tools and stdio MCP servers run as, which must not be able to read this process's credential files (the DSN file, the gateway's token files, the model key files); empty runs them as this process's user")
 }
 
 // open starts an executor that writes to log as id.

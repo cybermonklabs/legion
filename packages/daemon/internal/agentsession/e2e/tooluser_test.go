@@ -15,6 +15,7 @@ import (
 )
 
 const readableRunCredentials = "LEGION_HARNESS_E2E_READABLE_RUN_CREDENTIALS"
+const omitToolUser = "LEGION_HARNESS_E2E_OMIT_TOOL_USER"
 
 func TestToolUserCannotReadRunCredentials(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -29,7 +30,7 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := []string{"-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GITHUB_ACTIONS=true"}
-		for _, name := range []string{"LEGION_TEST_PG_DSN", "TEST_SRCDIR", readableRunCredentials} {
+		for _, name := range []string{"LEGION_TEST_PG_DSN", "TEST_SRCDIR", readableRunCredentials, omitToolUser} {
 			if value, ok := os.LookupEnv(name); ok {
 				args = append(args, name+"="+value)
 			}
@@ -52,7 +53,9 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 	}
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRig(t, m)
-		r.toolUser = unprivileged.Username
+		if os.Getenv(omitToolUser) != "1" {
+			r.toolUser = unprivileged.Username
+		}
 		// The scripts need a traversable path in both the protected run and its readable control.
 		for _, dir := range []string{filepath.Dir(r.dir), r.dir} {
 			if err := os.Chmod(dir, 0o711); err != nil {
