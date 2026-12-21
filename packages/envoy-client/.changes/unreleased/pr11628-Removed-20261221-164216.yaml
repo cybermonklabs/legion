@@ -1,0 +1,5 @@
+kind: Removed
+body: The Dispatch client drops the saved-version ask-block check that only Legion's removed register_gate call used; request-approval keeps its live ask-block check.
+time: 2026-12-21T16:42:16.159164689Z
+custom:
+    Issue: pr11628

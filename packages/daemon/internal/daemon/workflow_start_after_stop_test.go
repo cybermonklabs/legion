@@ -96,9 +96,16 @@ func startedAgainGitHub(t *testing.T) string {
 	}})
 }
 
-func startedAgainDaemon(t *testing.T, phaseAtBoot phase.Phase, member bool) (*store.Pool, config.Config, overrides, *fake.Runtime) {
+func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
 	t.Helper()
-	pool, cfg, o, rt := stoppedWorkerDaemon(t)
+	pool, cfg, o, rt := startedAgainConfig(t)
+	cfg.DispatchURL = startedAgainDispatchShowing(t, cfg.Project, &shownApprovals{})
+	return pool, cfg, o, rt
+}
+
+func startedAgainImplementationDaemon(t *testing.T, phaseAtBoot phase.Phase, member bool) (*store.Pool, config.Config, overrides, *fake.Runtime) {
+	t.Helper()
+	pool, cfg, o, rt := startedAgainConfig(t)
 	board := newLiveDispatch(t, cfg.Project)
 	root := startedAgainIssue(cfg, cfg.Project+"-1", cfg.Project+"-1", phaseAtBoot)
 	board.show(root.Key, root.DispatchStatus)
@@ -111,6 +118,12 @@ func startedAgainDaemon(t *testing.T, phaseAtBoot phase.Phase, member bool) (*st
 		board.show(other.Key, other.DispatchStatus)
 	}
 	cfg.DispatchURL = board.url
+	return pool, cfg, o, rt
+}
+
+func startedAgainConfig(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
+	t.Helper()
+	pool, cfg, o, rt := stoppedWorkerDaemon(t)
 	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
@@ -302,7 +315,7 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a backward move into the worker's phase", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t, phase.Retro, false)
+		pool, cfg, o, rt := startedAgainImplementationDaemon(t, phase.Retro, false)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -331,7 +344,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the held phase's retry", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t, phase.Implementing, false)
+		pool, cfg, o, rt := startedAgainImplementationDaemon(t, phase.Implementing, false)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -356,7 +369,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the promotion of a re-admitted root", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t, phase.Admitted, true)
+		pool, cfg, o, rt := startedAgainImplementationDaemon(t, phase.Admitted, true)
 		// Two slots, and a root of another tree holds one of them from here to the end of the
 		// subtest: the re-admitted root takes the other at its promotion, so the member's start row
 		// waits for a slot rather than running the moment the outbox wakes. That wait is what
@@ -454,7 +467,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			{name: "stored confirmation with a recorded result", ran: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				pool, cfg, o, rt := startedAgainDaemon(t, phase.Testing, false)
+				pool, cfg, o, rt := startedAgainDaemon(t)
 				// The role the project's production check is worked by is the role this subtest stops.
 				cfg.Projects = map[string]config.Project{cfg.Project: {ProductionCheck: claim.RoleTester}}
 				project, err := claim.ProjectToken(cfg.Project)

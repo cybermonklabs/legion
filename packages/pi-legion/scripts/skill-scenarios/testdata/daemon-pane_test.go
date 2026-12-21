@@ -20,14 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// TestTheRigsRestatementsAreTheDaemons holds the sentence that tells an architect the roles of
-// its deployment, for a role that names a model and one that names none, the sentence of its
-// production check, for the rig's check and for none, and the parts of a step of a role of the
-// deployment, to the daemon's own. The rig's check is the key table's default, and this checkout's
-// daemon has the key, so the rig tells every architect the sentence.
+// The deployment leaves some settings at their defaults. Compare the rig with the daemon's
+// renderers rather than with a second set of expected defaults.
 func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
 	roles := []rigRole{{name: "checker", typ: "testing", model: "checker-model"}, {name: "critic", typ: "review"}}
 	defined := []config.Role{
@@ -41,6 +39,11 @@ func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
 	for _, check := range []claim.Role{rigProductionCheck, ""} {
 		if got, want := productionCheckLine(check), daemon.ProductionCheckFragment(check); got != want {
 			t.Errorf("productionCheckLine(%q) = %q, want the daemon's %q", check, got, want)
+		}
+	}
+	for _, steps := range [][]record.DesignStep{nil, {record.DesignStepSpec}} {
+		if got, want := designApprovalLine(steps), daemon.DesignApprovalFragment(steps); got != want {
+			t.Errorf("designApprovalLine(%v) = %q, want the daemon's %q", steps, got, want)
 		}
 	}
 	if !checksProduction() {
@@ -134,11 +137,8 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 	}
 }
 
-// Each architect's addressing carries the daemon's models fragment for a deployment that lists
-// none, exactly once and immediately after the daemon's sentence of the rig's deployment roles
-// (daemon.DeploymentRolesFragment), which follows daemon.AddressingFragment. The root architect's
-// design-gate fragment follows it, as workerSpawnSpec orders them. Later addressing fragments
-// are independent of the models fragment. A reviewer's addressing carries no models fragment.
+// The daemon's own fragments give this test an independent oracle for the rig's rendered
+// addressing, including the order of the fragments that follow the repository.
 func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
 	if err != nil {
@@ -146,7 +146,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	}
 	const defaultBranch = "trunk"
 	models := daemon.ModelsFragment(nil)
-	gate := daemon.DesignGateFragment(config.Gates{}.Steps())
+	approval := daemon.DesignApprovalFragment(config.Gates{}.Steps())
 	defined := make([]config.Role, 0, len(rigRoles))
 	for _, role := range rigRoles {
 		defined = append(defined, config.Role{Name: claim.Role(role.name), Type: plan.Type(role.typ), Model: role.model})
@@ -172,6 +172,9 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 			if strings.Contains(addressing, models) {
 				t.Errorf("the addressing of the %s on %s carries the daemon's models fragment:\n%q", launch.role, c.Issue, addressing)
 			}
+			if strings.Contains(addressing, approval) {
+				t.Errorf("the addressing of the %s on %s carries the daemon's design approval policy:\n%q", launch.role, c.Issue, addressing)
+			}
 			continue
 		}
 		fragment, err := daemon.AddressingFragment(rigProject, c, repository, defaultBranch, []string{repository.Owner()})
@@ -181,12 +184,9 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 		if count := strings.Count(addressing, models); count != 1 {
 			t.Errorf("the addressing of the %s on %s carries the daemon's models fragment %d times, want once:\n%q", launch.role, c.Issue, count, addressing)
 		}
-		prefix := fragment + " " + roles + " " + models
-		if !strings.HasPrefix(addressing, prefix) {
-			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's models fragment immediately after its addressing and the roles of its deployment:\n%q", launch.role, c.Issue, addressing, prefix)
-		}
-		if launch.root && strings.Index(addressing, gate) < len(prefix) {
-			t.Errorf("the root architect's addressing lacks the daemon's design-gate fragment after its models fragment:\n%q", addressing)
+		want := fragment + " " + roles + " " + models + " " + approval + " " + daemon.ProductionCheckFragment(rigProductionCheck)
+		if addressing != want {
+			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's addressing with its roles, models, design approval and production check:\n%q", launch.role, c.Issue, addressing, want)
 		}
 	}
 }

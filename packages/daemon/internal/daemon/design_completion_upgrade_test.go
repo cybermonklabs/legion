@@ -39,9 +39,11 @@ func TestFirstBootPublishesHistoricallyApprovedDesignAfterADraft(t *testing.T) {
 				values ($1, 1, 'default', 'step', 1, 1, 'legion-legion-legion-811-planner', now(), 'ended', 'planner', 1, 'legion/LEGION-811'),
 				($2, 1, 'default', 'step', 1, 1, 'legion-legion-legion-814-planner', now(), 'ended', 'planner', 1, 'legion/LEGION-814')`, started, neverApproved)
 			if !withoutApproval {
+				// An admitted root with every legacy gate opened gets a start receipt on upgrade.
+				// The negative control has approvals, but its Verification gate never opened.
 				exec(`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 					values ($1, 'spec', 'old-spec', 2, 1, true), ($1, 'criteria', 'old-verification', 2, 1, true),
-					($2, 'spec', 'new-spec', 1, 1, true), ($2, 'criteria', 'new-verification', 1, 1, true)`, started, notStarted)
+					($2, 'spec', 'new-spec', 1, 1, true), ($2, 'criteria', 'new-verification', 1, 1, false)`, started, notStarted)
 			}
 			if _, err := st.RecordBoot(ctx, gatePublishProject, time.Now().UTC()); err != nil {
 				t.Fatal(err)

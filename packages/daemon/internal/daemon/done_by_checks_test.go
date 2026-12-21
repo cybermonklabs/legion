@@ -1791,7 +1791,7 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 // stays open. Before that read a result of the after_merge check at a commit before the merge asked
 // for the failure's bound assessment, and the tester's look passed it, so the failure's own
 // assessment answers it and only the look's check without a pass keeps the repair open. The
-// admitted case waits for owner design completion; the held case stops the planner's task.
+// admitted case waits for an occupied slot; the held case stops the planner's task.
 // Both keep the production failure through the read, then start the repair on its own PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
@@ -1807,6 +1807,13 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			var holdReads atomic.Bool
 			holdReads.Store(true)
 			var failure record.Defect
+			var slotHolder string
+			issues := []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
+				number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}}
+			if !scenario.held {
+				issues = append(issues, doneByChecksIssueSpec{title: "A review holding the admission slot",
+					number: doneByChecksSecondPull + 1, head: stepRecordsHead, reviewing: true})
+			}
 			r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
 				tune: func(o *overrides) {
 					o.controllerTicks = make(chan time.Time)
@@ -1814,18 +1821,18 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 						return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
 					}
 				},
-				beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
+				beforeBoot: func(r *doneByChecksRig, made []madeIssue) {
+					r.on(made[0].Key)
 					failure = r.seedProductionRepair()
+					if !scenario.held {
+						r.cfg.AdmissionCap = 1
+						slotHolder = made[1].Key
+						holdSlot(t, r.st.Pool(), slotHolder)
+					}
 				},
-				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
-					number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
+				issues: issues,
 			})
 			owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
-			startRepair := func() {
-				r.approveVerification(r.key)
-				r.d.completeIssueDesign(r.key, r.worker(claim.RoleArchitect).grant())
-				r.awaitIssue(r.key, "ordinary admission after design completion", inPhase(phase.Planning))
-			}
 			readFailure := func() record.Defect {
 				var got *record.Defect
 				if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -1841,7 +1848,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 			tester := r.worker(claim.RoleTester)
 			if scenario.held {
-				startRepair()
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
 				stopTheTask(r.stepRecordsRig)
@@ -1852,7 +1858,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				})
 				owner.holds(r.key, record.HoldTaskStopped)
 			} else {
-				r.awaitIssue(r.key, "the repair awaiting owner design completion", inPhase(phase.Admitted))
+				r.awaitIssue(r.key, "the repair awaiting an admission slot", inPhase(phase.Admitted))
 			}
 			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
 				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
@@ -1965,7 +1971,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				// forced execution stands in for the owner's decision.
 				owner.givePlan("implementer", "tester")
 			} else {
-				startRepair()
+				r.person(http.MethodPatch, "/api/v1/issues/"+slotHolder, map[string]any{"status": "done"}, http.StatusOK, nil)
 				r.walkPlanning()
 			}
 			r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))

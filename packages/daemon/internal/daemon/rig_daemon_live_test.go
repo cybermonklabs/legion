@@ -311,7 +311,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 		local.conns, local.stream = listener, address
 		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached)
 	}
-	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
+	r.start(o, handed.createdIssue)
 	return l
 }
 

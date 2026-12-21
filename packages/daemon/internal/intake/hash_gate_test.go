@@ -149,21 +149,8 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 	})
 }
 
-// A read of a document's approval records one thing of one Dispatch body, whichever reader made it
-// (ReadApproval: register_gate and the gate seed). With a Dispatch that sends digest_owed it records
-// the approval Dispatch shows at approval.version, never the latest version, with its reviewer,
-// also while the digest is owed (R3 of dispatch://INFRA-6065, "A read"), and its verdict at the
-// latest version only where no digest is owed, marked at the floor of the issue's last_seq and the
-// review's sequence (the review's alone for a carried copy) and at the read's time, raised to the
-// review's. A read of a Dispatch that sends no digest_owed records today's: an approval only of the
-// latest version, a changes request of it, or the latest version with no reviewer.
-//
-// Both readers take the one rule of who approved (dispatch.Approval.ByPerson): an approval by a
-// session, by an App (`github_app`), of kind `plan_review` or by nobody reads as no approval, the
-// latest version with no reviewer, in version mode and in hash mode, where its verdict does not
-// stand; a person's approval and Dispatch's carry of it read as approved, and so does a person's
-// approval read through the client from a Dispatch before review kinds, with no `kind` key
-// (prekind-artifact.json of internal/dispatch's testdata/reviews).
+// A verdict can stand for the latest version without claiming that the reviewer approved
+// that version. A carried copy uses the review's sequence, not the receiving issue's sequence.
 func TestHashGateReadApprovalRecordsOneReading(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "person"}

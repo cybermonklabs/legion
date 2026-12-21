@@ -166,28 +166,20 @@ func admissionIssuesGitHub(t *testing.T) string {
 	}})
 }
 
-// seedTrees records the two trees as the daemon would hold them at the moment this proof begins,
-// and this fixture writes no admission row for either: the root at admitted with its design
-// gate approved, so its architect's spec is written and its own first phase is the next thing
-// due, and two children filed beneath it in Dispatch that no release has run yet; and the
-// second tree's root in accepting on its reviewed, open pull request, whose base requires one
-// check. Each tree's lifecycle is open under the workflow, and each architect's claim is a
-// launch a previous daemon began and never recorded, which this boot relaunches — which is how
-// the proof reaches a live architect session without the operator's spawn, which would take
-// the tree's lifecycle from the workflow.
+// Both trees are already live but hold no slots. The parent has completed
+// its design and owes a first phase once its children stop blocking it.
 func (r *admissionIssuesLive) seedTrees() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(r.root, "in_progress")
 	r.board.show(r.accepting, "needs_review")
-	// Dispatch shows the root's spec approved at its latest version, as its gate row records it, for
-	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
-	r.board.approve("spec-"+r.root, 1, 1)
+	r.board.approveDesign(r.root)
+	r.board.approveDesign(r.accepting)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
+		r.board.approveDesign(child)
 	}
-	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
@@ -196,11 +188,12 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		// EverOpened is what tells a root whose architect is still writing its spec from one
-		// whose gate has opened and whose children now do the work.
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.root, ArtifactID: "spec-" + r.root, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-		}); err != nil {
+		if err := r.records.RecordWorkStart(ctx, tx, r.root, 1, record.WorkStart{At: time.Now(), Generation: 1,
+			Claim: r.token(r.root, claim.RoleArchitect), Session: "ses_architect", Summary: "Design complete",
+			Report: `{"summary":"Plan the parent after its children."}`}); err != nil {
+			return err
+		}
+		if _, err := r.records.MarkDesignOpen(ctx, tx, record.Issue{Key: r.root, Generation: 1}); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
@@ -260,7 +253,7 @@ func (r *admissionIssuesLive) seedTrees() {
 		}
 		writePrompt(t, r.cfg, architect)
 	}
-	r.note("seeded: %s at admitted with its gate approved and %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
+	r.note("seeded: %s at admitted with its design complete and %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
 		r.root, r.childOne, r.childTwo, r.accepting, r.acceptingPR, admissionIssuesHead, admissionIssuesCheck, admissionIssuesCap)
 }
 
@@ -292,13 +285,10 @@ func (r *admissionIssuesLive) registerArchitect() *admissionIssuesArchitect {
 	return r.registerArchitectOf(r.root, "ses_architect")
 }
 
-// registerArchitectOf is registerArchitect for any tree root of the run, under the session name
-// given: the second tree's architect registers the same way, and its grant is what sends its own
-// issue back.
-func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissionIssuesArchitect {
+func (r *admissionIssuesLive) registerArchitectOf(issue, session string) *admissionIssuesArchitect {
 	t := r.t
 	t.Helper()
-	token := r.token(root, claim.RoleArchitect)
+	token := r.token(issue, claim.RoleArchitect)
 	testwait.Eventually(t, "the launch of "+string(token), func() bool {
 		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
@@ -325,13 +315,11 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 	return &admissionIssuesArchitect{session: session, secret: registered.Secret}
 }
 
-// grant is a capability grant minted for the root's architect now, as its `legion` tool mints one
-// per operation.
-func (r *admissionIssuesLive) grant() string {
+func (r *admissionIssuesLive) grant(issue string, architect *admissionIssuesArchitect) string {
 	t := r.t
 	t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: r.architect.session, Secret: r.architect.secret, Tree: r.root, Issue: r.root}, false)
+		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: r.root, Issue: issue}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's grant = %d %s, want 200", status, body)
 	}
@@ -415,11 +403,9 @@ func blockedBy(state api.State, key string) []string {
 	return nil
 }
 
-// Step 1. Two trees are live and neither holds a slot: the root's design gate has opened, so its
-// architect's own turns take none, and the second tree's root is in accepting, where no worker
-// runs. Before this change a slot was one row per root and both of these would hold one; now
-// `admission.trees` is the only member of the state that names them, which is why a reader such as
-// the controller reads the running trees there. The root's own first phase does not start, because
+// Step 1. The parent waits for its children after reporting its design. The
+// second root waits in acceptance. Neither holds a slot, but the controller
+// still needs both trees in admission.trees.
 // Dispatch shows two children filed beneath it, and `admission.blocked` names them.
 func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 	t := r.t
@@ -449,13 +435,17 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.grant(), Issues: []string{r.childOne, r.childTwo}}, false)
+		api.WaveReleaseRequest{GrantID: r.grant(r.root, r.architect), Issues: []string{r.childOne, r.childTwo}}, false)
 	if status != http.StatusOK {
 		t.Fatalf("release_children of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
 	}
 	r.note("drove POST /legion/v1/waves/release {%s, %s} by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.publishStatus(child, "todo", r.root, dispatch.DaemonSession(child))
+	}
+	for _, child := range []string{r.childOne, r.childTwo} {
+		architect := r.registerArchitectOf(child, "ses_architect_"+strings.ToLower(child))
+		r.d.completeIssueDesign(child, r.grant(child, architect))
 	}
 
 	state := r.waitForState("both children holding a slot", func(state api.State) bool {

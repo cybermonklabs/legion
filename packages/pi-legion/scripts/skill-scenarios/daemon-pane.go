@@ -9,8 +9,8 @@
 //	                         the handoff word (handoffWords), empty for merger and architect
 //	pane                     reads a paneRequest (JSON) on stdin, writes the claim's gh bundle
 //	                         under its LEGION_GH_OWNERS_DIR, and prints its paneResponse (JSON);
-//	                         a tree's root architect is told the design gate steps of a deployment
-//	                         that gates no step (systemPromptArgument)
+//	                         the stand-in serves without requiring design approval (systemPromptArgument)
+//
 //	prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]
 //	                         prints the system prompt a launch of the role starts with
 //	                         (rolePrompt), byte for byte as the daemon writes its prompt file, for
@@ -20,11 +20,8 @@
 //	                         the roles of the rig's deployment (rigRoles, deploymentRolesLine) where
 //	                         the checkout's daemon has the key `roles`, then with the models
 //	                         sentence of a deployment that lists none (modelsFragmentCopy) where it
-//	                         has the key `models`, a root architect's then with the design gate
-//	                         steps of a deployment that sets no `gates.design`, and every
-//	                         architect's ends with the production check of one that sets no
-//	                         `production_check` (productionCheckLine) where the daemon has that
-//	                         key, as such a launch's does; with --plan-guidance, an owner's prompt
+//	                         has the key `models`, then the approval policy and production check
+//	                         of its checkout's daemon (promptAddressing); with --plan-guidance, an owner's prompt
 //	                         (ownsPlan) then ends with the daemon's copy of that file
 //	                         (planGuidanceCopy), and a checkout whose daemon has no key
 //	                         plan_guidance refuses the flag
@@ -39,6 +36,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +46,9 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -651,14 +652,8 @@ func stepPrompt(stateDir, project string, c supervise.Claim, promptFile string, 
 	return joinedPrompt(stepPromptPaths(composer, promptFile), addressing)
 }
 
-// promptAddressing is c's addressing for repository and its default branch. An owner's addressing
-// (ownsPlan) goes on with the roles of the rig's deployment (deploymentRolesLine) where the
-// checkout's daemon has the key `roles`, then with the models a role of its plan can name, those
-// of a deployment that lists none (modelsFragmentCopy), where the daemon has the key `models`;
-// that of the architect of a tree's root then with the design gate steps gates gives
-// (config.Gates.Steps), and every architect's ends with the production check of the rig's
-// deployment (productionCheckLine, rigProductionCheck) where the daemon has the key
-// `production_check`, as workerSpawnSpec appends them.
+// The same program runs inside each label's daemon module. Checking for the store methods
+// keeps it buildable even where those methods and the daemon's newer prompt renderer are absent.
 func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
 	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch, []string{repository.Owner()})
 	if err != nil {
@@ -670,13 +665,50 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	if ownsPlan(c) && daemonHasKey("models") {
 		addressing += " " + modelsFragmentCopy()
 	}
-	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-		addressing += " " + daemon.DesignGateFragment(gates.Steps())
-	}
-	if c.Role == claim.RoleArchitect && checksProduction() {
-		addressing += " " + productionCheckLine(rigProductionCheck)
+	if c.Role == claim.RoleArchitect {
+		if _, approves := any((*record.Postgres)(nil)).(interface {
+			DesignApproved(context.Context, pgx.Tx, string, string, string) (bool, bool, error)
+		}); approves {
+			addressing += " " + designApprovalLine(gates.Steps())
+		} else if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+			addressing += " " + designGateLine(gates.Steps())
+		}
+		if checksProduction() {
+			addressing += " " + productionCheckLine(rigProductionCheck)
+		}
 	}
 	return addressing, nil
+}
+
+func designApprovalLine(steps []record.DesignStep) string {
+	if len(steps) == 0 {
+		return "Design approval: not required."
+	}
+	return "Design approval: required for implementation. Dispatch must record approval of the requirements and Verification for that work."
+}
+
+func designGateLine(steps []record.DesignStep) string {
+	if len(steps) == 0 {
+		return "Design gate steps: none."
+	}
+	var line strings.Builder
+	line.WriteString("Design gate steps: ")
+	for i, step := range steps {
+		if i != 0 {
+			line.WriteString(", ")
+		}
+		line.WriteByte('`')
+		line.WriteString(string(step))
+		line.WriteByte('`')
+	}
+	line.WriteByte('.')
+	// For legacy labels, the design-news method identifies support for optional Verification registration.
+	if _, joinsCriteria := any((*record.Postgres)(nil)).(interface {
+		DesignNewsPending(context.Context, pgx.Tx, string, time.Time) (bool, error)
+	}); joinsCriteria && slices.Contains(steps, record.DesignStepSpec) && !slices.Contains(steps, record.DesignStepCriteria) {
+		line.WriteString(" A root that registers its Verification document as `criteria` is held on that step too.")
+	}
+	return line.String()
 }
 
 // joinedPrompt is the text of the files at paths concatenated, with the newlines that end them
@@ -695,13 +727,8 @@ func joinedPrompt(paths []string, addressing string) (string, error) {
 	return strings.TrimRight(body.String(), "\n") + "\n\n" + addressing, nil
 }
 
-// systemPromptArgument writes the pane's system prompt (rolePrompt; the pane's tree is its issue)
-// to the claim's prompt file, as a pane's launch does, and answers the argument that names that
-// file. A tree's root architect is told the design gate steps of a deployment that gates no step
-// (`gates.design: off`, "Design gate steps: none."), since the rig's stand-in daemon serves its
-// acceptance and move back and no design gate. The write is this program's own copy of the
-// daemon's (runtime.WriteSystemPrompt), since the rig runs it against each label's checkout of the
-// daemon module, an older one among them, which lacks it.
+// The stand-in has no approval service. Its prompt uses the label's policy for approval off.
+// The write stays local because older labels lack runtime.WriteSystemPrompt.
 func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
 	prompt, err := rolePrompt(req.StateDir, req.Project, supervise.Claim{
 		Token: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: claim.Role(req.Role), Generation: 1,

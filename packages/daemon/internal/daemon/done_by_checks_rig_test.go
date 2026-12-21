@@ -1977,7 +1977,7 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 
 // seedProductionRepair records an admitted repair left by an earlier daemon, before this rig
 // boots: a production failure of the predecessor, carried by change 2, and a waiting default task.
-// The gate awaits registration, so admission starts no step until the test registers it.
+// The repair is another change of the same issue, with its predecessor's design.
 // The predecessor's merged row is cleared as StartNextChange clears it, but its merge stays.
 // Dispatch learns that merge before boot, while the daemon has no consumer.
 func (r *doneByChecksRig) seedProductionRepair() record.Defect {
@@ -2016,9 +2016,6 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 			return err
 		}
 		if err = r.records.DeletePullRequest(ctx, tx, liveRepo, doneByChecksPull); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "delete from design_gates where issue = $1", r.key); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}

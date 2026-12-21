@@ -193,7 +193,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses_implementer_711"},
 	}, stranded...)
 
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec},
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION",
 		Claims: claims, Stranded: stranded, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)

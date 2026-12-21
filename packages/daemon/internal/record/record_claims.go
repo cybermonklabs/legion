@@ -294,8 +294,7 @@ type RoleClaim struct {
 	// entry was first queued, as R7 says (dispatch://INFRA-2614), and the third (admit's
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
-	Handshake         supervise.EntryHandshake
-	ServingGeneration uint64
+	Handshake supervise.EntryHandshake
 	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
 	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
 	// phase and the production check look a turn with no task of its own behind it still works,
@@ -382,12 +381,8 @@ func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue
 	return slices.ContainsFunc(tree, func(member Issue) bool { return architectOf(member.Key) }), nil
 }
 
-// OwnerRule is which architects own an issue for an architect's request on it, the rule the
-// request's route judges and its fact judges again under the fact lock (workflow's Engine.Apply):
-// OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan and
-// stop_task; or OwnerAbove, of those the issue's own architect or one above it in its tree
-// (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate, close_root and
-// register_gate.
+// OwnerRule lets the route and the fact handler apply the same ownership check, including
+// when a claim changes between the route's read and the transaction.
 type OwnerRule int
 
 const (

@@ -504,8 +504,8 @@ func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 	return rec
 }
 
-// Re-entry clears the old run's delivery records, not the owner's work start. Walk the new
-// run up to holder so we can compare each agent's new baseline with the approved version.
+// After the child reports the new design, walk its new run up to holder so we
+// can compare each agent's new baseline with the approved version.
 func (m *newsModel) reenterChild(holder claim.Role) {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
@@ -514,6 +514,15 @@ func (m *newsModel) reenterChild(holder claim.Role) {
 		m.r.statusEvent(pathChild, child.Status)
 	}
 	m.r.reenter(pathChild)
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if child.Phase != phase.Admitted || child.WorkStart != nil {
+		m.fail("%s after re-entry = %+v, want an admitted child owing a fresh design report", pathChild, child)
+	}
+	applyFact(m.t, m.r.pool, "api", fmt.Sprintf("model-child-design:%d", child.Generation),
+		intake.DesignCompleted{Issue: pathChild, Generation: child.Generation, Start: record.WorkStart{
+			At: time.Now(), Generation: child.Generation, Claim: mustClaimToken(m.t, pathChild, claim.RoleArchitect),
+			Session: "ses-child-architect", Summary: "Design complete", Report: `{"summary":"Start the new generation."}`,
+		}}, m.r.engine, m.r.admission)
 	// The fixture uses a generated plan, which has no citations of its own.
 	m.r.inTx(func(tx pgx.Tx) error { return citeNewsFixture(m.r.ctx, tx, pathChild, m.r.root) })
 	m.childGen++
@@ -521,14 +530,14 @@ func (m *newsModel) reenterChild(holder claim.Role) {
 	for range 3 {
 		child := readIssue(m.t, m.r.pool, pathChild)
 		if child.Phase == phase.Admitted {
-			m.fail("%s stands at admitted after re-entry despite its prior work start, want its first phase started", pathChild)
+			m.fail("%s stands at admitted after its fresh design report, want its first phase started", pathChild)
 		}
 		if step, ok := child.FirstOpenStep(); ok && step.Role == holder {
 			break
 		}
 		m.r.complete(pathChild)
 	}
-	child := readIssue(m.t, m.r.pool, pathChild)
+	child = readIssue(m.t, m.r.pool, pathChild)
 	if step, ok := child.FirstOpenStep(); !ok || step.Role != holder || child.Generation != m.childGen {
 		m.fail("%s stands in %s (running %+v) at generation %d after its next run's phases were completed, want %s holding it at generation %d",
 			pathChild, child.Phase, child.Running, child.Generation, holder, m.childGen)

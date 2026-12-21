@@ -394,9 +394,9 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // serves under `blocked` reads that sentence rather than the sentence of the links or children
 // that hold it: closing those would not free it while that word stands, so `why` and
 // `admission.held` name one cause. Those served there are the words the ladder reads before
-// dispatch_blocker (record.HeldBefore), and a test holds the two lists equal. Else — the word is
-// dispatch_blocker, children_first or a later one, or the issue has no held row — it reads
-// blockedReason, whose own text names the links and children.
+// dispatch_blocker, except design_report: an admitted root without a report cannot reach the
+// link or children-first checks for its first phase. Otherwise blockedReason names the links
+// and children.
 //
 // An issue the record holds in the workflow that stands in none of the three lists that place
 // one (api.WhyUnlisted) reads its word's sentence under `unlisted`. Every word but

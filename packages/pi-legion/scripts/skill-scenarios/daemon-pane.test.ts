@@ -283,26 +283,24 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// The prompt a launch of a role starts with includes its addressing, and a tree's root architect
-// is told the design gate steps after its addressing. The addressing names the repository and
-// default branch of the rig's world (rig-world.json), so a worker that reads its repository there
-// reads the one the gh stand-in serves the pull request of.
+const REQUIRED_APPROVAL = String.raw`Design approval: required for implementation\. Dispatch must record approval of the requirements and Verification for that work\.`;
+
 test.skipIf(skip)(
-  "addresses the launched roles and gives the design gate only to the root architect",
+  "addresses the launched roles and tells both architects, but not the reviewer, that implementation needs approval",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root).toMatch(
-      /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
-    );
-
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    const childAddressing = child.slice(child.lastIndexOf("\n\nLegion addressing: "));
-    expect(childAddressing).not.toContain("Design gate steps: ");
-
-    const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
-    for (const prompt of [child, reviewer]) {
-      expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
+    for (const prompt of [root, child]) {
+      expect(prompt).toMatch(
+        new RegExp(
+          String.raw`\n\nLegion addressing: your role topic is [^\n]* ${REQUIRED_APPROVAL} Production check: tester\.$`
+        )
+      );
     }
+    const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
+    const reviewerAddressing = reviewer.slice(reviewer.lastIndexOf("\n\nLegion addressing: "));
+    expect(reviewerAddressing).toMatch(/^\n\nLegion addressing: your role topic is [^\n]*\.$/);
+    expect(reviewerAddressing).not.toContain("Design approval: ");
     const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
   },
@@ -353,53 +351,35 @@ test.skipIf(skip)(
   600_000
 );
 
-// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
-// goes on with them: Legion's five, then the rig's checker and critic, each with its type, then
-// with the models a role of its plan can name, of which the rig's deployment lists none. Its
-// production check line comes after them (the row below).
 test.skipIf(skip)(
   "tells an architect the roles of the rig's deployment after its addressing",
   () => {
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
       new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} Production check: [^\n]+\.$`
+        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} ${REQUIRED_APPROVAL} Production check: [^\n]+\.$`
       )
     );
   },
   600_000
 );
 
-// Every architect's addressing ends with the project's production check line, after the roles of
-// the deployment and its models and, for a root's architect, after the design gate steps, as a
-// launch's does (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the
-// line names the tester.
+// The rig leaves production_check unset. The daemon's configured default then decides the role.
 test.skipIf(skip)(
   "ends an architect's addressing with the production check line of a deployment that leaves it unset",
   () => {
-    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root).toMatch(
-      new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
-      )
-    );
-    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child).toMatch(
-      new RegExp(
-        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Production check: tester\.$`
-      )
-    );
+    for (const root of [true, false]) {
+      expect(composeRolePrompt(DAEMON_MODULE, "architect", root)).toMatch(
+        new RegExp(
+          String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} ${REQUIRED_APPROVAL} Production check: tester\.$`
+        )
+      );
+    }
   },
   600_000
 );
 
-// daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
-// of the deployment, the sentence of the deployment's roles, the sentence of its models and the
-// sentence of its production check, its rule of an owner's launch, its read and its copy of the
-// plan guidance file, and its join of a prompt. daemon-pane_test.go holds each to the daemon's own
-// in this checkout's module, and holds the models sentence to architects' addressing alone, after
-// the roles of the deployment, compiled once with the program inside it. A test binary exits 0 on
-// a -test.run that selects no test, so the row reads each test's own PASS line.
+// A test binary exits 0 when -test.run selects nothing, so read each test's own PASS line.
 test.skipIf(skip)(
   "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
   () => {

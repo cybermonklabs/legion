@@ -56,7 +56,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			pool, cfg, o, rt := startedAgainDaemon(t, phase.Admitted, false)
+			pool, cfg, o, rt := startedAgainDaemon(t)
 			cfg.AdmissionCap = 1
 			cfg.Gates = config.Gates{Design: config.DesignGateRootIssues.Steps()}
 			project, err := claim.ProjectToken(cfg.Project)

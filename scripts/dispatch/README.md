@@ -98,8 +98,7 @@ project are counted. The census reads them as Dispatch's events state them:
 - A spec holds a person's approval of its latest version when its newest review
   (`artifact.approved` or `artifact.changes_requested`) is an approval by an actor of kind `user`
   of its latest version: the highest version an `artifact.version` named by then, or 1, the
-  version a spec is made at with its issue, which no event names. This is the check the daemon's
-  `register_gate` makes of a basis.
+  version a spec is made at with its issue, which no event names.
 
 Without `--events-file`, `--from` and `--to` are both required. The script first finds the id of
 the log's last event, by a doubling and then a halving search of `GET /api/v1/events/log` one event

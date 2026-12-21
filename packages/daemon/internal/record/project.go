@@ -31,17 +31,11 @@ func RankLess(a, b Issue) bool {
 // the same question are here too (cycleAncestor).
 const DoneStatus = "done"
 
-// AcceptedStatus says whether Dispatch shows an issue accepted: retro, the head the step before its
-// retro passed accepted, or done (DoneStatus). It is the Dispatch half of R1's first condition for
-// a basis (dispatch://INFRA-3320): register_gate refuses an ancestor Dispatch shows so, and the
-// daemon ends a step's wait on such an ancestor's request, wherever it reads the status.
+// AcceptedStatus uses Dispatch's status because a parked issue can be in phase done without being accepted.
 func AcceptedStatus(status string) bool {
 	return status == DoneStatus || status == "retro"
 }
 
-// BasisNotYetAccepted is what every BASIS_ACCEPTED refusal of a registration on a basis ends with:
-// register_gate's of an ancestor that Dispatch shows accepted or the daemon records so (api's
-// registrationBasis), and the daemon's of one accepted since that read (workflow's acceptedBasis).
 const BasisNotYetAccepted = "a basis is an ancestor not yet accepted, so request a person's approval of the issue's own document"
 
 // OutOfWorkflowStatuses are the four Dispatch statuses that take an issue out of the workflow,
@@ -312,36 +306,9 @@ func Accepted(issue Issue) bool {
 	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
 }
 
-// BasisAcceptance says why ancestor no longer meets the daemon's half of R1's first condition for
-// a basis (dispatch://INFRA-3320), as the daemon's own store shows it now, or "" where it still
-// does: what the daemon last read of Dispatch shows it done or retro (AcceptedStatus), in its
-// mirror of Dispatch's issues or in its record of the ancestor; the record's own status is done
-// (DoneStatus); or the daemon records it in its retro or its merge (Accepted). Where neither the
-// mirror nor the record knows the ancestor, nothing the daemon holds says that it is accepted. A
-// root a person moved to the backlog or to icebox stands at phase done while its tree lingers
-// (workflow's beginLinger), and R1 counts backlog and icebox as not accepted, so the phase alone
-// says nothing: a real close is the status Dispatch shows, or the record's own status, which the
-// daemon's own close of a root (workflow's closeRoot) writes done in the transaction that queues
-// the status write to Dispatch, so a reader inside a later transaction sees the close before
-// Dispatch's event of it comes back to the mirror. The answer is a sentence's subject and verb,
-// naming the ancestor and what holds it ("Dispatch shows LEGION-100 done").
-//
-// The record is read by key, whatever project it is in (Store.IssuesByKey): on the database every
-// project's daemon shares, the ancestor's own project's daemon records its acceptance in the
-// transaction of the acceptance's fact, before Dispatch's event of it reaches any mirror, so a
-// registration of another project's root on it, ordered after that fact by the one lock every
-// fact takes, reads the acceptance here, as one of the ancestor's own project does.
-//
-// It answers the daemon's record of the ancestor too, nil where it records none, and nil where the
-// mirror alone answered, which reads no record: a caller that reads more of the record where the
-// ancestor is not accepted reads it here, in the same read.
-//
-// It is the one reading of that half of the condition inside a transaction of the daemon's own: a
-// registration on a basis reads it again under the lock every fact applies under (workflow's
-// gateRegistered), so it and an ancestor's sign-off or close, whose hold reads the roots that rest
-// on the ancestor (RestingRoots), apply in one order; the pending-basis seed's read and the
-// person's approval as its live event read it before either opens a step; and a step carried onto
-// a child keeps a basis or a rest only on an ancestor it passes (admit's carriedGate).
+// BasisAcceptance reads acceptance across projects for a legacy basis. The Dispatch mirror can
+// answer before the issue record is loaded; otherwise the record can show a local close before
+// Dispatch echoes it. An empty reason means neither source shows acceptance.
 func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, *Issue, error) {
 	shown, _, err := CopyAcceptance(ctx, store, tx, ancestor)
 	if err != nil || shown != "" {
@@ -374,14 +341,8 @@ func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 	return "", false, nil
 }
 
-// SeedAcceptance is BasisAcceptance's answer as the pending-basis seed's verdict reads it: where
-// the copy holds a reading of ancestor, the copy's status decides, and the record's Dispatch
-// status, which can be older than the copy's (admission writes it only past the record's own
-// sequence fence), is not read; the daemon's own acceptance in the record (its close, or its move
-// into retro or merging) still counts. Where the copy holds none, it is BasisAcceptance's answer.
-// A status in reasserted, one the daemon has queued a re-assert of its own over
-// (ReassertedStatuses), accepts nothing: the daemon refused that move, or wrote it ahead of an
-// act's fact that may still refuse it.
+// SeedAcceptance ignores a Dispatch status that the daemon has queued a write to replace.
+// A local acceptance in the issue record still counts before Dispatch echoes it.
 func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string, reasserted map[string]bool) (string, error) {
 	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
 	if err != nil {
@@ -1177,18 +1138,8 @@ func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project str
 	return facts, nil
 }
 
-// GateOpen is whether an approval stands on the gate's current document version. In version mode
-// (DesignGate.Verdict nil), and for a step that stands open on an ancestor's approval (OnBasis) in
-// either mode, it is an approval of the latest version: a person's, or the ancestor's approval a
-// basis opened the step on, which sets ApprovedVersion to the version the root registered
-// (OpenOnBasis), so this one rule reads both. Every other row in hash mode reads Dispatch's verdict
-// (dispatch://INFRA-6065, R2): the approval stands for a version at or above the latest, whatever
-// version it approved, so the row reads closed while a newer version owes its digest
-// (DigestOwed). A step pending on an ancestor's request is no OnBasis row, so in hash mode it
-// reads the verdict on the root's own document. It is the one statement of the rule, which
-// classify.DesignGateOpen and Store.PutGate's own write both call, and which every reader that
-// holds work on the gate reads; a reader that tells the standing reads ToldStanding.
-// internal/classify reads this package, so the rule lives here, where every reader can reach it.
+// GateOpen interprets a legacy row. An ancestor's approval is recorded against the root's own
+// document version; it uses the version comparison even if the row has a digest verdict.
 func GateOpen(gate DesignGate) bool {
 	if gate.Verdict == nil || gate.OnBasis() {
 		return approvedAtLatest(gate)
@@ -1208,11 +1159,8 @@ func DigestOwed(gate DesignGate) bool {
 	return gate.Verdict != nil && gate.Verdict.Version < gate.LatestVersion
 }
 
-// ToldStanding is whether the step reads open to the readers that tell the tree's standing,
-// rather than hold work on it: in hash mode the standing the daemon last told
-// (DesignGate.ToldOpen), which a version that owes its digest leaves as it was, so a fill window
-// tells nothing and shows no new word; in version mode, and on a row in hash mode that stores
-// none, GateOpen.
+// ToldStanding reads the last announced standing in hash mode so an outstanding digest
+// does not look like a change.
 func ToldStanding(gate DesignGate) bool {
 	if gate.Verdict != nil && gate.ToldOpen != nil {
 		return *gate.ToldOpen
@@ -1220,26 +1168,8 @@ func ToldStanding(gate DesignGate) bool {
 	return GateOpen(gate)
 }
 
-// TreeSteps is the steps one tree is gated on: the steps the deployment gates, in the order it
-// names them, and criteria after them when the tree's root holds a criteria row and the
-// deployment gates spec but not criteria (JoinsByRegistration). gates are the root's rows by
-// step.
-//
-// `gates.design` names the steps every root must register before its tree works, and any step a
-// root registers holds its tree too: under a deployment that gates spec alone of the two, an
-// architect may register its root's Verification document as criteria (api's registeredStep),
-// and from then on a person's approval of that document holds the tree as the spec's does, and a
-// new version of it closes the gate. A criteria row exists only by the architect's registration:
-// nothing else writes one, so a tree whose architect registered none — every gate registered
-// before register_gate took the step — stays gated on the deployment's steps alone. A row kept
-// after a switch to `gates.design: off` gates nothing: that deployment gates no step, so no step
-// joins its list.
-//
-// Every rule that asks whether a tree is gated reads this list. TreeGate and classify's
-// StandingGate, DesignGatesOpen and FirstClosedStep apply it themselves, so a caller passes them
-// the deployment's list; a caller that walks the steps itself walks this answer. The answer is
-// the deployment's own slice when nothing joins it, and a fresh one otherwise, so no caller
-// writes into the configured list.
+// TreeSteps interprets legacy rows. It includes Verification when its row exists and the
+// deployment names only the primary document. Without an added step it borrows deployment.
 func TreeSteps(deployment []DesignStep, gates map[DesignStep]DesignGate) []DesignStep {
 	if _, registered := gates[DesignStepCriteria]; !registered || !JoinsByRegistration(deployment, DesignStepCriteria) {
 		return deployment
@@ -1247,19 +1177,13 @@ func TreeSteps(deployment []DesignStep, gates map[DesignStep]DesignGate) []Desig
 	return append(slices.Clip(deployment), DesignStepCriteria)
 }
 
-// JoinsByRegistration says whether step is one the deployment does not gate that still gates a
-// tree whose root registers it (TreeSteps): criteria, under a deployment that gates spec and not
-// criteria. It is the one statement of which step that is (TakesStep reads it), so the
-// registration and every reader of the rows agree on it.
+// JoinsByRegistration identifies the optional Verification step in legacy records.
 func JoinsByRegistration(deployment []DesignStep, step DesignStep) bool {
 	return step == DesignStepCriteria && slices.Contains(deployment, DesignStepSpec) && !slices.Contains(deployment, DesignStepCriteria)
 }
 
-// TakesStep says whether a root's registration of step holds its tree: a step the deployment
-// gates, or the one that joins the tree by its registration (JoinsByRegistration). It reads no
-// rows, so the step being registered counts in its own registration. Both sides read it:
-// register_gate takes such a step and refuses every other (api's registeredStep), and the workflow
-// gates its row from the first write (Engine.gatesStep).
+// TakesStep identifies steps whose approval notices can be read, including Verification
+// beside a configuration that names only the primary document.
 func TakesStep(deployment []DesignStep, step DesignStep) bool {
 	return slices.Contains(deployment, step) || JoinsByRegistration(deployment, step)
 }
@@ -1271,16 +1195,7 @@ type TreeGate struct {
 	Rows  map[DesignStep]DesignGate
 }
 
-// Required is the steps the tree's work waits on: the steps the tree is gated on (TreeSteps), so a
-// criteria row its architect registered beside a deployment's spec holds the tree in every rule of
-// the gate alike, or the single step spec where that list is empty. It is the one statement of the
-// rule, and every reader of the steps a tree's work waits on reads them here.
-//
-// The empty list keeps its own hold. A deployment that gates no step asks no person to approve
-// anything, and its registration opens the gate at once; but the registration itself is still
-// what says the architect has written the spec, and a rule reading "every gated step is open"
-// would be true of a tree whose architect had registered nothing and would start it. So the
-// empty list requires the spec step's record, which the registration writes and opens in one act.
+// Required falls back to the primary document for legacy rows with no configured steps.
 func (g TreeGate) Required() []DesignStep {
 	steps := TreeSteps(g.Steps, g.Rows)
 	if len(steps) == 0 {

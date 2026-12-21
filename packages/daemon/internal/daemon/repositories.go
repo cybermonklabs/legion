@@ -2834,18 +2834,20 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // listing's read included. A failed read, or a log the daemon cannot decode, fails the preparation
 // with an error naming the key, so the event is delivered again, as a failed listing read is.
 func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
-	if !fact.PersonApproval() {
+	if !fact.OpensGate() {
 		return fact, nil
 	}
-	project, _, _ := strings.Cut(fact.Key, "-")
-	parked, err := w.dispatch.ParkedLabelled(ctx, project)
-	if err != nil {
-		return fact, fmt.Errorf("read the parked labelled issues of %s from Dispatch before applying a person's approval of document %s of %s: %w",
-			project, fact.ArtifactID, fact.Key, err)
-	}
-	if listed := slices.IndexFunc(parked, func(issue dispatch.IssueSummary) bool { return issue.Key == fact.Key }); listed >= 0 {
-		issue := parked[listed].Issue()
-		fact.Issue = &issue
+	if fact.PersonApproval() {
+		project, _, _ := strings.Cut(fact.Key, "-")
+		parked, err := w.dispatch.ParkedLabelled(ctx, project)
+		if err != nil {
+			return fact, fmt.Errorf("read the parked labelled issues of %s from Dispatch before applying a person's approval of document %s of %s: %w",
+				project, fact.ArtifactID, fact.Key, err)
+		}
+		if listed := slices.IndexFunc(parked, func(issue dispatch.IssueSummary) bool { return issue.Key == fact.Key }); listed >= 0 {
+			issue := parked[listed].Issue()
+			fact.Issue = &issue
+		}
 	}
 	if len(w.gatedSteps) != 0 {
 		issue, err := w.dispatch.IssueRow(ctx, fact.Key)

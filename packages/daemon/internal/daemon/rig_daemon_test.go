@@ -288,11 +288,11 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
 		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
-	handed, spec := r.seedRigDispatch(file)
+	handed := r.seedRigDispatch(file)
 	r.built = &built{}
 	o := fakeRuntime(r.rt, r.built)
 	r.configureMoment(&o, file)
-	r.start(o, handed, spec)
+	r.start(o, handed)
 	return r
 }
 
@@ -340,15 +340,12 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	return r
 }
 
-// start seeds the daemon's store with the issue as Dispatch handed it to Legion and opens the
-// gate on spec, which the person approved in that Dispatch (seedAt). It publishes GitHub's opened
-// event for the pull request rigDaemonOver opened in the stand-in. It boots the daemon
-// over o, puts the recording handler in front of the daemon's HTTP API, and registers the tree's
-// architect, a fake claimant, at the boot's relaunch.
-func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
+// The rig starts after the architect completed the design. Boot can then launch
+// the first worker, while the test drives the work from that launch onward.
+func (r *rigDaemon) start(o overrides, handed createdIssue) {
 	t := r.t
 	t.Helper()
-	r.seedAt(handed.Rank, handed.LastSeq, spec)
+	r.seedAt(handed.Rank, handed.LastSeq)
 	r.onTodaysLine(true)
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
@@ -448,17 +445,8 @@ func (r *rigDaemon) wantStackedMerge(commit string) {
 	}
 }
 
-// seedAt records the issue as stepRecordsRig.seed does: a root handed to Legion at admitted,
-// its gate open on spec, which the person approved at version 1 in the rig's Dispatch, and its
-// lifecycle under the workflow. Its pull request is open and clean at the world's head, in the
-// same repository as the issue. The world's base pull request (basePull), another issue's, is
-// recorded as the world gives it, before the issue's own, and its issue with it where the seed
-// holds no row of that issue: a sibling a rebuilt case names by its key alone, which stands done
-// in a tree of its own, handed to no one, so the boot starts no work for it and it holds up no
-// tree of the world. Its architect's claim is a launch a previous daemon began and
-// never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt),
-// so each launch carries the label's own prompt.
-func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
+// Seed the current run and tree as they stand after design, before any worker takes a phase.
+func (r *rigDaemon) seedAt(rank string, seq int64) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -503,9 +491,12 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			values ($1, $2, $3, $4, false)`, issue.Key, int64(issue.Generation), issue.Tree, time.Now()); err != nil {
 			return err
 		}
-		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-		}); err != nil {
+		if err := r.records.RecordWorkStart(ctx, tx, issue.Key, issue.Generation, record.WorkStart{At: time.Now(), Generation: issue.Generation,
+			Claim: r.token(claim.RoleArchitect), Session: "ses_architect", Summary: "Design complete",
+			Report: `{"summary":"Start the issue's first step."}`}); err != nil {
+			return err
+		}
+		if _, err := r.records.MarkDesignOpen(ctx, tx, issue); err != nil {
 			return err
 		}
 		if base := r.world.basePull; base != nil {

@@ -61,7 +61,7 @@ func (r *rigDaemon) fixtureIssue(key, title, rank string, seq int64, status stri
 
 // seedRigDispatch files the same spec and verification as a scored run. The scenario runner
 // files these Dispatch issues itself before the live daemon starts.
-func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
+func (r *rigDaemon) seedRigDispatch(file rigWorldFile) createdIssue {
 	r.t.Helper()
 	const defaultSpec = "The issue's change, as its owner states it.\n"
 	create := func(key, title, spec, parent, status string, approve bool) *rigDispatchIssue {
@@ -107,9 +107,10 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 	}
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
 		map[string]string{"name": "verification.md", "content": doneByChecksVerification}, http.StatusCreated, nil)
+	r.approveVerification(r.key)
 	// The seed must cover writes up to and including the Verification document.
 	r.person(http.MethodGet, "/api/v1/issues/"+r.key, nil, http.StatusOK, issue)
-	return issue.createdIssue, issue.PrimaryArtifactID
+	return issue.createdIssue
 }
 
 func (r *rigDaemon) setRigIssueNumber(key string) {

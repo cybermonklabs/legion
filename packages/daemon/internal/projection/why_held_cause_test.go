@@ -97,6 +97,11 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	noReport := projectionStore{
 		issues:     []record.Issue{treeRoot("LEGION-100", "in_progress", phase.Admitted)},
 		lifecycles: []string{"LEGION-100"},
+		mirror: []record.DispatchIssueRow{
+			{Key: "LEGION-100", Project: "LEGION", Status: "in_progress", Blockers: []string{"LEGION-900"}},
+			{Key: "LEGION-102", Project: "LEGION", Status: "backlog", Parent: "LEGION-100"},
+			{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
+		},
 	}
 	// The root gave its slot back while its first phase waits for the merging ancestor.
 	releasedRoot := withCompletedDesign(treeRoot("LEGION-100", "todo", phase.Admitted), opened)
@@ -285,9 +290,9 @@ func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T)
 	}
 	for _, word := range record.HeldReasons {
 		_, blocked := heldWordReason(api.WhyBlocked, record.HeldIssue{Reason: word})
-		if want := record.HeldBefore(word, record.HeldDispatchBlocker); blocked != want {
-			t.Errorf("heldSentences serves %s under blocked = %t, want %t: the ladder reads it before dispatch_blocker = %t",
-				word, blocked, want, want)
+		// A root without a report has not reached the first-phase link or child checks.
+		if want := record.HeldBefore(word, record.HeldDispatchBlocker) && word != record.HeldDesignReport; blocked != want {
+			t.Errorf("heldSentences serves %s under blocked = %t, want %t", word, blocked, want)
 		}
 		_, unlisted := heldWordReason(api.WhyUnlisted, record.HeldIssue{Reason: word})
 		if want := word != record.HeldDispatchBlocker && word != record.HeldChildrenFirst && word != record.HeldCloseWaits; unlisted != want {
@@ -313,7 +318,7 @@ func TestABlockedIssueWhoseWordIsDispatchBlockerReadsItsLinks(t *testing.T) {
 			{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
 		},
 	}
-	blockedWhy(t, store, nil,
+	blockedWhy(t, store,
 		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		[]string{"LEGION-900"},
 		api.WhyView{State: api.WhyBlocked, Reason: "It waits on LEGION-900, which is not done."})
@@ -333,7 +338,7 @@ func TestABlockedChildInACycleReadsTheCycleWhateverItsHeldWord(t *testing.T) {
 			{Key: "LEGION-101", Project: "LEGION", Status: "todo", Parent: "LEGION-100", Blockers: []string{"LEGION-100"}},
 		},
 	}
-	blockedWhy(t, store, nil,
+	blockedWhy(t, store,
 		api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldLabelOff},
 		[]string{"LEGION-100"},
 		api.WhyView{State: api.WhyBlocked,
@@ -343,10 +348,10 @@ func TestABlockedChildInACycleReadsTheCycleWhateverItsHeldWord(t *testing.T) {
 // blockedWhy projects store through the whole pass and proves of the issue wantRow names that
 // its held row is wantRow, that it stands in `admission.blocked` held by wantBlocked — so its
 // `why` is the blocked arm's — and that its `why` is want.
-func blockedWhy(t *testing.T, store projectionStore, steps []record.DesignStep, wantRow api.HeldIssue, wantBlocked []string, want api.WhyView) {
+func blockedWhy(t *testing.T, store projectionStore, wantRow api.HeldIssue, wantBlocked []string, want api.WhyView) {
 	t.Helper()
 	key := wantRow.Issue
-	state, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: steps, Now: projectedAt})
+	state, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
