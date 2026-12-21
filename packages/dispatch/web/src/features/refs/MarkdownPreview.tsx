@@ -142,7 +142,8 @@ export function MarkdownPreview({
     if (mark === null) element.removeAttribute("elementtiming");
     else element.setAttribute("elementtiming", mark);
   }, [elementTiming, lead, markdown, tree]);
-  const textPaint = () => {
+  const textPaint = (current: boolean) => {
+    if (!current) return;
     const element = root.current;
     if (element === null) return;
     // The same text reading controls the mark here and the card's fallback.
