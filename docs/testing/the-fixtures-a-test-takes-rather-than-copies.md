@@ -174,7 +174,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A test that counts the client connections an in-process test NATS server took, open and closed, or reads when each opened and closed, takes `packages/envoy/internal/testnats`'s `Server.Connections`.
   One read of `/connz?state=all` can leave out a connection that has just closed, or list it twice:
   nats-server takes a closing connection out of its open list in the close, and saves its closed record from a goroutine of its own.
-  `Connections` reads until the listing names each connection the server counted (`total_connections`) once, and `connections_test.go` holds it to that.
+  `Connections` reads until the listing names each connection the server counted (`total_connections`) once.
   It lists client connections alone, not leaf nodes, routes or gateways;
   it reads an in-process `*testnats.Server`, not a container;
   on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline;

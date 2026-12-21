@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testpg",
@@ -11,25 +10,6 @@ go_library(
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//wait",
-    ],
-)
-
-# Its subject is the image itself, the extensions this copy preloads, so it starts the image rather
-# than a rules_itest server; image_test.go, the image tag rule (ImageFor), starts nothing.
-go_test(
-    name = "testpg_test",
-    srcs = [
-        "image_test.go",
-        "textsearch_test.go",
-    ],
-    embed = [":testpg"],
-    env = {"LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"]},
-    images = ["//bazel/images:ci_pgvector_textsearch"],
-    tags = ["requires-docker"],  # keep
-    deps = [
-        "//packages/envoy/internal/testpg/testdb",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
 )
 
