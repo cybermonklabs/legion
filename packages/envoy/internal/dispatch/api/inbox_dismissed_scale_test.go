@@ -311,6 +311,30 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	}
 	dismissedScaleNegativeControl(t, loaded, work[control.operation+" @ loaded"].custom,
 		work[control.baselineOperation+" @ "+control.baselineShape].custom, control)
+
+	unread, ok := dismissedScaleBoundOf("unread count")
+	if !ok {
+		t.Fatal("the unread count has no scale bound")
+	}
+	for _, shape := range []*dismissedScaleShape{loaded, none} {
+		if _, err := shape.database.Pool.Exec(t.Context(), `drop index user_threads_unread_covering`); err != nil {
+			t.Fatalf("remove only the covering index for the control in %s: %v", shape.name, err)
+		}
+	}
+	withoutIndex := explainDismissedScale(t, loaded, unread.operation, sent[unread.operation+" @ loaded"], false)
+	withoutIndexBaseline := explainDismissedScale(t, none, unread.operation, sent[unread.operation+" @ no dismissed"], false)
+	over := false
+	for _, plan := range unread.plans(withoutIndex, withoutIndexBaseline) {
+		if plan.baseline.buffers <= 0 || plan.pile.buffers <= 0 {
+			t.Fatalf("unread count control under %s did not measure both fixtures", plan.name)
+		}
+		ratio := plan.pile.buffers / plan.baseline.buffers
+		t.Logf("without the unread covering index under %s: %.2fx buffer accesses (limit %.2fx)", plan.name, ratio, unread.buffers)
+		over = over || dismissedScaleOver(ratio, unread.buffers)
+	}
+	if !over {
+		t.Fatal("removing the unread covering index did not break the unread count's buffer limit")
+	}
 }
 
 // dismissedScaleBoundOf is the bound of one operation, by its name.

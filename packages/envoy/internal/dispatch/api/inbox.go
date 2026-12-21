@@ -103,7 +103,8 @@ const inboxAskProject = "coalesce(i.project_key, ar.project_key)"
 var inboxOpenAsk = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)`
 
-func inboxAskVisible(viewer string) string {
+// The ask is a, its issue is i and its artifact is ar, joined as in askReadFrom.
+func askVisible(viewer string) string {
 	return access.OwnedRowClause(inboxAskProject, "ar.session_id", viewer)
 }
 
@@ -112,10 +113,12 @@ func inboxAskVisible(viewer string) string {
 func inboxListedAsks(viewer string) string {
 	return inboxOpenAsk + `
 		  and ($1 = '' or ` + inboxAskProject + ` = $1)
-		  and ` + inboxAskVisible(viewer)
+		  and ` + askVisible(viewer)
 }
 
-var inboxListFilter = inboxListedAsks("$4")
+const inboxViewer = "(select arg from ask_visibility)"
+
+var inboxListFilter = inboxListedAsks(inboxViewer)
 
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
@@ -128,7 +131,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.callerViewer(r)
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -166,7 +169,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// filter's person nor nobody, so it is in no ?assignee= answer.
 	// Bind no snooze login for an as-of read, because it has no snooze join.
 	_, atCut := asof.CutFrom(r.Context())
-	args := []any{project, assigneeMode, assigneeLogin, access.VisibilityArgument(viewer), caller.ID}
+	args := []any{project, assigneeMode, assigneeLogin, credential, caller.ID}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if atCut {
 		args = args[:4]
@@ -175,7 +178,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with recursive subjects as (
+		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key

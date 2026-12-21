@@ -396,12 +396,12 @@ func (s *server) dismissInboxThreads(
 	r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, error) {
 	ctx := r.Context()
-	if !rows.named() {
-		viewer, err := s.inboxReplyViewer(r, scope.wantsReplyThreads())
+	if !rows.named() && scope.wantsReplyThreads() {
+		credential, err := s.requestCredentialArgument(r)
 		if err != nil {
 			return 0, nil, err
 		}
-		scope.replyViewer = viewer
+		scope.replyCredential = credential
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {

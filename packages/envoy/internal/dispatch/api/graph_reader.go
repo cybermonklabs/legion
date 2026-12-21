@@ -157,6 +157,14 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	return s.viewerOf(r.Context(), caller)
 }
 
+func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return nil, err
+	}
+	return access.CredentialArgument(caller)
+}
+
 // viewerOf resolves the caller's present access, and a request's one read of it (requestViewer)
 // is this read. WithoutCut keeps the pool from binding the resolution query to a past cut;
 // VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read

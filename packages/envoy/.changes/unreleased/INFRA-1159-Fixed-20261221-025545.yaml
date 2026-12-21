@@ -1,5 +1,5 @@
 kind: Fixed
-body: "Dispatch leaves out asks and replies the caller cannot read, including in Inbox counts and bulk actions. Ask write answers no longer name a person whose Inbox cannot show the ask."
+body: "Inbox lists and counts, open-ask lists, and filtered Inbox actions omit projects the caller cannot read. Write answers no longer report people as Inbox recipients for asks or replies they cannot read."
 time: 2026-12-21T02:55:45Z
 custom:
   Issue: INFRA-1159

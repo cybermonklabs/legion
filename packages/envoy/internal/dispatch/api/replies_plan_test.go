@@ -73,10 +73,9 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		relation string
 		noSortOn string
 	}{
-		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread", "user_threads", ""},
-		{"the unread count with public projects only", myRepliesPublicUnreadCountQuery, replyArgs()[:1], "user_threads_unread", "user_threads", ""},
-		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread", "user_threads", ""},
-		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread", "user_threads", ""},
+		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread_covering", "user_threads", ""},
+		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread_covering", "user_threads", ""},
+		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread_covering", "user_threads", ""},
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
 		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
 		// The Dismissed view has no count: its total is the page it answers on /api/v1
@@ -145,8 +144,8 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the generic public unread count reads only the index", func(t *testing.T) {
-		results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+myRepliesPublicUnreadCountQuery).ReadAll()
+	t.Run("the generic unread count reads only the index", func(t *testing.T) {
+		results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+myRepliesCountQuery).ReadAll()
 		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
 			t.Fatalf("explain the generic unread count: %d results, error %v", len(results), err)
 		}
@@ -156,7 +155,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			if node.Relation != "user_threads" {
 				continue
 			}
-			if node.Type != "Index Only Scan" || node.Index != "user_threads_unread" {
+			if node.Type != "Index Only Scan" || node.Index != "user_threads_unread_covering" {
 				t.Fatalf("generic unread count reads user_threads outside its covering index:\n%s", planJSON)
 			}
 			found = true

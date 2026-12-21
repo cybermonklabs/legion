@@ -537,8 +537,8 @@ func dismissedScaleStatements() []dismissedScaleExplained {
 		// held to reading that table once rather than to an access path of its own.
 		{"state=inbox", "agent", myAgentInboxRowsQuery,
 			"messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed"},
-		{"unread count", "reply count", myRepliesPublicUnreadCountQuery, "user_threads_unread", "user_threads", "", ""},
-		{"unread count", "reply page", myRepliesPageQuery, "user_threads_unread", "user_threads", "", ""},
+		{"unread count", "reply count", myRepliesCountQuery, "user_threads_unread_covering", "user_threads", "", ""},
+		{"unread count", "reply page", myRepliesPageQuery, "user_threads_unread_covering", "user_threads", "", ""},
 		{"unread count", "agent page and total", myAgentCountedRowsQuery,
 			"messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed"},
 		{"dismissed page 1", "reply page", myRepliesDismissedPageQuery,

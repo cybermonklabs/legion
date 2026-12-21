@@ -50,10 +50,8 @@ import (
 // /api/v1 route's handler, listMyReplies (v2_logs.go holds /api/v2's listMyThreadsV2), the Reply
 // half and what the two share.
 
-const myRepliesLogin = `
-	from user_threads u
-	where u.login = $1`
-
+// An ask's thread ID is the ask's own ID. The open test reads the ask's node through askOpenOf,
+// which is built from graphstore.CurrentTupleRead rather than a constant.
 var myRepliesNotOpenAsk = `
 	  and not exists (
 		select 1 from asks a` + askedOfPersonJoins + `
@@ -73,10 +71,9 @@ var myRepliesNotOpenAsk = `
 // and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
 // close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
 // older release left during a roll; it stays too.
-//
-// Test by thread ID rather than joining the thread's owner columns, so the unscoped public count
-// can use the state's covering index even under a generic plan.
-var myRepliesOwner = myRepliesLogin + `
+var myRepliesOwner = `
+	from user_threads u
+	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)` + myRepliesNotOpenAsk
 
@@ -112,16 +109,11 @@ const myRepliesCountRest = `
 	select count(*) from matched`
 
 var myRepliesVisible = `
-	  and ` + inboxReplyVisible("u.project_key", "$4")
-
-func inboxReplyVisible(project, viewer string) string {
-	return access.ProjectClause(project, viewer)
-}
+	  and ` + access.ProjectClause("u.project_key", "$4")
 
 var (
-	myRepliesCountQuery             = myRepliesCount + myRepliesUnread + myRepliesVisible + myRepliesCountRest
-	myRepliesInboxCountQuery        = myRepliesCount + myRepliesInbox + myRepliesVisible + myRepliesCountRest
-	myRepliesPublicUnreadCountQuery = myRepliesCount + myRepliesLogin + myRepliesNotOpenAsk + ` and u.unread` + myRepliesCountRest
+	myRepliesCountQuery      = myRepliesCount + myRepliesUnread + myRepliesVisible + myRepliesCountRest
+	myRepliesInboxCountQuery = myRepliesCount + myRepliesInbox + myRepliesVisible + myRepliesCountRest
 )
 
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
@@ -746,17 +738,8 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		}
 		args := []any{login, read.issue, read.artifact, access.VisibilityArgument(viewer)}
 		if counted {
-			countArgs := args
-			// When no project is private, an open viewer's unscoped unread count needs
-			// only indexed columns. A generic plan still needs the owner columns if
-			// it receives optional owner parameters, even when both are empty.
-			if state != myRepliesStateInbox && read.issue == "" && read.artifact == nil &&
-				viewer.Open && !viewer.AnyPrivate {
-				countQuery = myRepliesPublicUnreadCountQuery
-				countArgs = args[:1]
-			}
 			var total int
-			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+			if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 				return displaymodel.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
 			}
 			response.Total += total
@@ -883,17 +866,6 @@ func withAfter(args []any, after *myRepliesCursor) []any {
 		return args
 	}
 	return append(args, after.at, after.thread)
-}
-
-func (s *server) inboxReplyViewer(r *http.Request, wanted bool) ([]byte, error) {
-	if !wanted {
-		return nil, nil
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		return nil, err
-	}
-	return access.VisibilityArgument(viewer), nil
 }
 
 // myRepliesQueries is the statements one state reads its Reply rows through: the page itself,

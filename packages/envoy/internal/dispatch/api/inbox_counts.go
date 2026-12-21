@@ -96,13 +96,14 @@ func sessionAskCounts(rows []inboxCountRow, viewer string, now time.Time) []sess
 
 // inboxCountRowsStatement shares the Inbox's filters, joins and turn/person expressions so the
 // counts cannot drift from the listed asks. $1 is the project key, or empty for all projects;
-// $2 is the caller's canonical login for the snooze join; $3 is the request's project access.
+// $2 is the caller's canonical login for the snooze join; $3 is the authenticated credential.
 var inboxCountRowsStatement = `
+		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
 		       ` + waitingOnExpression + `, ` + askedOfPersonExpression + `, sn.snoozed_until
 		` + askReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where ` + inboxListedAsks("$3")
+		where ` + inboxListedAsks(inboxViewer)
 
 var (
 	// inboxCountRowsOfCaller keeps the asks whose person is the caller, the ?assignee=me clause of
@@ -116,11 +117,11 @@ var (
 // readInboxCountRows accepts a count-specific statement over the shared Inbox projection.
 // An empty project includes every readable project; login must already be canonical.
 func (s *server) readInboxCountRows(r *http.Request, statement, project, login string) ([]inboxCountRow, error) {
-	viewer, err := s.callerViewer(r)
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, project, login, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, project, login, credential)
 	if err != nil {
 		return nil, err
 	}

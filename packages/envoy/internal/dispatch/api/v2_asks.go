@@ -695,12 +695,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		state = cmp.Or(state, "all")
 	}
-	viewer, err := s.viewerOf(r.Context(), actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	read.where(inboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 	if condition := askStateCondition(cmp.Or(state, "open"), true); condition != "" {
 		read.where(condition)
 	}
@@ -745,6 +739,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
+		viewer, err := access.Resolve(r.Context(), tx, actor)
+		if err != nil {
+			return err
+		}
+		read.where(askVisible(read.argument(access.VisibilityArgument(viewer))))
 		if questions != nil {
 			var err error
 			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
@@ -759,7 +758,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
-		var err error
 		rows, err = s.askV2Rows(r.Context(), tx, read, &query.pageQuery)
 		return err
 	})
