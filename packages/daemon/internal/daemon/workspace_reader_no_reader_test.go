@@ -35,7 +35,7 @@ func noticeRecipients(t *testing.T, rig *idleRig) *outboxPublisher {
 	rig.runner.notices = publisher
 	architect := mustClaimToken(t, rig.issue.Tree, claim.RoleArchitect)
 	if _, held := rig.sup.Machine(architect); !held {
-		if _, _, err := rig.sup.Create(context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: rig.issue.Tree,
+		if _, _, err := createPinnedForTest(t, rig.sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Tree, Role: claim.RoleArchitect, State: supervise.StateWorking}, ""); err != nil {
 			t.Fatalf("create the architect of %s: %v", rig.issue.Tree, err)
 		}
