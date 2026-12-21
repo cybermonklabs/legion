@@ -140,6 +140,9 @@ def collect(checkout, out):
                      head_ids=paths(i for i in at_head if i in relevant or i in added),
                      main_ids=paths(i for i in at_main if i in relevant),
                      changed=paths(p for p in changed if p[len(PREFIX):].split(b"/", 1)[0] in relevant))
+        # Names are diagnostic inputs only when a changed path belongs to a retained map.
+        if relevant.intersection(at_main).intersection(at_head):
+            entry.update(head=after, main=main)
         if added:
             entry.update(base=before, head=after, base_tree=line("rev-parse", f"{before}^{{tree}}"),
                          head_tree=line("rev-parse", f"{after}^{{tree}}"), logs={})

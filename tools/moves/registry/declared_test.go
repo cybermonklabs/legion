@@ -1,6 +1,7 @@
 package registry_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -19,7 +20,9 @@ import (
 // A comparison has only the registry directory and changed-path facts the immutability check
 // reads. A new directory also needs the two complete trees and the raw Git map-ordering logs.
 type comparison struct {
-	Base, Head string
+	Base       string
+	Head       string
+	Main       string
 	BaseIDs    []byte `json:"base_ids"`
 	HeadIDs    []byte `json:"head_ids"`
 	MainIDs    []byte `json:"main_ids"`
@@ -27,6 +30,12 @@ type comparison struct {
 	BaseTree   string `json:"base_tree"`
 	HeadTree   string `json:"head_tree"`
 	Logs       map[string][]byte
+}
+
+type declaredComparison struct {
+	State, Mode  string
+	ObjectFormat string `json:"object_format"`
+	Entries      []comparison
 }
 
 func splitPaths(raw []byte) []string {
@@ -45,21 +54,23 @@ func runfile(t *testing.T, variable string) string {
 	return filepath.Join(os.Getenv("TEST_SRCDIR"), path)
 }
 
-func checkDeclared(t *testing.T) {
+func readDeclared(t *testing.T, path string) declaredComparison {
 	t.Helper()
-	path := runfile(t, "LEGION_REGISTRY_COMPARISON")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var data struct {
-		State, Mode  string
-		ObjectFormat string `json:"object_format"`
-		Entries      []comparison
-	}
+	var data declaredComparison
 	if err := json.Unmarshal(raw, &data); err != nil {
 		t.Fatal(err)
 	}
+	return data
+}
+
+func checkDeclared(t *testing.T) {
+	t.Helper()
+	path := runfile(t, "LEGION_REGISTRY_COMPARISON")
+	data := readDeclared(t, path)
 	switch data.State {
 	case "none":
 		t.Skip("this run has no base (CI_COMPARISON_KIND=none): no registry map is checked against a base")
@@ -75,24 +86,35 @@ func checkDeclared(t *testing.T) {
 
 	ctx := t.Context()
 	var r *gitx.Repo
-	var ids []string
-	for _, entry := range data.Entries {
+	if data.ObjectFormat != "" {
+		setupMoveTools(t)
+		var stopBridge func() error
+		ctx, stopBridge = tsbridge.With(tsbridge.WithTypeScript(ctx, runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
+		t.Cleanup(func() {
+			if err := stopBridge(); err != nil {
+				t.Error(err)
+			}
+		})
+		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
+	}
+	report, err := compareDeclared(ctx, r, data.Entries)
+	if err != nil {
+		failRegistry(t, err)
+	}
+	for _, problem := range report.Problems {
+		t.Error(problem)
+	}
+	t.Logf("checked registry maps [%s] in %d %s comparisons", strings.Join(report.Moves, " "), len(data.Entries), data.Mode)
+}
+
+func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (check.Report, error) {
+	var report check.Report
+	for _, entry := range entries {
 		kept := splitPaths(entry.HeadIDs)
 		added := manifest.AddedIDs(splitPaths(entry.BaseIDs), kept)
 		if len(added) > 0 {
-			if entry.BaseTree == "" || entry.HeadTree == "" || entry.Base == "" || entry.Head == "" {
-				t.Fatal("new registry directories need complete base and head trees and their commit IDs")
-			}
-			if r == nil {
-				setupMoveTools(t)
-				var stopBridge func() error
-				ctx, stopBridge = tsbridge.With(tsbridge.WithTypeScript(ctx, runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
-				t.Cleanup(func() {
-					if err := stopBridge(); err != nil {
-						t.Error(err)
-					}
-				})
-				r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
+			if r == nil || entry.BaseTree == "" || entry.HeadTree == "" || entry.Base == "" || entry.Head == "" {
+				return report, fmt.Errorf("new registry directories need complete base and head trees and their commit IDs")
 			}
 			moves, err := manifest.ReadOrdered(ctx, r, entry.HeadTree, entry.Head, entry.Base, added, func(tip, stop string) ([]byte, error) {
 				log, ok := entry.Logs[tip+" "+stop]
@@ -102,20 +124,20 @@ func checkDeclared(t *testing.T) {
 				return log, nil
 			})
 			if err != nil {
-				failRegistry(t, err)
+				return report, err
 			}
 			for _, move := range moves {
-				ids = append(ids, move.ID)
+				report.Moves = append(report.Moves, move.ID)
 				if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
-					t.Errorf("registry entry %s against %s: %v", entry.Head, entry.Base, err)
+					report.Problems = append(report.Problems, fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, err))
 				}
 			}
 		}
-		if err := check.CheckUneditedPaths("the checked head", "its selected base", splitPaths(entry.MainIDs), kept, splitPaths(entry.Changed)); err != nil {
-			t.Error(err)
+		if err := check.CheckUneditedPaths(entry.Head, entry.Main, splitPaths(entry.MainIDs), kept, splitPaths(entry.Changed)); err != nil {
+			report.Problems = append(report.Problems, err)
 		}
 	}
-	t.Logf("checked registry maps [%s] in %d %s comparisons", strings.Join(ids, " "), len(data.Entries), data.Mode)
+	return report, nil
 }
 
 func setupMoveTools(t *testing.T) {

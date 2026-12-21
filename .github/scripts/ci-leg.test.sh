@@ -276,8 +276,8 @@ case "$command" in
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
-    printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
-      "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
+    printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s LEGION_BASE_SHA=%s\n' \
+      "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${LEGION_BASE_SHA-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -708,19 +708,19 @@ select_leg test-arm64 1 '["//tools/moves/registry:registry_test"]'
 leg service test-arm64 1
 leg ordinary test-arm64 1
 check "pull requests check the named head against the selected base" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 event=merge_group
 leg ordinary test-arm64 1
 check "merge groups check each commit in the merged range" \
-  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 event=workflow_dispatch ref=refs/heads/main
 leg ordinary test-arm64 1
 check "a manual main run checks the merged range" \
-  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 event=workflow_dispatch ref=refs/heads/feature
 leg ordinary test-arm64 1
 check "a branch dispatch checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 # The merge bot's push of its branch takes the group route (the manifest's route): a group's merged
 # range, as a merge group's. A push of another branch, and a named job on the bot's ref, check
 # their head.
@@ -733,32 +733,32 @@ event=push ref=refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "the merge bot's push of $ref checks the merged range" \
-  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 event=push ref=refs/heads/feature
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "a push of another branch checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 route_to named
 event=workflow_dispatch ref=refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "a named job on the bot's ref checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 route_to group
 ref=refs/heads/force-march/train-1
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "the group route on the train's ref checks its head" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha")"
 route_to pull_request
 actions=false
 printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
-export REGISTRY_BASE_SHA=stale
+export LEGION_BASE_SHA=stale
 leg ordinary test-arm64 1
-unset REGISTRY_BASE_SHA
-check "a no-base run does not inherit a stale registry base" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=unset")"
+unset LEGION_BASE_SHA
+check "a no-base run does not inherit a stale change base" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=unset")"
 
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'
