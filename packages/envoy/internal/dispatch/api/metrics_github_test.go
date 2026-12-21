@@ -46,7 +46,7 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 		_, _ = io.WriteString(w, `{}`)
 	}})
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport("", nil)}
 	get := func(ctx context.Context, method, path, authorization string) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(ctx, method, github.URL+path, nil)
