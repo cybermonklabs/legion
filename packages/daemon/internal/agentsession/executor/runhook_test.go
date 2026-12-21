@@ -31,6 +31,7 @@ func TestHookCredential(t *testing.T) {
 		}
 		cmd := exec.CommandContext(t.Context(), "sudo", "-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", hookCredentialHelper+"=1",
 			hookCredentialControl+"="+os.Getenv(hookCredentialControl), toolwrapBinEnv+"="+toolwrapBin,
+			"LEGION_TEST_PG_DSN="+os.Getenv("LEGION_TEST_PG_DSN"),
 			self, "-test.run=^TestHookCredential$", "-test.v", "-test.count=1")
 		if output, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(output, []byte("--- PASS: TestHookCredential")) {
 			t.Fatalf("TestHookCredential as root: %v\n%s", err, output)
