@@ -260,7 +260,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -400,7 +400,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	// The prologue that keeps lockedComment's 409 ISSUE_CLOSED off this route and refuses every
 	// caller but the author of a comment that stands.
 	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
@@ -687,7 +687,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -824,7 +824,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = timestampPtr(&resolvedAt)
 	}
-	s.registerCommentAnchor(ledger, comment, actor, true)
+	registerCommentAnchor(ledger, comment)
 	if comment.Anchor != nil {
 		replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", comment.ID)
 		if err != nil {

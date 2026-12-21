@@ -829,7 +829,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return tx.Commit(ctx)
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
 		return err
 	}

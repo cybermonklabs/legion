@@ -945,7 +945,7 @@ func (s *server) storeArtifact(
 	// here, holding no transaction id, and each write - the artifact, the document's, the version,
 	// the event - is queued at the point it is made, for Commit to run back to back.
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -1258,7 +1258,7 @@ func (s *server) storeArtifact(
 		// The seeded or replaced text was written inside this transaction, which suppresses
 		// the live settlement the edits path relies on; queue the closer now so the
 		// document's ask blocks are indexed and its block ids repaired.
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
+		s.scheduleSettlement(artifact.ID)
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	var blocks *documentBlocks
@@ -2310,7 +2310,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2517,7 +2517,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -2604,7 +2604,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		version = &written.Version
 	}
 	if edit.Applied > 0 {
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
+		s.scheduleSettlement(artifact.ID)
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	unchanged := edit.Unchanged
