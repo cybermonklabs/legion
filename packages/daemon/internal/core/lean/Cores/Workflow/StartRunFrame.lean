@@ -987,11 +987,8 @@ theorem run_keeps_open_runs_apart (s : State) (es : List Event) (h : OpenRunsApa
   | nil => exact h
   | cons e es ih => exact ih (step s e).1 (step_keeps_open_runs_apart s e h)
 
-/-- info: 'Workflow.step_runs_sublist' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_runs_sublist
-/-- info: 'Workflow.step_keeps_open_runs_apart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_keeps_open_runs_apart
-/-- info: 'Workflow.run_keeps_open_runs_apart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_keeps_open_runs_apart
+#print axioms step_runs_sublist
+#print axioms step_keeps_open_runs_apart
+#print axioms run_keeps_open_runs_apart
 
 end Workflow

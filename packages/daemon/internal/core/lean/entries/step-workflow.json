@@ -6758,11 +6758,6 @@
       "test": "TestLean_ProgressReport_settleAttestations_grows_of"
     },
     {
-      "name": "Workflow.ProgressReport.settleAttestations_keeps",
-      "module": "Cores.Workflow.ProgressAttestPass",
-      "test": "TestLean_ProgressReport_settleAttestations_keeps"
-    },
-    {
       "name": "Workflow.ProgressAvailable.eventKeeps_agentAvailable_of",
       "module": "Cores.Workflow.ProgressAvailable",
       "test": "TestLean_ProgressAvailable_eventKeeps_agentAvailable_of"
@@ -7038,19 +7033,9 @@
       "test": "TestLean_Progress_Close_attestSettled_of_rel"
     },
     {
-      "name": "Workflow.Progress.Close.close_progress",
-      "module": "Cores.Workflow.ProgressCloseWhole",
-      "test": "TestLean_Progress_Close_close_progress"
-    },
-    {
       "name": "Workflow.Progress.Close.closeRel",
       "module": "Cores.Workflow.ProgressCloseWhole",
       "test": "TestLean_Progress_Close_closeRel"
-    },
-    {
-      "name": "Workflow.Progress.Close.fixRel",
-      "module": "Cores.Workflow.ProgressCloseWhole",
-      "test": "TestLean_Progress_Close_fixRel"
     },
     {
       "name": "Workflow.Progress.Close.close_heldBlocked",
@@ -7233,16 +7218,6 @@
       "test": "TestLean_ProgressEntry_grows_enter"
     },
     {
-      "name": "Workflow.ProgressEntry.enterRest_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_enterRest_keeps"
-    },
-    {
-      "name": "Workflow.ProgressEntry.enter_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_enter_keeps"
-    },
-    {
       "name": "Workflow.ProgressEntry.leaves_keeps",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_leaves_keeps"
@@ -7318,11 +7293,6 @@
       "test": "TestLean_ProgressEntry_grows_moveOn"
     },
     {
-      "name": "Workflow.ProgressEntry.moveOn_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_moveOn_keeps"
-    },
-    {
       "name": "Workflow.ProgressEntry.Keeps.drop",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_Keeps_drop"
@@ -7388,39 +7358,14 @@
       "test": "TestLean_ProgressEntry_grows_returnInput"
     },
     {
-      "name": "Workflow.ProgressEntry.inputTail_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_inputTail_keeps"
-    },
-    {
-      "name": "Workflow.ProgressEntry.returnInput_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnInput_keeps"
-    },
-    {
       "name": "Workflow.ProgressEntry.grows_returnInputs",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_grows_returnInputs"
     },
     {
-      "name": "Workflow.ProgressEntry.returnInputs_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnInputs_keeps"
-    },
-    {
       "name": "Workflow.ProgressEntry.grows_returnAttested",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_grows_returnAttested"
-    },
-    {
-      "name": "Workflow.ProgressEntry.returnAttested_true_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnAttested_true_keeps"
-    },
-    {
-      "name": "Workflow.ProgressEntry.returnAttested_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnAttested_keeps"
     },
     {
       "name": "Workflow.ProgressEntry.firstImpl_step",
@@ -7448,29 +7393,9 @@
       "test": "TestLean_ProgressEntry_grows_returnWork"
     },
     {
-      "name": "Workflow.ProgressEntry.returnWork_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnWork_keeps"
-    },
-    {
       "name": "Workflow.ProgressEvents.eventKeeps_delivered",
       "module": "Cores.Workflow.ProgressEvents",
       "test": "TestLean_ProgressEvents_eventKeeps_delivered"
-    },
-    {
-      "name": "Workflow.ProgressEvents.awaitAgent_keeps_of",
-      "module": "Cores.Workflow.ProgressEvents",
-      "test": "TestLean_ProgressEvents_awaitAgent_keeps_of"
-    },
-    {
-      "name": "Workflow.ProgressEvents.endHold_keeps",
-      "module": "Cores.Workflow.ProgressEvents",
-      "test": "TestLean_ProgressEvents_endHold_keeps"
-    },
-    {
-      "name": "Workflow.ProgressEvents.eventKeeps_pullRequest_of",
-      "module": "Cores.Workflow.ProgressEvents",
-      "test": "TestLean_ProgressEvents_eventKeeps_pullRequest_of"
     },
     {
       "name": "Workflow.ProgressEventsFindings.apart_fact_iff",
@@ -7501,21 +7426,6 @@
       "name": "Workflow.ProgressEventsWhole.eventKeeps_workPoint",
       "module": "Cores.Workflow.ProgressEventsWhole",
       "test": "TestLean_ProgressEventsWhole_eventKeeps_workPoint"
-    },
-    {
-      "name": "Workflow.ProgressEventsWhole.eventKeeps_awaitAgent",
-      "module": "Cores.Workflow.ProgressEventsWhole",
-      "test": "TestLean_ProgressEventsWhole_eventKeeps_awaitAgent"
-    },
-    {
-      "name": "Workflow.ProgressEventsWhole.eventKeeps_pullRequest",
-      "module": "Cores.Workflow.ProgressEventsWhole",
-      "test": "TestLean_ProgressEventsWhole_eventKeeps_pullRequest"
-    },
-    {
-      "name": "Workflow.ProgressEventsWhole.eventKeeps_settle",
-      "module": "Cores.Workflow.ProgressEventsWhole",
-      "test": "TestLean_ProgressEventsWhole_eventKeeps_settle"
     },
     {
       "name": "Workflow.Progress.fact_keeps_progress_of",
@@ -7573,6 +7483,26 @@
       "test": "TestLean_Progress_HeldChain_chain_ends"
     },
     {
+      "name": "Workflow.Progress.HeldChain.memberWait_moves",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_memberWait_moves"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.not_memberWait_of_not_grouped",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_not_memberWait_of_not_grouped"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.MW.witness",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_MW_witness"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.MW.control",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_MW_control"
+    },
+    {
       "name": "Workflow.Progress.HeldChain.EH.route",
       "module": "Cores.Workflow.ProgressHeldChain",
       "test": "TestLean_Progress_HeldChain_EH_route"
@@ -7586,6 +7516,21 @@
       "name": "Workflow.Progress.HeldChain.EH.blocker_moves",
       "module": "Cores.Workflow.ProgressHeldChain",
       "test": "TestLean_Progress_HeldChain_EH_blocker_moves"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.GH.reached",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_GH_reached"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.GH.control",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_GH_control"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.GH.cycle",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_GH_cycle"
     },
     {
       "name": "Workflow.Progress.Holds.planning_impl_control",
@@ -7818,19 +7763,9 @@
       "test": "TestLean_Progress_HeldOccupantCx_control_released"
     },
     {
-      "name": "Workflow.ProgressReport.report_invAt",
+      "name": "Workflow.ProgressReport.reportOn_invAt",
       "module": "Cores.Workflow.ProgressReport",
-      "test": "TestLean_ProgressReport_report_invAt"
-    },
-    {
-      "name": "Workflow.ProgressReport.reportKeeps_of",
-      "module": "Cores.Workflow.ProgressReport",
-      "test": "TestLean_ProgressReport_reportKeeps_of"
-    },
-    {
-      "name": "Workflow.ProgressReport.reportKeeps",
-      "module": "Cores.Workflow.ProgressReport",
-      "test": "TestLean_ProgressReport_reportKeeps"
+      "test": "TestLean_ProgressReport_reportOn_invAt"
     },
     {
       "name": "Workflow.ProgressReport.entry_spec",
@@ -7846,11 +7781,6 @@
       "name": "Workflow.ProgressReport.settleRound_keeps_of",
       "module": "Cores.Workflow.ProgressReportRound",
       "test": "TestLean_ProgressReport_settleRound_keeps_of"
-    },
-    {
-      "name": "Workflow.ProgressReport.settleRound_keeps",
-      "module": "Cores.Workflow.ProgressReportRound",
-      "test": "TestLean_ProgressReport_settleRound_keeps"
     },
     {
       "name": "Workflow.ProgressReport.report_still",

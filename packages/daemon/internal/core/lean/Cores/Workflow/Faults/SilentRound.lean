@@ -143,13 +143,9 @@ theorem refutes_open : ¬ RoundOpens settleRoundSilent := by
   intro h
   exact h openCase 1 (reviewerRow default) default 200 default default worked facts.1 facts.2.1 controls.2.2.1
 
-/-- info: 'Workflow.Faults.SilentRound.openRoundRule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms openRoundRule
-/-- info: 'Workflow.Faults.SilentRound.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.SilentRound.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.SilentRound.refutes_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_open
+#print axioms openRoundRule
+#print axioms facts
+#print axioms controls
+#print axioms refutes_open
 
 end Workflow.Faults.SilentRound

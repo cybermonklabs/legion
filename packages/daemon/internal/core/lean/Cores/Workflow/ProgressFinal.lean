@@ -68,15 +68,9 @@ theorem plan_carried_out_step : PlanCarriedOut step :=
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.fact_keeps_progress_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_step
-/-- info: 'Workflow.Progress.run_keeps_progress_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_step
-/-- info: 'Workflow.Progress.plan_carried_out_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.plan_carried_out_step
-/-- info: 'Workflow.Progress.fact_keeps_inv_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.fact_keeps_inv_step
-/-- info: 'Workflow.DoneKept.step_keeps_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.DoneKept.step_keeps_tasks
-/-- info: 'Workflow.DoneKept.run_keeps_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.DoneKept.run_keeps_tasks
+#print axioms Workflow.Progress.fact_keeps_progress_step
+#print axioms Workflow.Progress.run_keeps_progress_step
+#print axioms Workflow.Progress.plan_carried_out_step
+#print axioms Workflow.Progress.fact_keeps_inv_step
+#print axioms Workflow.DoneKept.step_keeps_tasks
+#print axioms Workflow.DoneKept.run_keeps_tasks

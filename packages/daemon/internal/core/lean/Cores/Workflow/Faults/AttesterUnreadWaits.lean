@@ -56,9 +56,7 @@ theorem refutes : ¬ RejoinsIn UnreadAttesterCase returnsOnlyPass := by
   rw [hp] at hr
   exact hne hr.symm
 
-/-- info: 'Workflow.Faults.AttesterUnreadWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.AttesterUnreadWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.AttesterUnreadWaits

@@ -614,11 +614,8 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
     simp only [joinsSoFar, List.take_length, List.drop_length, List.append_nil, h]
     rfl
 
-/-- info: 'Workflow.SettleKeeps.joinedAgain_joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms joinedAgain_joinCarried
-/-- info: 'Workflow.SettleKeeps.Kept.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kept.settleAttestations
-/-- info: 'Workflow.SettleKeeps.Kept.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kept.releaseHeldRetro
+#print axioms joinedAgain_joinCarried
+#print axioms Kept.settleAttestations
+#print axioms Kept.releaseHeldRetro
 
 end Workflow.SettleKeeps

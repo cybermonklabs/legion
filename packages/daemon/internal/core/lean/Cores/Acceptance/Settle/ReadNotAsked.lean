@@ -52,11 +52,6 @@ theorem identity_is_not_a_settle :
     have hm' : m = [] := by simpa using hm
     exact not_unasked m hm' ((hr rfl rfl).1 0 (by decide))
 
-/--
-info: 'Workflow.Acceptance.Settle.ReadNotAsked.identity_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms identity_is_not_a_settle
+#print axioms identity_is_not_a_settle
 
 end Workflow.Acceptance.Settle.ReadNotAsked

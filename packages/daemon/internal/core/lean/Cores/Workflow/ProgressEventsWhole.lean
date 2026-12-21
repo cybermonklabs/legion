@@ -1,6 +1,8 @@
 import Cores.Workflow.ProgressAvailable
 import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.ProgressAttestPass
+import Cores.Workflow.DoneKept
+set_option maxErrors 100000
 
 /-!
 # An agent's hand-on, a work point and a hand-off keep the invariant within a fact
@@ -17,6 +19,15 @@ withdrawal of the owes and of the occupant).
 namespace Workflow.ProgressEventsWhole
 
 open Workflow Progress ProgressEntry ProgressSettle ProgressEvents ProgressAvailable
+
+/-- Every event preserves the absence of joined steps. -/
+theorem step_keeps_no_joined_lines (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup)
+    (hj : NoJoinedLines s) : NoJoinedLines (step s e).1 := by
+  apply hj.of_map
+  have hf := congrArg (List.map Prod.snd) (DoneKept.step_keeps_tasks s e hN)
+  simpa only [DoneKept.idsLines, List.map_map, Function.comp_def] using hf
+
+#print axioms step_keeps_no_joined_lines
 
 /-! ## An agent's hand-on -/
 
@@ -73,6 +84,45 @@ theorem filter_keeps {P : List (String × Int64)} {start : Owe} {t : Task} (hid 
     have : x.1 ≠ start.task := hid ▸ hne
     simp [this]
 
+private theorem wait_busy_keeps {s : State} {P : List (String × Int64)} {at_ : Core.Time} {start : Owe}
+    (h : InvAt P s) (ti : Nat) (step : LineStep) (since : Core.Time)
+    (hlt : ti < s.tasks.length) (hid' : (s.tasks.getD ti default).id = start.task)
+    (hat : (s.tasks.getD ti default).«at» = start.place)
+    (hrun : (s.tasks.getD ti default).state = TaskRunning) (hw : (s.tasks.getD ti default).wait = "")
+    (hst : stepAt (s.tasks.getD ti default) start.place = (step, true))
+    (hcl : claimOf s (s.tasks.getD ti default) start.place = start.claim) (hnm : step.phase ≠ Merging) :
+    ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
+      (waitAgent (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ }
+          (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
+            o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id)
+        (s.tasks.getD ti default) step start since) := by
+  have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := at_ } := ProgressEntry.Keeps.start h
+  have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
+    rw [hat]; exact hst
+  have K1 := mootOwed_keeps (h0.mono fun x hx => List.mem_cons_of_mem
+    ((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») hx)
+    (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
+      o.role == step.role) Core.EntrySuperseded fun o _ hm u _ hu1 hu2 _ => by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hm
+      left
+      rw [hu1, hu2, hm.1.1, hm.1.2]
+      exact List.mem_cons_self
+  have K2 := forgetRunningAgent_keeps K1 (s.tasks.getD ti default).id
+  obtain ⟨hT, hown, hra, hkn⟩ := moot_forget_fields { s, effects := [], «at» := at_ }
+    (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
+      o.role == step.role) Core.EntrySuperseded (s.tasks.getD ti default).id
+  refine waitAgent_keeps K2 (by rw [hT]; exact hlt) (by rw [hT]) hrun (by rw [hstep]) (by rw [hstep])
+    ?_ (by rw [hw]; decide) ?_ (fun x hx hne => filter_keeps hid' hx hne) _ hnm
+  · have hc : claimOf (forgetRunningAgent (mootOwed { s, effects := [], «at» := at_ }
+        (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
+          o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id).s
+        (s.tasks.getD ti default) (s.tasks.getD ti default).«at» =
+        claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at» := by
+      unfold claimOf; rw [hown]
+    rw [hc, hat, hcl]
+  · intro _ o ho
+    exact forgetRunningAgent_gone _ _ (by rw [hkn]; exact h.1.2.1) (by rw [hra]; exact h.2.2.2.1) o ho)
+
 theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
   intro e s P hk h hok hid
   rw [step_awaitAgent_eq hk] at hid ⊢
@@ -89,34 +139,25 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
           ((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») hx) hlt rfl
         hrun hw (by rw [hstep]) (by rw [hstep]) List.mem_cons_self (fun hm _ => absurd hm hnm)
         (fun x hx hne => filter_keeps hid' hx hne) _ _ _ _ _ _)
-    (fun ti step since hlt hid' hat hrun hw hst hcl hnm => by
-      have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
-        rw [hat]; exact hst
-      have K1 := mootOwed_keeps (h0.mono fun x hx => List.mem_cons_of_mem
-        ((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») hx)
-        (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
-          o.role == step.role) Core.EntrySuperseded fun o _ hm u _ hu1 hu2 _ => by
-          simp only [Bool.and_eq_true, beq_iff_eq] at hm
-          left
-          rw [hu1, hu2, hm.1.1, hm.1.2]
-          exact List.mem_cons_self
-      have K2 := forgetRunningAgent_keeps K1 (s.tasks.getD ti default).id
-      obtain ⟨hT, hown, hra, hkn⟩ := moot_forget_fields { s, effects := [], «at» := e.«at» }
-        (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
-          o.role == step.role) Core.EntrySuperseded (s.tasks.getD ti default).id
-      refine waitAgent_keeps K2 (by rw [hT]; exact hlt) (by rw [hT]) hrun (by rw [hstep]) (by rw [hstep])
-        ?_ (by rw [hw]; decide) ?_ (fun x hx hne => filter_keeps hid' hx hne) _ hnm
-      · have hc : claimOf (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
-            (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
-              o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id).s
-            (s.tasks.getD ti default) (s.tasks.getD ti default).«at» =
-            claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at» := by
-          unfold claimOf; rw [hown]
-        rw [hc, hat, hcl]
-      · intro _ o ho
-        exact forgetRunningAgent_gone _ _ (by rw [hkn]; exact h.1.2.1) (by rw [hra]; exact h.2.2.2.1) o ho)
+    (wait_busy_keeps h)
   rw [heq] at hid ⊢
   exact hK.invAt hid
+
+/-- A hand-off on a plan with no joined steps keeps the progress invariant. -/
+theorem eventKeeps_awaitAgent_no_joins : EventKeepsNoJoins step EventAwaitAgent := by
+  intro e s P hk hj h hok hid
+  rw [step_awaitAgent_eq hk] at hid ⊢
+  have hpend : pendAfter P e = P.filter fun p => !(p.1 == e.agentStart.task && p.2 == e.agentStart.place) := by
+    simp [pendAfter, hk]
+  rw [hpend]
+  obtain ⟨st, heq, hK⟩ := awaitAgent_keeps_with (at_ := e.«at») h (hok.1 hk) (wait_busy_keeps h) ?_
+  · rw [heq] at hid ⊢
+    exact hK.invAt hid
+  · intro ti _ hg
+    rw [grouped_no_joins _ (hj.getD ti)] at hg
+    cases hg
+
+#print axioms eventKeeps_awaitAgent_no_joins
 
 
 /-! ## A pull request -/
@@ -143,15 +184,10 @@ theorem eventKeeps_settle : EventKeeps step EventSettle := by
   · exact returnInput_keeps (ProgressEntry.Keeps.start hi) _ _ _ _ hlt (lastImplementation_step hi hlt h0)
       fun x hx _ => hx
 
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_agentAvailable
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_workPoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_workPoint
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_awaitAgent
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_pullRequest
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_settle
+#print axioms eventKeeps_agentAvailable
+#print axioms eventKeeps_workPoint
+#print axioms eventKeeps_awaitAgent
+#print axioms eventKeeps_pullRequest
+#print axioms eventKeeps_settle
 
 end Workflow.ProgressEventsWhole

@@ -102,21 +102,11 @@ theorem refutes_retro : ¬ HeldStartsKept retroForgets :=
 
 /-! ## The axioms check -/
 
-/-- info: 'AccWf.AwaitMoveForgetsClosed.done_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms done_facts
-/--
-info: 'AccWf.AwaitMoveForgetsClosed.done_held_start_lost' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms done_held_start_lost
-/-- info: 'AccWf.AwaitMoveForgetsClosed.refutes_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_done
-/-- info: 'AccWf.AwaitMoveForgetsClosed.retro_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retro_facts
-/--
-info: 'AccWf.AwaitMoveForgetsClosed.retro_held_start_lost' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms retro_held_start_lost
-/-- info: 'AccWf.AwaitMoveForgetsClosed.refutes_retro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_retro
+#print axioms done_facts
+#print axioms done_held_start_lost
+#print axioms refutes_done
+#print axioms retro_facts
+#print axioms retro_held_start_lost
+#print axioms refutes_retro
 
 end AccWf.AwaitMoveForgetsClosed

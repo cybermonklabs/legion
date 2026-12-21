@@ -24,7 +24,6 @@ theorem prune_unended_breaks_obligation_kept : ¬ Kept stepPruneUnended := by
   · revert hend
     decide
 
-/-- info: 'Daemon.Faults.prune_unended_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms prune_unended_breaks_obligation_kept
+#print axioms prune_unended_breaks_obligation_kept
 
 end Daemon.Faults

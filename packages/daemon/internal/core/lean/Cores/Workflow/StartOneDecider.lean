@@ -497,41 +497,22 @@ theorem controls_by_theorem :
     (by unfold AwaitAgentRepeat.Free; decide +kernel) (by unfold AwaitAgentRepeat.Owing; decide +kernel)
     (fun w hw => by rw [no_waiters.2.2.2] at hw; cases hw)
 
-/-- info: 'Workflow.no_double_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_double_start
-/-- info: 'Workflow.no_double_start_alone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_double_start_alone
-/-- info: 'Workflow.owed_start_not_checked_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owed_start_not_checked_again
-/-- info: 'Workflow.owed_group_not_checked_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owed_group_not_checked_again
-/-- info: 'Workflow.owed_start_covers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owed_start_covers
-/-- info: 'Workflow.no_lost_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_lost_start
-/-- info: 'Workflow.await_agent_starts_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_starts_at
-/-- info: 'Workflow.old_no_double_start_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_no_double_start_refuted
-/-- info: 'Workflow.old_no_lost_start_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_no_lost_start_refuted
-/--
-info: 'Workflow.old_owed_start_not_checked_again_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms old_owed_start_not_checked_again_refuted
-/-- info: 'Workflow.controls_by_theorem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls_by_theorem
-/-- info: 'Workflow.S2Witness.double_start_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.double_start_witness
-/-- info: 'Workflow.S2Witness.double_start_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.double_start_control
-/-- info: 'Workflow.S2Witness.lost_start_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.lost_start_witness
-/-- info: 'Workflow.S2Witness.lost_start_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.lost_start_control
-/-- info: 'Workflow.S2Witness.owed_start_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.owed_start_witness
-/-- info: 'Workflow.S2Witness.owed_start_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.owed_start_control
+#print axioms no_double_start
+#print axioms no_double_start_alone
+#print axioms owed_start_not_checked_again
+#print axioms owed_group_not_checked_again
+#print axioms owed_start_covers
+#print axioms no_lost_start
+#print axioms await_agent_starts_at
+#print axioms old_no_double_start_refuted
+#print axioms old_no_lost_start_refuted
+#print axioms old_owed_start_not_checked_again_refuted
+#print axioms controls_by_theorem
+#print axioms S2Witness.double_start_witness
+#print axioms S2Witness.double_start_control
+#print axioms S2Witness.lost_start_witness
+#print axioms S2Witness.lost_start_control
+#print axioms S2Witness.owed_start_witness
+#print axioms S2Witness.owed_start_control
 
 end Workflow

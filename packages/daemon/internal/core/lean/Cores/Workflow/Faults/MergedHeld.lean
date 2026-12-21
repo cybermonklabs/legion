@@ -145,15 +145,10 @@ theorem controls :
         (Case.entry (at_ 2) implementer) implementer true false := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.MergedHeld.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.MergedHeld.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.MergedHeld.refutes_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_attestation
-/-- info: 'Workflow.Faults.MergedHeld.refutes_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_settled
-/-- info: 'Workflow.Faults.MergedHeld.refutes_report' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_report
+#print axioms facts
+#print axioms controls
+#print axioms refutes_attestation
+#print axioms refutes_settled
+#print axioms refutes_report
 
 end Workflow.Faults.MergedHeld

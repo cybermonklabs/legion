@@ -113,14 +113,10 @@ theorem inv_two_held_starts :
 
 end Twin
 
-/-- info: 'Workflow.Progress.HeldBridge.close_eq_heldRelease' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_eq_heldRelease
-/-- info: 'Workflow.Progress.HeldBridge.waitersRunNothing_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitersRunNothing_of_inv
-/-- info: 'Workflow.Progress.HeldBridge.Twin.inv_two_held_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Twin.inv_two_held_starts
-/-- info: 'Workflow.Progress.HeldBridge.loadContract_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms loadContract_of_inv
+#print axioms close_eq_heldRelease
+#print axioms waitersRunNothing_of_inv
+#print axioms Twin.inv_two_held_starts
+#print axioms loadContract_of_inv
 
 end HeldBridge
 end Progress

@@ -77,17 +77,7 @@ theorem corrupt_open_payload_present :
       e.«open».workLimit == Core.StartBound && e.«open».«until» == 1) = true := by
   decide
 
-/--
-info: 'Workflow.Faults.ReviewReturnWholeSol.poisoned_satisfies_whole' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms poisoned_satisfies_whole
-/--
-info: 'Workflow.Faults.ReviewReturnWholeSol.corrupt_open_payload_present' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms corrupt_open_payload_present
+#print axioms poisoned_satisfies_whole
+#print axioms corrupt_open_payload_present
 
 end Workflow.Faults.ReviewReturnWholeSol

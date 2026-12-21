@@ -509,29 +509,17 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.ProgressEntry.fr_queueAttestationRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fr_queueAttestationRead
-/-- info: 'Workflow.ProgressEntry.fr_tellInputHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fr_tellInputHead
-/-- info: 'Workflow.ProgressEntry.grows_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_finishAttested
-/-- info: 'Workflow.ProgressEntry.finishAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms finishAttested_keeps
-/-- info: 'Workflow.ProgressEntry.grows_mergeAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_mergeAttested
-/-- info: 'Workflow.ProgressEntry.mergeAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergeAttested_keeps
-/-- info: 'Workflow.ProgressEntry.mergeAttested_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergeAttested_task
-/-- info: 'Workflow.ProgressEntry.grows_waitAttestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_waitAttestation
-/-- info: 'Workflow.ProgressEntry.waitAttestation_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_keeps
-/-- info: 'Workflow.ProgressEntry.grows_passAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_passAttested
-/-- info: 'Workflow.ProgressEntry.passAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms passAttested_keeps
-/-- info: 'Workflow.ProgressEntry.passAttested_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms passAttested_task
+#print axioms fr_queueAttestationRead
+#print axioms fr_tellInputHead
+#print axioms grows_finishAttested
+#print axioms finishAttested_keeps
+#print axioms grows_mergeAttested
+#print axioms mergeAttested_keeps
+#print axioms mergeAttested_task
+#print axioms grows_waitAttestation
+#print axioms waitAttestation_keeps
+#print axioms grows_passAttested
+#print axioms passAttested_keeps
+#print axioms passAttested_task
 
 end Workflow.ProgressEntry

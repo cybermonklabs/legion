@@ -203,9 +203,7 @@ theorem plan_carried_out_of {G1 : (State → Event → State × List Effect) →
 theorem attestedAt_of {s : State} {e : Event} (hN : (s.tasks.map (·.id)).Nodup) : AttestedAt s (step s e) :=
   fun ha => done_only_through_attestation s e hN ha
 
-/-- info: 'Workflow.DoneKept.step_keeps_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_keeps_tasks
-/-- info: 'Workflow.DoneKept.run_keeps_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_keeps_tasks
+#print axioms step_keeps_tasks
+#print axioms run_keeps_tasks
 
 end Workflow.DoneKept

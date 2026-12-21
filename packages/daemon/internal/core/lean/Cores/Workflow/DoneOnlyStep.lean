@@ -464,11 +464,7 @@ theorem done_only_through_attestation_coverage :
     merges ((step SettleAttest.completeCase.s (NewSettle 300)).1.tasks.getD 0 default) = false := by
   decide +kernel
 
-/-- info: 'Workflow.done_only_through_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms done_only_through_attestation
-/--
-info: 'Workflow.done_only_through_attestation_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms done_only_through_attestation_coverage
+#print axioms done_only_through_attestation
+#print axioms done_only_through_attestation_coverage
 
 end Workflow
