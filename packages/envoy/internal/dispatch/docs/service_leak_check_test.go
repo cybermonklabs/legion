@@ -56,7 +56,13 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 	// plus 30 s of wall clock; beside the package's parallel tests those children would share the
 	// runner's 4 vCPU and its memory with them.
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested")
+		// docs_test starts its own Postgres, so on GitHub Actions a missing one fails, as
+		// testdb.SkipOutsideCI does, rather than passing with nothing tested.
+		const missing = "DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested"
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(missing)
+		}
+		t.Skip(missing)
 	}
 	for _, test := range []struct {
 		child    string

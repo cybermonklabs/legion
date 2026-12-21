@@ -23,7 +23,7 @@ import (
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
 // and for the durable under it, on the hold's clock (heldDurable.holdClock). It is
-// cmd/listener/durable.go's interval: a standby polls every two seconds, so it starts to take the
+// cmd/listener/durable.go's interval: a standby polls every durableBindInterval, so it starts to take the
 // durable over within one interval of the holder releasing its hold. A release wakes no standby
 // here (the intake listens on no duty.HoldReleasedChannel), and the take-over's own statements and
 // JetStream calls come after that start. When the holder dies it starts to take the durable over
@@ -50,9 +50,10 @@ const standbyLogEvery = 30 * time.Second
 // standby can take it. A holder that dies is to be replaced within intakeHoldTTL plus one
 // durableBindInterval of its death. No code holds that bound:
 // TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase asserts it at the worst phase
-// (worstPhasePoll). The bound holds only while Postgres answers the take-over's statements. The
-// holder checks that the durable still delivers to it on the same interval it renews
-// (heldDurable.check).
+// (worstPhasePoll), on the standby's hold clock (holdClock), which counts the waits the take-over
+// makes on that clock and not the time Postgres and NATS take to answer its statements. The bound
+// holds only while they answer promptly. The holder checks that the durable still delivers to it on
+// the same interval it renews (heldDurable.check).
 const (
 	intakeHoldTTL    = 15 * time.Second
 	intakeHoldRenew  = 5 * time.Second
@@ -528,13 +529,23 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
+// holdChangedSinceRead is the standby line of an intake whose take of a hold its read found free
+// took nothing: between the two, another process took the hold, or the holder the row names, which
+// can be this intake, recorded another token in it. The next try reads the hold again.
+const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold changed between this intake's read and its take; standing by"
+
 // takeHold takes the durable's hold when no holder holds it live, keeping the token its row
 // records, and sets d.hold once this intake holds it. When its read finds the hold held live, it
 // answers how long the hold has left on the database's clock, as the read found it, and zero
 // otherwise. duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's
-// token is read first (duty.HoldToken), in the read that says how long the hold has left. The read
-// and the take are bounded together by intakeHoldRenew on the hold's clock (holdClock), the clock
-// the try runs on.
+// token is read first (duty.HoldToken), in the read that says how long the hold has left, and the
+// take is a compare-and-set on it (duty.HoldOptions.CompareToken). Between the read and the take,
+// another process can take the hold, record a take-over's start (takeOver), delete the durable and
+// stop before its create, lapsing the hold with that start still recorded (stop). A take that
+// replaced it with the token read earlier would create the durable after the stream's last
+// message, and the messages from the start on would never be delivered; this take takes nothing
+// instead, and the next try reads the start. The read and the take are bounded together by
+// intakeHoldRenew on the hold's clock (holdClock), the clock the try runs on.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	holdName := intakeHoldName(d.name)
 	bounded, cancel := d.holdClock.WithTimeout(ctx, intakeHoldRenew)
@@ -551,7 +562,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return left
 	}
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, Logger: d.tuning.log,
+		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
 		Clock: d.holdClock,
 	})
 	if err != nil {
@@ -561,7 +572,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return 0
 	}
 	if hold == nil {
-		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
+		d.throttle.reportStandby(d.tuning.log, d.name, holdChangedSinceRead)
 		return 0
 	}
 	d.hold, d.settled, d.recorded = hold, new(atomic.Bool), parseIntakeHoldToken(token)
@@ -641,8 +652,9 @@ func (d *heldDurable) check(ctx context.Context) {
 
 // recordLoss says at ERROR that the durable this intake had bound is gone, and records resumeAt as
 // the start in the hold's token, where the next take-over reads it (check). A token write that
-// fails is logged and leaves the start in this intake's own record, so its own next take-over
-// creates the durable there all the same; only another holder's would not.
+// fails is logged and leaves the start in this intake's own record, so its own next take-over under
+// the same hold creates the durable there all the same; a take-over under a later hold, this
+// intake's or another holder's, reads the token and would not.
 func (d *heldDurable) recordLoss(ctx context.Context) {
 	d.tuning.log.Error(durableLost, "name", d.name, "start_seq", d.resumeAt)
 	pending := intakeHoldToken{subject: d.recorded.subject, start: d.resumeAt}
@@ -799,10 +811,10 @@ func (d *heldDurable) severHandBacks() {
 // stopped delivery per take-over for as long as the hold lasted, which can be days. A stopped
 // delivery whose hand-back is still pending keeps its watcher, and is severed for on the loss.
 //
-// Each wait for a flush's answer is bounded on this goroutine: the flush itself takes nats.go's lock,
-// which a write to a stalled socket can hold for a minute, and runs on a goroutine of its own, which
-// the sever's reset of that socket ends. Nothing else the intake does -- the run loop's stop, a check
-// of the durable, the finalizer's own flush -- comes between the loss and the sever.
+// The confirmation wait on this goroutine is bounded. The flush itself may wait for nats.go's
+// lock behind a write bounded by IntakeWriteDeadline. Sever resets the socket without that
+// lock or the bus client's own lock, dropping queued bytes. The stop, durable checks and
+// the finalizer cannot delay the watcher's decision.
 //
 // A delivery that handed nothing back, or whose hand-backs the flush confirms, keeps its
 // connection, so the handlers the run loop's stop waits for still acknowledge their messages

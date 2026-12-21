@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -30,17 +30,13 @@ import (
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. An integer 0..3 → its
 // value. Anything else → 400 INVALID_PRIORITY.
 func parseIssuePriority(raw json.RawMessage) (priority *int, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var value int
-	if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
-		return nil, true, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
-	}
-	return &value, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*int, error) {
+		var value int
+		if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
+			return nil, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
+		}
+		return &value, nil
+	})
 }
 
 // issueDuplicateError is the 409 POSSIBLE_DUPLICATE body POST /api/v1/issues and POST
@@ -89,11 +85,22 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.createIssueFrom(w, r, input)
+	s.createIssueFrom(w, r, input, nil)
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read.
-func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
+// outageCreate is supplied only by the authenticated server-internal outage route.
+// After queues its mapping and effect with the new issue in the ledger transaction.
+type outageCreate struct {
+	Item    int64
+	Comment string
+	Before  func(context.Context, pgx.Tx) (bool, error)
+	Retry   func()
+	After   func(b *store.WriteBatch, key, assignee string) error
+}
+
+// createIssueFrom is the create both versions of POST issues make of the body each has read, with
+// outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -103,8 +110,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
+	if outage == nil {
+		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {
+		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
 		return
 	}
 	actor := caller.actor
@@ -163,9 +176,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// this point. A credential that names one project cannot create in a private project it does
 	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
 	// member's cannot create in any project it does not name (access.Credential.Restricted, from
-	// the request's one read of what its caller sees, callerViewer); the sight gate refuses every
-	// restricted member this route before it runs (sightOpenOnly), so that hold decides once
-	// restricted members may create. Such a caller gets here the
+	// the request's one read of what its caller sees). On the create routes the sight gate refuses
+	// every restricted member before the handler runs (sightOpenOnly), so that hold decides once
+	// restricted members may create. A Legion outage's join creates through here too, on a route
+	// whose path names the project (scopeProject), where the project check took the write by the
+	// token's list (R-35): the viewer this reads is the one the gate made for the request
+	// (viewerFrom), which on that write sees the project the token lists as well, and is the
+	// person's own viewer on the create routes. Such a caller gets here the
 	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
 	// project that no row holds. The checks before this one read no project, so the two get one
 	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
@@ -177,10 +194,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
 	if projectKeyPattern.MatchString(input.Project) {
-		viewer, err := s.callerViewer(r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		viewer, carried := viewerFrom(r.Context())
+		if !carried {
+			var err error
+			if viewer, err = s.callerViewer(r); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 		if callerProject != "" {
 			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
@@ -270,9 +290,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// Check after answering an external ref Dispatch already imported, which makes
 	// no new issue and changes no priority, and before the near-copy gate, which writes a
 	// near_copy_checks row at its 409, and before everything else the create writes.
-	if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if outage == nil {
+		if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// A create that inherits P0 also permits the parent's architect. Ask first on the
 	// pool, before the near-copy gate; only the check in the transaction grants authority.
@@ -334,7 +356,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
-	if input.External == "" {
+	if outage == nil && input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
 			chain, err := refs.IssueAncestors(r.Context(), s.deps.Store.Pool, parentKey)
@@ -407,10 +429,28 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	p0Role, err := refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if outage != nil {
+		retry, err := outage.Before(r.Context(), tx)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if retry {
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			outage.Retry()
+			return
+		}
+	}
+	var p0Role string
+	if outage == nil {
+		p0Role, err = refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if parentKey != "" {
 		// The p0 check of a new issue with no priority under a P0 parent again, under the
@@ -540,7 +580,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The project's stored default is the chain's last step, and this update already holds the
 	// project row: the decision moves below it so the create takes no round trip and no lock of
 	// its own for it.
-	if assignee == nil && !input.Unassigned {
+	switch {
+	case outage != nil:
+		// The outage issue goes to the project's default as this transaction read it, under the
+		// project lock; the column is not null and never empty (20261111210103).
+		assignee = &projectDefaultAssignee
+	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
 	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
@@ -682,6 +727,18 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var outageComment *model.Event
+	if outage != nil {
+		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	nearCopyRecord.issue = key
 	// A near copy let in because its refusal's row could not be confirmed (recordInTx) writes its
 	// row in this transaction, under the id the refusal used: the create and the row that replaces
@@ -698,6 +755,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	if outage != nil {
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+			return outage.After(b, key, projectDefaultAssignee)
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -707,6 +772,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
+	if outageComment != nil {
+		s.publish(r.Context(), *outageComment)
+	}
+	if outage != nil {
+		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+		return
+	}
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
@@ -907,6 +979,5 @@ func (s *server) respondWithExistingExternalIssue(
 }
 
 func isUniqueViolation(err error) bool {
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "23505"
+	return store.ReadSQLState(err).Is(pgerrcode.UniqueViolation)
 }

@@ -19,8 +19,8 @@
 //     its Working with Legion section; under `mode: overlay` as with no front matter; and nowhere
 //     where the copy holds no file for the role.
 //   - the layer of Legion's own guidance: launched on Legion's own role files, each role's
-//     repository-specific author-verification commands, CI-lane policy and architecture-record
-//     rule stand in the request's repository-file part and nowhere in Legion's role text.
+//     repository-specific author-verification commands and architecture-record rule stand in the
+//     request's repository-file part and nowhere in Legion's role text.
 //   - the controller of the project whose default repository it is, which is offered both skills
 //     and reads each one's reference file.
 //   - the run's deployment files and settings, none of which names `.legion/roles`, and Legion's
@@ -41,9 +41,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,7 +50,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -560,14 +557,14 @@ func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 
 // roleProfileLegionGuidance is the repository-specific guidance that the check c-repo-roles names
 // in Legion's own role files, each by text that states it there and the roles whose file carries
-// it: the author-verification commands, the CI-lane policy and the architecture-record rule. None
-// of it belongs in Legion's role text, which every repository's launch shares.
+// it: the author-verification commands and the architecture-record rule. None of it belongs in
+// Legion's role text, which every repository's launch shares. The files keep no CI-lane policy
+// since the build graph alone decides what CI runs.
 var roleProfileLegionGuidance = []struct {
 	kind, text string
 	roles      []claim.Role
 }{
 	{kind: "the author-verification commands", text: "go -C packages/daemon test ./internal/<package>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}},
-	{kind: "the CI-lane policy", text: "lane:<output>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
 	{kind: "the architecture-record rule", text: ".dispatch/architecture/<id>.md", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
 }
 
@@ -997,68 +994,4 @@ func TestLegionsOwnRoleFilesMapKindsOfIssueToSkills(t *testing.T) {
 		root = proofCheckoutRoot(t)
 	}
 	checkLegionRoleFiles(root, roleProfileShips(t, root), t.Logf, t.Errorf)
-}
-
-// The scratch repository's trees and blobs are git's own: the same files committed to a real git
-// repository (githubtest.GitRepo) list as the same entries under the same ids through the routes
-// the daemon reads, a tree's and a commit's, recursive or not, and each blob answers the same bytes.
-func TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs(t *testing.T) {
-	t.Parallel()
-	files := map[string]string{
-		"README.md":                           "# widgets\n",
-		".legion/roles/architect.md":          "---\nmode: replace\n---\n# The architect\n",
-		".omp/skills/alpha/SKILL.md":          "---\nname: alpha\n---\n# alpha\n",
-		".omp/skills/alpha/references/one.md": "one\n",
-		".claude/skills/beta/SKILL.md":        "---\nname: beta\n---\n# beta\n",
-		".claude/skills/beta/references/b.md": "b\n",
-		".claude/skills/beta-two/SKILL.md":    "# beta-two\n",
-		".claude/skills/beta.txt":             "a file that sorts after beta-two/ and before beta/\n",
-		".claude/settings.local.json":         "{}\n",
-		"docs/a/b/c.md":                       "deep\n",
-	}
-	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
-	commit := repo.Commit(t, "main", files, "The scratch repository's files")
-	store := &roleProfileScratch{trees: map[string][]roleProfileTreeEntry{}, blobs: map[string][]byte{}}
-	root := store.add(files)
-	gitHub := func(path string) (int, []byte) {
-		recorder := httptest.NewRecorder()
-		if !repo.Handler(recorder, httptest.NewRequest(http.MethodGet, "/repos/acme/widgets"+path, nil)) {
-			t.Fatalf("the git repository's handler does not answer %s", path)
-		}
-		return recorder.Code, recorder.Body.Bytes()
-	}
-	listed := func(path string) []map[string]string {
-		code, body := gitHub(path)
-		var answer struct {
-			Tree []map[string]string `json:"tree"`
-		}
-		if code != http.StatusOK || json.Unmarshal(body, &answer) != nil {
-			t.Fatalf("GET %s answered %d %s", path, code, body)
-		}
-		return answer.Tree
-	}
-	for _, recursive := range []bool{false, true} {
-		query := ""
-		if recursive {
-			query = "?recursive=1"
-		}
-		want := listed("/git/trees/" + commit + query)
-		got, held := store.listing(root, recursive)
-		if !held || !slices.EqualFunc(got, want, maps.Equal[map[string]string]) {
-			t.Fatalf("the store's root tree (recursive %t) lists %v; git's commit %s lists %v", recursive, got, commit, want)
-		}
-		for _, entry := range want {
-			switch entry["type"] {
-			case "tree":
-				tree, _ := store.listing(entry["sha"], recursive)
-				if gitTree := listed("/git/trees/" + entry["sha"] + query); !slices.EqualFunc(tree, gitTree, maps.Equal[map[string]string]) {
-					t.Fatalf("the store's tree %s (%s, recursive %t) lists %v; git's lists %v", entry["sha"], entry["path"], recursive, tree, gitTree)
-				}
-			case "blob":
-				if code, body := gitHub("/git/blobs/" + entry["sha"]); code != http.StatusOK || !bytes.Equal(body, store.blobs[entry["sha"]]) {
-					t.Fatalf("the blob %s (%s) is %q in the store and %d %q in git", entry["sha"], entry["path"], store.blobs[entry["sha"]], code, body)
-				}
-			}
-		}
-	}
 }

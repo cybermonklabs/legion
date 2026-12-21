@@ -44,7 +44,6 @@ func browserFixture(t *testing.T) Browser {
 		t.Fatal(err)
 	}
 	return Browser{
-		Lane:             "full",
 		Root:             root,
 		Path:             root + "/tools",
 		Image:            browserImage,
@@ -69,17 +68,6 @@ func browserIdentity(t *testing.T, b Browser) string {
 		t.Fatal(err)
 	}
 	return "images=" + string(imagesJSON) + "\nsettings=" + string(settingsJSON) + "\n"
-}
-
-func TestBrowserServiceIsTheSameOnEveryLane(t *testing.T) {
-	b := browserFixture(t)
-	want := browserIdentity(t, b)
-	for _, lane := range BrowserLanes {
-		b.Lane = lane
-		if got := browserIdentity(t, b); got != want {
-			t.Errorf("lane %s reads other inputs than full:\n%s\nfull:\n%s", lane, got, want)
-		}
-	}
 }
 
 // The web dist and the stacks' binaries are Bazel outputs the targets declare. A copy a job left
@@ -150,8 +138,6 @@ func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 		change func(t *testing.T, b *Browser)
 		want   string
 	}{
-		{"unknown lane", func(t *testing.T, b *Browser) { b.Lane = "nightly" }, `unknown browser lane "nightly"`},
-		{"obsolete lane", func(t *testing.T, b *Browser) { b.Lane = "references" }, `unknown browser lane "references": want full or pull-request`},
 		{"missing contracts", func(t *testing.T, b *Browser) {
 			removeFixture(t, b.Root+"/packages/contracts/dist")
 		}, "browser runtime input is missing or empty: packages/contracts/dist"},

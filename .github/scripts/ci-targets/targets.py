@@ -13,7 +13,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      holds, which the skill-scenario rig runs with its own -test.run selection, and without the
      tests tagged graph-audit, the graph
      audits that .github/scripts/graph-checks.sh runs itself exactly once per admitted route:
-     last in test-arm64 leg 1 on pull_request, group, full and named test-arm64 dispatches, or in
+     last in build leg 1 on pull_request, last in test-arm64 leg 1 on group, full and named test-arm64 dispatches, or in
      targets on release and other named dispatches. This placement changes no test population.
      The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
@@ -32,7 +32,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
      reaches only the targets that declare it. So does a change that adds, removes or edits a line
      of .bazelrc that sets an option, which can change what any test runs while no test's data
-     holds the file; a change to a comment or a blank line alone widens nothing.
+     holds the file; a change to a comment or a blank line alone widens nothing. So does a change
+     to the program .bazelrc's --run_under runs every test under, or to the BUILD file that builds
+     it (RUN_UNDER_FILES): Bazel adds that label to a test only in its configured graph, and the
+     query graph bazel-diff hashes holds no test's edge to it.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -43,27 +46,40 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
      container image with no dockerd, and its job has no canary step.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4); pull_request leaves out the
-     tests tagged slow (placed in the merge group) and those tagged
-     merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
-     in the merge group before the graph chose CI's work, and the worker image, the image job of
-     the suite whose tests need an image built at the head); group, and full when a
+     image targets the image leg's preparation builds (step 4); pull_request leaves out each
+     reached test whose effective timeout is long or eternal, and each tagged external: its
+     timeout attribute, else its size's (small short, medium moderate, large long, enormous
+     eternal; no size is medium), Bazel's own rule for --test_timeout_filters. ci-leg.sh runs a
+     pull request's legs with --test_timeout_filters=short,moderate and
+     --test_tag_filters=-external, so a part that held such a test would leave it unrun; the merge
+     group or the train runs it once. It also leaves out each reached reader of the listener image
+     (step 2), so a pull request has no image leg: the image job keeps its merge-group and daily
+     placement. One `select:` line names each such test and why, and pr-left-out.json records
+     them; group, and full when a
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
-     kept or left out by the same rules, by its own tags.
+     keeps only the named job's class. A ci-step test is kept or left out by the same rules, by its
+     own tags and attributes.
   4. The legs of each class and its partition across them, which decide only where a test runs,
-     never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
-     test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
-     measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
-     names it; without the table, 60 seconds each. A class takes one leg for each LEG_SECONDS of
-     its estimated work, or of its longest test's where that is longer, since no leg ends before
-     its longest test: at least one, never more legs than tests, and never more than its job's
-     maximum in JOBS. Its tests pack onto those legs longest processing time first, which, with
-     every estimate equal, deals the sorted labels to the legs in turn. The listener image's
-     readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
-     the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
+     never whether. The table's uncached_seconds estimates each test; a test without a row uses
+     the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
+     seconds if there are none), and a notice names it. For packing, an unreached test costs a
+     cache check, an external test or a reached exclusive or resource-tagged test (cpu:,
+     resources:cpu:, resources:memory:) its full estimate, and other reached tests a quarter of
+     it. A change to a CI runtime-option writer or identity producer prices every
+     selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
+     reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
+     count the full uncached work. Each class takes enough legs for its
+     expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
+     fit the existing family and hosted-runner time limits where possible. A test larger than
+     that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
+     serial (external or resource-tagged) work, then the rest, and keeps two reached tests whose
+     resources:memory reservations together exceed the leg's memory budget (.bazelrc's
+     build:ci --local_resources=memory) on different legs, adding a leg where that is needed and
+     the job's cap allows. The listener image's readers
+     all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
+     (ci-leg.sh prepare), and the class's other tests go to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
      has no image leg. A class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
@@ -84,7 +100,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
      test's class where no leg of it has the fact already: the leg with the least estimated test
      work, which is the class's one empty leg where it selected no test. The canary is such a test,
-     in no part, so a change to it alone, which reaches no requires-docker test, still runs it. And
+     in no part, so a selection that holds no requires-docker test still runs it where the route
+     keeps it (it is tagged external, so a pull request leaves it out: there it runs only on a leg a
+     selected requires-docker test gives docker). And
      env_inherit, every variable its public tests, or a rule their data reaches (a wrapper's inner,
      a timed service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
      decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
@@ -111,20 +129,35 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
   test jobs the route starts (started_jobs): every job keeps its partition entry, so it is the one
   record of which legs run and owe a reader of the run's evidence an artifact
-  (.github/scripts/leg_selection.py); and browser-expected.json,
+  (.github/scripts/leg_selection.py); browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
-  which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
-  refuses the selection. It appends to $GITHUB_OUTPUT the four outputs ci.yaml reads:
-  `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix;
-  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads;
-  `ordinary-timeouts=<JSON>`, each leg's test step limit by `<job>-<leg>`, which that step's
-  timeout-minutes reads; and `daily-timeouts=<JSON>`, each leg's daily step limit by
-  `<job>-<leg>` on a run that owes the daily pair (empty on any other run, whose daily step does
-  not run), which that step's timeout-minutes reads. No job's or step's `if:` reads any of them.
+  which ci-ok's browser row accounting reads (a browser test with neither identity, or both,
+  refuses the selection); pr-left-out.json, each reached test the pull_request route leaves out
+  for its timeout, the external tag or the listener image (step 3), by label, with its reason,
+  "timeout long", "timeout eternal", "external" or "listener image" (`{}` on every other route);
+  and build-parts/<n>.txt, one for each leg of ci.yaml's `build` job, 1 to its count, what that leg
+  builds on a pull request (bazel build --target_pattern_file), one label a line, sorted. The list
+  is explicit labels, a widened change's too: `kind(rule, <universe>)`, where the universe is the
+  impacted targets or all of //... (impacted.sh wrote it, or a widening rule of step 1 holds),
+  less the rules tagged manual and every test the selection puts in a part, as its leg builds it
+  and fails on a build failure, or leaves out (pr-left-out.json), as the merge group builds and
+  runs it, and a pull request builds no expensive test's inputs either.
+  It takes one leg for each BUILD_LEG_TARGETS labels, at least one, at most BUILD_MAX_LEGS and at
+  most one for each package; each package's labels go to one leg, where their dependencies
+  overlap, the packages dealt largest first onto the leg with the fewest labels (the lower on a
+  tie). An empty change, and every other route, gives the one empty build-parts/1.txt. It appends
+  to $GITHUB_OUTPUT the five outputs ci.yaml reads: `legs=<JSON>`, each test job's leg numbers,
+  from which the job builds its matrix; `timeouts=<JSON>`, each leg's time limit by
+  `<job>-<leg>`, which its timeout-minutes reads; `ordinary-timeouts=<JSON>`, each leg's test step
+  limit by `<job>-<leg>`, which that step's timeout-minutes reads; `daily-timeouts=<JSON>`, each
+  leg's daily step limit by `<job>-<leg>` on a run that owes the daily pair (empty on any other
+  run, whose daily step does not run), which that step's timeout-minutes reads; and
+  `build-legs=<JSON>`, the build job's leg numbers, from which it builds its matrix ([1] on every
+  route but pull_request). No job's or step's `if:` reads any of them.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+Actions sets them, plus CI_DAILY_PAIR and CI_LEG_FRESH. A refusal prints an
 ::error:: line and exits 1.
 """
 
@@ -133,6 +166,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -150,6 +184,41 @@ JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browse
 # small part of it. A class takes one leg for each such share of its work, or of its longest
 # test's where that is longer.
 LEG_SECONDS = 600
+# A pull request's `build` job (ci.yaml) builds its list (build_targets) over legs of its own: one
+# for each BUILD_LEG_TARGETS labels, at least one, at most BUILD_MAX_LEGS, and at most one for each
+# package, since a package's labels stay on one leg, where their dependencies overlap. One runner's
+# build of a widened change's //... had done 18,859 of its 31,496 actions after 14 minutes (run
+# 50584632908), far past a pull-request job's ten minutes.
+BUILD_LEG_TARGETS = 1000
+BUILD_MAX_LEGS = 6
+# Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
+# 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
+CACHE_SECONDS = 0.7
+# The hosted test runners have four CPUs. A test with the exclusive or external tag, or with a
+# RESOURCE_TAG_PREFIXES tag, keeps its whole cost; ordinary running work shares the runner.
+# INFRA-6469 measured one-PR and window execution rates for slow tests and exclusive browser shards;
+# the event is a proxy for each.
+TEST_PARALLELISM = 4
+RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
+EXCLUSIVE_TAG = "exclusive"
+# The tags through which a test reserves CPUs or memory from Bazel's local resources. The packing
+# counts any value: this repository sets them only to reserve more than a test's default. Such a
+# test holds what several ordinary tests would, so its leg runs fewer tests beside it: in rerun
+# 50601219288 go_vet_linux's host go compiles reached 5.5 GB and load 30 on a 4-CPU test-arm64 leg.
+# Bazel still runs it beside other tests (it is not exclusive), but the packing counts it whole.
+RESOURCE_TAG_PREFIXES = ("cpu:", "resources:cpu:", "resources:memory:")
+# The memory a test leg's Bazel hands its local actions at once: `--local_resources=memory=<MB>` (or
+# the deprecated `--local_ram_resources=<MB>`) as `bazel test --config=ci` reads it from .bazelrc
+# and the files it imports. Two tests whose resources:memory reservations together exceed it cannot
+# run at once on a leg, so on one leg they run one after the other: in the merged tree of
+# INFRA-6469, go_vet_linux (7,100 MB, 572 s) and dispatch_checkout_builds_test (5,800 MB, 307 s)
+# shared a leg, and it was the longest. The packing keeps such tests on different legs.
+BAZELRC = Path(".bazelrc")
+# The rc lines `bazel test --config=ci` applies, in Bazel's order: the lines of no config, then the
+# expansion of --config=ci; within each, common (or always), then build, then test lines, each in
+# the order the files hold them. The last value set wins.
+RC_ORDER = [(config, commands) for config in ("", "ci") for commands in (("always", "common"), ("build",), ("test",))]
+MEMORY_TAG = "resources:memory:"
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -161,6 +230,10 @@ ROUTES = ("pull_request", "group", "full", "release", "named")
 AUDIT_TAG = "graph-audit"
 # The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
 SHARED_IMAGE_TAG = "ci-shared-image"
+# A test whose server no CI configuration starts (a corpus copy, a seeded measurement database, a
+# server built without an extension): it runs only by hand, so no route selects it, and no CI run
+# reports its skip as a pass. Such a target is tagged manual too, so //... does not build it.
+CI_EXCLUDED_TAG = "ci-excluded"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
@@ -169,6 +242,11 @@ TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
 EXTERNAL_TAG = "external"
+# Bazel's own rule for --test_timeout_filters: a test's timeout is its timeout attribute, else its
+# size's, and a test that sets no size is medium. A pull request's legs run only the reached tests
+# whose timeout is one of PULL_REQUEST_TIMEOUTS, and no test tagged external (ci-leg.sh).
+TIMEOUT_OF_SIZE = {"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}
+PULL_REQUEST_TIMEOUTS = ("short", "moderate")
 PREPARED_VARIABLES = (*IMAGE_VARIABLES, "LEGION_ENVOY_STACK_BIN")
 # The tag of a test that runs on the test Docker (bazel/sh/defs.bzl): its leg starts that Docker
 # (setup-bazel's test-docker input) and runs the Docker's canary first. Only a test-arm64 or
@@ -201,8 +279,7 @@ MAX_MINUTES = 360
 # after the test step too, and a measured family's test step limit leaves that time twice.
 DEFAULT_SETUP_MINUTES = 15
 # A leg's limit where the table names none: its setup, twice its estimated test work (its tests'
-# uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
-# so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
+# uncached seconds summed as if they ran one at a time), and 15 minutes for builds and evidence.
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
 # What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
@@ -322,7 +399,9 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit, and
+    size and timeout, each None where the rule sets none (--noxml:default_values prints no attribute
+    its BUILD file leaves at its default, so an absent one is the default).
     A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
     //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
     srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
@@ -341,8 +420,10 @@ def query_xml(expression):
             data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
+        strings = {item.get("name"): item.get("value") for item in element.findall("string")}
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
-                                      "env_inherit": env_inherit}
+                                      "env_inherit": env_inherit, "size": strings.get("size"),
+                                      "timeout": strings.get("timeout")}
     return rules
 
 
@@ -368,13 +449,9 @@ def population(universe):
 
 def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
-    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
+    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG):
         if tag in tags:
             return tag
-    if route == "pull_request":
-        for tag in ("slow", "merge-group-placement"):
-            if tag in tags:
-                return tag
     if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
         return "merge-group-excluded"
     if route == "release" and "release-comparison" not in tags:
@@ -399,6 +476,64 @@ def main_repository_label(label):
         if label.startswith(prefix):
             return label[len(prefix) - 2:]
     return label if label.startswith("//") else None
+
+
+def pull_request_left_out(rule):
+    """Why a pull request's legs may not run this reached test, or None where they may: its
+    timeout (TIMEOUT_OF_SIZE) is long or eternal, it is tagged external, or it reads the listener
+    image. The first two leave R4's fast set (dispatch://INFRA-6469/spec#r-pr-runs): "A fast test
+    is a test target whose timeout class is `short` or `moderate` ... with no `external` tag", and
+    "No pull-request run of a CI workflow starts a slow test (timeout class `long` or `eternal`, or
+    an `external` tag)". ci-leg.sh holds the legs to that set (--test_timeout_filters=short,moderate
+    --test_tag_filters=-external), so a part that held such a test would leave it unrun. A reader of
+    the image is a test whose own env_inherit names one of IMAGE_VARIABLES, the listener image or
+    the held-port image built on it; another test of its package is no reader. A reader falls under
+    R8's image exception (dispatch://INFRA-6469/spec#r-small): "a suite whose tests need an image
+    built at the head ... runs in a merge group that the build graph shows it reaches, and in the
+    daily run on `main`". The merge group or the train runs each such test once."""
+    timeout = rule["timeout"] or TIMEOUT_OF_SIZE[rule["size"] or "medium"]
+    if timeout not in PULL_REQUEST_TIMEOUTS:
+        return f"timeout {timeout}"
+    if EXTERNAL_TAG in rule["tags"]:
+        return EXTERNAL_TAG
+    if any(variable in rule["env_inherit"] for variable in IMAGE_VARIABLES):
+        return "listener image"
+    return None
+
+
+def build_targets(universe, tests):
+    """What a pull request's `build` job builds: the rules of universe (a list of labels of this
+    repository, or None for //...) that are not tagged manual, as a wildcard builds no manual target
+    either (an impacted source or generated file is no rule), less tests: each test selected into a
+    part, whose leg builds it and fails on a build failure, and each reached test the route leaves
+    out (pr-left-out.json), which the merge group builds and runs, since a pull request builds no
+    expensive test's inputs either (the Lean cores' builds took the last 16 of a widened build's
+    30 minutes, run 50594792839). The list is explicit labels on a widened change too, so
+    build_legs can split it. A failed query, a partial result among them, refuses (query_failure)."""
+    if universe is not None and not universe:
+        return []
+    pattern = "//..." if universe is None else quoted_set(universe)
+    expression = f'let r = kind(rule, {pattern}) in $r except attr(tags, "\\bmanual\\b", $r)'
+    result = run_query(expression, output=("--output=label",))
+    if result.returncode != 0:
+        raise query_failure(result, expression, what="cannot read the rules the change reaches: bazel query")
+    rules = {label for label in map(main_repository_label, result.stdout.split()) if label is not None}
+    return sorted(rules - set(tests))
+
+
+def build_legs(labels):
+    """The build job's legs for labels: one for each BUILD_LEG_TARGETS of them, at least one, at most
+    BUILD_MAX_LEGS and at most one for each package. Each package's labels go to one leg, where their
+    dependencies overlap: the packages dealt largest first (by name on a tie) onto the leg with the
+    fewest labels, the lower leg on a tie. Each leg's labels sorted; one empty leg for no label."""
+    packages = {}
+    for label in labels:
+        packages.setdefault(label.split(":", 1)[0], []).append(label)
+    count = max(1, min(BUILD_MAX_LEGS, len(packages), math.ceil(len(labels) / BUILD_LEG_TARGETS)))
+    legs = [[] for _ in range(count)]
+    for package in sorted(packages, key=lambda name: (-len(packages[name]), name)):
+        min(legs, key=len).extend(packages[package])
+    return [sorted(leg) for leg in legs]
 
 
 def read_impacted(path):
@@ -460,6 +595,11 @@ def changed_files(base):
     return set(result.stdout.split())
 
 
+# The program .bazelrc's --run_under runs every test under (//bazel/sh:test_path), and the BUILD
+# file that builds it: every test runs it, and no test's edge to it is in the query graph.
+RUN_UNDER_FILES = frozenset({"bazel/sh/test-path.sh", "bazel/sh/BUILD.bazel"})
+
+
 def bazelrc_options_changed(base):
     """Whether a line of .bazelrc that sets an option differs between base and HEAD: one added,
     removed or edited. Such a line can change what any test runs, and no test's data holds the
@@ -475,6 +615,35 @@ def bazelrc_options_changed(base):
             in_hunk = True
         elif in_hunk and line[:1] in ("+", "-") and line[1:].strip() and not line[1:].lstrip().startswith("#"):
             return True
+    return False
+
+
+def runtime_key_options_changed(base, paths):
+    """Whether changed CI execution inputs can alter a leg's runtime Bazel options."""
+    identity_sources = ("tools/bazelci/cmd/runtime-inputs/", "tools/bazelci/runtimeinputs/",
+                        "tools/bazelci/inputidentity/")
+    if any(path.startswith(identity_sources) and not path.endswith("_test.go") for path in paths):
+        return True
+    if not paths:
+        return False
+    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--unified=0",
+                             base, "HEAD", "--", *paths], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD for CI runtime options failed, so whether test cache keys change is "
+                      f"unknown: {one_line(result.stderr)}")
+    marker = re.compile(r"test:ci\s+--|--(?:test_env|action_env)(?:=|\s)|runtime\.bazelrc|"
+                        r"runtime-inputs|browser_identities|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
+                        r"\$\{?rc(?:_lines)?\b|\blines\+=")
+    in_hunk = False
+    for line in result.stdout.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in ("+", "-"):
+            text = line[1:].lstrip()
+            if text and not text.startswith(("#", "//", "/*")) and marker.search(text):
+                return True
     return False
 
 
@@ -521,6 +690,104 @@ def read_table(path=TIMES):
     return table
 
 
+def rc_lines(path, workspace):
+    """The lines of an rc file, each import's (or try-import's) lines standing where its line does,
+    as Bazel reads them. A missing import is refused, as Bazel refuses it; a missing try-import is
+    skipped."""
+    lines = []
+    for line in path.read_text().splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            words = None
+        if words and words[0] in ("import", "try-import") and len(words) > 1:
+            imported = Path(words[1].replace("%workspace%", str(workspace)))
+            if imported.exists():
+                lines.extend(rc_lines(imported, workspace))
+            elif words[0] == "import":
+                raise Refusal(f"{path}: {line!r} imports {imported}, which does not exist")
+            continue
+        lines.append(line)
+    return lines
+
+
+def memory_settings(line):
+    """The memory values the options of one rc line set, in order: each `--local_resources=memory=V`
+    or `--local_resources memory=V`, and each `--local_ram_resources=V` or `--local_ram_resources V`,
+    anywhere on the line. A line that names local_resources and memory, or local_ram_resources, in no
+    form this reads, is refused: Bazel may read a budget from it that this would miss."""
+    try:
+        words = shlex.split(line, comments=True)
+    except ValueError:
+        words = None
+    values = []
+    for index, word in enumerate(words or []):
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if word.startswith("--local_resources="):
+            given = word[len("--local_resources="):]
+        elif word == "--local_resources":
+            given = following
+        elif word.startswith("--local_ram_resources="):
+            given = "memory=" + word[len("--local_ram_resources="):]
+        elif word == "--local_ram_resources":
+            given = "memory=" + following
+        else:
+            continue
+        if given.startswith("memory="):
+            values.append(given[len("memory="):])
+    text = line if words is None else " ".join(words)
+    names_memory = ("local_resources" in text and "memory" in text) or "local_ram_resources" in text
+    if names_memory and not values:
+        raise Refusal(f"the rc line {line!r} names the local memory resource in no form this reads, so the "
+                      f"memory budget of a test leg is unknown: write it as --local_resources=memory=<MB>")
+    for value in values:
+        if not value.isdigit():
+            raise Refusal(f"the rc line {line!r} sets the local memory resource to {value!r}, no whole number of "
+                          f"MB, so which reached tests can share a test leg is unknown: write the MB")
+    return [int(value) for value in values]
+
+
+def leg_memory_budget(path=BAZELRC, workspace=None):
+    """The MB of memory a leg's Bazel hands its local actions at once under `bazel test --config=ci`:
+    the last memory value of .bazelrc and the files it imports, in RC_ORDER, or None where they set
+    none (Bazel's default then depends on the machine, so no pair is known to clash). Every line is
+    checked, so a malformed one is refused whichever config it names."""
+    if not path.exists():
+        return None
+    lines = rc_lines(path, workspace or path.resolve().parent)
+    settings = [(line, memory_settings(line)) for line in lines]
+    budget = None
+    for config, commands in RC_ORDER:
+        for line, values in settings:
+            try:
+                words = shlex.split(line, comments=True)
+            except ValueError:
+                continue
+            if values and words and words[0].partition(":")[::2] in [(command, config) for command in commands]:
+                budget = values[-1]
+    return budget
+
+
+def memory_reservations(labels, tests):
+    """The MB each label reserves through a resources:memory tag; labels with none are left out."""
+    reservations = {}
+    for label in labels:
+        for tag in tests[label]["tags"]:
+            if tag.startswith(MEMORY_TAG):
+                try:
+                    reservations[label] = float(tag[len(MEMORY_TAG):])
+                except ValueError:
+                    raise Refusal(f"{label} carries {tag}, whose value is no number of MB") from None
+    return reservations
+
+
+def memory_clash(label, part, memory, limit):
+    """Whether label's memory reservation and that of a test already in part exceed limit together,
+    so Bazel would run the two one after the other on a leg."""
+    return (limit is not None and label in memory
+            and any(item in memory and memory[item] + memory[label] > limit for item in part))
+
+
 def nearest_rank_p90(values):
     ordered = sorted(values)
     return ordered[math.ceil(0.9 * len(ordered)) - 1]
@@ -559,33 +826,83 @@ def estimates(labels, table, job):
         for label in missing:
             times[label] = estimate
         print(f"::notice::{job}: {len(missing)} test{'' if len(missing) == 1 else 's'} {'has' if len(missing) == 1 else 'have'} "
-              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, "
+              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} estimated uncached at {estimate:g} s, "
               f"{source}: {', '.join(missing)}", file=sys.stderr)
     return times
 
 
-def leg_count(times, most):
-    """The legs the estimated tests need: one for each LEG_SECONDS of their work, or of the longest
-    test's where that is longer, since no leg ends before its longest test, so a leg more would
-    shorten no run; at least one, no more than the tests, and no more than most. None for no test.
-    A leg's share is at least the longest test, so the count is at most the number of tests with
-    work, and the longest-first packing below gives each leg one of them first: no leg is empty."""
+def expected_costs(times, tests, reached, fresh):
+    """Expected work for packing; `reached=None` means the change's reach is unknown."""
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    other, browser = RUN_CHANCE["merge_group" if event == "merge_group" else "window"]
+    costs, serial = {}, {}
+    for label, seconds in times.items():
+        tags = tests[label]["tags"]
+        is_serial = (EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
+                     or any(tag.startswith(RESOURCE_TAG_PREFIXES) for tag in tags))
+        run_cost = seconds if is_serial else seconds / TEST_PARALLELISM
+        if fresh or EXTERNAL_TAG in tags or (reached is not None and label in reached):
+            cost = run_cost
+        elif reached is not None:
+            cost = CACHE_SECONDS
+        else:
+            probability = browser if "browser" in tags and EXCLUSIVE_TAG in tags else other
+            cost = probability * run_cost + (1 - probability) * CACHE_SECONDS
+        costs[label] = cost
+        if is_serial and (fresh or EXTERNAL_TAG in tags or reached is None or label in reached):
+            serial[label] = cost
+    return costs, serial
+
+
+def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """At most `most` legs; give expensive serial work room before packing it, and a leg more where
+    the packing would leave two tests whose memory reservations clash on one leg."""
     if not times:
         return 0
     share = max(LEG_SECONDS, max(times.values()))
-    return max(1, min(most, len(times), math.ceil(sum(times.values()) / share)))
+    count = max(1, min(most, len(times), math.ceil(sum(times.values()) / share)))
+    if serial:
+        # A third of the ten-minute share is expensive enough to reserve a leg for when possible.
+        count = min(most, len(times), max(count, sum(cost >= LEG_SECONDS / 3 for cost in serial.values())))
+        while count < min(most, len(times)):
+            _, loads = pack(serial, count, serial, exclusive)
+            if max(loads) <= max(LEG_SECONDS / 3, max(serial.values())) + 1e-9:
+                break
+            count += 1
+    if cold:
+        while count < min(most, len(times)):
+            parts, _ = pack(times, count, serial, exclusive, cold, cold_limit)
+            if all(len(part) <= 1 or math.fsum(cold[label] for label in part) <= cold_limit for part in parts):
+                break
+            count += 1
+    if memory and memory_limit is not None:
+        while count < min(most, len(times)):
+            parts, _ = pack(times, count, serial, exclusive, cold, cold_limit, memory, memory_limit)
+            if not any(memory_clash(label, part[:index], memory, memory_limit)
+                       for part in parts for index, label in enumerate(part)):
+                break
+            count += 1
+    return count
 
 
-def pack(times, legs):
-    """Longest processing time first: each test, the longest first, onto the leg with the least
-    time so far (the lower leg on a tie). With every estimate equal, as before a table exists, that
-    deals the sorted labels to the legs in turn. Returns the parts and their estimated serial test
-    work."""
-    parts, loads = [[] for _ in range(legs)], [0] * legs
-    for label in sorted(times, key=lambda label: (-times[label], label)):
-        leg = min(range(legs), key=lambda leg: (loads[leg], leg))
+def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """LPT packing: exclusive, then other serial, then parallel work. A test whose memory reservation
+    clashes with one already on a leg (memory_clash) goes to a leg without such a test where one
+    exists."""
+    parts, loads, cold_loads = [[] for _ in range(legs)], [0] * legs, [0] * legs
+    serial, exclusive, memory = serial or {}, exclusive or set(), memory or {}
+    for label in sorted(times, key=lambda label: (not (cold is not None and cold[label] > cold_limit),
+                                                   label not in exclusive, label not in serial, -times[label], label)):
+        candidates = [leg for leg in range(legs) if cold is None or not parts[leg]
+                      or math.fsum([cold[label], *(cold[item] for item in parts[leg])]) <= cold_limit]
+        leg = min(candidates, key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), loads[leg],
+                                               bool(parts[leg]), leg)) if candidates else min(
+            range(legs), key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), cold_loads[leg],
+                                          loads[leg], leg))
         parts[leg].append(label)
         loads[leg] += times[label]
+        if cold is not None:
+            cold_loads[leg] += cold[label]
     return [sorted(part) for part in parts], loads
 
 
@@ -654,29 +971,51 @@ def leg_minutes(limit, setup, predicted_seconds):
     return setup + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
 
 
+def cold_budget_seconds(limit, setup, pair):
+    """Uncached work whose calculated limit fits the family and GitHub caps."""
+    seconds = max(0, (min(limit or MAX_MINUTES, MAX_MINUTES) - setup - LEG_BUILD_MINUTES) * 60 // LEG_WORK_FACTOR)
+    if pair:
+        if limit is None:
+            daily_seconds = max(0, ((MAX_MINUTES - setup - 2 * LEG_BUILD_MINUTES) // 2) * 60 // LEG_WORK_FACTOR)
+        else:
+            daily_seconds = max(0, (MAX_MINUTES - limit - LEG_BUILD_MINUTES) * 60 // LEG_WORK_FACTOR)
+        seconds = min(seconds, daily_seconds)
+    return seconds
+
+
 def select(args):
     if args.route not in ROUTES:
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
-    if daily_pair not in ("", "true", "false"):
-        raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
-    changed = set()
+    fresh = os.environ.get("CI_LEG_FRESH", "")
+    for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh)):
+        if value not in ("", "true", "false"):
+            raise Refusal(f"{name} is {value!r}; want true, false or empty")
+    changed, impacted = set(), None
+    options_changed = runtime_keys_changed = False
     if args.route == "pull_request":
         if not args.impacted or not args.base:
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
-        universe = read_impacted(args.impacted)
+        universe = impacted = read_impacted(args.impacted)
         changed = changed_files(args.base)
         widening = sorted(changed & execution_inputs(args.execution))
+        runtime_keys_changed = runtime_key_options_changed(args.base, widening)
         if widening and universe is not None:
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
                   f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
                   file=sys.stderr)
             universe = None
-        if universe is not None and bazelrc_options_changed(args.base):
+        options_changed = ".bazelrc" in changed and bazelrc_options_changed(args.base)
+        if universe is not None and options_changed:
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
+            universe = None
+        run_under = sorted(changed & RUN_UNDER_FILES)
+        if universe is not None and run_under:
+            print(f"select: the change touches the program every test runs under ({', '.join(run_under)}), "
+                  "so every test is selected", file=sys.stderr)
             universe = None
     else:
         # group (a merge group, the train or the merge bot's push) requests every required
@@ -684,6 +1023,16 @@ def select(args):
         universe = None
     tests = population(universe)
     steps = step_tests(universe)
+    if args.route == "pull_request":
+        # A changed Bazel option, runtime key writer or //... can change every test's cache key.
+        # A widened selection over an empty answer for a nonempty change also has unknown reach.
+        reached_tests = set(tests) if impacted is None or options_changed or runtime_keys_changed or (not impacted and changed) else (
+            set(tests) if universe is not None else set(population(impacted)))
+    elif args.impacted:
+        impacted = read_impacted(args.impacted)
+        reached_tests = set(tests) if impacted is None else set(population(impacted))
+    else:
+        reached_tests = None
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
@@ -698,6 +1047,7 @@ def select(args):
     stepped = {job: [] for job in JOBS}
     readers = []
     expected = []
+    pr_left_out = {}
     rules = {**tests, **steps}
     for label in sorted(rules):
         tags = rules[label]["tags"]
@@ -717,6 +1067,11 @@ def select(args):
                           f"{DOCKER_TAG} tag")
         if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
+        if args.route == "pull_request":
+            reason = pull_request_left_out(rules[label])
+            if reason:
+                pr_left_out[label] = reason
+                continue
         if args.route == "release" and klass != "x86_64":
             raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
                           f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
@@ -736,27 +1091,54 @@ def select(args):
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
+    if pr_left_out:
+        print(f"select: the pull_request route leaves out {len(pr_left_out)} reached test(s) that its legs do not "
+              f"run (a long or eternal timeout, the external tag, or the listener image), which the merge group or "
+              f"the train runs: "
+              f"{', '.join(f'{label} ({reason})' for label, reason in sorted(pr_left_out.items()))}", file=sys.stderr)
+
     selected = [label for labels in chosen.values() for label in labels]
+    # What the pull request's `build` job builds, over its legs; no other route's run has that job,
+    # so its one leg is empty there.
+    build = build_legs(build_targets(universe, [*selected, *pr_left_out]) if args.route == "pull_request" else [])
     reach, inherited = data_reach(selected, tests)
     pair = daily_pair == "true"
 
     out = Path(args.out)
+    memory_limit = leg_memory_budget()
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts, ordinary, daily_steps = {}, {}, {}, {}
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, False)
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
+        costs, serial = expected_costs(times, tests, reached_tests, pair or fresh == "true")
         image = sorted(label for label in readers if label in times)
-        others = {label: seconds for label, seconds in times.items() if label not in image}
-        parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
+        others = {label: cost for label, cost in costs.items() if label not in image}
+        other_serial = {label: cost for label, cost in serial.items() if label not in image}
+        exclusive = {label for label in other_serial if EXCLUSIVE_TAG in tests[label]["tags"]}
+        cold = {label: times[label] for label in others}
+        budget = cold_budget_seconds(limit, setup, pair)
+        capacity = budget
+        # A test that runs alone (exclusive) or is expected to be a cache hit (not serial) holds no
+        # memory beside another test.
+        memory = memory_reservations([label for label in other_serial if label not in exclusive], tests)
+        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity, memory,
+                          memory_limit)
+        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity, memory, memory_limit)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
-            predicted.append(sum(times[label] for label in image))
+            expected_loads.append(sum(costs[label] for label in image))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
-            parts, predicted = [[]], [0]
+            parts, expected_loads = [[]], [0]
+        # Limits must still cover a cold cache and the daily run, not just likely work.
+        predicted = [math.fsum(times[label] for label in part) for part in parts]
+        for number, seconds in enumerate(predicted, start=1):
+            if seconds > budget:
+                print(f"::warning::{job} leg {number} holds {seconds:g} s of uncached work, above the "
+                      f"{budget:g} s conservative budget for its existing time limit", file=sys.stderr)
         legs[job] = {}
         for number, part in enumerate(parts, start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
@@ -770,6 +1152,7 @@ def select(args):
             legs[job][str(number)] = {
                 "labels": part,
                 "predicted_test_seconds": predicted[number - 1],
+                "expected_test_seconds": expected_loads[number - 1],
                 "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
                 "playwright": PLAYWRIGHT_DATA in reached,
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
@@ -825,7 +1208,7 @@ def select(args):
         # tags name: where no leg's part gives that fact already, the leg with the least estimated
         # test work takes it (a class with a test has no empty leg; one with none has its one empty
         # leg, which then sets up for the step alone, ci-leg.sh restores). Such a test is in no
-        # part, so a change to it alone would otherwise run it nowhere.
+        # part, so a selection with no requires-docker test would otherwise run it nowhere.
         named = {}
         for label in stepped[job]:
             for tag in steps[label]["tags"]:
@@ -850,6 +1233,10 @@ def select(args):
     }
     (out / "selection.json").write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
     (out / "browser-expected.json").write_text(json.dumps({"targets": expected}, indent=2) + "\n")
+    (out / "pr-left-out.json").write_text(json.dumps(pr_left_out, indent=2, sort_keys=True) + "\n")
+    (out / "build-parts").mkdir(exist_ok=True)
+    for number, part in enumerate(build, start=1):
+        (out / "build-parts" / f"{number}.txt").write_text("".join(f"{label}\n" for label in part))
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         numbers = {job: [int(number) for number in legs[job]] for job in JOBS}
@@ -858,12 +1245,17 @@ def select(args):
             handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"ordinary-timeouts={json.dumps(ordinary, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"daily-timeouts={json.dumps(daily_steps, sort_keys=True, separators=(',', ':'))}\n")
+            handle.write(f"build-legs={json.dumps(list(range(1, len(build) + 1)), separators=(',', ':'))}\n")
     for job in JOBS:
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
               file=sys.stderr)
-    print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
-          file=sys.stderr)
+    source = str(TIMES) if table is not None else f"default estimates (no {TIMES})"
+    print(f"partition: packed by expected work using {source}", file=sys.stderr)
+    if args.route == "pull_request":
+        sizes = ", ".join(f"leg {number}: {len(part)}" for number, part in enumerate(build, start=1))
+        print(f"build: {sum(map(len, build))} label(s) over {len(build)} leg(s) of at most {BUILD_MAX_LEGS} ({sizes})",
+              file=sys.stderr)
 
 
 def is_seconds(value):

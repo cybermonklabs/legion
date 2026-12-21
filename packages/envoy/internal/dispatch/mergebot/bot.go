@@ -128,7 +128,9 @@ const GitHubCaller = "merge_bot"
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
 // number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
-// clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when nil.
+// clean-base-merge-only proof. checks is that pull request's checks in the snapshot the bot judges
+// (SnapshotChecksOf), which the read answers each check CI proves from. A failed read is not
+// ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -137,7 +139,7 @@ type Bot struct {
 	GitHub        GitHubReads
 	Stagings      StagingStore
 	StagingGitHub StagingReads
-	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	Results       func(ctx context.Context, issueKey, head, repo, base string, number int, checks SnapshotChecks) (IssueResults, error)
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder
@@ -170,15 +172,15 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+	// resultsReads counts this step's issue-results reads, by repository, which the step logs
+	// when it ends; it is nil between steps.
+	resultsReads stepResultsReads
 	// swept holds each repository whose start sweep this process finished (sweepAtStart).
 	swept map[string]bool
 	// sweep holds, for each repository, what this process learned of the merge-bot check of the
 	// bot's App at each head its sweeps reached (sweepHeads), so a sweep that one step's lease
 	// cannot finish goes on at the next.
 	sweep map[string]map[string]headSweep
-	// otherApp holds, for each repository, the App other than MergeBotApp that landingAllowed last
-	// warned the bot's writes post as, so it warns once for each such App, not at each step.
-	otherApp map[string]int64
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -187,8 +189,18 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
+// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
+// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
+// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
+// commits change a workflow file.
 type StagingTokens interface {
-	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
+}
+
+// StagingAccess is the token one git write carries and the proxy it goes through, nil for none.
+type StagingAccess struct {
+	Token string
+	Proxy *conflicts.Proxy
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.
@@ -317,6 +329,11 @@ func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
+	b.resultsReads = stepResultsReads{}
+	defer func() {
+		b.resultsReads.log(b.log())
+		b.resultsReads = nil
+	}()
 	b.mu.Lock()
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
@@ -379,8 +396,8 @@ func (b *Bot) Step(ctx context.Context) {
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
 		}
-		// A stage, drain or land bot built without its staging or tree store stays dormant, as
-		// stageStep and treeStep do, rather than calling a method of a nil interface.
+		// A stage, drain or land bot built without its staging store stays dormant, as stageStep
+		// does, rather than calling a method of a nil interface.
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
 			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
 			if err != nil {
@@ -412,6 +429,10 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	if latest > seen.evaluation.Judgement {
 		return true
 	}
+	// The window judges every open pull request of a bot repository (spec R12); the group is
+	// built from the ones it judged before, so an unapproved pull request, which Ready refuses,
+	// adds no left-out entry to every group of the day (mergewindow.ApprovalSubject).
+	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
@@ -471,6 +492,23 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	return true
 }
 
+// approvalSubjects is each of admissions whose pull request is an approval subject of s
+// (mergewindow.ApprovalSubject), in their order; a new slice, so the evaluation the bot keeps is
+// unchanged.
+func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
+	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
+	for _, p := range s.PullRequests {
+		prs[p.Number] = p
+	}
+	kept := make([]mergewindow.Admission, 0, len(admissions))
+	for _, a := range admissions {
+		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
+			kept = append(kept, a)
+		}
+	}
+	return kept
+}
+
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. In stage and land mode, while the ruleset does not require Legion
@@ -493,6 +531,11 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
+		// readIssue reads nothing for a pull request with no issue, a design gate that is not open
+		// or a bot with no results reader, so the step counts none of those answers.
+		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {
+			b.resultsReads.add(repo, pr.Rank.IssueKey, read, err)
+		}
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

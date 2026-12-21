@@ -30,7 +30,8 @@ var _ = declareRoute(routeDecl{
 	// over. Its answer also carries the answered questions of other projects (other_projects).
 	// That leg holds them to the projects the caller may read (relatedOtherProjectsSQL), a read
 	// rule, which no write check of this table decides.
-	WriteClass: scopeProject,
+	WriteClass:     scopeProject,
+	DelegationRead: true,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Suggestions{}, Request: relatedRequest{},
 	},

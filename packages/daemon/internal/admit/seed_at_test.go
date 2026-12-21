@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // seedIssueAt seeds issue standing at at in tx, through records (recordtest.SeedAt), and holds the
@@ -55,7 +56,7 @@ func replaceSeededPlan(ctx context.Context, tx pgx.Tx, records record.Store, key
 // puts it (record.Store.PutStanding), and refuses a seed that function puts at another phase or
 // hold than the seed wrote: a state the workflow cannot write is no state a test seeds.
 func writesAsSeeded(ctx context.Context, tx pgx.Tx, records record.Store, seeded record.Issue) error {
-	engine := workflow.New(records, workflow.Config{Project: seeded.Project}, silent())
+	engine := workflow.New(records, workflow.Config{Project: seeded.Project}, silent(), workflowtest.Core)
 	if err := engine.WriteIssue(ctx, tx, seeded); err != nil {
 		return err
 	}

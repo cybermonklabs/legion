@@ -34,10 +34,14 @@ of deps(label)), the same of the tools ci.yaml executes, ci.yaml's executed file
 (ci-executed.json), the failed targets' own rules (their tags and local attribute, from bazel
 query --output=streamed_jsonproto) and the checkout. A file it cannot show complete says so
 (complete false, reason), and the run then cannot land on it: a failed test that can read a state
-no input shows (outside the sandbox, on the network, or on a server the job's tests share) makes
-it so. Only a target whose outcome is FAIL with a failed status goes in, and only when its files
-all read; every other target is left out, as a reason. The file is compact JSON within
-the reader's FailedTargetsLimit; past it the targets whose entries are largest are left out.
+no input shows (outside the sandbox, on the network, on a server the job's tests share, or tagged
+external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
+with a failed status goes in, and only when its files all read; every other target is left out,
+as a reason. A target whose own build failed keeps the verdict's failure class and log line, and
+whether its class is infrastructure (every class but the action's own error, ownFailureClasses),
+from which the reader names no member.
+The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
+are largest are left out.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
 
 // globalNames can change every target's actions while no graph edge reaches them.
@@ -52,18 +56,57 @@ var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 // legVerdict mirrors nativeReport in tools/bazelci/cmd/bazel-cache/verdict.go, which envoy cannot
 // import: the tools module depends on envoy.
 type legVerdict struct {
+	Outcome  string      `json:"outcome"`
+	Complete bool        `json:"complete"`
+	Reasons  []string    `json:"reasons"`
+	Targets  []legTarget `json:"targets"`
+	// DeletedPackages is null where the build events held no canonical command line.
+	DeletedPackages *[]string `json:"deleted_packages"`
+	// InfrastructureExit is Bazel's exit where it is none of 0, 1 and 3, else 0.
+	InfrastructureExit int32 `json:"infrastructure_exit"`
+}
+
+// legTarget mirrors nativeTargetVerdict: one target of a legVerdict.
+type legTarget struct {
+	Label    string   `json:"label"`
 	Outcome  string   `json:"outcome"`
 	Complete bool     `json:"complete"`
 	Reasons  []string `json:"reasons"`
-	Targets  []struct {
-		Label    string   `json:"label"`
-		Outcome  string   `json:"outcome"`
-		Complete bool     `json:"complete"`
-		Reasons  []string `json:"reasons"`
-		Status   string   `json:"status"`
-	} `json:"targets"`
-	// DeletedPackages is null where the build events held no canonical command line.
-	DeletedPackages *[]string `json:"deleted_packages"`
+	Status   string   `json:"status"`
+	// Failure is the target's own failed build: its class and log line (nativeFailure).
+	Failure *struct {
+		Class string `json:"class"`
+		Log   string `json:"log"`
+	} `json:"failure"`
+}
+
+// failedTarget is the target's entry in the file, with the inputs given: its label and status, and
+// its own failed build's class and log line, with whether the class is infrastructure.
+func (t legTarget) failedTarget(inputs []string) mergebot.FailedTarget {
+	target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
+	if f := t.Failure; f != nil {
+		target.Class, target.Log, target.Infrastructure = f.Class, f.Log, infrastructureClass(f.Class)
+	}
+	return target
+}
+
+// ownFailureClasses are the classes of a failed build (the verdict's failure class: Bazel's failure
+// detail category and code) that come from the target's own action exiting with an error:
+// spawn.NON_ZERO_EXIT, a process that ran on its inputs and exited nonzero, as a compile error does.
+// Every other class is infrastructure (infrastructureClass), and FindCause names no member from it:
+// a remote, cache, file-system, sandbox, worker, out-of-memory, timeout or lost-input failure, an
+// internal error, and a class that Bazel 8.9.0's src/main/protobuf/failure_details.proto does not
+// hold, whose meaning no list can know. Of Bazel's codes, many that are no action's own error still
+// end a build with exit 1 (worker.NO_RESPONSE, execution.ACTION_INPUT_LOST, sandbox's Docker
+// failures), so the exit code cannot draw the line. A class read as infrastructure that was a
+// member's fault splits a group whose member could have left alone; a class read as the member's
+// that was infrastructure would remove a member that broke nothing.
+var ownFailureClasses = []string{"spawn.NON_ZERO_EXIT"}
+
+// infrastructureClass says a failed build's class is infrastructure: a class, and none of
+// ownFailureClasses. A failure with no class is neither, and the reader names no member from it.
+func infrastructureClass(class string) bool {
+	return class != "" && !slices.Contains(ownFailureClasses, class)
 }
 
 type failedTargetsInput struct {
@@ -164,7 +207,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			reason("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
 		}
 		if t.Outcome != "FAIL" || !failedStatus {
-			// A test that never ran (a build failure stops the leg's other tests) or a pass the
+			// A test that never ran (a run cut or crashed before it) or a pass the
 			// verdict could not show whole failed nothing a member could have broken: kept, it
 			// would name a member alone whose change caused nothing.
 			reason("%s is left out, as it did not fail", t.Label)
@@ -192,7 +235,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 				reason("%s can read a state no input shows (%s)", t.Label, strings.Join(found, ", "))
 			}
 		}
-		file.Targets = append(file.Targets, mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs})
+		file.Targets = append(file.Targets, t.failedTarget(inputs))
 	}
 	slices.SortFunc(file.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
 	if failed == 0 {
@@ -212,7 +255,26 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	file.GlobalNames = slices.Compact(file.GlobalNames)
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
+	file.Infrastructure = legInfrastructure(verdict)
 	return file
+}
+
+// legInfrastructure is why the leg's failure may be infrastructure's (FailedTargetsFile's
+// infrastructure), empty where it is not. It is the one rule of an unknown cause for the whole
+// verdict: Bazel's exit was none of 0, 1 and 3, or a target of the verdict failed to build with a
+// failure that names no member (FailedTarget.UnknownBuildFailure: an infrastructure class, no class
+// or no log line). It reads every target of the verdict, so a target that the file leaves out, for
+// inputs that did not read whole, or that limited cuts to the reader's size, still marks it.
+func legInfrastructure(verdict legVerdict) string {
+	if verdict.InfrastructureExit != 0 {
+		return fmt.Sprintf("Bazel exited %d, none of 0, 1 and 3", verdict.InfrastructureExit)
+	}
+	for _, t := range verdict.Targets {
+		if why := t.failedTarget(nil).UnknownBuildFailure(); why != "" {
+			return fmt.Sprintf("%s failed to build %s", t.Label, why)
+		}
+	}
+	return ""
 }
 
 type failedRule struct {
@@ -224,14 +286,16 @@ type failedRule struct {
 // show that a group whose members reach none of its inputs is not at fault: the tags no-sandbox and
 // local, and local = True, run it outside Bazel's sandbox; requires-network lets it reach the
 // network (bazel/go/services.bzl's SANDBOX_EXITS); job-service=<service> gives it a server the
-// job's tests share (its JOB_SERVICE_TAG).
+// job's tests share (its JOB_SERVICE_TAG); external marks a test whose result its inputs do not
+// decide, as service_test_tags keeps it on a service owner whose sandbox exits it takes away, since
+// its tests still read the checkout and the host's tools.
 func (r failedRule) undeclaredState() []string {
 	var found []string
 	if r.local {
 		found = append(found, "local = True")
 	}
 	for _, tag := range r.tags {
-		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" || strings.HasPrefix(tag, "job-service=") {
+		if tag == "no-sandbox" || tag == "local" || tag == "requires-network" || tag == "external" || strings.HasPrefix(tag, "job-service=") {
 			found = append(found, tag)
 		}
 	}
