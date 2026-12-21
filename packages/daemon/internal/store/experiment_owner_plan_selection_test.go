@@ -20,6 +20,7 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 	s.issue("LEGION-6", "LEGION-6", "admitted", "", 1)
 	s.issue("LEGION-7", "LEGION-7", "admitted", "", 2)
 	s.issue("LEGION-8", "LEGION-8", "admitted", "", 1)
+	s.issue("LEGION-9", "LEGION-9", "admitted", "", 1)
 	execAll(t, st, `insert into experiment_assignments (issue_key, experiment, unit, variant, mode, drawn_at, plan)
 		select key, 'planning', 'issue', 'baseline', 'random', '2026-12-21T00:00:00Z', 'default' from issues`,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
@@ -36,7 +37,8 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 			('LEGION-7', 1, 0, 'default', '', '', '2026-12-21T01:00:00Z'),
 			('LEGION-7', 2, 1, 'owner', 'next-generation', 'owner', '2026-12-21T02:00:00Z'),
 			('LEGION-8', 1, 1, 'owner', 'overridden-version', 'owner', '2026-12-21T01:00:00Z'),
-			('LEGION-8', 1, 2, 'default', '', '', '2026-12-21T02:00:00Z')`)
+			('LEGION-8', 1, 2, 'default', '', '', '2026-12-21T02:00:00Z'),
+			('LEGION-9', 1, 1, 'owner', 'uncounted', 'owner', '2026-12-21T01:00:00Z')`)
 	s.row("LEGION-1", "step", 1, "ended")
 	s.row("LEGION-3", "step", 1, "ended")
 	execAll(t, st, `update step_starts set started_at = '2026-12-21T01:02:00Z', starts = 1 where issue in ('LEGION-1', 'LEGION-3')`,
@@ -49,12 +51,13 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 			('LEGION-6', 1, 'default', 'step', 1, 2, 'later-claim', '2026-12-21T02:00:00Z', 'open', 2, 1, 'restart', 'legion/LEGION-6', 'implementer'),
 			('LEGION-7', 1, 'default', 'step', 1, 1, 'first-claim', '2026-12-21T01:02:00Z', 'ended', 1, 0, '', 'legion/LEGION-7', 'implementer'),
 			('LEGION-7', 2, 'default', 'step', 1, 2, 'later-claim', '2026-12-21T02:01:00Z', 'open', 2, 1, 'next-generation', 'legion/LEGION-7', 'implementer'),
-			('LEGION-8', 1, 'default', 'step', 1, 1, 'first-claim', '2026-12-21T02:01:00Z', 'open', 1, 1, 'overridden-version', 'legion/LEGION-8', 'implementer')`)
+			('LEGION-8', 1, 'default', 'step', 1, 1, 'first-claim', '2026-12-21T02:01:00Z', 'open', 1, 1, 'overridden-version', 'legion/LEGION-8', 'implementer'),
+			('LEGION-9', 1, 'default', 'step', 1, 1, 'first-claim', '2026-12-21T02:01:00Z', 'uncounted', 1, 1, 'uncounted', 'legion/LEGION-9', 'implementer')`)
 
 	const draws = `select issue_key || ' ' || plan from experiment_assignments order by issue_key`
 	drawsBefore := rowsAsText(t, st, draws)
 	if !slices.Equal(drawsBefore, []string{"LEGION-1 default", "LEGION-2 default", "LEGION-3 default", "LEGION-4 default",
-		"LEGION-5 default", "LEGION-6 default", "LEGION-7 default", "LEGION-8 default"}) {
+		"LEGION-5 default", "LEGION-6 default", "LEGION-7 default", "LEGION-8 default", "LEGION-9 default"}) {
 		t.Fatalf("seeded draws = %q", drawsBefore)
 	}
 	migrate := func() {

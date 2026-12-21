@@ -7,7 +7,7 @@
 -- an owner plan without reading the default draw that the database still holds. Seed only
 -- generations whose earliest recorded first-step run names an owner plan that was the highest
 -- version given by that start. Older migrations stamped run versions later and may leave only
--- a restart. An untimed first counted run, a missing predecessor, or a later version proves
+-- a restart. An untimed or uncounted first run, a missing predecessor, or a later version proves
 -- no selection. The daemon does not reconstruct history at runtime.
 --
 -- Way back: with the daemons that share this database stopped, remove this migration's version.
@@ -22,10 +22,10 @@ create table if not exists experiment_owner_plan_selections (
     generation bigint not null check (generation > 0)
 );
 
-with first_counted_per_task as (
+with first_recorded_per_task as (
     select distinct on (run.issue, run.generation, run.task)
         run.issue, run.generation, run.task, run.starts, run.started_at, run.entry,
-        run.plan_version, run.plan_artifact
+        run.plan_version, run.plan_artifact, run.run
     from experiment_assignments draw
     join step_starts run on run.issue = draw.issue_key
     where draw.plan = 'default' and run.kind = 'step' and run.place = 1
@@ -33,7 +33,7 @@ with first_counted_per_task as (
     order by run.issue, run.generation, run.task, run.starts
 ), first_step as (
     select distinct on (candidate.issue, candidate.generation) candidate.*,
-        bool_and(candidate.started_at is not null and candidate.starts = 1 + coalesce((
+        bool_and(candidate.run <> 'uncounted' and candidate.started_at is not null and candidate.starts = 1 + coalesce((
             -- A task's count continues across generations. A gap before any task's first
             -- recorded run makes the generation ambiguous, even if that run has a timestamp.
             select max(earlier.starts) from step_starts earlier
@@ -41,7 +41,7 @@ with first_counted_per_task as (
                 and earlier.kind = 'step' and earlier.place = 1
                 and earlier.generation < candidate.generation
         ), 0)) over (partition by candidate.issue, candidate.generation) as complete
-    from first_counted_per_task candidate
+    from first_recorded_per_task candidate
     order by candidate.issue, candidate.generation, candidate.started_at nulls first, candidate.entry, candidate.task
 )
 insert into experiment_owner_plan_selections (issue_key, generation)
