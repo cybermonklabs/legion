@@ -8,7 +8,7 @@ import (
 
 func TestMainFailureDefectMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20261219232358
+	const version = 20261221061952
 	before := emptyStore(t)
 	migrateThrough(t, before, version-1)
 	if got := columnShape(t, before, "phases", "main_failure_defect_id"); got != "" {

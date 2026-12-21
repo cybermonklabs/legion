@@ -17,7 +17,7 @@
 -- alter table plan_tasks drop column if exists passed_head_on_base, drop column if exists passed_head_on_base_repo,
 --   drop column if exists passed_head_on_base_branch, drop column if exists passed_head_on_base_tip,
 --   drop column if exists base_ancestry_epoch;
--- delete from schema_version where version = 20261219223239;
+-- delete from schema_version where version = 20261221061951;
 -- commit;
 alter table plan_tasks
   add column passed_head_on_base text not null default '',

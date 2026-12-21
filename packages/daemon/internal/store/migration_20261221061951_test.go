@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// baseAncestryColumns are the columns 20261219223239_passed_head_on_base adds to plan_tasks: a
+// baseAncestryColumns are the columns 20261221061951_passed_head_on_base adds to plan_tasks: a
 // task's base ancestry answer, what it is bound to, and the epoch that fences a read's answer.
 var baseAncestryColumns = map[string]string{
 	"passed_head_on_base": "text NO ''::text", "passed_head_on_base_repo": "text NO ''::text",
@@ -15,7 +15,7 @@ var baseAncestryColumns = map[string]string{
 
 func TestPassedHeadOnBaseMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20261219223239
+	const version = 20261221061951
 	before := emptyStore(t)
 	migrateThrough(t, before, version-1)
 	for column := range baseAncestryColumns {

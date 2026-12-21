@@ -862,16 +862,16 @@ const claimStartObligationVersion = 20261217084906
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
-// passedHeadOnBaseVersion is the version of 20261219223239_passed_head_on_base, which adds the base
+// passedHeadOnBaseVersion is the version of 20261221061951_passed_head_on_base, which adds the base
 // ancestry columns of plan_tasks (passed_head_on_base, what it is bound to and its epoch): record's
 // reads of a plan's tasks name them, so a fixture below it that reads a plan through record applies
 // it first (applyVersion).
-const passedHeadOnBaseVersion = 20261219223239
+const passedHeadOnBaseVersion = 20261221061951
 
-// mainFailureDefectVersion is the version of 20261219232358_main_failure_defect, which adds the
+// mainFailureDefectVersion is the version of 20261221061952_main_failure_defect, which adds the
 // phases columns of a failure's defect-backed mark: record's reads of an issue's phases rows name
 // them, so a fixture below it that reads phases through record applies it first (applyVersion).
-const mainFailureDefectVersion = 20261219232358
+const mainFailureDefectVersion = 20261221061952
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below

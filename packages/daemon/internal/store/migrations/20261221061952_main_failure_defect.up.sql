@@ -9,7 +9,7 @@
 --   drop column if exists main_failure_generation, drop column if exists main_failure_entry,
 --   drop column if exists main_failure_attempt, drop column if exists main_failure_task,
 --   drop column if exists main_failure_place, drop column if exists main_failure_no_run;
--- delete from schema_version where version = 20261219232358;
+-- delete from schema_version where version = 20261221061952;
 -- commit;
 
 alter table phases
